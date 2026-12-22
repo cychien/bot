@@ -56,6 +56,7 @@ const replies = [];
 let replyFailures = 0;
 const slackLinks = [];
 const githubConnections = new Map();
+const githubIdentities = new Map();
 const googleConnections = new Map();
 
 const CLAUDE_LOGIN = { id: "ml_1", provider: "anthropic", kind: "subscription", label: "Claude subscription", state: "ok", createdAt: 1 };
@@ -319,7 +320,13 @@ export class GatewayRpc extends WorkerEntrypoint {
 
   async githubLinks(token, bot) {
     if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
-    return { links: [{ installation: 77, label: "cychien" }], installUrl: `https://github.com/apps/bucky/installations/new?state=${bot}` };
+    return { login: githubIdentities.get(bot) ?? ownerLogin, selected: githubIdentities.has(bot), links: [{ installation: 77, label: "cychien" }], installUrl: `https://github.com/apps/bucky/installations/new?state=${bot}` };
+  }
+
+  async githubSelect(token, bot, login) {
+    if (login !== ownerLogin || githubIdentities.has(bot)) return { error: "Account changed." };
+    githubIdentities.set(bot, login);
+    return { login, count: 0 };
   }
 
   async githubRepos(token, installation) {
@@ -336,6 +343,14 @@ export class GatewayRpc extends WorkerEntrypoint {
 
   async githubConnection(token, bot) {
     return githubConnections.get(bot) ?? null;
+  }
+
+  async githubGrants(account, bot) {
+    return githubConnections.get(bot)?.repos.map(({ slug, access }) => ({ slug, access })) ?? null;
+  }
+
+  async githubAutoMerge(account, bot, repo, number, head) {
+    return bot === "brew-site" && repo === "cychien/brew-site" && number === 12 && head === "a".repeat(40);
   }
 
   async githubCoding(token, bot, repo, id, plan) {
@@ -357,6 +372,7 @@ export class GatewayRpc extends WorkerEntrypoint {
 
   async githubDetach(token, bot) {
     botCalls.push(["githubDetach", bot]);
+    githubIdentities.delete(bot);
     githubConnections.delete(bot);
     return { ok: true };
   }
@@ -404,6 +420,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     replyFailures = 0;
     slackLinks.length = 0;
     githubConnections.clear();
+    githubIdentities.clear();
     googleConnections.clear();
     ownerLogin = null;
     await this.usePool({ wake: { kind: "waking", generation: 1 } });

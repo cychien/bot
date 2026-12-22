@@ -2,7 +2,7 @@
 // spec over Bucky's own components, so every ability's cards look like the rest of the app, and every button is one of
 // the effects the spec lists.
 import { defineCatalog } from "@json-render/core";
-import { JSONUIProvider, Renderer, type Spec, defineRegistry, useBoundProp } from "@json-render/react";
+import { JSONUIProvider, Renderer, type Spec, defineRegistry, useBoundProp, useStateValue } from "@json-render/react";
 import { schema } from "@json-render/react/schema";
 import { useMemo, useState } from "react";
 import RichText from "./RichText";
@@ -10,8 +10,9 @@ import { z } from "zod";
 import { cardView } from "../../src/catalog";
 import type { CardView } from "../../src/clientwire";
 import { cardAction, explain } from "./api";
-import { GitPullRequestIcon } from "@hugeicons/core-free-icons";
+import { GitMergeIcon, GitPullRequestIcon } from "@hugeicons/core-free-icons";
 import { ButtonAnchor } from "./ui/button";
+import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
 import { Checkbox } from "./ui/field";
 
@@ -52,12 +53,15 @@ const { registry } = defineRegistry(catalog, {
     Stack: ({ props, children }) => <div className={`jr-stack jr-gap-${props.gap ?? "m"}`}>{children}</div>,
     Row: ({ props, children }) => <div className={`jr-row jr-gap-${props.gap ?? "s"} jr-align-${props.align ?? "start"}`}>{children}</div>,
     PullRequest: ({ props: { title, repo, number, additions, deletions, preview, open } }) => {
+      const merged = useStateValue<string>("/card/outcome") === "Merged";
       const url = repo && /^[\w.-]+\/[\w.-]+$/.test(repo) && !repo.split("/").some(part => part === "." || part === "..") && Number.isSafeInteger(number) && number > 0
         ? `https://github.com/${repo}/pull/${number}` : null;
       return <div className="flex min-w-0 flex-col items-start gap-1">
         <h3>{title}</h3>
         <div className="flex w-full items-start gap-1.5 text-14 text-ink-2">
-          <Icon icon={GitPullRequestIcon} size={16} className="mt-0.5 shrink-0 text-ok" />
+          {merged
+            ? <Icon icon={GitMergeIcon} size={16} className="mt-0.5 text-ability-ink" label="Merged" />
+            : <Icon icon={GitPullRequestIcon} size={16} className="mt-0.5 text-ok" />}
           <span className="min-w-0 [overflow-wrap:anywhere]">{repo} #{number}
             {additions != null && deletions != null && <> · <span className="whitespace-nowrap"><span className="text-ok">+{additions}</span> <span className="text-bad-ink">-{deletions}</span></span></>}
           </span>
@@ -165,6 +169,15 @@ const { registry } = defineRegistry(catalog, {
       const [value, setValue] = useBoundProp<string | string[]>(props.value as string | string[] | undefined, bindings?.value);
       const picked = Array.isArray(value) ? value : [];
       const options = props.options ?? [];
+      const open = useStateValue<boolean>("/card/open");
+      if (!options.length) return null;
+      if (!open) {
+        return (
+          <ol className="m-0 list-decimal space-y-1 pl-5 text-ink-2 [overflow-wrap:anywhere]">
+            {options.map((option, i) => <li key={i}>{option}</li>)}
+          </ol>
+        );
+      }
       if (!props.multi) {
         return (
           <div className="card-options">
@@ -221,6 +234,7 @@ export interface CardHost {
 export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) {
   const [problem, setProblem] = useState<string | null>(null);
   const found = cardView(card.ability, card.card);
+  const pullRequest = card.ability === "coding" && card.card === "change-ready";
   const open = host.active && card.state === "open";
   const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, open, outcome: card.outcome }, result: {}, ui: {} }), [card, open]);
   const handlers = useMemo(() => {
@@ -251,13 +265,13 @@ export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) 
 
   if (!found) return <p className="note">{card.data.title ? shown(card.data.title) : "This card is no longer available."}</p>;
   return (
-    <article className={`card ability-card${open ? "" : " settled"}`} aria-label={found.title} inert={!host.active || (host.offline && open) ? true : undefined}>
+    <article className={cx("card ability-card", pullRequest && "w-112", !open && "settled")} aria-label={found.title} inert={!host.active || (host.offline && open) ? true : undefined}>
       <JSONUIProvider key={JSON.stringify(card)} registry={registry} initialState={state} handlers={handlers}>
         <Renderer spec={found.view as unknown as Spec} registry={registry} />
       </JSONUIProvider>
       {!host.active && card.state === "open" && <p className="card-outcome">This ability is off.</p>}
       {problem && <p className="card-problem">{problem}</p>}
-      {card.outcome && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
+      {card.outcome && !(pullRequest && card.outcome === "Merged") && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
     </article>
   );
 }

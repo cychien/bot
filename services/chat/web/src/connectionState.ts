@@ -6,7 +6,7 @@ export interface Authorization {
 }
 
 export interface AccountStatus {
-  linked?: string;
+  identity?: string;
   authorize?: Authorization;
 }
 
@@ -25,16 +25,16 @@ export function matchesReturn(attempt: Attempt, url: URL) {
 }
 
 export function connectionState(connections: ConnectionInfo[] | undefined, provider: string, account?: AccountStatus) {
-  const connection = connections?.find((c) => c.provider === provider && !c.pending && !c.proposal);
+  const connection = connections?.find((c) => c.provider === provider && c.id === provider && !c.pending && !c.proposal);
   const paused = connection?.enabled === false;
-  const installed = !!(connection || account?.linked);
+  const installed = !!connection || !!account?.identity;
   const signIn = !!account?.authorize && installed;
   const connected = installed && !paused && !signIn;
   return {
     connection,
     installed,
     connected,
-    detail: paused ? "Paused" : signIn ? "Sign in to verify access" : connection?.label ?? account?.linked,
+    detail: paused ? "Paused" : signIn ? "Sign in to verify access" : account?.identity ? "Signed in as " + account.identity : connection?.label,
     action: paused ? "Resume" : signIn ? "Sign in" : connected ? "Configure" : "Connect",
   };
 }

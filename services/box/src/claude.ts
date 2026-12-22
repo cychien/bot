@@ -105,9 +105,10 @@ export class AuthError extends Error {}
 /** The harness receives the configured sign-in and the local endpoints for telemetry and tools. */
 export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxConfig, machine: MachineAuth | null = null): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(base)) if (value !== undefined && !key.startsWith("ANTHROPIC_")) env[key] = value;
-  for (const key of OTHER_ROUTES) delete env[key];
+  for (const [key, value] of Object.entries(base)) if (value !== undefined) env[key] = value;
   delete env.AUTORUN_BOUNDARY_PID;
+  if (auth.kind === "native") return { ...env, BOT_GATEWAY_URL: config.gateway.href.replace(/\/$/, ""), BOT_TOKEN: config.botToken };
+  for (const key of [...OTHER_ROUTES, ...Object.keys(env).filter((key) => key.startsWith("ANTHROPIC_"))]) delete env[key];
   if (auth.kind === "api-key") {
     const key = base[auth.keyEnv];
     if (!key) throw new AuthError(`modelAuth is api-key but ${auth.keyEnv} is not set`);
@@ -139,10 +140,10 @@ export function telemetryEnv(config: BoxConfig): Record<string, string> {
   };
 }
 
-/** One owner message as a stream-json input line. */
-export function userLine(content: string | UserBlock[]): string {
+/** One owner message as a stream-json input line. `uuid` names it, so its replay can be told from any other. */
+export function userLine(content: string | UserBlock[], uuid?: string): string {
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
-  return JSON.stringify({ type: "user", message: { role: "user", content: blocks } }) + "\n";
+  return JSON.stringify({ type: "user", ...(uuid ? { uuid } : {}), message: { role: "user", content: blocks } }) + "\n";
 }
 
 export const NO_CHOICE: ModelChoice = { model: null, effort: null };
@@ -153,6 +154,9 @@ function controlLine(request: Record<string, unknown>): string {
 
 /** Asks Claude Code what it offers, its models among them: answered by a `control_response` that parseLine reads. */
 export const INITIALIZE_LINE = controlLine({ subtype: "initialize" });
+
+/** Ends the turn in flight and hands back a message queued behind it. */
+export const INTERRUPT_LINE = controlLine({ subtype: "interrupt", cancel_queued: true });
 
 function selectedModel(model: string | null): string | null {
   return model === DEFAULT_MODEL ? null : model;
@@ -180,8 +184,14 @@ export type StreamMessage =
   | { type: "models"; models: ModelOption[] }
   /** Any other answer to a control request the box wrote. */
   | { type: "control" }
-  /** With --replay-user-messages, the owner's message echoed back: Claude Code took the turn. */
-  | { type: "user"; isReplay: true }
+  | { type: "host-request"; id: string }
+  /** With --replay-user-messages, the owner's message echoed back when Claude Code reads it: at the start of a turn, or
+   * between two tool calls of one that was already running. */
+  | { type: "user"; isReplay: true; uuid: string | null }
+  /** What one of Claude Code's own commands told the owner, which the result of its turn can leave out. */
+  | { type: "printed"; text: string }
+  /** Claude Code summarizes the conversation so far to free up context: under `id` while it does, null once it is over. */
+  | { type: "compacting"; id: string | null; failed: boolean }
   /** Tool calls' outputs, which Claude Code hands the model as a user message. */
   | { type: "results"; results: { id: string; text: string; failed: boolean }[] }
   /** `subagent`: a background subagent's message, which streams while the lead may be idle. */
@@ -241,14 +251,22 @@ export function parseLine(line: string): StreamMessage | null {
     return { type: "task", id: m.task_id, toolUseId: typeof m.tool_use_id === "string" ? m.tool_use_id : null };
   }
   if (m.type === "system" && m.subtype === "task_progress") return { type: "task_progress" };
+  if (m.type === "system" && m.subtype === "status" && (m.status === "compacting" || m.status === null)) {
+    return { type: "compacting", id: m.status === null ? null : String(m.uuid), failed: m.compact_result === "failed" };
+  }
+  if (m.type === "control_request" && typeof m.request_id === "string" && object(m.request)) {
+    return { type: "host-request", id: m.request_id };
+  }
   if (m.type === "control_response") {
     const list = object(object(m.response)?.response)?.models;
     const offered = Array.isArray(list) ? models(list.map(modelOption)) : null;
     return offered ? { type: "models", models: offered } : { type: "control" };
   }
   if (m.type === "user") {
-    if (m.isReplay === true) return { type: "user", isReplay: true };
     const content = object(m.message)?.content;
+    const printed = typeof content === "string" ? /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/.exec(content)?.[1]?.trim() : undefined;
+    if (printed) return { type: "printed", text: printed };
+    if (m.isReplay === true) return { type: "user", isReplay: true, uuid: typeof m.uuid === "string" ? m.uuid : null };
     if (!Array.isArray(content)) return null;
     const results = content.flatMap((raw) => {
       const b = object(raw);
@@ -267,7 +285,7 @@ export function parseLine(line: string): StreamMessage | null {
     }
     return { type: "assistant", content: blocks, subagent: typeof m.parent_tool_use_id === "string" };
   }
-  if (m.type === "stream_event") {
+  if (m.type === "stream_event" && typeof m.parent_tool_use_id !== "string") {
     const event = object(m.event);
     if (event?.type === "message_start") return { type: "partial", start: true };
     const delta = object(event?.delta);
@@ -303,13 +321,18 @@ export interface Reading {
   totals: { usd: number; input: number; output: number; cacheRead: number; cacheCreation: number } | null;
   /** The current assistant message's text so far, from partial messages. */
   draft: string;
+  /** What a command of Claude Code's own told the owner this turn. */
+  printed: string;
+  /** The step of the compaction now running. */
+  compacting: string | null;
 }
 
-export const FRESH_READING: Reading = { turn: null, started: false, totals: null, draft: "" };
+export const FRESH_READING: Reading = { turn: null, started: false, totals: null, draft: "", printed: "", compacting: null };
 
 /** A turn's frame before the journal numbers it: everything the box says about a turn. */
 export type Emit =
   | Omit<Extract<BoxFrame, { t: "accepted" }>, "seq">
+  | Omit<Extract<BoxFrame, { t: "steered" }>, "seq">
   | Omit<Extract<BoxFrame, { t: "started" }>, "seq">
   | Extract<BoxFrame, { t: "progress" }>
   | Extract<BoxFrame, { t: "delta" }>
@@ -334,7 +357,10 @@ export function resultOutcome(text: string, isError: boolean, subtype: string, n
  *   user replay (first of the turn)  -> started
  *   assistant                        -> progress (text blocks, and tool_use as { id, name, summary, detail })
  *   tool results                     -> progress ({ result } per tool call)
- *   result                           -> finished { resultOutcome, reply: result, usage: turnUsage(before, after) };
+ *   compacting                       -> progress (a step of its own), and started when no replay said so yet: a command
+ *                                       of Claude Code's own is only echoed once it ran
+ *   printed                          -> kept, for a result that says nothing
+ *   result                           -> finished { resultOutcome, reply: result or printed, usage: turnUsage(before, after) };
  *                                       turn cleared */
 export function translate(message: StreamMessage, reading: Reading, session: string, now: number): { emits: Emit[]; reading: Reading } {
   const turn = reading.turn;
@@ -342,6 +368,7 @@ export function translate(message: StreamMessage, reading: Reading, session: str
     case "system":
     case "models":
     case "control":
+    case "host-request":
     case "tasks":
     case "task":
     case "task_progress":
@@ -354,6 +381,15 @@ export function translate(message: StreamMessage, reading: Reading, session: str
     case "results":
       if (turn === null) return { emits: [], reading };
       return { emits: [{ t: "progress", turn, steps: message.results.map((r) => ({ kind: "result", id: r.id, text: cut(r.text, DETAIL_LIMIT), failed: r.failed })) }], reading };
+    case "compacting": {
+      const id = message.id ?? reading.compacting;
+      if (turn === null || id === null) return { emits: [], reading };
+      const step: Step = message.id === null ? { kind: "result", id, text: "", failed: message.failed } : { kind: "tool", id, name: "context compaction", summary: "" };
+      const started: Emit[] = reading.started ? [] : [{ t: "started", turn, session, at: now }];
+      return { emits: [...started, { t: "progress", turn, steps: [step] }], reading: { ...reading, started: true, compacting: message.id } };
+    }
+    case "printed":
+      return { emits: [], reading: { ...reading, printed: message.text } };
     case "user":
       if (turn === null || reading.started) return { emits: [], reading };
       return { emits: [{ t: "started", turn, session, at: now }], reading: { ...reading, started: true } };
@@ -361,7 +397,7 @@ export function translate(message: StreamMessage, reading: Reading, session: str
       if (turn === null) return { emits: [], reading };
       const steps: Step[] = [];
       for (const block of message.content) {
-        if (block.type === "text" && block.text.trim() !== "") steps.push({ kind: "text", text: block.text });
+        if (block.type === "text" && !message.subagent && block.text.trim() !== "") steps.push({ kind: "text", text: block.text });
         if (block.type === "tool_use") steps.push(toolStep(block));
       }
       return { emits: steps.length ? [{ t: "progress", turn, steps }] : [], reading };
@@ -374,11 +410,11 @@ export function translate(message: StreamMessage, reading: Reading, session: str
         cacheRead: message.usage.cacheReadTokens,
         cacheCreation: message.usage.cacheCreationTokens,
       };
-      const next: Reading = { turn: null, started: false, totals: after, draft: "" };
+      const next: Reading = { turn: null, started: false, totals: after, draft: "", printed: "", compacting: null };
       if (turn === null) return { emits: [], reading: next };
       const outcome = resultOutcome(message.result, message.isError, message.subtype, now);
       const usage = turnUsage(reading.totals, after, message.durationMs);
-      return { emits: [{ t: "finished", turn, outcome, reply: message.result, usage, at: now }], reading: next };
+      return { emits: [{ t: "finished", turn, outcome, reply: message.result || reading.printed, usage, at: now }], reading: next };
     }
   }
 }

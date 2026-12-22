@@ -1,7 +1,7 @@
-import { boundedJson } from "./custom";
+import { boundedJson, secretForms } from "./custom";
 
 const methods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
-const credentials = /^(?:authorization|cookie|setcookie|password|passwd|secret|clientsecret|token|accesstoken|refreshtoken|idtoken|authtoken|apikey|privatekey|signingsecret|webhooksecret|sessiontoken|credentials)$/i;
+const credentials = /^(?:authorization|cookie|setcookie|password|passwd|secret|clientsecret|token|accesstoken|refreshtoken|idtoken|authtoken|apikey|apisecret|xapikey|xapisecret|privatekey|signingsecret|webhooksecret|sessiontoken|credentials)$/i;
 
 function credentialField(name: string): boolean {
   return credentials.test(name.replace(/[-_]/g, ""));
@@ -32,11 +32,10 @@ export function apiRequest(host: string, input: Record<string, unknown>) {
   return { url: url.href, method, body: json };
 }
 
-export async function apiResult(response: Response, secret: string): Promise<string | null> {
+export async function apiResult(response: Response, secrets: string[]): Promise<string | null> {
   if (response.status === 204 || response.status === 205) return JSON.stringify({ status: response.status });
   const data = await boundedJson(response);
-  const encoded = btoa(secret);
-  const sensitive = [secret, encodeURIComponent(secret), encoded, encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")];
+  const sensitive = secretForms(secrets);
   const exposes = (text: string) => sensitive.some((value) => text.includes(value));
   const text = JSON.stringify({ status: response.status, data }, (key, value) => {
     if (credentialField(key)) return undefined;

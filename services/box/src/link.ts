@@ -78,7 +78,7 @@ export class DeskLink implements Outbound {
         url: this.config.url.href,
         hot: this.hot(),
         repos: landRepos(this.config.land.runnerJson),
-        caps: ["config", "terminal", "info", "setup", "warm"],
+        caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files"],
         harnesses: this.handlers.harnesses?.() ?? ["claude"],
       });
       for (const frame of this.journal.unacked()) this.send(frame);
@@ -219,7 +219,7 @@ export class DeskLink implements Outbound {
 
   /** A frame that is not durable, if the link is open: what the bot offers (its slash commands, its models), which the
    * next open sends again, or a request the Desk repeats until it is answered. Says whether it went. */
-  sendOffer(frame: Extract<BoxFrame, { t: "retire" | "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "switched" | "forgotten" | "setup" | "setup-turn" }>): boolean {
+  sendOffer(frame: Extract<BoxFrame, { t: "retire" | "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "switched" | "forgotten" | "setup" | "setup-turn" | "file" }>): boolean {
     if (this.open) this.send(frame);
     return this.open;
   }

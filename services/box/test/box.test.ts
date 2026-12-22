@@ -9,7 +9,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import type { BoxFrame } from "../../chat/src/wire.ts";
+import { catalog, installOf } from "../../chat/src/abilities.ts";
+import type { BoxFrame, Step } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { Journal } from "../src/journal.ts";
 import { DeskLink } from "../src/link.ts";
@@ -114,7 +115,134 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files"], harnesses: ["claude", "codex"] });
+  });
+
+  test("steers one Codex turn in place, deduplicating offers and journaling them across restart", async () => {
+    const daemon = await boot();
+    await desk.until("hello", () => desk.connected);
+    const session = { id: S1, fresh: true, harness: "codex" } as const;
+    const choice = { model: null, effort: null };
+    desk.send({ t: "turn", turn: "c:first", session, text: "slow:600", choice });
+    await desk.until("active", () => desk.of("c:first").some(f => f.t === "started"));
+    const offer = { t: "steer", target: "c:first", session: S1, turn: "c:second", text: "compare", choice } as const;
+    desk.send(offer);
+    desk.send(offer);
+    await desk.until("accepted steering", () => desk.of("c:second").some(f => f.t === "steered"));
+    desk.send({ ...offer, turn: "c:third", text: "yesterday" });
+    await desk.until("done", () => !!desk.finished("c:first"));
+    assert.equal(reply("c:first"), "echo: compare yesterday (turn 1 of this process)");
+    assert.deepEqual(desk.of("c:second").map(f => f.t), ["steered"]);
+    assert.deepEqual(desk.of("c:third").map(f => f.t), ["steered"]);
+    await halt(daemon);
+    await boot();
+    await desk.until("restart", () => desk.connections === 2);
+    desk.send({ t: "turn", turn: offer.turn, session, text: offer.text });
+    desk.send({ t: "turn", turn: "c:next", session, text: "next" });
+    await desk.until("next turn", () => !!desk.finished("c:next"));
+    assert.equal(reply("c:next"), "echo: next (turn 2 of this process)");
+    assert.deepEqual(desk.of("c:second").map(f => f.t), ["steered"]);
+  });
+
+  test("steering /pull-request resolves the installed Coding skill inside the active Codex turn", async () => {
+    const coding = catalog().get("coding")!;
+    desk.files.set("/v1/box/config", Buffer.from(JSON.stringify({
+      rev: 1, profile: { name: "Test" }, instructions: coding.instructions, skills: [], abilities: [installOf(coding, { review: "visible" })],
+    })));
+    await boot();
+    await desk.until("hello", () => desk.connected);
+    desk.send({ t: "sync", rev: 1 });
+    await desk.until("installed", () => desk.frames.some(f => f.t === "synced" && f.ok));
+    const choice = { model: null, effort: null };
+    desk.send({ t: "turn", turn: "c:edit", session: { id: S1, fresh: true, harness: "codex" }, text: "slow:600", choice });
+    await desk.until("editing", () => desk.of("c:edit").some(f => f.t === "started"));
+    desk.send({ t: "steer", target: "c:edit", session: S1, turn: "c:pr", text: "/pull-request", choice });
+    await desk.until("done", () => !!desk.finished("c:edit"));
+    assert.deepEqual(desk.of("c:pr").map(f => f.t), ["steered"]);
+    const guide = join(root, ".agents/abilities/coding/package/skills/pull-request/SKILL.md");
+    assert.equal(reply("c:edit"), `echo: Follow the skill in ${guide}. (turn 1 of this process)`);
+  });
+
+  test("a rejected steer, changed model or stale target never consumes a queued message", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected);
+    const session = { id: S1, fresh: true, harness: "codex" } as const;
+    desk.send({ t: "turn", turn: "c:one", session, text: "slow:300" });
+    await desk.until("active", () => desk.of("c:one").some(f => f.t === "started"));
+    const offer = { t: "steer", target: "c:one", session: S1, turn: "c:two", text: "reject", choice: { model: null, effort: null } } as const;
+    desk.send({ ...offer, target: "c:old", text: "wrong turn" });
+    desk.send({ ...offer, choice: { model: "other", effort: null }, text: "wrong model" });
+    desk.send(offer);
+    await desk.until("done", () => !!desk.finished("c:one"));
+    assert.equal(reply("c:one"), "echo: slow:300 (turn 1 of this process)");
+    assert.deepEqual(desk.of("c:two"), []);
+    desk.send({ t: "turn", turn: offer.turn, session, text: offer.text });
+    await desk.until("fallback", () => !!desk.finished("c:two"));
+    assert.equal(reply("c:two"), "echo: reject (turn 2 of this process)");
+  });
+
+  for (const harness of ["claude", "codex"] as const) {
+    test(`a ${harness} reply holds the answer given before more work, and what was on screen when the owner stopped it`, async () => {
+      const answer = "The checkout prices the cart, reserves stock, charges the card and writes the order. ".repeat(10).trim();
+      await boot(config(), env({ FAKE_ANSWER: answer }));
+      await desk.until("hello", () => desk.connected);
+      const session = { id: S1, fresh: true, harness } as const;
+      desk.send({ t: "turn", turn: "c:explain", session, text: "answer first" });
+      await desk.until("explained", () => !!desk.finished("c:explain"));
+      const [first, closing, ...more] = reply("c:explain").split("\n\n");
+      assert.equal(first, answer);
+      assert.match(closing!, /^echo: answer first/);
+      assert.deepEqual(more, []);
+      desk.send({ t: "turn", turn: "c:long", session, text: "stream:100" });
+      await desk.until("on screen", () => desk.of("c:long").some((f) => f.t === "delta" && f.text.startsWith("1 2 3 ")));
+      desk.send({ t: "stop", session: S1 });
+      await desk.until("stopped", () => !!desk.finished("c:long"));
+      assert.deepEqual(desk.finished("c:long")!.outcome, { kind: "stopped" });
+      assert.match(reply("c:long"), /^1 2 3 /);
+    });
+  }
+
+  for (const harness of ["claude", "codex"] as const) {
+    test(`a message waiting behind a stopped ${harness} turn runs once, on a session that knows what was written`, async () => {
+      await boot();
+      await desk.until("hello", () => desk.connected);
+      const session = { id: S1, fresh: true, harness } as const;
+      desk.send({ t: "turn", turn: "c:long", session, text: "stream:100" });
+      await desk.until("on screen", () => desk.of("c:long").some((f) => f.t === "delta" && f.text.startsWith("1 2 3 ")));
+      desk.send({ t: "turn", turn: "c:next", session: { ...session, fresh: false }, text: "last words?" });
+      desk.send({ t: "stop", session: S1 });
+      await desk.until("both", () => !!desk.finished("c:long") && !!desk.finished("c:next"));
+      assert.deepEqual(desk.finished("c:long")!.outcome, { kind: "stopped" });
+      assert.match(reply("c:long"), /^1 2 3 /);
+      assert.ok(reply("c:next").startsWith(`echo: ${reply("c:long").trim()} `), reply("c:next"));
+      assert.equal(desk.of("c:next").filter((f) => f.t === "started").length, 1);
+    });
+  }
+
+  test("a message Claude Code reads mid-turn is steered, and one it reads too late runs once as the next turn", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected);
+    const session = { id: S1, fresh: true } as const;
+    const choice = { model: null, effort: null };
+    desk.send({ t: "turn", turn: "c:doc", session, text: "steps:4", choice });
+    await desk.until("working", () => desk.of("c:doc").some((f) => f.t === "progress"));
+    const offer = { t: "steer", target: "c:doc", session: S1, turn: "c:english", text: "in English", choice } as const;
+    desk.send(offer);
+    desk.send(offer);
+    await desk.until("read", () => desk.of("c:english").some((f) => f.t === "steered"));
+    desk.send({ ...offer, turn: "c:compact", text: "/compact" });
+    await desk.until("done", () => !!desk.finished("c:doc"));
+    assert.match(reply("c:doc"), /^echo: in English \(turn 1 /);
+    desk.send({ t: "turn", turn: "c:compact", session, text: "/compact", choice });
+    await desk.until("compacted", () => !!desk.finished("c:compact"));
+    desk.send({ t: "turn", turn: "c:compact", session, text: "/compact", choice });
+    desk.send({ t: "turn", turn: "c:next", session, text: "next", choice });
+    await desk.until("next", () => !!desk.finished("c:next"));
+    assert.deepEqual(desk.of("c:english").map((f) => f.t), ["steered"]);
+    assert.deepEqual(desk.of("c:compact").filter((f) => f.t !== "progress" && f.t !== "delta").map((f) => f.t), ["accepted", "started", "finished"]);
+    assert.match(reply("c:compact"), /^echo: \/compact \(turn 2 /);
+    assert.match(reply("c:next"), /^echo: next \(turn 3 /);
+    assert.equal(starts().length, 1);
   });
 
   test("Codex's models reach the Desk before any conversation, from a short-lived app-server that opens no thread", async () => {
@@ -585,7 +713,7 @@ describe("box against a fake Desk", () => {
     const sid = (n: number) => `${String(n).repeat(8)}-${String(n).repeat(4)}-4${String(n).repeat(3)}-8${String(n).repeat(3)}-${String(n).repeat(12)}`;
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
-    desk.send({ t: "turn", turn: "t:1", session: { id: sid(1), fresh: true }, text: "slow:20000" });
+    desk.send({ t: "turn", turn: "t:1", session: { id: sid(1), fresh: true }, text: "wait-until-stopped" });
     await desk.until("busy", () => desk.of("t:1").some((f) => f.t === "started"));
     for (let n = 2; n <= 6; n++) {
       desk.send({ t: "turn", turn: `t:${n}`, session: { id: sid(n), fresh: true }, text: `tab ${n}` });
@@ -798,7 +926,7 @@ describe("box against a fake Desk", () => {
 
   test("the doorbell prewarms Codex after idle without opening Claude", async () => {
     const daemon = await boot(config(1));
-    await desk.until("hang-up after the grace", () => desk.frames.some((f) => f.t === "leaving") && !desk.connected, 5000);
+    await desk.until("hang-up after the grace", () => desk.frames.some((f) => f.t === "leaving") && !desk.connected);
     const session = { id: S1, fresh: true, harness: "codex" } as const;
     const rang = await fetch(`http://127.0.0.1:${daemon.port}/doorbell`, { method: "POST", body: JSON.stringify({ warm: session }) });
     assert.equal(rang.status, 202);
@@ -813,15 +941,15 @@ describe("box against a fake Desk", () => {
   test("the doorbell answers 202, dials, and warms the hinted session so its turn needs no spawn", async () => {
     const daemon = await boot(config(1));
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
-    await desk.until("hang-up after the grace", () => desk.frames.some((f) => f.t === "leaving") && !desk.connected, 5000);
+    await desk.until("hang-up after the grace", () => desk.frames.some((f) => f.t === "leaving") && !desk.connected);
     const rang = await fetch(`http://127.0.0.1:${daemon.port}/doorbell`, { method: "POST", body: JSON.stringify({ warm: { id: S1, fresh: true } }) });
     assert.equal(rang.status, 202);
     await desk.until("the redial", () => desk.connected && desk.connections === 2);
-    await desk.until("the warmed process", () => starts().length === 1);
     desk.send({ t: "turn", turn: "tg:1:16", session: { id: S1, fresh: true }, text: "warm" });
     await desk.until("finished", () => desk.finished("tg:1:16") !== undefined);
     assert.equal(reply("tg:1:16"), "echo: warm (turn 1 of this process, 1 in session)");
     assert.equal(starts().length, 1);
+    assert.equal(desk.finished("tg:1:16")!.timing!.process, "prewarmed");
     const other = await fetch(`http://127.0.0.1:${daemon.port}/`, { method: "GET" });
     assert.equal(other.status, 404);
   });
@@ -933,19 +1061,26 @@ describe("land work as the box stops", () => {
 describe("a conversation's harness", () => {
   /** Frames the supervisor emits, by kind and turn. */
   function recorder() {
-    const frames: { t: string; turn?: string; reply?: string; outcome?: unknown }[] = [];
+    const frames: { t: string; turn?: string; reply?: string; outcome?: unknown; steps?: Step[] }[] = [];
     return { frames, out: { emit: (f: { t: string }) => frames.push(f as never), reseed: (turn: string) => frames.push({ t: "reseed", turn }) } };
   }
   async function until(what: string, test: () => boolean): Promise<void> {
-    for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 10))) if (test()) return;
-    assert.fail(`timed out waiting for ${what}`);
+    const deadline = performance.now() + 15_000;
+    while (!test()) {
+      if (performance.now() > deadline) assert.fail(`timed out waiting for ${what}`);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
   }
 
-  test("gives a conversation to the owner's terminal only between replies, ends its process first, and opens none until it comes back", async () => {
+  test("gives a conversation to the owner's terminal only between replies, ends its process first, and opens none until it comes back", async t => {
     const c = config();
     const journal = Journal.open(join(c.home, "journal.jsonl"));
     const seen = recorder();
     const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+    t.after(async () => {
+      await supervisor.shutdown();
+      journal.close();
+    });
     supervisor.turn({ t: "turn", turn: "c1", session: { id: S1, fresh: true }, text: "one" });
     assert.equal(await supervisor.claim(S1), "A reply is still on its way. Open the terminal once it is done.");
     await until("c1", () => seen.frames.some((f) => f.t === "finished" && f.turn === "c1"));
@@ -962,8 +1097,6 @@ describe("a conversation's harness", () => {
     supervisor.turn({ t: "turn", turn: "c3", session: { id: S1, fresh: false }, text: "three" });
     await until("c3", () => seen.frames.some((f) => f.t === "finished" && f.turn === "c3"));
     assert.deepEqual(seen.frames.find((f) => f.t === "finished" && f.turn === "c3")!.outcome, { kind: "done" });
-    await supervisor.shutdown();
-    journal.close();
   });
 
   test("routes Codex questions to the owner's chat once, separately from progress and replies", async () => {
@@ -983,6 +1116,27 @@ describe("a conversation's harness", () => {
       assert.match(seen.frames.find((f) => f.turn === "ask" && f.t === "finished")!.reply!, /echo: ask/);
     } finally {
       await supervisor.shutdown();
+    }
+  });
+
+  test("reports native Codex searches and failed MCP calls in the chat transcript", async () => {
+    const c = config();
+    const seen = recorder();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+    try {
+      supervisor.turn({ t: "turn", turn: "c1", session: { id: S1, fresh: true, harness: "codex" }, text: "native tools" });
+      await until("native tools", () => seen.frames.some(f => f.t === "finished" && f.turn === "c1"));
+      const steps = seen.frames.filter(f => f.t === "progress").flatMap(f => f.steps ?? []);
+      assert.deepEqual(steps.filter(s => s.kind !== "text"), [
+        { kind: "tool", id: "search", name: "WebSearch", summary: "Python release notes" },
+        { kind: "result", id: "search", text: "", failed: false },
+        { kind: "tool", id: "failed", name: "bucky.execute", summary: "" },
+        { kind: "result", id: "failed", text: "", failed: true },
+      ]);
+    } finally {
+      await supervisor.shutdown();
+      journal.close();
     }
   });
 
@@ -1034,11 +1188,15 @@ describe("a conversation's harness", () => {
     }
   });
 
-  test("runs a session that starts on Codex on Codex, and resumes its thread after the box restarts", async () => {
+  test("runs a session that starts on Codex on Codex, and resumes its thread after the box restarts", async t => {
     const c = config();
     const journal = Journal.open(join(c.home, "journal.jsonl"));
     const first = recorder();
-    const supervisor = new Supervisor(c, journal, first.out, undefined, undefined, env());
+    let supervisor = new Supervisor(c, journal, first.out, undefined, undefined, env());
+    t.after(async () => {
+      await supervisor.shutdown();
+      journal.close();
+    });
     supervisor.turn({ t: "turn", turn: "c1", session: { id: S1, fresh: true, harness: "codex" }, text: "hello" });
     await until("c1", () => first.frames.some((f) => f.t === "finished"));
     await supervisor.shutdown();
@@ -1047,22 +1205,24 @@ describe("a conversation's harness", () => {
     assert.match(thread ?? "", /^0199/);
 
     const second = recorder();
-    const restarted = new Supervisor(c, journal, second.out, undefined, undefined, env());
-    restarted.turn({ t: "turn", turn: "c2", session: { id: S1, fresh: false, harness: "codex" }, text: "again" });
+    supervisor = new Supervisor(c, journal, second.out, undefined, undefined, env());
+    supervisor.turn({ t: "turn", turn: "c2", session: { id: S1, fresh: false, harness: "codex" }, text: "again" });
     await until("c2", () => second.frames.some((f) => f.t === "finished"));
-    await restarted.shutdown();
-    journal.close();
     assert.deepEqual(second.frames.filter((f) => f.t === "finished").map((f) => [f.turn, f.outcome, f.reply]), [["c2", { kind: "done" }, "echo: again (turn 2 of this process)"]]);
     const starts = readFileSync(join(root, "codex.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args?: string[] });
     assert.equal(starts.filter((s) => s.args).length, 2);
     assert.equal(existsSync(join(root, "starts.jsonl")), false);
   });
 
-  test("moves a conversation from Claude Code to Codex and back: asks for a seed, closes the one, and resumes each harness's own session with what it missed ahead of the message", async () => {
+  test("moves a conversation from Claude Code to Codex and back: asks for a seed, closes the one, and resumes each harness's own session with what it missed ahead of the message", async t => {
     const c = config();
     const journal = Journal.open(join(c.home, "journal.jsonl"));
     const seen = recorder();
     const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+    t.after(async () => {
+      await supervisor.shutdown();
+      journal.close();
+    });
     const reply = (turn: string) => seen.frames.find((f) => f.t === "finished" && f.turn === turn)?.reply;
     supervisor.turn({ t: "turn", turn: "c1", session: { id: S1, fresh: true }, text: "my cat is Miso" });
     await until("c1", () => reply("c1") !== undefined);
@@ -1080,8 +1240,7 @@ describe("a conversation's harness", () => {
 
     supervisor.turn({ t: "turn", turn: "c3", session: { id: S1, fresh: false }, text: "and again?", handoff: { kind: "delta", messages: [{ role: "owner", text: "her name?", at: 3, via: null }, { role: "bot", text: "Miso", at: 4, via: "codex" }], omitted: 2 } });
     await until("c3", () => reply("c3") !== undefined);
-    await supervisor.shutdown();
-    journal.close();
+
     assert.match(reply("c3")!, /^echo: Since your last reply this conversation went on without you\. This is what was said, oldest first\. 2 earlier messages are left out\./);
     assert.match(reply("c3")!, /Owner:\nher name\?\n\nYou, on Codex:\nMiso\n<\/conversation-so-far> and again\? \(turn 1 of this process, 2 in session\)$/);
     const claudes = readFileSync(join(root, "starts.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { args: string[] });

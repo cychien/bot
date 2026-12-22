@@ -221,7 +221,7 @@ describe("reading stream-json", () => {
       parseLine('{"type":"system","subtype":"init","session_id":"s","slash_commands":["seo-data","compact","doctor","__remote"],"terminal_slash_commands":["doctor"],"skills":["seo-data"]}'),
       { type: "system", subtype: "init", session_id: "s", commands: ["seo-data", "compact"], skills: ["seo-data"] },
     );
-    assert.deepEqual(parseLine('{"type":"user","message":{},"isReplay":true}'), { type: "user", isReplay: true });
+    assert.deepEqual(parseLine('{"type":"user","message":{},"isReplay":true}'), { type: "user", isReplay: true, uuid: null });
     assert.equal(parseLine('{"type":"user","message":{"content":[{"type":"tool_result"}]}}'), null);
     assert.deepEqual(
       parseLine(
@@ -283,11 +283,11 @@ describe("reading stream-json", () => {
   });
 
   test("a turn reads as started once, progress per assistant message, then finished with its own usage", () => {
-    let reading: Reading = { turn: "t1", started: false, totals: { usd: 0.1, input: 100, output: 10, cacheRead: 0, cacheCreation: 0 }, draft: "" };
-    const replay = translate({ type: "user", isReplay: true }, reading, S, 1000);
+    let reading: Reading = { turn: "t1", started: false, totals: { usd: 0.1, input: 100, output: 10, cacheRead: 0, cacheCreation: 0 }, draft: "", printed: "", compacting: null };
+    const replay = translate({ type: "user", isReplay: true, uuid: null }, reading, S, 1000);
     assert.deepEqual(replay.emits, [{ t: "started", turn: "t1", session: S, at: 1000 }]);
     reading = replay.reading;
-    assert.deepEqual(translate({ type: "user", isReplay: true }, reading, S, 1001).emits, []);
+    assert.deepEqual(translate({ type: "user", isReplay: true, uuid: null }, reading, S, 1001).emits, []);
     const assistant = translate(
       {
         type: "assistant",
@@ -323,11 +323,11 @@ describe("reading stream-json", () => {
         at: 1003,
       },
     ]);
-    assert.deepEqual(result.reading, { turn: null, started: false, totals: { usd: 0.25, input: 160, output: 30, cacheRead: 7, cacheCreation: 0 }, draft: "" });
+    assert.deepEqual(result.reading, { turn: null, started: false, totals: { usd: 0.25, input: 160, output: 30, cacheRead: 7, cacheCreation: 0 }, draft: "", printed: "", compacting: null });
   });
 
   test("partial messages stream the current assistant message's text, starting over with each message", () => {
-    let reading: Reading = { turn: "t1", started: true, totals: null, draft: "" };
+    let reading: Reading = { turn: "t1", started: true, totals: null, draft: "", printed: "", compacting: null };
     const lines = [
       '{"type":"stream_event","event":{"type":"message_start","message":{}}}',
       '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}}}',
@@ -349,16 +349,54 @@ describe("reading stream-json", () => {
       { t: "delta", turn: "t1", text: "Hello" },
       { t: "delta", turn: "t1", text: "Done." },
     ]);
-    const idle: Reading = { turn: null, started: false, totals: null, draft: "" };
+    const idle: Reading = { turn: null, started: false, totals: null, draft: "", printed: "", compacting: null };
     assert.deepEqual(translate({ type: "partial", start: false, text: "x" }, idle, S, 1).emits, []);
   });
 
+  test("a compaction is a step from its start to its end, and starts a turn whose message was not echoed yet", () => {
+    let reading: Reading = { turn: "t1", started: false, totals: null, draft: "", printed: "", compacting: null };
+    const emitted = [];
+    for (const line of [
+      '{"type":"system","subtype":"status","status":null,"uuid":"s0"}',
+      '{"type":"system","subtype":"status","status":"compacting","uuid":"s1"}',
+      '{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"API Error","uuid":"s2"}',
+      '{"type":"system","subtype":"status","status":"requesting","uuid":"s3"}',
+      '{"type":"user","message":{},"isReplay":true,"uuid":"u1"}',
+    ]) {
+      const message = parseLine(line);
+      if (!message) continue;
+      const step = translate(message, reading, S, 5);
+      emitted.push(...step.emits);
+      reading = step.reading;
+    }
+    assert.deepEqual(emitted, [
+      { t: "started", turn: "t1", session: S, at: 5 },
+      { t: "progress", turn: "t1", steps: [{ kind: "tool", id: "s1", name: "context compaction", summary: "" }] },
+      { t: "progress", turn: "t1", steps: [{ kind: "result", id: "s1", text: "", failed: true }] },
+    ]);
+  });
+
+  test("a command whose result says nothing replies with what it told the owner", () => {
+    const line = (said: string) => JSON.stringify({ type: "user", isReplay: true, uuid: "u", message: { role: "user", content: `<local-command-stdout>${said}</local-command-stdout>` } });
+    const result = (words: string) => parseLine(JSON.stringify({ type: "result", subtype: "success", result: words }))!;
+    const running: Reading = { turn: "t1", started: true, totals: null, draft: "", printed: "", compacting: null };
+    const reply = (said: string, words: string) => {
+      const { reading } = translate(parseLine(line(said))!, running, S, 1);
+      const end = translate(result(words), reading, S, 2);
+      assert.equal(end.reading.printed, "");
+      return (end.emits[0] as { reply: string }).reply;
+    };
+    assert.equal(reply("Compacted ", ""), "Compacted");
+    assert.equal(reply("Compacted ", "Here is more."), "Here is more.");
+    assert.equal(reply("", ""), "");
+  });
+
   test("output with no turn in flight only moves the totals", () => {
-    const idle: Reading = { turn: null, started: false, totals: null, draft: "" };
-    assert.deepEqual(translate({ type: "user", isReplay: true }, idle, S, 1).emits, []);
+    const idle: Reading = { turn: null, started: false, totals: null, draft: "", printed: "", compacting: null };
+    assert.deepEqual(translate({ type: "user", isReplay: true, uuid: null }, idle, S, 1).emits, []);
     assert.deepEqual(translate({ type: "assistant", content: [{ type: "text", text: "x" }], subagent: false }, idle, S, 1).emits, []);
     const r = translate({ type: "result", isError: false, subtype: "success", result: "", totalCostUsd: 1, usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1, cacheCreationTokens: 1 }, durationMs: 1, own: false }, idle, S, 1);
-    assert.deepEqual(r, { emits: [], reading: { turn: null, started: false, totals: { usd: 1, input: 1, output: 1, cacheRead: 1, cacheCreation: 1 }, draft: "" } });
+    assert.deepEqual(r, { emits: [], reading: { turn: null, started: false, totals: { usd: 1, input: 1, output: 1, cacheRead: 1, cacheCreation: 1 }, draft: "", printed: "", compacting: null } });
   });
 
   test("usage is the difference between cumulative totals; the first result and a counter that went down count whole", () => {

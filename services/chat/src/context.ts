@@ -17,6 +17,7 @@ export interface HarnessSession {
   harness: HarnessId;
   /** Rises when this harness's native session is replaced (the box asked for a `reseed`). */
   generation: number;
+  contextVersion?: number;
   /** The last context position this native session consumed. */
   through: number;
   openedAt: number;
@@ -33,6 +34,7 @@ export interface LogMessage {
 
 /** How many of a conversation's newest messages a seed is read from. */
 export const SEED_MESSAGES = 200;
+export const CONTEXT_VERSION = 1;
 
 /** What the next turn on a harness carries, and the last position it covers (stored on the turn).
  *
@@ -50,17 +52,22 @@ export function prepareTurn(held: HarnessSession | null, log: readonly LogMessag
   if (unseen.length === 0 && !reseed) return { handoff: null, through };
   const kept: HandoffMessage[] = [];
   let left = budget;
+  let truncated = false;
   for (let i = unseen.length - 1; i >= 0; i--) {
     const m = unseen[i]!;
     if (m.text.length > left) {
-      if (kept.length === 0) kept.push({ ...handoffMessage(m), text: m.text.slice(0, budget) });
+      if (kept.length === 0) {
+        truncated = true;
+        kept.push({ ...handoffMessage(m), text: m.text.slice(0, budget).replace(/[\uD800-\uDBFF]$/, "") });
+      }
       break;
     }
     kept.push(handoffMessage(m));
     left -= m.text.length;
   }
   kept.reverse();
-  return { handoff: { kind: seed ? "seed" : "delta", messages: kept, omitted: unseen.length - kept.length }, through };
+  const omitted = through - (seed ? 0 : held.through) - kept.length;
+  return { handoff: { kind: seed ? "seed" : "delta", messages: kept, omitted, ...(truncated ? { truncated: true } : {}) }, through };
 }
 
 export function handoffMessage(m: LogMessage): HandoffMessage {
@@ -134,8 +141,8 @@ export function switchedTo(options: readonly ModelOption[], seen: string, curren
  *   otherwise              -> take, at the next writer epoch */
 export type TerminalPlan = { kind: "take"; writerEpoch: number } | { kind: "refuse"; reason: string };
 
-export function takeForTerminal(session: { fresh: boolean; writerEpoch: number }, turns: { running: boolean; waiting: boolean }): TerminalPlan {
-  if (session.fresh) return { kind: "refuse", reason: "This conversation has not started yet. Send it a message first, then open it in a terminal." };
+export function takeForTerminal(session: { fresh: boolean; writerEpoch: number }, turns: { running: boolean; waiting: boolean }, standalone = false): TerminalPlan {
+  if (session.fresh && !standalone) return { kind: "refuse", reason: "This conversation has not started yet. Send it a message first, then open it in a terminal." };
   if (turns.running || turns.waiting) return { kind: "refuse", reason: "A reply is still on its way. Open the terminal once it is done." };
   return { kind: "take", writerEpoch: session.writerEpoch + 1 };
 }

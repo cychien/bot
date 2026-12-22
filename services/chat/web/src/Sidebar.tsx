@@ -1,6 +1,6 @@
-import { BubbleChatQuestionIcon, CreditCardIcon, GitPullRequestIcon, Logout01Icon, Settings01Icon, SidebarLeftIcon, SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
+import { BubbleChatQuestionIcon, CreditCardIcon, GitPullRequestIcon, InboxIcon, Logout01Icon, Settings01Icon, SidebarLeftIcon, SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useEffect, useState } from "react";
-import type { BotView, MessageView } from "../../src/clientwire";
+import { cardInbox, type BotView, type MessageView } from "../../src/clientwire";
 import { cardLine } from "../../src/catalog";
 import { ago } from "./ago";
 import { needsInstallation } from "./notifications";
@@ -23,24 +23,21 @@ export interface SidebarProps {
   narrow: boolean;
   selected: string | null;
   collapsed: boolean;
-  settings: SettingsPath | null;
+  page: SettingsPath | "/inbox" | "/library" | null;
   setup: Setup;
   /** The account has no harness yet: every page but its Welcome page is shut. */
   locked: boolean;
   onHome: () => void;
   onOpen: (bot: string, tab?: string) => void;
-  onSettings: (path: SettingsPath) => void;
+  onPage: (path: SettingsPath | "/inbox") => void;
   onNew: () => void;
   onCollapse: () => void;
   onSignOut: () => void;
 }
 
-const SETTINGS_LINKS = [
-  { path: "/settings", label: "Global settings", icon: SlidersHorizontalIcon },
-  { path: "/billing", label: "Billing", icon: CreditCardIcon },
-] as const;
+const FOOTER_BUTTON = "bg-transparent text-ink-2 enabled:hover:bg-ink/[0.04] aria-[current=page]:bg-ink/[0.065] aria-[current=page]:text-ink";
 
-export function Sidebar({ state, loaded, link, narrow, selected, collapsed, settings, setup, locked, onHome, onOpen, onSettings, onNew, onCollapse, onSignOut }: SidebarProps) {
+export function Sidebar({ state, loaded, link, narrow, selected, collapsed, page, setup, locked, onHome, onOpen, onPage, onNew, onCollapse, onSignOut }: SidebarProps) {
   const now = useNow();
   const toggle = (
     <IconButton
@@ -81,25 +78,46 @@ export function Sidebar({ state, loaded, link, narrow, selected, collapsed, sett
         </SidebarSection>
         {!locked && <NeedsYou state={state} onOpen={onOpen} />}
       </div>
-      <footer className="px-2.5 pt-2 pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]">
-        {SETTINGS_LINKS.map(({ path, label, icon }) => (
-          <button
-            key={path}
-            type="button"
-            aria-current={settings === path ? "page" : undefined}
-            disabled={locked}
-            onClick={() => onSettings(path)}
-            className={cx(ROW, "bg-transparent text-13 text-ink-2 enabled:hover:bg-ink/[0.04] aria-[current=page]:bg-ink/[0.065] aria-[current=page]:text-ink")}
-          >
-            <Icon icon={icon} size={17} />
-            {label}
-          </button>
-        ))}
-        <hr className="-mx-2.5 my-1 h-px border-0 bg-line" />
+      <footer className="grid shrink-0 grid-cols-[1fr_auto_auto] items-center gap-0.5 px-2.5 pt-2 pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]">
+        <button
+          type="button"
+          aria-current={page === "/inbox" ? "page" : undefined}
+          disabled={locked}
+          onClick={() => onPage("/inbox")}
+          className={cx(FOOTER_BUTTON, ROW, "col-span-full text-13")}
+        >
+          <Icon icon={InboxIcon} size={17} />
+          Inbox
+          {state.inboxUnread > 0 && (
+            <span aria-label={`${state.inboxUnread} unread`} className="ml-auto min-w-4 rounded-full bg-ink px-1 text-center text-11 leading-4 font-medium text-white tabular-nums">
+              {state.inboxUnread > 99 ? "99+" : state.inboxUnread}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          aria-current={page === "/settings" ? "page" : undefined}
+          disabled={locked}
+          onClick={() => onPage("/settings")}
+          className={cx(FOOTER_BUTTON, "mr-auto flex h-9 items-center gap-2 rounded-md border-0 px-2.5 text-13 whitespace-nowrap outline-none focus-visible:shadow-focus")}
+        >
+          <Icon icon={SlidersHorizontalIcon} size={17} />
+          Global settings
+        </button>
+        <IconButton
+          icon={CreditCardIcon}
+          label="Billing"
+          iconSize={17}
+          aria-current={page === "/billing" ? "page" : undefined}
+          disabled={locked}
+          onClick={() => onPage("/billing")}
+          className={cx(FOOTER_BUTTON, "size-7")}
+        />
         <Menu
           side="top"
+          align="end"
           width={160}
-          trigger={<IconButton icon={Settings01Icon} label="Settings" iconSize={17} className="size-9 text-ink-2 data-popup-open:bg-subtle" />}
+          trigger={<IconButton icon={Settings01Icon} label="Settings" iconSize={17} className="size-7 text-ink-2 data-popup-open:bg-subtle" />}
         >
           <MenuItem icon={Logout01Icon} onSelect={onSignOut}>Sign out</MenuItem>
         </Menu>
@@ -119,7 +137,7 @@ function SidebarSection({ title, count, action, compact, children }: { title: st
         {count !== undefined && <span className="text-13 text-ink-3">{count}</span>}
         {action && <div className="ml-auto">{action}</div>}
       </div>
-      <div className="grid gap-1">{children}</div>
+      <div className="grid grid-cols-1 gap-1">{children}</div>
     </nav>
   );
 }
@@ -127,16 +145,17 @@ function SidebarSection({ title, count, action, compact, children }: { title: st
 function NeedsYou({ state, onOpen }: Pick<SidebarProps, "state" | "onOpen">) {
   const waiting = state.tabs.flatMap((tab) => {
     if (tab.closedAt !== null) return [];
-    const card = state.messages[tab.id]?.findLast((m) => m.card?.state === "open" && (
-      (m.card.ability === "bucky" && m.card.card === "question") || (m.card.ability === "coding" && m.card.card === "change-ready")
-    ))?.card;
+    const card = state.messages[tab.id]?.findLast((m) => {
+      const kind = m.card && cardInbox(m.card);
+      return kind === "question" || kind === "review";
+    })?.card;
     return card ? [{ tab, card }] : [];
   });
   if (!waiting.length) return null;
   return (
     <SidebarSection title="Needs you" count={waiting.length}>
       {waiting.map(({ tab, card }) => (
-        <button key={tab.id} type="button" className={cx(ROW, "bg-transparent text-14 hover:bg-subtle")} onClick={() => onOpen(tab.bot, tab.id)} title={cardLine(card)}>
+        <button key={tab.id} type="button" className={cx(ROW, "min-w-0 bg-transparent text-14 hover:bg-subtle")} onClick={() => onOpen(tab.bot, tab.id)} title={cardLine(card)}>
           {card.card === "question" ? <Icon icon={BubbleChatQuestionIcon} size={16} className="text-hat-ink" /> : <Icon icon={GitPullRequestIcon} size={16} className="text-ok" />}
           <span className="truncate">{cardLine(card)}</span>
         </button>

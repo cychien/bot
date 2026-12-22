@@ -33,6 +33,7 @@
   --color-trigger-ink: #17624d;
   --color-skill-soft: #fce7f3;
   --color-skill-ink: #c22670;
+  --color-command-ink: #166bd1;
   --color-ability-soft: #f0e8ff;
   --color-ability-ink: #783bcc;
 
@@ -40,6 +41,8 @@
   --color-ok-soft: #dcfce7;
   --color-ok-ink: #15803d;
   --color-ok-strong: #195443;
+  --color-connected-soft: #e9f0eb;
+  --color-connected-ink: #365d49;
   --color-bad: #dc2626;
   --color-bad-hover: #b91c1c;
   --color-bad-soft: #fef2f2;

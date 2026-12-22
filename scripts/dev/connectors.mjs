@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { request } from "node:https";
 import { BlockList, isIPv4 } from "node:net";
+import { validHeader } from "../../services/gateway/src/connectors/credentials.ts";
 import { randomBytes } from "node:crypto";
 
 const reserved = new BlockList();
@@ -26,13 +27,14 @@ export async function publicTarget(destination, resolve = resolve4) {
 export async function startConnectors() {
   const token = randomBytes(32).toString("hex");
   const server = createServer(async (req, res) => {
-    const fail = () => res.headersSent ? res.destroy() : res.writeHead(502).end();
+    const fail = () => res.headersSent ? res.destroy() : res.writeHead(502, { "x-bucky-connector-transport": "unavailable" }).end();
     if (req.headers["x-dev-token"] !== token || !["GET", "POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return res.writeHead(403).end();
     try {
       const target = await publicTarget(req.headers["x-dev-target"]);
       if (res.destroyed) return;
       const headers = { host: target.servername, accept: "application/json" };
-      for (const name of ["authorization", "x-api-key", "content-type"]) {
+      for (const name of Object.keys(req.headers)) {
+        if (name !== "authorization" && name !== "content-type" && !validHeader(name)) continue;
         if (req.headers[name]) headers[name] = req.headers[name];
       }
       const upstream = request({ ...target, method: req.method, headers, agent: false, signal: AbortSignal.timeout(10000) }, (reply) => {

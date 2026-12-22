@@ -50,6 +50,8 @@ export interface Handoff {
   kind: "seed" | "delta";
   messages: HandoffMessage[];
   omitted: number;
+  truncated?: true;
+  references?: string;
 }
 
 export interface HandoffMessage {
@@ -94,6 +96,7 @@ export interface ModelChoice {
 
 export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACHMENTS_PER_MESSAGE = 10;
+export const PATH_LIMIT = 4096;
 
 export type DeskFrame =
   /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
@@ -101,6 +104,8 @@ export type DeskFrame =
    * is the model the session runs the turn with: the box switches a live process to it before the turn. `handoff` is
    * what the turn's harness has not seen of the conversation, absent in the common case. */
   | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; connectors?: string[]; rev?: number }
+  /** Offer the queue head to the running turn. It stays queued until the box confirms it with steered. */
+  | { t: "steer"; turn: TurnId; target: TurnId; session: SessionId; text: string; choice: ModelChoice; attachments?: AttachmentRef[] }
   | { t: "warm"; session: SessionRef }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
@@ -124,7 +129,7 @@ export type DeskFrame =
    * in a PTY, and dial the Terminal at `ticket`. Sent again on every link open while the session's writer is the
    * terminal and it has not been detached; a box already running that ticket ignores it. `choice` is the model the
    * conversation runs on in the chat, so the TUI runs on it too. */
-  | { t: "attach"; session: SessionRef; ticket: string; writerEpoch: number; cols: number; rows: number; choice?: ModelChoice }
+  | { t: "attach"; session: SessionRef; ticket: string; writerEpoch: number; cols: number; rows: number; choice?: ModelChoice; standalone?: true }
   /** The terminal ended: end the TUI, then send what was said in it as `backfill` pages. Sent again on every link open
    * until the last page is committed. */
   | { t: "detach"; session: SessionId; writerEpoch: number }
@@ -132,7 +137,10 @@ export type DeskFrame =
   | { t: "resend"; session: SessionId; writerEpoch: number; after: string | null }
   /** Look at an ability's setup on this machine: find its targets, judge its steps, and answer with `setup`. `run` runs
    * every step that can run now, for `target` alone when it names one. Sent only to a box with the `setup` cap. */
-  | { t: "setup"; ability: string; target: string | null; run: boolean };
+  | { t: "setup"; ability: string; target: string | null; run: boolean }
+  /** The owner opened a link to a file of the workspace: upload the file for ask `id`, or answer `file` with why not.
+   * Sent only to a box with the `files` cap. */
+  | { t: "file"; id: string; path: string };
 
 /** One message said in a terminal, as the harness's transcript has it. `id` is the harness's own. */
 export interface BackfillMessage {
@@ -148,6 +156,8 @@ export const TERMINAL_SIZE_LIMIT = 1000;
 export const TERMINAL_REDIAL_MS = 5 * 60_000;
 /** The text frame a Terminal sends the box when a device joins: its TUI draws the whole screen again for that device. */
 export const TERMINAL_REDRAW = '{"redraw":true}';
+export const TERMINAL_READY = '{"ready":true}';
+export const TERMINAL_WAIT = '{"ready":false}';
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
  * tool step is a name and a short summary, never file contents. */
@@ -162,9 +172,10 @@ export type Step =
 /** The most of a tool call's input or output a step carries. */
 export const DETAIL_LIMIT = 2000;
 
-export type Outcome =
+export type Outcome = { nativeUnavailable?: true } & (
   | { kind: "done" }
   | { kind: "error"; message: string }
+  | { kind: "native-required" }
   /** Ended by the owner's Stop. */
   | { kind: "stopped" }
   /** The box restarted or the process died mid-turn. Not retried by anyone: the turn may have had effects. `lost`: the
@@ -173,7 +184,10 @@ export type Outcome =
   /** Claude Code refused the session because it is open elsewhere on this Sprite (the owner's terminal). */
   | { kind: "in-terminal" }
   /** The subscription's usage limit; `until` when Claude Code said when it resets. */
-  | { kind: "limited"; until: number | null };
+  | { kind: "limited"; until: number | null }
+);
+
+export const NATIVE_CONTINUATION = "An interaction in this turn needs the native terminal. Open it to review the session and continue.";
 
 /** One turn's model usage, from Claude Code's stream-json `result`: the difference from the process's previous result,
  * because a resumed process reports totals that include earlier turns. Dollars are Claude Code's own API-price
@@ -236,6 +250,7 @@ export type BoxFrame =
   | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[]; caps?: string[]; harnesses?: HarnessId[] }
   | { t: "synced"; rev: number; ok: boolean; detail: string | null }
   | { t: "accepted"; seq: number; turn: TurnId }
+  | { t: "steered"; seq: number; turn: TurnId; target: TurnId; session: SessionId; at: number }
   /** Not durable: the turn's harness has no native session for the conversation here and the turn carries no seed.
    * The box took nothing; the Desk sends the turn again with one. */
   | { t: "reseed"; turn: TurnId }
@@ -276,8 +291,9 @@ export type BoxFrame =
   | { t: "models"; models: ModelOption[]; harness?: HarnessId }
   /** Not durable: whether this Sprite holds the library at `commit` now; `detail` says why not. */
   | { t: "library"; commit: string; ok: boolean; detail: string | null }
-  /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push. */
-  | { t: "ask"; seq: number; turn: TurnId; question: string; options: string[]; multi: boolean }
+  /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push.
+   * `context` is what the owner needs to know to answer, in Markdown. */
+  | { t: "ask"; seq: number; turn: TurnId; question: string; context?: string; options: string[]; multi: boolean }
   /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
   | { t: "notify"; seq: number; turn: TurnId; text: string }
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
@@ -286,6 +302,8 @@ export type BoxFrame =
   | { t: "landed"; seq: number; id: string; pr: string; text: string; session?: SessionId }
   /** What an ability's setup is on this machine now. */
   | { t: "setup"; ability: string; report: SetupReport }
+  /** Not durable: why this machine cannot send the file ask `id` wants. */
+  | { t: "file"; id: string; error: string }
   /** A setup step only the bot can do: open a tab titled `title` and run `text` there as a turn. */
   | { t: "setup-turn"; ability: string; step: string; target: string | null; title: string; text: string };
 
@@ -379,9 +397,10 @@ export type DurableBoxFrame = Extract<BoxFrame, { seq: number }>;
 export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "finished" }>;
 
 export const QUESTION_LIMIT = 2000;
+export const CONTEXT_LIMIT = 8000;
 export const OPTIONS_LIMIT = 8;
 
-export const BUCKY_TOOLS = ["search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "finish_silently"] as const;
+export const BUCKY_TOOLS = ["read_conversation", "search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "finish_silently"] as const;
 export type BuckyTool = (typeof BUCKY_TOOLS)[number];
 
 /** One call of the bot's own `bucky` tools, as its box relays it to `POST /v1/box/change`. `id` is the MCP call's id,
@@ -396,6 +415,7 @@ export interface BuckyCall {
 export interface BuckyAnswer {
   ok: boolean;
   text: string;
+  attachment?: AttachmentRef;
 }
 export const OPTION_LIMIT = 200;
 
@@ -494,8 +514,19 @@ export function cut(text: string, limit: number): string {
   return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
 }
 
-export function isClippedStep(text: string, reply: string): boolean {
-  return text.length === TEXT_LIMIT && reply.length > TEXT_LIMIT && text === cut(reply, TEXT_LIMIT);
+/** Whether `reply` shows a text step's words as a passage of its own, whole or as far as the wire clipped them. */
+export function showsStep(reply: string, text: string): boolean {
+  const clipped = text.length === TEXT_LIMIT && text.endsWith("…");
+  const passage = clipped ? text.slice(0, -1).trimStart() : `${text.trim()}\n\n`;
+  return `\n\n${reply.trim()}\n\n`.includes(`\n\n${passage}`);
+}
+
+/** A message heavier than this answers something; a lighter one says what comes next, and stays with the steps. In
+ * bytes, so a language that says more per character weighs the same. */
+export const ANSWER_BYTES = 600;
+
+export function isAnswer(text: string): boolean {
+  return new TextEncoder().encode(text.trim()).length > ANSWER_BYTES;
 }
 
 export function harnessId(value: unknown): value is HarnessId {
@@ -542,7 +573,11 @@ function handoff(value: unknown): Handoff | null {
     if (m.via !== null && !harnessId(m.via)) return null;
     messages.push({ role: m.role, text: cut(m.text, HANDOFF_BUDGET_CHARS), at: m.at, via: m.via });
   }
-  return { kind: v.kind, messages, omitted: v.omitted };
+  return {
+    kind: v.kind, messages, omitted: v.omitted,
+    ...(v.truncated === true ? { truncated: true } : {}),
+    ...(typeof v.references === "string" && v.references ? { references: cut(v.references, HANDOFF_BUDGET_CHARS) } : {}),
+  };
 }
 
 function step(value: unknown): Step | null {
@@ -566,15 +601,18 @@ function step(value: unknown): Step | null {
 
 function outcome(value: unknown): Outcome | null {
   const v = object(value);
+  const notice = v?.nativeUnavailable === true ? { nativeUnavailable: true as const } : {};
   switch (v?.kind) {
     case "interrupted":
-      return v.lost === true ? { kind: "interrupted", lost: true } : { kind: "interrupted" };
+      return { kind: "interrupted", ...(v.lost === true ? { lost: true } : {}), ...notice };
     case "done":
+      return { kind: "done", ...notice };
     case "stopped":
     case "in-terminal":
+    case "native-required":
       return { kind: v.kind };
     case "error":
-      return typeof v.message === "string" ? { kind: "error", message: cut(v.message, TEXT_LIMIT) } : null;
+      return typeof v.message === "string" ? { kind: "error", message: cut(v.message, TEXT_LIMIT), ...notice } : null;
     case "limited":
       return v.until === null || finite(v.until) ? { kind: "limited", until: v.until } : null;
     default:
@@ -605,6 +643,12 @@ export function parseDeskFrame(data: string): DeskFrame | null {
     case "warm": {
       const session = sessionRef(f.session);
       return session ? { t: "warm", session } : null;
+    }
+    case "steer": {
+      const choice = modelChoice(f.choice);
+      const attachments = f.attachments === undefined ? [] : attachmentRefs(f.attachments);
+      if (!id(f.session) || !id(f.turn) || !id(f.target) || f.target === f.turn || typeof f.text !== "string" || !choice || !attachments) return null;
+      return { t: "steer", turn: f.turn, target: f.target, session: f.session, text: f.text, choice, ...(attachments.length ? { attachments } : {}) };
     }
     case "turn": {
       const session = sessionRef(f.session);
@@ -647,13 +691,15 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return { t: "land-stop" };
     case "library":
       return commitId(f.commit) ? { t: "library", commit: f.commit } : null;
+    case "file":
+      return id(f.id) && typeof f.path === "string" && f.path !== "" && f.path.length <= PATH_LIMIT ? { t: "file", id: f.id, path: f.path } : null;
     case "setup":
       return abilityId(f.ability) && (f.target === null || target(f.target)) && typeof f.run === "boolean" ? { t: "setup", ability: f.ability, target: f.target, run: f.run } : null;
     case "attach": {
       const session = sessionRef(f.session);
       const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
       if (!session || !ticket(f.ticket) || !count(f.writerEpoch) || !size(f.cols) || !size(f.rows) || choice === null) return null;
-      return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows, ...(choice ? { choice } : {}) };
+      return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows, ...(choice ? { choice } : {}), ...(f.standalone === true ? { standalone: true } : {}) };
     }
     case "detach":
       return id(f.session) && count(f.writerEpoch) ? { t: "detach", session: f.session, writerEpoch: f.writerEpoch } : null;
@@ -682,7 +728,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files") } : {}),
         ...(harnesses ? { harnesses } : {}),
       };
     }
@@ -691,8 +737,13 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         ? { t: "synced", rev: f.rev, ok: f.ok, detail: f.detail?.slice(0, 600) ?? null } : null;
     case "accepted":
       return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
+    case "steered":
+      return count(f.seq) && id(f.turn) && id(f.target) && f.target !== f.turn && id(f.session) && finite(f.at)
+        ? { t: "steered", seq: f.seq, turn: f.turn, target: f.target, session: f.session, at: f.at } : null;
     case "reseed":
       return id(f.turn) ? { t: "reseed", turn: f.turn } : null;
+    case "file":
+      return id(f.id) && typeof f.error === "string" ? { t: "file", id: f.id, error: cut(f.error, TEXT_LIMIT) } : null;
     case "forgotten":
       return Array.isArray(f.turns) && f.turns.length <= OPEN_TURNS_LIMIT && f.turns.every(id) ? { t: "forgotten", turns: f.turns as TurnId[] } : null;
     case "switched":
@@ -754,7 +805,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!count(f.seq) || !id(f.turn) || typeof f.question !== "string" || f.question.trim() === "" || typeof f.multi !== "boolean") return null;
       if (!Array.isArray(f.options) || f.options.length > OPTIONS_LIMIT || !f.options.every((o) => typeof o === "string" && o.trim() !== "")) return null;
       const options = (f.options as string[]).map((o) => cut(o, OPTION_LIMIT));
-      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), options, multi: f.multi };
+      const context = typeof f.context === "string" && f.context.trim() !== "" ? { context: cut(f.context, CONTEXT_LIMIT) } : {};
+      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), ...context, options, multi: f.multi };
     }
     case "notify":
       if (!count(f.seq) || !id(f.turn) || typeof f.text !== "string" || f.text.trim() === "") return null;

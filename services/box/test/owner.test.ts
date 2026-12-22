@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { OwnerTools, answer } from "../src/owner.ts";
+import { attachFile, sendFile } from "../src/artifacts.ts";
 
 const S = "0d7f3a52-6a8e-4c0b-9b0e-2f5d1c3e4a6b";
 
@@ -10,7 +14,7 @@ function harness(turn: string | null = "turn-1") {
   return { frames, ask: (message: object) => answer(message, S, turnOf, (f) => frames.push(f)) };
 }
 
-test("answers the MCP handshake and lists ask_user and notify_user", () => {
+test("answers the MCP handshake and lists the chat tools", () => {
   const { ask } = harness();
   assert.deepEqual(ask({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }), {
     jsonrpc: "2.0",
@@ -19,7 +23,7 @@ test("answers the MCP handshake and lists ask_user and notify_user", () => {
   });
   assert.equal(ask({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
   const listed = ask({ jsonrpc: "2.0", id: 2, method: "tools/list" }) as { result: { tools: { name: string }[] } };
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ["ask_user", "notify_user"]);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ["ask_user", "notify_user", "attach_file"]);
   assert.deepEqual(ask({ jsonrpc: "2.0", id: 3, method: "resources/list" }), { jsonrpc: "2.0", id: 3, error: { code: -32601, message: "No method resources/list." } });
 });
 
@@ -30,10 +34,24 @@ test("ask_user sends the question for the session's running turn and tells the b
   assert.deepEqual(reply, {
     jsonrpc: "2.0",
     id: 4,
-    result: { content: [{ type: "text", text: "The question is on the owner's screen, and their phone was notified. End your turn now; their answer arrives as their next message." }] },
+    result: { content: [{ type: "text", text: "The question is on the owner's screen, and their phone was notified. Their answer arrives as their next message, so end your turn now. Close with what they should know that the card does not say, if anything; do not repeat the card." }] },
   });
   ask({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "ask_user", arguments: { question: "Go?", options: ["Yes"], multiSelect: true } } });
   assert.deepEqual(frames.at(-1), { t: "ask", turn: "turn-1", question: "Go?", options: ["Yes"], multi: false });
+});
+
+test("ask_user carries what the owner needs to know to answer, and says when it is too long instead of cutting it", () => {
+  const { frames, ask } = harness();
+  const call = (args: object) => (ask({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "ask_user", arguments: args } }) as { result: { isError?: boolean; content: { text: string }[] } }).result;
+  call({ question: "Deploy now?", context: " **3 tests fail**, and payment is a stub.\n", options: ["Fix first", "Deploy"] });
+  assert.deepEqual(frames, [{ t: "ask", turn: "turn-1", question: "Deploy now?", context: "**3 tests fail**, and payment is a stub.", options: ["Fix first", "Deploy"], multi: false }]);
+  call({ question: "Deploy now?", context: "  " });
+  assert.deepEqual(frames.at(-1), { t: "ask", turn: "turn-1", question: "Deploy now?", options: [], multi: false });
+  assert.deepEqual([call({ question: "x".repeat(2001) }), call({ question: "Go?", context: "x".repeat(8001) })].map((r) => [r.isError, r.content[0]!.text]), [
+    [true, "A question takes at most 2000 characters. Put the rest in context."],
+    [true, "context takes at most 8000 characters. Keep what the owner needs to answer."],
+  ]);
+  assert.equal(frames.length, 2);
 });
 
 test("notify_user sends a note and lets the bot go on; a bad call or no running turn is an error to the bot", () => {
@@ -76,5 +94,82 @@ test("the server answers only a session path with the secret, on localhost", asy
     assert.deepEqual(frames, [{ t: "notify", turn: "turn-1", text: "Look" }]);
   } finally {
     tools.close();
+  }
+});
+
+test("attach_file sends the complete workspace file for this turn and rejects an escaping symlink", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "box-attach-"));
+  const project = { name: "sample", dir: join(folder, "work") };
+  const config = { desk: new URL("wss://desk.example/v1/box/connect"), botToken: "bot-token", project };
+  const transmitted: { url: string; body: string | undefined }[] = [];
+  const tools = new OwnerTools(
+    session => session === S ? "turn-1" : null,
+    () => {},
+    undefined,
+    (turn, path) => attachFile(config, turn, path, async (url, init) => {
+      transmitted.push({ url: String(url), body: init?.body?.toString() });
+      return Response.json({ key: "uploaded", name: "result.csv", size: 6 });
+    }),
+  );
+  try {
+    await mkdir(project.dir);
+    await writeFile(join(project.dir, "result.csv"), "one,2\n");
+    await writeFile(join(folder, "outside"), "private");
+    await symlink(join(folder, "outside"), join(project.dir, "outside"));
+    const { url, secret } = await tools.listen();
+    const call = async (path: string) => {
+      const r = await fetch(`${url}/mcp/${S}`, {
+        method: "POST", headers: { authorization: `Bearer ${secret}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "attach_file", arguments: { path } } }),
+      });
+      return (await r.json() as { result: { isError?: boolean } }).result;
+    };
+    assert.equal((await call("outside")).isError, true);
+    assert.equal((await call("result.csv")).isError, undefined);
+    assert.equal((await call("result.csv")).isError, undefined);
+    assert.equal(transmitted.length, 2);
+    assert.deepEqual(transmitted[0], transmitted[1]);
+    assert.match(transmitted[0]!.url, /^https:\/\/desk\.example\/v1\/box\/artifacts\?turn=turn-1&/);
+    assert.equal(transmitted[0]!.body, "one,2\n");
+  } finally {
+    tools.close();
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("a file the owner opens from a link is sent as it is now, or the answer says why not", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "box-file-"));
+  const project = { name: "sample", dir: join(folder, "work") };
+  const config = { desk: new URL("wss://desk.example/v1/box/connect"), botToken: "bot-token", project };
+  const sent: { query: URLSearchParams; type: string | undefined; body: string | undefined }[] = [];
+  let answer = () => Response.json({ key: "k", name: "n", size: Buffer.byteLength(sent.at(-1)!.body!) });
+  const open = (path: string) => sendFile(config, { id: "ask-1", path }, async (url, init) => {
+    sent.push({ query: new URL(String(url)).searchParams, type: new Headers(init?.headers).get("content-type") ?? undefined, body: init?.body?.toString() });
+    return answer();
+  });
+  try {
+    await mkdir(join(project.dir, "notes"), { recursive: true });
+    await writeFile(join(project.dir, "notes", "筆記.md"), "# 你好\n");
+    await writeFile(join(project.dir, "app.ts"), "export {};\n");
+    await writeFile(join(project.dir, "data.bin"), Buffer.from([0x50, 0x4b, 0]));
+    await writeFile(join(folder, "secret"), "private");
+    await symlink(join(folder, "secret"), join(project.dir, "secret"));
+    for (const path of ["notes/筆記.md", join(project.dir, "app.ts"), "app.ts:12", "app.ts:12:3", "data.bin"]) assert.equal(await open(path), null, path);
+    assert.deepEqual(sent.map((s) => [s.query.get("ask"), s.query.get("name"), s.type]), [
+      ["ask-1", "筆記.md", "text/plain"], ["ask-1", "app.ts", "text/plain"], ["ask-1", "app.ts", "text/plain"], ["ask-1", "app.ts", "text/plain"], ["ask-1", "data.bin", undefined],
+    ]);
+    assert.equal(sent[1]!.query.get("id"), sent[2]!.query.get("id"));
+    assert.deepEqual(await Promise.all(["secret", "../secret", "notes", "gone.md", "gone.md:4"].map(open)), [
+      "This file is outside the bot's workspace.", "This file is outside the bot's workspace.",
+      "This link leads to a folder. Open the terminal to look inside it.",
+      "There is no such file in the bot's workspace now.", "There is no such file in the bot's workspace now.",
+    ]);
+    assert.equal(sent.length, 5);
+    answer = () => Response.json({ error: "Attachments are not set up." }, { status: 503 });
+    assert.equal(await open("app.ts"), "Attachments are not set up.");
+    answer = () => { throw new Error("offline"); };
+    assert.equal(await open("app.ts"), "The bot's machine could not send this file. Try again in a moment.");
+  } finally {
+    await rm(folder, { recursive: true, force: true });
   }
 });

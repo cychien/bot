@@ -25,12 +25,12 @@ function fakeGithub(one: Sent): Response {
     if (asked.grant_type === "refresh_token") return Response.json(asked.refresh_token === "ghr_1" ? { access_token: "ghu_2", refresh_token: "ghr_2", expires_in: 28800 } : { error: "bad_refresh_token" });
     return Response.json(asked.code === "good" ? token : { error: "bad_verification_code" });
   }
-  if (one.url === "https://api.github.com/user") return Response.json({ login: "Cychien" });
+  if (one.url === "https://api.github.com/user") return Response.json({ login: one.auth === "Bearer ghu_second" ? "Second" : "Cychien" });
   if (one.url.startsWith("https://api.github.com/user/installations/77/repositories?")) return Response.json({ repositories: [
     { id: 1, full_name: "cychien/garden", private: true, permissions: { pull: true, push: canPush } },
     { id: 2, full_name: "cychien/docs", private: true, permissions: { pull: true, push: false } },
   ] });
-  if (one.url.startsWith("https://api.github.com/user/installations")) return Response.json({ installations: [{ id: 77, account: { login: "cychien" } }] });
+  if (one.url.startsWith("https://api.github.com/user/installations")) return Response.json({ installations: [{ id: 77, app_id: 424242, account: { login: "cychien" } }] });
   return Response.json({ message: `unmocked ${one.method} ${one.url}` }, { status: 500 });
 }
 
@@ -77,6 +77,7 @@ describe("signing in to GitHub as yourself", () => {
     const { url } = (await rpc.githubOwnerLink(s, "garden")) as { url: string };
     const link = new URL(url);
     expect(link.origin + link.pathname).toBe("https://github.com/login/oauth/authorize");
+    expect(link.searchParams.get("prompt")).toBe("select_account");
     expect([link.searchParams.get("client_id"), link.searchParams.get("redirect_uri")]).toEqual(["Iv1.client", `${ORIGIN}/hooks/github/signed-in`]);
 
     const back = await signIn();
@@ -84,6 +85,39 @@ describe("signing in to GitHub as yourself", () => {
     expect(await rpc.githubOwner(s)).toEqual({ login: "Cychien" });
     expect(signedIn).toEqual([[FOUNDER, "github", "Cychien"]]);
     expect(await rpc.githubOwner("cs_wrong")).toEqual({ error: expect.stringContaining("Sign in again") });
+  });
+
+  it("keeps the login without any repositories, then changes identity only for the bot that initiated the switch", async () => {
+    const s = await session();
+    const changed = vi.fn(async () => {});
+    Object.assign(env.NOTICES!, { connectionChanged: changed });
+    await signIn();
+    expect(changed).toHaveBeenCalledWith(FOUNDER, "garden", { id: "github", provider: "github", label: "GitHub Cychien" }, "github");
+    expect(await rpc.githubLinks(s, "garden")).toMatchObject({ login: "Cychien", selected: true });
+    expect(await rpc.githubLinks(s, "seo")).toMatchObject({ selected: false });
+    expect(await rpc.githubConnection(s, "garden")).toBeNull();
+    expect(await rpc.githubSelect(s, "seo", "unknown")).toHaveProperty("error");
+    expect(await rpc.githubSelect(s, "seo", "Cychien")).toMatchObject({ login: "Cychien" });
+    for (const bot of ["seo", "garden"]) {
+      expect(await rpc.githubAttach(s, bot, 77, [{ id: 1, access: "write" }], "Cychien")).toHaveProperty("repos");
+    }
+    expect((await signIn("bad")).status).not.toBe(302);
+    expect(await rpc.githubConnection(s, "garden")).toMatchObject({ repos: [{ id: 1 }] });
+    token = { access_token: "ghu_second" };
+    await signIn();
+    expect(await rpc.githubLinks(s, "garden")).toMatchObject({ login: "Second", selected: true, links: [{ installation: 77 }] });
+    expect(await rpc.githubConnection(s, "garden")).toBeNull();
+    expect(await rpc.githubAttach(s, "garden", 77, [{ id: 1, access: "write" }], "Cychien")).toHaveProperty("error");
+    expect(await rpc.githubAttach(s, "garden", 77, [{ id: 1, access: "read" }], "Second")).toHaveProperty("repos");
+    sent = [];
+    const box = vault(env, FOUNDER);
+    expect(await box.githubScope(FOUNDER, "garden" as BotId, null)).toMatchObject({ repos: [{ access: "read" }] });
+    expect(await box.githubScope(FOUNDER, "seo" as BotId, null)).toMatchObject({ repos: [{ access: "write" }] });
+    expect(sent.map(call => call.auth)).toEqual(["Bearer ghu_second", "Bearer ghu_1"]);
+    expect(await box.githubAudience(FOUNDER, 77, 1)).toMatchObject({ owners: { garden: "Second", seo: "Cychien" } });
+    await rpc.githubDetach(s, "garden");
+    expect(await rpc.githubLinks(s, "garden")).toMatchObject({ selected: false });
+    expect(await rpc.githubLinks(s, "seo")).toMatchObject({ login: "Cychien", selected: true });
   });
 
   it("keeps nothing for a link it did not make, or a code GitHub does not take", async () => {

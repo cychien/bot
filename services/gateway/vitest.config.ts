@@ -41,6 +41,7 @@ export default defineConfig({
           EGRESS_RELAY_URL: "",
           EGRESS_RELAY_SECRET: "",
           CUSTOM_CONNECTOR_EGRESS: "public",
+          MACHINE_SESSIONS: "",
           GATEWAY_ORIGIN: "https://gw.example.com",
           APP_ORIGIN: "https://app.example.com",
           // Unset, as on the workers.dev staging host: the pages' RP ID is their host, apart from the client's.

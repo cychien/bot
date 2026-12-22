@@ -22,7 +22,9 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("content-length") or 0)
         Gateway.seen.append({"method": self.command, "path": self.path, "auth": self.headers["authorization"],
                              "accept": self.headers["accept"], "body": self.rfile.read(length).decode() if length else None})
-        if self.path == "/github/api/repos/acme/blog/pulls/7" and self.headers["accept"] == "application/vnd.github.diff":
+        if self.headers["user-agent"].startswith("Python-urllib"):
+            self.reply(403, b'{"title":"Error 1010: Access denied","error_code":1010}')
+        elif self.path == "/github/api/repos/acme/blog/pulls/7" and self.headers["accept"] == "application/vnd.github.diff":
             self.reply(200, b"diff --git a/a.md b/a.md\n+search\n")
         elif self.path == "/github/api/repos/acme/blog/pulls/7":
             self.reply(200, json.dumps(PULL).encode())
@@ -71,6 +73,14 @@ class CodingGh(unittest.TestCase):
     def gh(self, *args, env=None):
         r = subprocess.run([sys.executable, str(GH), *args], cwd=self.repo, capture_output=True, text=True, env=env or self.env)
         return r.returncode, r.stdout, r.stderr
+
+    def test_api_identifies_coding_to_the_gateway_and_explains_edge_refusals(self):
+        code, help_text, error = self.gh("--help")
+        self.assertEqual((code, error, Gateway.seen), (0, "", []))
+        self.assertIn("gh api repos/", help_text)
+        self.assertEqual(self.gh("api", "repos/acme/site")[0], 0)
+        self.assertEqual(self.gh("api", "repos/acme/site", "-H", "User-Agent: Python-urllib/3.13"),
+                         (1, "", "gh: HTTP 403: Error 1010: Access denied (GET repos/acme/site)\n"))
 
     def test_setup_finds_the_origin_behind_a_rewrite_and_checks_the_default_branch_through_the_connector(self):
         env = self.env | {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "url.https://example.invalid/git/.insteadOf",

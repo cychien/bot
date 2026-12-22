@@ -2,7 +2,8 @@
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { ownerOnly } from "../../box/src/invocation";
 import { type AutomationBody, type AutomationRun, describeRule, describeSchedule } from "./automations";
-import { EVENT_KINDS } from "../../gateway/src/connector";
+import { EVENT_KINDS, type GithubGrant } from "../../gateway/src/connector";
+import { allBindings, bindings } from "../../gateway/src/connectors/credentials";
 import { API_PROVIDERS, BUILT_INS, builtIn, readAllowed, type Proposal } from "../../gateway/src/connectors/recipes";
 import { abilityTitle, activeManifest } from "./abilities";
 import { parseChange, type AbilityBody, type Change, type Item, type Profile, type Settings } from "./config";
@@ -82,7 +83,7 @@ export function connectionUrl(origin: string | undefined, bot: string, id?: stri
   return (origin ? new URL(origin).origin : "") + path + query;
 }
 
-type Catalog = { bot: string; origin?: string };
+type Catalog = { bot: string; origin?: string; githubGrants?: GithubGrant[] | null };
 
 export function connectorList(connections: Settings["connections"], key: unknown, catalog?: Catalog) {
   const items = [...(connections ?? [])];
@@ -102,7 +103,13 @@ export function connectorList(connections: Settings["connections"], key: unknown
     return { kind: "connector", key: c.id, body: {
       provider: c.provider, label: c.label, status, enabled: status === "connected", pending: !!c.pending, use,
       ...(catalog && !needsRequest && { setupUrl: connectionUrl(catalog.origin, catalog.bot, c.id) }),
-      ...(api?.provider === "api" && { host: api.definition.host, auth: api.definition.auth }),
+      ...(c.provider === "github" && status === "connected" && catalog?.githubGrants !== undefined && { repos: catalog.githubGrants }),
+      ...(api?.provider === "api" && {
+        host: api.definition.host, auth: api.definition.auth,
+        credentials: allBindings(api.definition),
+        defaults: bindings(api.definition).map(f => f.key),
+        ...(c.expansion && { awaitingApproval: c.expansion.definition.extra?.slice(api.definition.extra?.length ?? 0).map(f => f.key) }),
+      }),
       events: EVENT_KINDS.filter((e) => e.startsWith(c.provider + ".")),
       ...(operations && { operations }),
       ...(typeof key === "string" && status === "connected" && api && batchHint(api, c.id)),
@@ -117,14 +124,14 @@ function batchHint(api: Proposal, id: string) {
 }
 
 function approvedOperations(api: Proposal) {
-  if (api.provider === "api") return { request: "GET, POST, PUT, PATCH or DELETE with a relative path, optional query object and optional JSON body. No URLs or headers. Returns {status,data}." };
+  if (api.provider === "api") return { request: "GET, POST, PUT, PATCH or DELETE with a relative path, optional query and JSON body. input.credentials selects the exact approved keys instead of defaults. No URLs, headers or secrets. Returns {status,data}." };
   const operations: Record<string, unknown> = api.provider === "custom" ? api.definition.routes : API_PROVIDERS[api.provider].operations;
   return Object.fromEntries(api.operations.map((op) => [op, operations[op]]));
 }
 
 function builtInUsage(provider: string): string {
   if (provider === "slack") return "Use event triggers. Invite this bot to the channel. Set reply to silent for monitoring, thread for replies.";
-  if (provider === "github") return "For this bot's authenticated Git operations use bucky://github.com/OWNER/REPO.git. Public clones use regular https://github.com/ URLs.";
+  if (provider === "github") return "list_settings with kind connector and key github shows this bot's repos. Use bucky://github.com/OWNER/REPO.git for authenticated Git. Public clones use HTTPS. Push and PR creation require write. For read-only access, share setupUrl and ask the owner to select Can push for that repo and save. If repos is null, verify the connection before publishing.";
   return "Find the enabled product's operations in tools.";
 }
 

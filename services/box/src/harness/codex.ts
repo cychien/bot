@@ -15,7 +15,7 @@ import { botHome, codexOverrides } from "../home.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
-import { sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
+import { NativeInteraction, STOP_GRACE_MS, UNSUPPORTED_REQUEST, sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
 import { codexMessages, codexModel, codexRollout, readText } from "./transcripts.ts";
 
 export const END_GRACE_MS = 10_000;
@@ -143,7 +143,8 @@ export class CodexHarness implements Harness {
     if (spec.choice.effort !== null) overrides.push("-c", `model_reasoning_effort=${toml(spec.choice.effort)}`);
     const env = codexEnv(sessionEnv(this.env, spec.session), this.config, spec.machine, spec.owner);
     if (this.config.modelAuth.kind === "gateway") signTerminalIn(this.home(), spec.machine?.codex?.chatgpt ?? null, this.now());
-    return { argv: [this.config.codex, "resume", ...overrides, spec.native], env, cwd: this.config.project.dir };
+    const argv = spec.native === null ? [this.config.codex, ...overrides] : [this.config.codex, "resume", ...overrides, spec.native];
+    return { argv, env, cwd: this.config.project.dir };
   }
 
   private home(): string {
@@ -212,13 +213,44 @@ export class CodexHarness implements Harness {
     const env = codexEnv(sessionEnv(this.env, spec.session), this.config, spec.machine, spec.owner);
     const argv = codexArgs(this.config, spec.session.id, spec.machine, spec.owner, this.home());
     const askCatalog = !this.catalogKnown;
-    return new CodexSession(this.spawner(this.config.codex, argv, { cwd: this.config.project.dir, env, detached: true, stdio: ["pipe", "pipe", "pipe"] }), spec, this.config.project.dir, this.now, askCatalog, (event) => {
+    const settings = { cwd: this.config.project.dir, model: spec.choice.model, ...(this.config.modelAuth.kind === "native" ? {} : { approvalPolicy: "never", sandbox: "danger-full-access" }) };
+    return new CodexSession(this.spawner(this.config.codex, argv, { cwd: this.config.project.dir, env, detached: true, stdio: ["pipe", "pipe", "pipe"] }), spec, settings, this.now, askCatalog, (event) => {
       if (event.t === "catalog") {
         if (this.catalogKnown) return;
         this.catalogKnown = true;
       }
       on(event);
     });
+  }
+}
+
+/** Items whose text the agent says to its owner. */
+const WORDS = new Set(["agentMessage", "plan"]);
+/** Items that report no work of their own: what the owner said, what the model thought, a pause. */
+const NOT_WORK = new Set(["userMessage", "hookPrompt", "reasoning", "functionCallOutput", "sleep"]);
+/** Items that say what they did only once they are done. */
+const SAYS_LATE = new Set(["fileChange", "webSearch", "subAgentActivity", "collabAgentToolCall"]);
+
+/** The tool call an item is, under the names every harness's steps use; a kind this box does not know keeps Codex's own. */
+function call(type: string, item: Record<string, unknown>): { name: string; summary: string; detail?: string } | null {
+  switch (type) {
+    case "fileChange": {
+      const paths = Array.isArray(item.changes) ? item.changes.map((c) => String((c as { path?: unknown }).path ?? "")) : [];
+      return { name: "Edit", summary: basename(paths[0] ?? ""), detail: cut(paths.join("\n"), DETAIL_LIMIT) };
+    }
+    case "mcpToolCall":
+      return { name: `${String(item.server)}.${String(item.tool)}`, summary: "" };
+    case "webSearch": {
+      const action = item.action as { type?: unknown; url?: unknown } | null | undefined;
+      if (typeof action?.url === "string") return summary("WebFetch", { url: action.url }) as Extract<Step, { kind: "tool" }>;
+      return { name: "WebSearch", summary: cut(String(item.query ?? ""), 160) };
+    }
+    case "subAgentActivity":
+      return item.kind === "started" ? { name: "Agent", summary: basename(String(item.agentPath ?? "")) } : null;
+    case "collabAgentToolCall":
+      return item.tool === "spawnAgent" ? (summary("Agent", { description: item.prompt }) as Extract<Step, { kind: "tool" }>) : null;
+    default:
+      return { name: type.replace(/[A-Z]/g, (letter) => " " + letter.toLowerCase()), summary: "" };
   }
 }
 
@@ -241,14 +273,19 @@ class CodexSession implements HarnessSession {
   private inflight: TurnId | null = null;
   /** Codex's id for the turn in flight, once it says it. */
   private codexTurn: string | null = null;
+  private steering: TurnId | null = null;
   private started = false;
+  /** The message being written; empty once Codex has all of it. */
   private draft = "";
   private reply = "";
   private steps = new Set<string>();
   private readonly questions = new Set<string>();
+  private readonly interaction = new NativeInteraction();
   private usage: TurnUsage | null = null;
   private choice: ModelChoice;
   private readonly commands = new Set<string>();
+  /** Threads of the agents this one started that still run. */
+  private readonly agents = new Set<string>();
   private active: number;
   private progressAt: number;
   private ending: "stop" | "wait" | "now" | null = null;
@@ -257,7 +294,7 @@ class CodexSession implements HarnessSession {
   private readonly closed: Promise<void>;
   private readonly machine: MachineAuth | null;
 
-  constructor(child: ChildProcess, spec: OpenSpec, cwd: string, now: () => number, askCatalog: boolean, on: (event: HarnessEvent) => void) {
+  constructor(child: ChildProcess, spec: OpenSpec, settings: Record<string, unknown>, now: () => number, askCatalog: boolean, on: (event: HarnessEvent) => void) {
     this.child = child;
     this.now = now;
     this.on = on;
@@ -282,15 +319,14 @@ class CodexSession implements HarnessSession {
       });
       child.on("close", close);
     });
-    void this.begin(spec, cwd, askCatalog).catch((error: { code?: number; message?: string }) => this.refused(String(error?.message ?? error)));
+    void this.begin(spec, settings, askCatalog).catch((error: { code?: number; message?: string }) => this.refused(String(error?.message ?? error)));
   }
 
-  private async begin(spec: OpenSpec, cwd: string, askCatalog: boolean): Promise<void> {
+  private async begin(spec: OpenSpec, settings: Record<string, unknown>, askCatalog: boolean): Promise<void> {
     await this.call("initialize", INITIALIZE);
     this.write({ method: "initialized" });
     const chatgpt = this.machine?.codex?.chatgpt;
     if (chatgpt) await this.call("account/login/start", { type: "chatgptAuthTokens", accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId, chatgptPlanType: chatgpt.planType });
-    const settings = { cwd, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.choice.model };
     const opened = spec.native ? await this.call("thread/resume", { threadId: spec.native, ...settings }) : await this.call("thread/start", settings);
     this.thread = String((opened.thread as { id?: unknown } | undefined)?.id ?? spec.native);
     this.newThread = !spec.native;
@@ -308,6 +344,7 @@ class CodexSession implements HarnessSession {
 
   send(turn: TurnInput): void {
     this.inflight = turn.turn;
+    this.steering = null;
     this.started = false;
     this.codexTurn = null;
     this.draft = "";
@@ -330,15 +367,39 @@ class CodexSession implements HarnessSession {
       });
   }
 
+  steer({ turn, content, choice }: TurnInput): void {
+    const target = this.inflight;
+    const expectedTurnId = this.codexTurn;
+    if (!target || !expectedTurnId || !this.thread || this.closing || this.steering === turn) return;
+    if (choice && (choice.model !== this.choice.model || choice.effort !== this.choice.effort)) return;
+    this.steering = turn;
+    // Record acceptance before a turn/completed notification in the same stdout chunk.
+    this.rpc("turn/steer", { threadId: this.thread, expectedTurnId, input: input(content) }, {
+      resolve: ({ turnId }) => {
+        if (turnId === expectedTurnId && target === this.inflight) this.on({ t: "steered", turn, target, at: this.now() });
+      },
+      reject: () => {},
+    });
+  }
+
   interrupt(): void {
     if (this.ending !== null) return;
     this.ending = "stop";
-    if (this.inflight !== null && this.thread && this.codexTurn) void this.call("turn/interrupt", { threadId: this.thread, turnId: this.codexTurn }).catch(() => {});
-    else this.signal("SIGTERM");
+    if (this.inflight === null || !this.thread || !this.codexTurn) return this.signal("SIGTERM");
+    void this.call("turn/interrupt", { threadId: this.thread, turnId: this.codexTurn }).catch(() => {});
+    const timer = setTimeout(() => this.signal("SIGTERM"), STOP_GRACE_MS);
+    this.child.once("exit", () => clearTimeout(timer));
+  }
+
+  /** Codex forgets a message it was stopped in the middle of, so the thread gets it back. */
+  private async remember(text: string): Promise<void> {
+    if (this.gone || !this.thread || !text.trim()) return;
+    const item = { type: "message", role: "assistant", content: [{ type: "output_text", text }] };
+    await this.call("thread/inject_items", { threadId: this.thread, items: [item] }).catch(() => {});
   }
 
   background(stuckMs: number): Background {
-    const working = this.commands.size > 0;
+    const working = this.commands.size > 0 || this.agents.size > 0;
     return { working, holds: working && this.now() - this.progressAt < stuckMs };
   }
 
@@ -361,11 +422,13 @@ class CodexSession implements HarnessSession {
   }
 
   private call(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return new Promise((resolve, reject) => this.rpc(method, params, { resolve, reject }));
+  }
+
+  private rpc(method: string, params: Record<string, unknown>, pending: Pending): void {
     const id = ++this.next;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.write({ id, method, params });
-    });
+    this.pending.set(id, pending);
+    this.write({ id, method, params });
   }
 
   private write(message: Record<string, unknown>): void {
@@ -399,11 +462,13 @@ class CodexSession implements HarnessSession {
   private request(id: unknown, method: string): void {
     const chatgpt = this.machine?.codex?.chatgpt;
     if (method === "account/chatgptAuthTokens/refresh" && chatgpt) return this.write({ id, result: { accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId, chatgptPlanType: chatgpt.planType } });
-    this.write({ id, error: { code: -32601, message: `The box does not answer ${method}.` } });
+    if (method !== "account/chatgptAuthTokens/refresh") this.interaction.requested(this.inflight);
+    this.write({ id, error: { code: -32601, message: UNSUPPORTED_REQUEST } });
   }
 
   private notified(method: string, p: Record<string, unknown>): void {
     const item = (p.item ?? null) as Record<string, unknown> | null;
+    if (typeof p.threadId === "string" && this.thread !== null && p.threadId !== this.thread) return this.agentNotified(p.threadId, method, item);
     switch (method) {
       case "turn/started": {
         // Codex only persists a rollout once the first turn begins.
@@ -427,11 +492,8 @@ class CodexSession implements HarnessSession {
         return;
       }
       case "item/started":
-        if (item?.type === "commandExecution") {
-          this.commands.add(String(item.id));
-          this.step({ kind: "tool", id: String(item.id), name: "Bash", summary: (summary("Bash", { command: item.command }) as { summary: string }).summary, detail: cut(String(item.command ?? ""), DETAIL_LIMIT) });
-        }
         if (item?.type === "agentMessage") this.draft = "";
+        else if (item) this.worked(item, false);
         return;
       case "item/agentMessage/delta":
         if (this.inflight === null) return;
@@ -440,11 +502,7 @@ class CodexSession implements HarnessSession {
         return;
       case "item/completed":
         if (!item) return;
-        if (item.type === "commandExecution") {
-          this.commands.delete(String(item.id));
-          const exit = typeof item.exitCode === "number" ? item.exitCode : null;
-          this.step({ kind: "result", id: String(item.id), text: cut(String(item.aggregatedOutput ?? ""), DETAIL_LIMIT), failed: exit !== null && exit !== 0 });
-        } else if (item.type === "agentMessage" && typeof item.text === "string") {
+        if (WORDS.has(String(item.type)) && typeof item.text === "string") {
           if (Array.isArray(item.questions) && item.questions.length && this.inflight !== null) {
             const id = String(item.id);
             if (this.questions.has(id)) return;
@@ -458,13 +516,9 @@ class CodexSession implements HarnessSession {
             return;
           }
           this.reply = item.text;
+          this.draft = "";
           if (item.text.trim() !== "") this.step({ kind: "text", text: item.text });
-        } else if (item.type === "fileChange" && Array.isArray(item.changes)) {
-          const paths = item.changes.map((c) => String((c as { path?: unknown }).path ?? ""));
-          this.step({ kind: "tool", id: String(item.id), name: "Edit", summary: basename(paths[0] ?? ""), detail: cut(paths.join("\n"), DETAIL_LIMIT) });
-        } else if (item.type === "mcpToolCall") {
-          this.step({ kind: "tool", id: String(item.id), name: `${String(item.server)}.${String(item.tool)}`, summary: "" });
-        }
+        } else this.worked(item, true);
         return;
       case "thread/tokenUsage/updated": {
         const last = ((p.tokenUsage ?? {}) as { last?: Record<string, number> }).last ?? {};
@@ -491,6 +545,31 @@ class CodexSession implements HarnessSession {
         return this.finish({ kind: "error", message: this.machine?.codex?.chatgpt && workspaceUnauthorized(message) ? CODEX_SIGN_IN : message });
       }
     }
+  }
+
+  /** What an agent this one started does. Its commands are work of the turn; its words are for the agent that started
+   * it, and its turns are not the owner's. */
+  private agentNotified(thread: string, method: string, item: Record<string, unknown> | null): void {
+    if (method === "turn/started") this.agents.add(thread);
+    else if (method === "turn/completed" || method === "thread/closed") this.agents.delete(thread);
+    else if (item && !WORDS.has(String(item.type)) && (method === "item/started" || method === "item/completed")) this.worked(item, method === "item/completed");
+  }
+
+  /** The steps of one item that is work: its call, once Codex says enough of it, and its result. */
+  private worked(item: Record<string, unknown>, completed: boolean): void {
+    const type = String(item.type), id = String(item.id);
+    if (NOT_WORK.has(type)) return;
+    if (type === "commandExecution") {
+      const command = String(item.command ?? "");
+      if (completed) this.commands.delete(id);
+      else this.commands.add(id);
+      if (!completed) return this.step({ kind: "tool", id, name: "Bash", summary: (summary("Bash", { command }) as { summary: string }).summary, detail: cut(command, DETAIL_LIMIT) });
+      const exit = typeof item.exitCode === "number" ? item.exitCode : null;
+      return this.step({ kind: "result", id, text: cut(String(item.aggregatedOutput ?? ""), DETAIL_LIMIT), failed: exit !== null && exit !== 0 });
+    }
+    const tool = completed || !SAYS_LATE.has(type) ? call(type, item) : null;
+    if (tool) this.step({ ...tool, kind: "tool", id });
+    if (tool && completed) this.step({ kind: "result", id, text: "", failed: item.status === "failed" || item.success === false });
   }
 
   private step(step: Step): void {
@@ -521,13 +600,14 @@ class CodexSession implements HarnessSession {
     const turn = this.inflight;
     if (turn === null) return;
     const usage = outcome.kind === "done" ? this.usage : null;
+    const resolved = this.interaction.outcome(turn, outcome, reply);
     this.inflight = null;
     this.codexTurn = null;
     this.steps = new Set();
     this.questions.clear();
-    this.on({ t: "finished", turn, outcome, reply, usage, at: this.now() });
+    this.on({ t: "finished", turn, outcome: resolved, reply: resolved.kind === "native-required" || resolved.nativeUnavailable ? reply || this.draft || this.reply : reply, usage, at: this.now() });
     // A Stop ends the app-server too, as it does Claude Code: the next turn resumes the thread on a fresh one.
-    if (this.ending === "stop") void this.close("wait");
+    if (this.ending === "stop") void this.remember(this.draft).then(() => this.close("wait"));
   }
 
   private exited(): void {

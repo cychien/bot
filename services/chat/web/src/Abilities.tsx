@@ -79,7 +79,7 @@ export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, ac
             </Button>
           }
         />
-        {open && enabled && connection && connected && !loading && Panel && <Panel bot={bot} offline={offline} />}
+        {open && enabled && connection && connected && !loading && Panel && <Panel key={connection.label} bot={bot} offline={offline} />}
       </List>
     );
   }
@@ -92,7 +92,7 @@ export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, ac
         if (app) setup.back();
         else close();
       }}
-      title={app ? `${app.name} for ${ability.name}` : ability.name}
+      title={app ? `${setup.state(app).action} ${app.name}` : ability.name}
       tile={app ? <app.Logo size={22} /> : <RowIcon kind="ability" image={abilityImage(ability.id)} />}
       description={app ? undefined : enabled ? ability.summary : "Paused"}
       width={500}

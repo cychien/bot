@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as XTerm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
-import { HARNESS_NAMES, type HarnessId } from "../../src/wire";
+import { HARNESS_NAMES, TERMINAL_READY, TERMINAL_WAIT, type HarnessId } from "../../src/wire";
 import { holdTerminal, releaseTerminal, useHoldsTerminal } from "./terminalHold";
 
 /** Dark in either color scheme: the agents' TUIs draw for a dark terminal. */
@@ -22,7 +22,7 @@ const LABEL = {
 /** The conversation in its harness's own TUI, over the Terminal the Desk opened for `ticket`. Only the browser tab
  * holding the terminal dials it; another device shows where it is open and can take it over. Leaving the view ends the
  * terminal, and what was said in it comes back into the chat. */
-export function TerminalView({ ticket, harness, onBack }: { ticket: string; harness: HarnessId; onBack: () => void }) {
+export function TerminalView({ ticket, harness, standalone, onBack }: { ticket: string; harness: HarnessId; standalone: boolean; onBack: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const holds = useHoldsTerminal(ticket);
   const [state, setState] = useState<"connecting" | "open" | "reconnecting" | "ended">("connecting");
@@ -45,28 +45,37 @@ export function TerminalView({ ticket, harness, onBack }: { ticket: string; harn
     let ws: WebSocket | null = null;
     let disposed = false;
     let failures = 0;
+    let ready = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const size = () => {
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cols: term.cols, rows: term.rows }));
     };
     const send = (bytes: Uint8Array<ArrayBuffer>) => {
-      if (ws?.readyState === WebSocket.OPEN) ws.send(bytes);
+      if (ready && ws?.readyState === WebSocket.OPEN) ws.send(bytes);
     };
     const connect = () => {
       const socket = new WebSocket(url);
       socket.binaryType = "arraybuffer";
       ws = socket;
+      ready = false;
       socket.onopen = () => {
         failures = 0;
-        setState("open");
         size();
-        term.focus();
       };
       socket.onmessage = (e) => {
-        if (typeof e.data !== "string") term.write(new Uint8Array(e.data as ArrayBuffer));
+        if (disposed || ws !== socket) return;
+        if (e.data === TERMINAL_READY) {
+          ready = true;
+          setState("open");
+          term.focus();
+        } else if (e.data === TERMINAL_WAIT) {
+          ready = false;
+          setState("reconnecting");
+        } else if (typeof e.data !== "string") term.write(new Uint8Array(e.data as ArrayBuffer));
       };
       socket.onclose = (e) => {
         if (disposed || ws !== socket) return;
+        ready = false;
         if (e.code === 1000 && e.reason === "replaced") return releaseTerminal(ticket);
         if (e.code === 1000) return setState("ended");
         setState("reconnecting");
@@ -99,7 +108,7 @@ export function TerminalView({ ticket, harness, onBack }: { ticket: string; harn
   return (
     <div className="terminal-view">
       <div className="terminal-bar">
-        <span className={`terminal-state ${shown}`}>{LABEL[shown](agent)}</span>
+        <span className={`terminal-state ${shown}`}>{shown === "open" && standalone ? `Separate ${agent} session · shares workspace files with Chat` : LABEL[shown](agent)}</span>
         <button className="quiet" onClick={onBack}>
           Back to chat
         </button>

@@ -13,6 +13,7 @@
       "title": "Question",
       "data": {
         "question": { "type": "longtext" },
+        "context": { "type": "longtext", "required": false },
         "options": { "type": "list", "required": false },
         "multi": { "type": "toggle", "required": false }
       },
@@ -20,12 +21,14 @@
       "view": {
         "root": "card",
         "elements": {
-          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["question", "choices", "hint"] },
+          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["context", "divider", "question", "choices", "hint"] },
+          "context": { "type": "Markdown", "props": { "text": { "$state": "/data/context" } }, "visible": { "$state": "/data/context" } },
+          "divider": { "type": "Divider", "props": {}, "visible": { "$state": "/data/context" } },
           "question": { "type": "Markdown", "props": { "text": { "$state": "/data/question" } } },
           "choices": {
             "type": "Choices",
             "props": { "options": { "$state": "/data/options" }, "multi": { "$state": "/data/multi" }, "value": { "$bindState": "/ui/answer" } },
-            "visible": [{ "$state": "/card/open" }, { "$state": "/data/options" }],
+            "visible": { "$state": "/data/options" },
             "on": { "choose": { "action": "bucky.send", "params": { "send": { "$state": "/ui/answer" } } } }
           },
           "hint": { "type": "Text", "props": { "text": "Or type your own answer below.", "tone": "muted" }, "visible": { "$state": "/card/open" } }

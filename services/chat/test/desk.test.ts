@@ -7,7 +7,7 @@ import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
 import { mainTab } from "../src/model";
 import type { DeskFrame } from "../src/wire";
-import { APP, Box, type Device, T0, type World, device, fakeWorld, fallSilent, gateway, now, reset, rows, setNow, settle, tick, wakes, withCoding } from "./harness";
+import { APP, Box, type Device, T0, type World, call, device, fakeWorld, fallSilent, gateway, inbox, now, reset, rows, setNow, settle, tick, wakes, withCoding } from "./harness";
 
 let world: World;
 let phone: Device;
@@ -230,7 +230,10 @@ describe("boxes", () => {
         "chat_messages",
         "chat_messages_bot",
         "chat_messages_context",
+        "chat_messages_inbox_by_id",
+        "chat_messages_inbox_turn",
         "chat_messages_tab",
+        "chat_messages_unread",
         "config_current",
         "config_versions",
         "connections",
@@ -261,7 +264,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "reseed", "harness", "handoff_through", "writer_epoch", "info", "info_told", "reply_to", "silent_completion"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "handoff_through", "steer_target", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox"]);
       expect(sql.exec("SELECT id, session, state, silent_completion FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent", silent_completion: 0 }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
@@ -360,6 +363,84 @@ describe("turns", () => {
     await box.durable({ t: "accepted", turn: a.turn });
     await box.durable({ t: "finished", turn: a.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
     expect(box.turns().map((t) => t.turn)).toEqual([a.turn, b.turn]);
+  });
+
+  it("sends inline skills in the Box command format for new and steered turns, keeping the original conversation", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "steer"], harnesses: ["codex"] });
+    await withCoding();
+    const sync = box.received.filter(f => f.t === "sync").at(-1)!;
+    await box.send({ t: "synced", rev: sync.rev, ok: true, detail: null });
+    phone = await device();
+    await phone.send({ t: "harness", bot: "brew-site", harness: "codex" });
+    const text = "再幫我調整一下，隨便的 comment 都行 /pull-request";
+    const first = await ask(box, text);
+    expect(box.turns()[0]?.text).toBe("/pull-request 再幫我調整一下，隨便的 comment 都行");
+    await box.durable({ t: "started", ...first, at: now() });
+    const more = "順便 /verify 這個修改";
+    await ask(box, more);
+    expect(box.received.find(f => f.t === "steer")).toMatchObject({ target: first.turn, text: "/verify 順便 這個修改" });
+    expect(phone.lines("brew-site").filter(([role]) => role === "owner")).toEqual([["owner", text], ["owner", more]]);
+  });
+
+  it.each(["claude", "codex"] as const)("accepts steering confirmed by a capable %s session in order, with one reply and one copy in handoff", async (harness) => {
+    const box = await Box.connect("bot-brew", { caps: ["steer"], harnesses: ["claude", "codex"] });
+    phone = await device();
+    await phone.send({ t: "harness", bot: "brew-site", harness });
+    const first = await ask(box, "Today in Yonghe?");
+    const second = await ask(box, "Compare with yesterday.");
+    const offers = () => box.received.filter(f => f.t === "steer");
+    expect(offers()).toEqual([]);
+    await box.durable({ t: "started", ...first, at: now() });
+    expect(offers()).toMatchObject([{ ...second, target: first.turn, text: "Compare with yesterday." }]);
+    const third = await ask(box, "In Celsius.");
+    expect(offers()).toHaveLength(1);
+    const accepted = { t: "steered", ...second, target: first.turn, at: now() } as const;
+    const seq = await box.durable(accepted);
+    await box.send({ ...accepted, seq });
+    expect(offers().at(-1)).toMatchObject({ ...third, target: first.turn, text: "In Celsius." });
+    await box.durable({ ...accepted, ...third });
+    await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "Warmer.", usage: null, at: now() });
+    expect(box.turns()).toHaveLength(1);
+    expect(await rows("SELECT harness FROM turns WHERE id = ?", second.turn)).toEqual([{ harness }]);
+    expect(phone.lines("brew-site").filter(([role]) => role === "bot")).toEqual([["bot", "Warmer."]]);
+    expect(await rows("SELECT state FROM turns WHERE state != 'finished'")).toEqual([]);
+    expect(await rows("SELECT text, context_seq FROM chat_messages WHERE role IN ('owner','bot') ORDER BY context_seq")).toEqual([
+      { text: "Today in Yonghe?", context_seq: 1 }, { text: "Compare with yesterday.", context_seq: 2 },
+      { text: "In Celsius.", context_seq: 3 }, { text: "Warmer.", context_seq: 4 },
+    ]);
+  });
+
+  it.each([
+    { active: "codex", caps: [] },
+    { active: "claude", caps: ["steer"] },
+  ] as const)("queues follow-ups when the box or the active $active turn cannot steer", async ({ active, caps }) => {
+    const box = await Box.connect("bot-brew", { caps: [...caps], harnesses: ["claude", "codex"] });
+    phone = await device();
+    await phone.send({ t: "harness", bot: "brew-site", harness: active });
+    const first = await ask(box, "one");
+    await box.durable({ t: "started", ...first, at: now() });
+    if (active === "claude") await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });
+    const second = await ask(box, "two");
+    expect(box.received.filter(f => f.t === "steer")).toEqual([]);
+    await box.durable({ t: "steered", ...second, target: first.turn, at: now() });
+    await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "one", usage: null, at: now() });
+    expect(box.turns().at(-1)).toMatchObject({ turn: second.turn, text: "two", session: { harness: "codex" } });
+  });
+
+  it("keeps an unconfirmed steer queued across reconnect, then dispatches it normally if the target finishes", async () => {
+    const hello = { caps: ["steer"], harnesses: ["codex" as const] };
+    const box = await Box.connect("bot-brew", hello);
+    phone = await device();
+    await phone.send({ t: "harness", bot: "brew-site", harness: "codex" });
+    const first = await ask(box, "one");
+    await box.durable({ t: "started", ...first, at: now() });
+    const second = await ask(box, "two");
+    expect(box.received.find(f => f.t === "steer")).toMatchObject({ ...second, target: first.turn });
+    const again = await Box.connect("bot-brew", hello);
+    expect(again.received.find(f => f.t === "steer")).toMatchObject({ ...second, target: first.turn });
+    await again.durable({ t: "steered", ...second, target: "c:other", at: now() });
+    await again.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "one", usage: null, at: now() });
+    expect(again.turns()).toMatchObject([{ turn: second.turn, text: "two" }]);
   });
 
   it("frames resent after a reconnect are acked again and change nothing", async () => {
@@ -1212,6 +1293,98 @@ describe("a conversation across harnesses", () => {
     return frame;
   }
 
+  async function history(turn: string, args: object = {}) {
+    const result = await call("/v1/box/change", {
+      method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" },
+      body: JSON.stringify({ id: crypto.randomUUID(), turn, tool: "read_conversation", args }),
+    });
+    expect(result.status).toBe(200);
+    return result.json<{ ok: boolean; text: string; attachment?: { key: string } }>();
+  }
+
+  it("hands over file-only messages and questions, with immutable file IDs scoped to the active conversation", async () => {
+    const box = await both();
+    const refs = [1, 2].map(size => ({ key: `att/brew-site/${crypto.randomUUID()}/same.bin`, name: "same.bin", mime: "application/octet-stream", size }));
+    await phone.send({ t: "send", bot: "brew-site", clientId: "files", text: "", attachments: refs });
+    const first = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn: first.turn });
+    const question = { question: "Which?", context: "**North** is nearer; South is cheaper.", options: ["North", "South"], multi: false };
+    await box.durable({ t: "ask", turn: first.turn, ...question });
+    await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "", usage: null, at: now() });
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });
+    const second = await ask(box, "second");
+    await box.durable({ t: "accepted", turn: second.turn });
+    const messages = box.turns().at(-1)!.handoff!.messages;
+    expect(messages.map(m => m.role)).toEqual(["owner", "bot"]);
+    expect(JSON.parse(messages[1]!.text)).toEqual(question);
+    expect(messages[0]!.text).not.toContain("att/");
+    const files = [...messages[0]!.text.matchAll(/"file":"([\d.]+)"/g)].map(m => m[1]!);
+    expect(files).toHaveLength(2);
+    await phone.send({ t: "send", bot: "brew-site", clientId: "later", text: "future", attachments: refs });
+    const page = JSON.parse((await history(second.turn)).text);
+    expect(page.messages.map((m: { text: string }) => m.text)).toEqual(["second", messages[1]!.text, messages[0]!.text]);
+    expect(page.next).toBeNull();
+    expect((await history(second.turn, { file: files[0] })).attachment).toEqual(refs[0]);
+    expect((await history(second.turn, { file: files[1] })).attachment).toEqual(refs[1]);
+    expect((await history(second.turn, { file: files[1] + "0" })).ok).toBe(false);
+    expect((await history(second.turn, { file: files[0], session: first.session.id })).ok).toBe(false);
+    expect((await history(first.turn)).ok).toBe(false);
+    expect((await history("c:later")).ok).toBe(false);
+
+    const tab = crypto.randomUUID();
+    await phone.send({ t: "tab", bot: "brew-site", op: "open", tab });
+    await phone.send({ t: "send", bot: "brew-site", tab, clientId: "other", text: "separate" });
+    await box.durable({ t: "accepted", turn: "c:other" });
+    expect(JSON.parse((await history("c:other")).text).messages).toHaveLength(1);
+    expect((await history("c:other", { file: files[0] })).ok).toBe(false);
+  });
+
+  it("repairs a legacy handoff once on acceptance, without replaying instructions or losing its cursor", async () => {
+    const box = await both();
+    const ref = { key: `att/brew-site/${crypto.randomUUID()}/inventory.txt`, name: "inventory.txt", mime: "text/plain", size: 7 };
+    await phone.send({ t: "send", bot: "brew-site", clientId: "legacy", text: "old instruction", attachments: [ref] });
+    const first = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn: first.turn });
+    await box.durable({ t: "ask", turn: first.turn, question: "Choose", options: ["A", "B"], multi: false });
+    await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "", usage: null, at: now() });
+    await rows("UPDATE chat_messages SET context_seq = NULL WHERE role = 'card'");
+    await rows("UPDATE harness_sessions SET context_version = 0 WHERE session = ?", first.session.id);
+    const more = await ask(box, "again");
+    const handoff = box.turns().at(-1)!.handoff!;
+    expect(handoff.kind).toBe("delta");
+    expect(handoff.messages).toEqual([]);
+    expect(handoff.references).toContain("inventory.txt");
+    expect(handoff.references).toContain('"options":["A","B"]');
+    expect(handoff.references).not.toContain("old instruction");
+    expect(await rows("SELECT context_version FROM harness_sessions")).toEqual([{ context_version: 0 }]);
+    await box.durable({ t: "accepted", turn: more.turn });
+    const file = /"file":"([\d.]+)"/.exec(handoff.references!)![1];
+    expect((await history(more.turn, { file })).attachment).toEqual(ref);
+    await box.durable({ t: "finished", turn: more.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+    expect((await exchange(box, "another", "ok")).handoff).toBeUndefined();
+  });
+
+  it("paginates the original messages past both the handoff and tool limits without breaking Unicode", async () => {
+    const box = await both();
+    const long = "a".repeat(11999) + "🧁".repeat(30000) + "end";
+    await exchange(box, "long", long);
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });
+    const next = await ask(box, "x");
+    await box.durable({ t: "accepted", turn: next.turn });
+    expect(box.turns().at(-1)!.handoff).toMatchObject({ truncated: true, omitted: 1 });
+    let cursor: string | null = null;
+    const parts: string[] = [];
+    do {
+      const answer = await history(next.turn, cursor ? { cursor } : {});
+      const page = JSON.parse(answer.text);
+      for (const m of page.messages) if (m.role === "bot") parts.push(m.text);
+      cursor = page.next;
+    } while (cursor && parts.length < 10);
+    expect(parts.join("")).toBe(long);
+    expect(parts.every(s => !/[\uD800-\uDBFF]$/.test(s))).toBe(true);
+    expect(cursor).toBeNull();
+  });
+
   it("moves an idle conversation to Codex with what was said as a seed, warms Codex while the owner types, and back to Claude Code with only the difference", async () => {
     const box = await both();
     const first = await exchange(box, "my cat is called Miso", "Noted: Miso.");
@@ -1316,6 +1489,60 @@ describe("a conversation in a terminal", () => {
     res.webSocket.addEventListener("message", (e) => void got.push(e.data));
     return { status: 101, ws: res.webSocket, got };
   }
+
+  it("keeps a declined interaction visible without converting a later reply into a required terminal task", async () => {
+    const box = await terminalBox();
+    const asked = await ask(box, "Use another method if necessary");
+    await box.durable({ t: "accepted", turn: asked.turn });
+    const outcome = { kind: "done", nativeUnavailable: true };
+    await box.durable({ t: "finished", turn: asked.turn, outcome, reply: "Complete.", usage: null, at: now() });
+    const messages = phone.events().filter(e => e.kind === "message");
+    expect(messages.at(-1)?.message).toMatchObject({ outcome, text: "Complete." });
+    expect((await inbox("?filter=actions")).items).toEqual([]);
+  });
+
+  it("keeps the reply and offers native continuation in the same session from Needs you", async () => {
+    const box = await terminalBox();
+    const asked = await ask(box, "Open the native picker");
+    const first = box.turns().at(-1)!;
+    await box.durable({ t: "accepted", turn: asked.turn });
+    await box.durable({ t: "finished", turn: asked.turn, outcome: { kind: "native-required" }, reply: "The workspace is ready.", usage: null, at: now() });
+    expect(phone.lines("brew-site")).toEqual([["owner", "Open the native picker"], ["bot", "The workspace is ready."]]);
+    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "native", tab: mainTab("brew-site"), read: false }]);
+
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 100, rows: 30 });
+    expect(box.received.filter((f) => f.t === "attach")).toEqual([
+      { t: "attach", session: { id: first.session.id, fresh: false }, ticket: views().at(-1)!.terminal!.ticket, writerEpoch: 1, cols: 100, rows: 30, choice: { model: null, effort: null } },
+    ]);
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "chat", cols: 100, rows: 30 });
+    await box.durable({ t: "backfill", session: first.session.id, harness: "claude", writerEpoch: 1, after: null, cursor: "done-there", more: false, messages: [
+      { id: "done-there", role: "bot", text: "The picker is done.", at: T0 },
+    ] });
+    expect(lastTab().view).toBeUndefined();
+    expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "The picker is done."]);
+    await ask(box, "Continue from here");
+    expect(box.turns().at(-1)!.session).toMatchObject({ id: first.session.id, fresh: false });
+  });
+
+  it("opens a native terminal before the first chat turn and keeps the new chat ready", async () => {
+    const box = await terminalBox();
+    await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], caps: ["config", "terminal", "native-start"], harnesses: ["claude", "codex"] });
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 100, rows: 30 });
+    const opened = box.received.filter((f) => f.t === "attach").at(-1);
+    expect(opened).toMatchObject({ session: { fresh: true }, standalone: true, writerEpoch: 1 });
+    expect(lastTab()).toMatchObject({ view: "terminal", standalone: true });
+    const session = opened!.session.id;
+    await phone.send({ t: "harness", bot: "brew-site", harness: "codex" });
+    expect(lastTab()).toMatchObject({ view: "terminal", harness: "claude" });
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "chat", cols: 100, rows: 30 });
+    await box.durable({ t: "backfill", session, harness: "claude", writerEpoch: 1, after: null, cursor: "separate", more: false, messages: [
+      { id: "separate", role: "bot", text: "A separate native conversation", at: T0 },
+    ] });
+    expect(lastTab().view).toBeUndefined();
+    expect(phone.lines("brew-site")).toEqual([]);
+    await ask(box, "Read the workspace changes");
+    expect(box.turns().at(-1)!.session).toMatchObject({ id: session, fresh: true, harness: "codex" });
+  });
 
   it("follows a model the owner switches to in the terminal's TUI, so the tab shows it and the chat goes on with it", async () => {
     const box = await terminalBox();

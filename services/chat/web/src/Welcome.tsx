@@ -1,4 +1,4 @@
-import { CheckIcon, CheckmarkCircle02Icon, PlusIcon } from "@hugeicons/core-free-icons";
+import { CheckIcon, PlusIcon } from "@hugeicons/core-free-icons";
 import { lazy, type ReactNode, Suspense, useState } from "react";
 import type { HarnessId } from "../../src/wire";
 import type { Setup } from "./setup";
@@ -8,6 +8,7 @@ import { Button } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
 import { BuckyHero } from "./ui/mark";
+import { ConnectedBadge } from "./ui/panel";
 
 const ConnectHarness = lazy(() => import("./ConnectHarness").then((m) => ({ default: m.ConnectHarness })));
 
@@ -46,10 +47,7 @@ export function Welcome({ offline, setup, onMake }: { offline: boolean; setup: S
                     <b className="text-14 font-medium">{HARNESS_NAMES[harness]}</b>
                     <span className="flex-1" />
                     {connection === "connected" ? (
-                      <span className="inline-flex items-center gap-1.5 text-13 text-ink-2">
-                        <Icon icon={CheckmarkCircle02Icon} size={16} className="text-ok" />
-                        Connected
-                      </span>
+                      <ConnectedBadge />
                     ) : connection !== null ? (
                       <Button size="sm" disabled={offline} onClick={() => setConnecting(harness)}>
                         {connection === "expired" ? "Reconnect" : "Connect"}

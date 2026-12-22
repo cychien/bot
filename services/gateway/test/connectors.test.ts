@@ -241,8 +241,10 @@ it("routes development calls only to the authenticated loopback service and neve
     const store = new ConnectorStore(state.storage.sql, { ...env, CUSTOM_CONNECTOR_EGRESS: "development", CONNECTOR_DEV_PORT: "52431", CONNECTOR_DEV_TOKEN: "demo-only" });
     expect(await store.edit(FOUNDER, garden, ads, { op: "connect", recipe: custom, secret })).toEqual({ ok: true });
     expect(await store.call(FOUNDER, garden, ads, "issues", { page: 1 })).toEqual({ error: "The provider returned HTTP 302." });
+    sent.mockResolvedValueOnce(new Response(null, { status: 502, headers: { "x-bucky-connector-transport": "unavailable" } }));
+    expect(await store.call(FOUNDER, garden, ads, "issues", { page: 1 })).toEqual({ error: "The development Gateway could not connect to the provider. Try again later." });
   });
-  expect(sent).toHaveBeenCalledTimes(1);
+  expect(sent).toHaveBeenCalledTimes(2);
   const [url, init] = sent.mock.calls[0]!;
   expect(url).toBe("http://127.0.0.1:52431");
   expect(new Headers(init!.headers).get("x-dev-target")).toBe("https://api.example.com/v1/issues?page=1");
@@ -279,4 +281,77 @@ it("rechecks the grant when a batch read completes after revocation", async () =
   await rpc.editConnector(owner, garden, ads, { op: "remove" });
   release();
   expect(await response).toHaveProperty("error");
+});
+
+it("adds and revokes named credentials without changing the original request or disclosing other secrets", async () => {
+  const base = { ...access, definition: { ...access.definition, auth: "x-api-key" as const } };
+  const extra = [
+    { key: "refunds", header: "X-Refund-Secret", reason: "Issue refunds" },
+    { key: "reports", header: "X-API-Key", reason: "Read reports" },
+  ];
+  const full = { ...base, definition: { ...base.definition, extra } };
+  const additions = { refunds: "secret-for-refunds", reports: "report-key-private" };
+  const input = { method: "GET", path: "/orders" };
+  const edit = (recipe: typeof base, previous: typeof base, secret: Record<string, string>) =>
+    rpc.editConnector(owner, garden, ads, { op: "connect", recipe, previous, secret });
+  expect(await rpc.editConnector(owner, garden, ads, { op: "connect", recipe: base, secret })).toEqual({ ok: true });
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ id: 7 }));
+  expect(await request({ ...input, credentials: ["refunds"] })).toHaveProperty("error");
+  expect(await edit(full, base, { refunds: additions.refunds })).toHaveProperty("error");
+  expect(await edit(full, base, { ...additions, "api-key": "overwritten" })).toHaveProperty("error");
+  expect(await edit({ ...full, definition: { ...full.definition, host: "elsewhere.example.com" } }, base, additions)).toHaveProperty("error");
+  expect(await edit(full, base, additions)).toEqual({ ok: true });
+  expect(await edit(full, base, additions)).toHaveProperty("error");
+  for (const credentials of [[], ["unknown"], ["api-key", "reports"], ["reports", "reports"], { refunds: true }]) {
+    expect(await request({ ...input, credentials })).toHaveProperty("error");
+  }
+  expect(await call("other" as BotId, "request", input)).toHaveProperty("error");
+  expect(sent).not.toHaveBeenCalled();
+  expect(await request(input)).toHaveProperty("ok");
+  expect(await request({ ...input, credentials: ["api-key", "refunds"] })).toHaveProperty("ok");
+  expect(await rpc.readConnector(FOUNDER, garden, ads, "request", { ...input, credentials: ["reports"] }, full)).toHaveProperty("ok");
+  const headers = sent.mock.calls.map(([, options]) => new Headers(options?.headers));
+  expect(headers.map(h => h.get("x-api-key"))).toEqual([secret, secret, additions.reports]);
+  expect(headers.map(h => h.get("x-refund-secret"))).toEqual([null, additions.refunds, null]);
+  expect(await rpc.readConnector(FOUNDER, garden, ads, "request", input, base)).toHaveProperty("error");
+  for (const reflected of [additions.refunds, btoa(additions.reports), secret]) {
+    sent.mockResolvedValueOnce(Response.json({ data: reflected }));
+    expect(await request(input)).toHaveProperty("error");
+  }
+  expect(await edit(full, full, { reports: "replaced-reports-key" })).toEqual({ ok: true });
+  expect(await request({ ...input, credentials: ["reports", "refunds"] })).toHaveProperty("ok");
+  const last = new Headers(sent.mock.calls.at(-1)![1]?.headers);
+  expect(last.get("x-api-key")).toBe("replaced-reports-key");
+  expect(last.get("x-refund-secret")).toBe(additions.refunds);
+  const stored = await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.sql.exec("SELECT * FROM connector_access").toArray());
+  for (const value of [secret, additions.refunds, "replaced-reports-key"]) expect(JSON.stringify(stored)).not.toContain(value);
+  expect(await edit(base, full, {})).toEqual({ ok: true });
+  expect(await request({ ...input, credentials: ["reports"] })).toHaveProperty("error");
+  expect(await request(input)).toHaveProperty("ok");
+  expect(new Headers(sent.mock.calls.at(-1)![1]?.headers).get("x-api-key")).toBe(secret);
+});
+
+it("supports multiple keys up front and checks credential bindings before making any request", async () => {
+  const fields = [{ key: "app", header: "DD-API-KEY" }, { key: "org", header: "DD-APPLICATION-KEY" }];
+  const definition = { ...access.definition, auth: "headers" as const, fields };
+  const ask = { id: ads, reason: "Read orders", provider: "api", definition };
+  for (const header of ["host", "X-Dev-Token", "cookie", "x-forwarded-id", "connection", "DD-API-KEY", "Foo\nBar-key"]) {
+    expect(proposal({ ...ask, definition: { ...definition, fields: [fields[0], { key: "test", header }] } })).toBeNull();
+  }
+  expect(proposal({ ...ask, definition: { ...definition, fields: [{ ...fields[0], value: secret }] } })).toBeNull();
+  const grant = { op: "connect" as const, recipe: { ...access, definition } };
+  expect(await rpc.editConnector(owner, garden, ads, { ...grant, secret: { app: secret } })).toHaveProperty("error");
+  const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ count: 5 }));
+  expect(await rpc.editConnector(owner, garden, ads, { ...grant, secret: { app: secret, org: "application-secret" } })).toEqual({ ok: true });
+  const input = { method: "GET", path: "/records" };
+  expect(await request(input)).toHaveProperty("ok");
+  const headers = new Headers(sent.mock.calls[0]![1]?.headers);
+  expect(headers.get("dd-api-key")).toBe(secret);
+  expect(headers.get("dd-application-key")).toBe("application-secret");
+  const pair = { "basic.username": "account-key", "basic.password": secret };
+  expect(await rpc.editConnector(owner, garden, "test", { op: "connect", recipe: { ...access, definition: { ...access.definition, auth: "basic" } }, secret: pair })).toEqual({ ok: true });
+  const basic = "Basic " + btoa("account-key:" + secret);
+  sent.mockResolvedValueOnce(Response.json({ data: basic }));
+  expect(await rpc.callConnector(FOUNDER, garden, "test", "request", input)).toHaveProperty("error");
+  expect(new Headers(sent.mock.calls[1]![1]?.headers).get("authorization")).toBe(basic);
 });

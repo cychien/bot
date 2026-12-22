@@ -24,5 +24,7 @@ test("the local connector service requires the dev session secret and rejects IP
   t.after(() => server.close());
   const url = "http://127.0.0.1:" + port;
   assert.equal((await fetch(url)).status, 403);
-  assert.equal((await fetch(url, { headers: { "x-dev-token": token, "x-dev-target": "https://127.0.0.1" } })).status, 502);
+  const unreachable = await fetch(url, { headers: { "x-dev-token": token, "x-dev-target": "https://127.0.0.1" } });
+  assert.equal(unreachable.status, 502);
+  assert.equal(unreachable.headers.get("x-bucky-connector-transport"), "unavailable");
 });

@@ -6,9 +6,9 @@ import { ACCOUNT_ID, type AccountId } from "./identity";
 import type { Env } from "./env";
 import { connectorEvent, slackEvent, verified, type SlackEvent } from "./connectors/slack";
 import type { SlackHook } from "./connectors/slackstore";
-import { githubHappening, installationOwned, ownerToken, readLinkState, readOwnerState } from "./connectors/github";
+import { type LinkState, type OwnerToken, githubHappening, installationOwned, userInstallations, ownerToken, readLinkState, readOwnerState } from "./connectors/github";
 import { exchangeCode, PRODUCT_NAMES, pushedMail, readGoogleState, verifyPush } from "./connectors/google";
-import type { ConnectorEvent } from "./connector";
+import { githubLabel, type ConnectorEvent } from "./connector";
 import type { BotId } from "./identity";
 import { vault } from "./vault";
 
@@ -76,6 +76,18 @@ async function installed(env: Env, url: URL): Promise<Response> {
   return back ? Response.redirect(back, 302) : page("Slack is connected", `The bot is in ${done.label}. Invite it to a channel to use it there.`);
 }
 
+async function selectGithub(env: Env, state: LinkState, owner: OwnerToken, installations: { id: number; label: string }[]) {
+  const { account, bot } = state;
+  const { login, count } = await vault(env, account).ownerGithubSet(account, owner, bot, installations);
+  if (installations.length) {
+    const route = env.DIRECTORY.prepare("INSERT OR IGNORE INTO routes (provider, external, account, grant_id) VALUES ('github', ?, ?, ?)");
+    await env.DIRECTORY.batch(installations.map(({ id }) => route.bind(String(id), account, String(id))));
+  }
+  const label = githubLabel(login, count);
+  await env.NOTICES?.connectionChanged?.(account, bot, { id: "github", provider: "github", label }, "github");
+  await env.NOTICES?.ownerSignedIn?.(account, "github", login);
+}
+
 export const GITHUB_INSTALLED = "/hooks/github/installed";
 
 /** GitHub's redirect after someone installed (or reconfigured) the App from a bot's settings. The installation joins the
@@ -93,12 +105,7 @@ export async function githubInstalled(env: Env, url: URL): Promise<Response> {
   }
   const owned = await installationOwned(env, code, installation).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }));
   if ("error" in owned) return page("GitHub was not connected", owned.error);
-  await vault(env, state.account).githubLinked(installation, owned.label, owned.installer);
-  await vault(env, state.account).ownerGithubSet(state.account, owned.owner);
-  await env.NOTICES?.ownerSignedIn?.(state.account, "github", owned.owner.login);
-  await env.DIRECTORY.prepare("INSERT OR IGNORE INTO routes (provider, external, account, grant_id) VALUES ('github', ?, ?, ?)")
-    .bind(String(installation), state.account, String(installation))
-    .run();
+  await selectGithub(env, state, owned.owner, [{ id: installation, label: owned.label }]);
   console.log(JSON.stringify({ "event.name": "gateway.github_linked", "gateway.ok": true }));
   const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections&github=${installation}` : null;
   return back ? Response.redirect(back, 302) : page("GitHub is connected", `${owned.label} is linked. Pick the bot's repositories in its settings.`);
@@ -111,8 +118,9 @@ export async function githubSignedIn(env: Env, url: URL): Promise<Response> {
   if (!code) return page("GitHub was not signed in", "GitHub did not finish. Sign in again from the bot's settings when you are ready.");
   const owner = await ownerToken(env, code, Date.now());
   if ("error" in owner) return page("GitHub was not signed in", owner.error);
-  await vault(env, state.account).ownerGithubSet(state.account, owner);
-  await env.NOTICES?.ownerSignedIn?.(state.account, "github", owner.login);
+  const installations = await userInstallations(env, owner).catch(() => null);
+  if (!installations) return page("GitHub was not signed in", "Could not verify this account’s installations. Try signing in again.");
+  await selectGithub(env, state, owner, installations);
   const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections` : null;
   return back ? Response.redirect(back, 302) : page("Signed in to GitHub", `Connected as ${owner.login}.`);
 }
@@ -197,7 +205,7 @@ export async function githubDelivered(env: Env, name: string, delivery: string, 
   for (const { account } of routed.results) {
     if (signal) await vault(env, account as AccountId).codingSignal(signal);
     if (!happening) continue;
-    const { installer, bots: audience } = await vault(env, account as AccountId).githubAudience(account as AccountId, happening.installation, happening.repoId);
+    const { owners, bots: audience } = await vault(env, account as AccountId).githubAudience(account as AccountId, happening.installation, happening.repoId);
     if (audience.length === 0) continue;
     if (closing) {
       await vault(env, account as AccountId).finishCodingSetup(account as AccountId, happening.installation, happening.repoId, Number(happening.fields.number), happening.fields.merged === "yes");
@@ -208,7 +216,7 @@ export async function githubDelivered(env: Env, name: string, delivery: string, 
       kind: happening.kind,
       bot,
       connection: "github",
-      actor: { id: happening.actor, name: happening.actor, isOwner: installer !== null && installer.toLowerCase() === happening.actor.toLowerCase() },
+      actor: { id: happening.actor, name: happening.actor, isOwner: owners?.[bot]?.toLowerCase() === happening.actor.toLowerCase() },
       place: happening.place,
       source: happening.source,
       text: happening.text,

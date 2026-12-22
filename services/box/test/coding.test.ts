@@ -111,6 +111,7 @@ test("the installed package ships from both harnesses without changing the user'
     for await (const part of req) raw += part;
     const data = raw ? JSON.parse(raw) : null;
     const reply = (value: unknown) => res.end(JSON.stringify(value));
+    if (url.pathname === api || req.method !== "GET") assert.equal(req.headers["user-agent"], "bucky-coding");
     if (url.pathname === api) return reply({ default_branch: "main" });
     if (url.pathname === api + "/pulls" && req.method === "GET") {
       if (url.searchParams.get("head") === "owner:parent") return reply([{ ...pull(), number: 11, body: "<!-- bucky:coding auto -->" }]);
@@ -170,6 +171,7 @@ test("the installed package ships from both harnesses without changing the user'
   assert.equal(waiting.state, "review");
   assert.equal(waiting.show_card.data.head, head);
   assert.ok(!waiting.show_card.data.preview);
+  await install(4, "visible");
   assert.equal((await cli()).state, "review");
 
   const cwd = process.cwd();
@@ -200,7 +202,7 @@ test("the installed package ships from both harnesses without changing the user'
     process.env = original;
     process.chdir(cwd);
   }
-  await install(4, "none");
+  await install(5, "none");
   body = "";
   closed = false;
   mkdirSync(join(dir, ".github/workflows"), { recursive: true });
@@ -217,7 +219,7 @@ test("the installed package ships from both harnesses without changing the user'
   assert.equal(parent, 11);
   assert.equal((await cli()).state, "stacked");
   await assert.rejects(cli("--base", "main"), /base branch/);
-  await install(5);
+  await install(6);
   assert.ok(!existsSync(pkg) && !existsSync(join(codingDir, "config.json")));
   assert.equal(calls.length, 2);
   assert.deepEqual(calls.at(-1), ["python3", "scripts/machine_previews.py", "--remove"]);

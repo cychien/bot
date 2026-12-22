@@ -6,7 +6,7 @@ import type { Settings, Version } from "../src/config";
 import { TEXT_LIMIT, cut } from "../src/wire";
 import { abilityUses } from "../web/src/abilityUses";
 import { activitySummary, change, describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, cacheChanges, type State, closedTabs, conversationOf, conversationStarted, liveReply, markOf, openTabs, reduce, runningCount, tabLayout } from "../web/src/store";
+import { EMPTY, cacheChanges, type State, closedTabs, conversationOf, conversationStarted, liveReply, liveTurn, markOf, openTabs, reduce, runningCount, tabLayout } from "../web/src/store";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({
@@ -28,6 +28,24 @@ const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
   reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null, avatarSeed: "k1" }], tabs, messages, turns: [], commands: {}, models: {} } });
 
 describe("tabs in the client", () => {
+  it("keeps the live draft on screen when a follow-up waits for steering", () => {
+    const turn = { id: "c:a", bot: "brew", tab: "a", steps: [] };
+    const state = snapshot([tab("a")], []);
+    const running = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "turn", turn: { ...turn, state: "started" } } });
+    const writing = reduce(running, { kind: "frame", frame: { t: "delta", bot: "brew", tab: "a", turn: turn.id, text: "Today" } });
+    const queued = reduce(writing, { kind: "frame", frame: { t: "event", seq: 3, kind: "turn", turn: { ...turn, id: "c:z", state: "queued" } } });
+    expect(liveTurn(queued, "a")?.draft).toBe("Today");
+  });
+
+  it("syncs Inbox badges independently of tab reads and refreshes counts on reconnect", () => {
+    const state = snapshot([tab("a")], [message(1, "a")]);
+    const received = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "inbox", unread: 1 } });
+    const seen = reduce(received, { kind: "seen", seen: { a: 1 } });
+    expect(seen.inboxUnread).toBe(1);
+    expect(seen.inboxSeq).toBe(2);
+    expect(reduce(seen, { kind: "frame", frame: { t: "ready", seq: 3 } }).inboxUnread).toBe(0);
+  });
+
   it("hides legacy Undo and rule approval cards without losing history or other cards", () => {
     const a = tab("a");
     const card = { id: "v:1", ability: "bucky", card: "change", data: { pending: false }, state: "open" as const, outcome: null };
@@ -181,7 +199,10 @@ describe("streamed replies", () => {
   const tool = { kind: "tool" as const, id: "read", name: "Read", summary: "README.md" };
   const send = (state: State, frame: ServerFrame) => reduce(state, { kind: "frame", frame });
   const initial = send(EMPTY, { t: "event", seq: 1, kind: "turn", turn: started });
-  const reply = (state: State) => liveReply(state.live[route.turn]!);
+  const reply = (state: State) => {
+    const { steps, text } = liveReply(state.live[route.turn]!);
+    return { steps, text };
+  };
 
   it("refreshes missed progress on reconnect without replaying tools or discarding loaded messages", () => {
     const before = send(initial, { t: "step", ...route, steps: [tool] });
@@ -207,16 +228,27 @@ describe("streamed replies", () => {
     expect(reply(settled)).toEqual({ steps: reply(answer).steps, text: "查完了。" });
   });
 
-  it("keeps the full draft when a clipped step arrives, until the next tool", () => {
-    const draft = "字".repeat(TEXT_LIMIT + 100);
-    const clipped = { ...text, text: cut(draft, TEXT_LIMIT) };
-    const writing = send(initial, { t: "delta", ...route, text: draft });
-    const settled = send(writing, { t: "step", ...route, steps: [clipped] });
-    expect(reply(settled)).toEqual({ steps: [], text: draft });
-    const running = send(settled, { t: "step", ...route, steps: [tool] });
-    const late = send(running, { t: "delta", ...route, text: draft });
-    expect(reply(late)).toEqual({ steps: [clipped, { ...tool, failed: null }], text: "" });
-    expect(reply(send(late, { t: "delta", ...route, text: "New answer" })).text).toBe("New answer");
+  it("keeps every word of an answer whose step was clipped, however late its draft arrives", () => {
+    const answer = "字".repeat(TEXT_LIMIT + 100);
+    const clipped = { ...text, text: cut(answer, TEXT_LIMIT) };
+    const running = { ...tool, failed: null };
+    for (const drafted of [answer.slice(0, 50), answer.slice(0, TEXT_LIMIT + 20), answer]) {
+      const writing = send(initial, { t: "delta", ...route, text: drafted });
+      const settled = send(writing, { t: "step", ...route, steps: [clipped] });
+      expect(reply(send(settled, { t: "delta", ...route, text: answer }))).toEqual({ steps: [], text: answer });
+      const worked = send(settled, { t: "step", ...route, steps: [tool] });
+      expect(reply(send(worked, { t: "delta", ...route, text: answer }))).toEqual({ steps: [running], text: answer });
+    }
+  });
+
+  it("leaves an answer on screen while the turn works on, and says it is working", () => {
+    const answer = "The checkout prices the cart, reserves stock and charges the card. ".repeat(12);
+    const answered = send(send(initial, { t: "step", ...route, steps: [text, tool] }), { t: "step", ...route, steps: [{ kind: "text", text: answer }] });
+    expect(liveReply(answered.live.t1!)).toMatchObject({ text: answer, writing: true });
+    const working = send(answered, { t: "step", ...route, steps: [{ ...tool, id: "write", name: "Write" }] });
+    expect(liveReply(working.live.t1!)).toEqual({ steps: [text, { ...tool, failed: null }, { ...tool, id: "write", name: "Write", failed: null }], text: answer, writing: false });
+    const closing = send(working, { t: "delta", ...route, text: "Saved." });
+    expect(liveReply(closing.live.t1!)).toMatchObject({ text: `${answer}\n\nSaved.`, writing: true });
   });
 
   it("preserves consecutive text blocks, replaces a partial draft, and clears it on stop", () => {
@@ -365,4 +397,12 @@ it("persists reads separately from the chat and skips live updates", () => {
   expect(cacheChanges(EMPTY, { ...live, seq: 1 })).toEqual({ chat: true, seen: false });
   expect(cacheChanges(EMPTY, { ...live, pending: [...live.pending] })).toEqual({ chat: true, seen: false });
   expect(cacheChanges(EMPTY, { ...live, seen: { main: 4 } })).toEqual({ chat: false, seen: true });
+});
+
+it("keeps a refused message until the owner deletes it, and leaves the others alone", () => {
+  const unsent = (clientId: string) => ({ clientId, bot: "brew", tab: "main", text: clientId, attachments: [], at: 0, failed: null });
+  const both = ["long", "short"].reduce<State>((state, id) => reduce(state, { kind: "pending", pending: unsent(id) }), EMPTY);
+  const refused = reduce(both, { kind: "frame", frame: { t: "refused", clientId: "long", reason: "This message is too long. Send it as a file." } });
+  expect(refused.pending.map((p) => [p.clientId, p.failed])).toEqual([["long", "This message is too long. Send it as a file."], ["short", null]]);
+  expect(reduce(refused, { kind: "discard", clientId: "long" }).pending.map((p) => p.clientId)).toEqual(["short"]);
 });

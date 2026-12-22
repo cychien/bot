@@ -1,5 +1,8 @@
-import { AdjustPositionIcon, ArrowRight01Icon, SourceCodeIcon, TimeQuarter02Icon, ToolCaseIcon } from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, SourceCodeIcon } from "@hugeicons/core-free-icons";
 import { type ButtonHTMLAttributes, type ComponentType, type ReactNode, useState } from "react";
+import routine from "../assets/routine.svg?inline";
+import skill from "../assets/skill.svg?inline";
+import trigger from "../assets/trigger.svg?inline";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
 
@@ -40,28 +43,35 @@ export function List({ children }: { readonly children: ReactNode }) {
 
 export const ROW_PADDING = "px-3 py-2";
 
-export const ROW_ICONS = {
-  routine: { icon: TimeQuarter02Icon, tone: "text-routine-ink", background: "bg-routine-soft" },
-  trigger: { icon: AdjustPositionIcon, tone: "text-trigger-ink", background: "bg-trigger-soft" },
-  skill: { icon: ToolCaseIcon, tone: "text-skill-ink", background: "bg-skill-soft" },
-  ability: { icon: SourceCodeIcon, tone: "text-ability-ink", background: "bg-ability-soft" },
+const ROW_ICONS = {
+  routine: { src: routine, background: "bg-routine-soft" },
+  trigger: { src: trigger, background: "bg-trigger-soft" },
+  skill: { src: skill, background: "bg-skill-soft" },
 };
 
-type RowIconProps = { kind: keyof typeof ROW_ICONS; image?: string } | { icon: IconData } | { logo: ComponentType<{ size: number }> };
+type RowIconProps = { kind: keyof typeof ROW_ICONS | "ability"; image?: string } | { icon: IconData } | { logo: ComponentType<{ size: number }> };
 
 export function RowIcon(props: RowIconProps) {
   const [broken, setBroken] = useState<string | null>(null);
   const image = "image" in props && props.image !== broken ? props.image : undefined;
-  const { tone, background } = !image && "kind" in props ? ROW_ICONS[props.kind] : { tone: "text-ink-2", background: "bg-canvas shadow-tile" };
+  if (!image && "kind" in props && props.kind !== "ability") {
+    const { src, background } = ROW_ICONS[props.kind];
+    return (
+      <span className={cx("grid size-8 shrink-0 place-items-center rounded-md", background)}>
+        <img src={src} alt="" width={28} height={28} />
+      </span>
+    );
+  }
+  const ability = !image && "kind" in props;
   const size = 19;
   return (
-    <span className={cx("grid size-8 shrink-0 place-items-center rounded-md", tone, background)}>
+    <span className={cx("grid size-8 shrink-0 place-items-center rounded-md", ability ? "bg-ability-soft text-ability-ink" : "bg-canvas text-ink-2 shadow-tile")}>
       {image ? (
         <img src={image} alt="" width={size} height={size} className="object-contain" onError={() => setBroken(image)} />
       ) : "logo" in props ? (
         <props.logo size={size} />
       ) : (
-        <Icon icon={"kind" in props ? ROW_ICONS[props.kind].icon : props.icon} size={size} />
+        <Icon icon={"icon" in props ? props.icon : SourceCodeIcon} size={size} />
       )}
     </span>
   );
@@ -143,6 +153,7 @@ export function Toggle({ on, label, disabled, onChange }: { readonly on: boolean
 
 const PILL_TONES = {
   quiet: "bg-subtle text-ink-2",
+  connected: "bg-connected-soft text-connected-ink",
   ok: "bg-ok-soft text-ok-ink",
   "ok-strong": "bg-ok-strong text-white",
   wash: "bg-wash text-hat-ink",
@@ -160,6 +171,10 @@ export function Pill({ tone = "quiet", children }: { readonly tone?: keyof typeo
       {children}
     </span>
   );
+}
+
+export function ConnectedBadge() {
+  return <Pill tone="connected">Connected</Pill>;
 }
 
 /** A full-width button under a list. */

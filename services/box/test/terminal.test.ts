@@ -222,6 +222,22 @@ describe("Terminals", () => {
     await t.detach({ t: "detach", session: S1, writerEpoch: 3 });
   });
 
+  test("starts a separate TUI without resuming or importing a native conversation", async () => {
+    const t = terminals();
+    const separate = { ...attach, session: { id: "new-session", fresh: true }, standalone: true as const };
+    await Promise.all([t.attach(separate), t.attach(separate)]);
+    await until(() => dialed.length === 1 && shown().includes("resumed null"), "a separate TUI");
+    assert.deepEqual(claims, [separate.session.id]);
+    const socket = dialed[0]!.socket;
+    socket.send(Buffer.from("first input\r"));
+    await until(() => shown().includes("you said first input"), "native input");
+    await t.detach({ t: "detach", session: separate.session.id, writerEpoch: separate.writerEpoch });
+    assert.deepEqual(emitted.map((f) => f.messages), [[]]);
+    t.acked(1);
+    assert.deepEqual(released, [separate.session.id]);
+    assert.equal(t.busy(), false);
+  });
+
   test("tells the Desk each model the owner switches to in the TUI, read from what its transcript gained since it opened", async () => {
     const transcript = join(root, "transcript.jsonl");
     const line = (o: Record<string, unknown>) => JSON.stringify(o) + "\n";
@@ -279,7 +295,7 @@ describe("Terminals", () => {
     await terminals().attach({ ...attach, session: { id: S1, fresh: false, harness: "codex" } });
     assert.deepEqual(views.map((v) => v.reason), [
       "A reply is still on its way. Open the terminal once it is done.",
-      "This conversation has not run on this machine yet. Send it a message first, then open it in a terminal.",
+      "No native session is available for this conversation. Open a separate native session from Session actions.",
       "This conversation runs on Codex, which this machine does not have.",
     ]);
     assert.equal(dialed.length, 0);

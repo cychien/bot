@@ -20,7 +20,8 @@ import {
 } from "../src/model";
 import { attachmentProblem, tabTitle, transcript } from "../src/clientwire";
 import { TEXT_LIMIT, type Step, cut, parseBoxFrame, parseDeskFrame } from "../src/wire";
-import { commandSummary, composerCommands, groupedSuggestions, leadingCommand, suggest } from "../web/src/commands";
+import { commandTokens, inlineSkills, skillInput } from "../src/skillCommands";
+import { commandHighlights, commandSummary, composerCommands, groupedSuggestions, suggest } from "../web/src/commands";
 import { activeLabel, activitySteps, activitySummary, parts, phrase, running } from "../web/src/toolGroups";
 
 const TPE = "Asia/Taipei";
@@ -179,6 +180,20 @@ describe("routing and delivery", () => {
     expect(processOf([step], "Other " + reply)?.steps).toEqual([step]);
   });
 
+  it("leaves out every answer the reply shows, and counts what it omits in the transcript", () => {
+    const answer = "The checkout prices the cart, reserves stock and charges the card. ".repeat(12).trim();
+    const long = "長".repeat(TEXT_LIMIT + 50);
+    const reads = Array.from({ length: 101 }, (_, i) => ({ kind: "tool" as const, name: "Read", summary: `${i}.ts` }));
+    const steps: Step[] = [{ kind: "text", text: "Reading." }, { kind: "text", text: answer }, { kind: "text", text: cut(long, TEXT_LIMIT) }, reads[0]!, { kind: "text", text: "Saved." }];
+    const reply = `${answer}\n\n${long}\n\nSaved.`;
+    expect(processOf(steps, reply)!.steps.map((s) => (s.kind === "text" ? s.text : s.name))).toEqual(["Reading.", "Read"]);
+    expect(processOf(steps, "Reading.")!.steps).toHaveLength(4);
+    const many = [...steps.slice(0, 3), ...reads, { kind: "text" as const, text: "Saved." }];
+    const process = processOf(many, reply)!;
+    expect([process.omitted, process.steps.length]).toEqual([4, 100]);
+    expect(activitySteps(process, transcript(many)).filter((s) => s.kind === "tool")).toHaveLength(101);
+  });
+
   it("folds each result into its tool call, and drops the closing words the reply shows", () => {
     const steps: Step[] = [
       { kind: "text", text: "Checking the build." },
@@ -252,6 +267,8 @@ describe("a process as the client reads it", () => {
       "Ran 2 shell commands · Read 1 file · Edited 2 files · Searched for 2 patterns",
     );
     expect(phrase([tool("Skill", "seo-data"), tool("tools.run"), tool("tools.run"), tool("WebSearch")])).toBe("Used seo-data · Used tools.run 2 times · Searched the web");
+    expect(phrase([tool("context compaction")])).toBe("Compacted the conversation");
+    expect(activeLabel(tool("context compaction"))).toBe("Compacting the conversation");
     expect(phrase([tool("Write"), tool("Task"), tool("TodoWrite")])).toBe("Wrote 1 file · Ran 1 agent · Updated the task list");
     expect(phrase([tool("chat.ask_user"), tool("chat.notify_user"), tool("chat.notify_user")])).toBe("Asked you a question · Notified you 2 times");
   });
@@ -322,17 +339,44 @@ describe("slash commands in the composer", () => {
     expect(grouped("/unknown")).toBeNull();
   });
 
-  it("offers nothing once the name is followed by words, or when the message is not a command", () => {
+  it("offers skills at the end of a sentence, excluding paths, URLs and code", () => {
     expect(suggest(list, "/seo-data connect")).toBeNull();
-    expect(suggest(list, "use /seo")).toBeNull();
+    expect(suggest(list, "use /seo")).toEqual(suggest(list, "/seo"));
+    for (const text of ["https://example.org/seo", "foo/seo", "/tmp/seo", "use `/seo", "```\n/seo"]) {
+      expect(suggest(list, text)).toBeNull();
+    }
     expect(suggest(list, "")).toBeNull();
   });
 
-  it("draws the command a sent message starts with apart from its words", () => {
-    expect(leadingCommand("/seo-data connect DataForSEO")).toEqual({ command: "/seo-data", rest: " connect DataForSEO" });
-    expect(leadingCommand("/compact")).toEqual({ command: "/compact", rest: "" });
-    expect(leadingCommand("a/b")).toBeNull();
-    expect(leadingCommand("/ hi")).toBeNull();
+  it("highlights only complete, available commands in drafts while suggesting partial names", () => {
+    const skills = new Set(["seo-data"]);
+    const highlighted = (text: string) => commandHighlights(text, skills, list).map(t => t.name);
+    expect(groupedSuggestions(list, "/seo")?.options).toHaveLength(2);
+    for (const text of ["/", "/seo", "/seo-dataX", "/unknown", "請 /seo", "請 /compact"]) {
+      expect(highlighted(text)).toEqual([]);
+    }
+    expect(highlighted("/seo-data")).toEqual(["seo-data"]);
+    expect(highlighted("/compact 再 /seo-data")).toEqual(["compact", "seo-data"]);
+  });
+
+  it("finds the skill being edited without consuming the surrounding words", () => {
+    const skills = inlineSkills({ active: [], actions: [], skills: [], skillDescriptions: { "seo-data": "Data", "seo-page": null } });
+    const text = "先 /seo 再整理";
+    const menu = groupedSuggestions(list, text, [], 6, skills)!;
+    expect(menu.token).toEqual({ name: "seo", query: "seo", start: 2, end: 6 });
+    expect(menu.options.map(c => c.name)).toEqual(["seo-data"]);
+    expect(groupedSuggestions(list, text, [], 7, skills)).toBeNull();
+    expect(groupedSuggestions(list, "先 /compact", [], 10, skills)).toBeNull();
+    expect(skillInput("先 /seo-data 再整理", skills)).toBe("/seo-data 先 再整理");
+    expect(skillInput("先整理，/seo-data", skills)).toBe("/seo-data 先整理，");
+    for (const literal of ["請用 /seo-page", "see `/seo-data`", "/tmp/seo-data", "https://site/seo-data", "請用 /unknown"]) {
+      expect(skillInput(literal, skills)).toBe(literal);
+    }
+  });
+
+  it("finds commands at the start, middle and end without highlighting paths or code", () => {
+    const text = "/compact check a/b /seo-page and `/literal` then /seo-data";
+    expect([...commandTokens(text)].map(t => text.slice(t.start, t.end))).toEqual(["/compact", "/seo-page", "/seo-data"]);
   });
 });
 

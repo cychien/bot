@@ -42,6 +42,25 @@ const press = (id: string, action: string, params: Record<string, unknown> = {})
 const READY = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", summary: "The hero is blue now.", url: "https://github.com/cychien/brew-site/pull/12" };
 
 describe("the bot's show_card", () => {
+  it("keeps automatic PRs in the conversation and All, reserving Needs you for reviews", async () => {
+    await working();
+    const inbox = async (query = "") => {
+      const res = await call("/v1/client/inbox" + query, { session: "cs_phone" });
+      return (await res.json<{ items: { kind: string }[] }>()).items.map(item => item.kind);
+    };
+    const show = (head: string) => bucky("show_card", { ability: "coding", card: "change-ready", data: { ...READY, head } });
+    expect((await show("a".repeat(40))).ok).toBe(true);
+    expect(await inbox("?filter=actions")).toEqual([]);
+    expect(await inbox()).toEqual(["pull"]);
+    const [card] = await shown();
+    expect(card).toMatchObject({ state: "open", autoMerge: true });
+    await bucky("update_card", { card: card!.id, data: { title: "Still running CI" } });
+    expect(await inbox("?filter=actions")).toEqual([]);
+    expect((await show("b".repeat(40))).ok).toBe(true);
+    expect(await inbox("?filter=actions")).toEqual(["review"]);
+    expect((await shown()).map(c => c.state)).toEqual(["closed", "open"]);
+  });
+
   it("shows a card of an ability the bot has, with the data its fields allow, in the turn's tab", async () => {
     await working();
     const answer = await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });

@@ -34,7 +34,8 @@ import { Supervisor, type TurnFrame } from "./supervisor.ts";
 import { Terminals } from "./terminal.ts";
 import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
-import { turnContent } from "./attachments.ts";
+import { openReplyFile, turnContent } from "./attachments.ts";
+import { attachFile, sendFile } from "./artifacts.ts";
 import type { BuckyAnswer, BusyReason, DeskFrame, HarnessId, ModelOption, SessionRef, SetupReport } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
@@ -139,8 +140,13 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   let toldWhy: BusyReason[] | null = null;
   if (gatewayAuth) supervisor.useMachineAuth(() => gatewayAuth.current());
   const prepare = (session: SessionRef) => gatewayAuth?.ready(session.harness ?? "claude") ?? Promise.resolve();
-  const take = async (frame: TurnFrame) => {
+  const take = async (frame: TurnFrame | Extract<DeskFrame, { t: "steer" }>) => {
     if (journal.turn(frame.turn) !== null) return;
+    if (frame.t === "steer") {
+      if (!supervisor.canSteer(frame.session, frame.target)) return;
+      const content = frame.attachments?.length ? await turnContent(config, frame.text, frame.attachments) : frame.text;
+      return supervisor.steer(frame, content);
+    }
     if (!frame.attachments?.length && supervisor.canReuse(frame.session)) return supervisor.turn(frame);
     const content = frame.attachments?.length ? turnContent(config, frame.text, frame.attachments) : null;
     const [, ready] = await Promise.all([prepare(frame.session), content]);
@@ -160,7 +166,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     context: () => ({ owner: ownerChannel, machine: gatewayAuth?.current() ?? null }),
   });
   const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>
-    void track(prepare(frame.session).then(() => terminals.attach(frame))).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
+    void track(terminals.attach(frame, () => prepare(frame.session))).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     trialReady: trial ? () => tell({ t: "ready" }) : undefined,
     retired: () => {
@@ -176,7 +182,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     harnesses: () => supervisor.harnessIds(),
     acked: (seq) => terminals.acked(seq),
     frame: (frame) => {
-      if (frame.t === "turn") {
+      if (frame.t === "turn" || frame.t === "steer") {
         const turn = { ...frame, receivedAt: Date.now() };
         intake = track(intake.then(() => take(turn))).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
       } else if (frame.t === "warm") prewarm(frame.session);
@@ -188,6 +194,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "land-stop") land.stop();
       else if (frame.t === "library") library.sync(frame.commit);
       else if (frame.t === "sync") settings.need(frame.rev);
+      else if (frame.t === "file") void track(sendFile(config, frame)).then((error) => error !== null && link.sendOffer({ t: "file", id: frame.id, error }));
       else if (frame.t === "setup") void checkSetup(frame.ability, { run: frame.run, target: frame.target });
       else if (frame.t === "welcome") {
         tell({ t: "online" });
@@ -246,7 +253,14 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   };
   const doorbell = new Doorbell(config.hold.doorbellPort, ring);
   const port = retire ? config.hold.doorbellPort : await doorbell.listen();
-  const owner = new OwnerTools((session) => supervisor.inflight(session), (frame) => link.emit(frame), (call) => track(call.tool === "setup" ? setupTool((call.args ?? {}) as Record<string, unknown>) : forward(config.desk, config.botToken, call)));
+  const owner = new OwnerTools(
+    (session) => supervisor.inflight(session),
+    (frame) => link.emit(frame),
+    (call) => track(call.tool === "setup"
+      ? setupTool((call.args ?? {}) as Record<string, unknown>)
+      : forward(config.desk, config.botToken, call).then(answer => openReplyFile(config, answer))),
+    (turn, path) => track(attachFile(config, turn, path)),
+  );
   ownerChannel = await owner.listen();
   supervisor.offer(ownerChannel);
   function safe(update: Offer): boolean {

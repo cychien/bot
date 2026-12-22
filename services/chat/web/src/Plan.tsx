@@ -35,8 +35,8 @@ function Usage({ byBot, bots }: { byBot: PlanView["byBot"]; bots: BotView[] }) {
     <ul aria-label="Active time by bot" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-2 px-4 py-3 @max-lg:flex-col">
       {shares.map(({ bot, seconds }) => (
         <li key={bot?.id ?? ""} className="flex min-w-0 items-center gap-1.5 text-13">
-          <span className="grid size-5 shrink-0 place-items-center rounded-sm bg-subtle text-ink-3">
-            {bot ? <BotFace seed={bot.avatarSeed} image={bot.avatar} /> : <GhostRiverStone />}
+          <span className="grid size-5 shrink-0 place-items-center rounded-sm text-ink-3 [&>img]:outline-none">
+            {bot ? <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" /> : <GhostRiverStone />}
           </span>
           <span className="truncate text-ink-2 @max-lg:mr-auto">{bot?.name ?? "Deleted bots"}</span>
           <Pill>{activeTime(seconds)}</Pill>

@@ -1,4 +1,3 @@
-import { Store01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../../src/config";
 import type { AbilityReturn } from "./abilitySettings";
@@ -8,14 +7,13 @@ import { type AccountStatus, type Authorization, connectionState } from "./conne
 import { authorizeInTab } from "./connectionWindow";
 import { ApiConnections, type ConnectionApp, type ConnectionProps, ConnectorToggle } from "./ConnectorAccess";
 import { GitHub, githubAccount } from "./GitHub";
-import { Google, googleAccount } from "./Google";
+import { Google } from "./Google";
 import { Slack } from "./Slack";
-import { AddButton, Button } from "./ui/button";
-import { Catalog } from "./ui/catalog";
+import { Button } from "./ui/button";
+import { Catalog, MarketplaceButton } from "./ui/catalog";
 import { Dialog } from "./ui/dialog";
 import { GitHubLogo, GoogleLogo, SlackLogo } from "./ui/logos";
-import { Menu, MenuItem } from "./ui/menu";
-import { Group, List, Pill, Problem, Row, RowIcon } from "./ui/panel";
+import { ConnectedBadge, Group, List, Problem, Row, RowIcon } from "./ui/panel";
 
 export const APPS: ConnectionApp[] = [
   {
@@ -24,7 +22,6 @@ export const APPS: ConnectionApp[] = [
     publisher: "Bucky",
     Logo: GoogleLogo,
     Panel: Google,
-    account: googleAccount,
     remove: removeGoogle,
     removeHint: () => "This bot will lose access to Gmail, Calendar, and Drive. Your other bots keep their Google access.",
     summary: "Gmail, Calendar, and Drive",
@@ -65,10 +62,12 @@ export function connectionLink(query: URLSearchParams) {
 
 export function useConnectionAccounts(info: Settings, offline: boolean, apps = APPS) {
   const bot = info.scope;
-  const [accounts, setAccounts] = useState<Record<string, AccountStatus>>({});
+  const [accounts, setAccounts] = useState<Record<string, { key: string; status: AccountStatus }>>({});
   const [revision, setRevision] = useState(0);
   const providers = apps.map(a => a.id).join(",");
-  const configured = (info.connections ?? []).filter(c => !c.pending && !c.proposal).map(c => c.provider).join(",");
+  const attachedApps = (info.connections ?? []).filter(c => c.id === c.provider && !c.pending && !c.proposal);
+  const configured = attachedApps.map(c => c.provider).join(",");
+  const key = JSON.stringify([bot, revision, attachedApps.map(c => [c.id, c.label])]);
 
   useEffect(() => {
     if (offline) return;
@@ -78,15 +77,16 @@ export function useConnectionAccounts(info: Settings, offline: boolean, apps = A
     for (const app of APPS) {
       if (!app.account || !ids.has(app.id)) continue;
       app.account(bot, attached.has(app.id)).then(
-        account => { if (live) setAccounts(old => ({ ...old, [app.id]: account })); },
-        () => { if (live) setAccounts(old => ({ ...old, [app.id]: old[app.id] ?? {} })); },
+        status => { if (live) setAccounts(old => ({ ...old, [app.id]: { key, status } })); },
+        () => { if (live) setAccounts(old => ({ ...old, [app.id]: { key, status: {} } })); },
       );
     }
     return () => { live = false; };
-  }, [bot, providers, configured, offline, revision]);
+  }, [bot, providers, configured, offline, key]);
 
   function state(app: ConnectionApp) {
-    const account = accounts[app.id];
+    const entry = accounts[app.id];
+    const account = entry?.key === key ? entry.status : undefined;
     return {
       ...connectionState(info.connections, app.id, account),
       authorization: account?.authorize,
@@ -204,7 +204,7 @@ export function ConnectionTitle({ app, connected }: { app: ConnectionApp; connec
   return (
     <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
       {app.name}
-      {connected && <Pill tone="ok">Connected</Pill>}
+      {connected && <ConnectedBadge />}
     </span>
   );
 }
@@ -222,40 +222,33 @@ export function Connections({ link, ...props }: Props) {
   const { app, state, busy, show } = setup;
   const installed = APPS.filter(a => state(a).installed);
   const hasConnections = installed.length > 0 || connections.some(c => !c.pending);
-  const loading = !hasConnections && APPS.some(a => state(a).loading);
   const needed = new Set(info.abilities?.filter((a) => a.installed !== null).flatMap((a) => a.needs.map((n) => n.connector)));
   const recommended = APPS.toSorted((a, b) => Number(needed.has(b.id)) - Number(needed.has(a.id))).slice(0, 2);
 
   return (
     <div>
       <Group
-        title={hasConnections || loading ? "Connections" : "Recommended"}
+        title={hasConnections ? "Connections" : "Recommended"}
         compact
-        action={
-          <Menu align="end" width={224} trigger={<AddButton label="Add connection" size="sm" />}>
-            <MenuItem icon={Store01Icon} onSelect={() => setBrowsing(true)}>Install from marketplace</MenuItem>
-          </Menu>
-        }
+        action={<MarketplaceButton label="Connection marketplace" onClick={() => setBrowsing(true)} />}
       >
-        {loading ? <p role="status" className="m-0 text-13 text-ink-3">Loading…</p> : (
-          <List>
-            {(hasConnections ? installed : recommended).map((app) => {
-              const { connection, connected, detail, loading } = state(app);
-              return (
-                <Row
-                  key={app.id}
-                  lead={<RowIcon logo={app.Logo} />}
-                  title={<ConnectionTitle app={app} connected={connected} />}
-                  detail={detail ?? app.summary}
-                  disabled={offline || !!busy || loading}
-                  onClick={() => show(app, "manage")}
-                  actions={connection && <ConnectorToggle {...props} id={connection.id} offline={offline || !!busy} />}
-                />
-              );
-            })}
-            {hasConnections && <ApiConnections {...props} review={link?.review ?? null} />}
-          </List>
-        )}
+        <List>
+          {(hasConnections ? installed : recommended).map((app) => {
+            const { connection, connected, detail, loading } = state(app);
+            return (
+              <Row
+                key={app.id}
+                lead={<RowIcon logo={app.Logo} />}
+                title={<ConnectionTitle app={app} connected={connected} />}
+                detail={detail ?? app.summary}
+                disabled={offline || !!busy || loading}
+                onClick={() => show(app, "manage")}
+                actions={connection && <ConnectorToggle {...props} id={connection.id} offline={offline || !!busy} />}
+              />
+            );
+          })}
+          {hasConnections && <ApiConnections {...props} review={link?.review ?? null} />}
+        </List>
         {!app && !browsing && setup.feedback}
       </Group>
       {!hasConnections && connections.some((c) => c.pending) && (
@@ -287,7 +280,7 @@ export function Connections({ link, ...props }: Props) {
               keywords: app.summary,
               action: (
                 <div className="flex items-center gap-2">
-                  {connected && <Pill tone="ok">Connected</Pill>}
+                  {connected && <ConnectedBadge />}
                   <Button size="sm" aria-label={`${action} ${app.name}`} disabled={offline || !!busy || loading} onClick={() => show(app)}>{action}</Button>
                 </div>
               ),

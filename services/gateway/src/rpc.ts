@@ -427,13 +427,22 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return vault(this.env, who.account).slackDetach(who.account, bot as BotId);
   }
 
-  async githubLinks(token: string, bot: string): Promise<{ links: { installation: number; label: string }[]; installUrl: string | null } | ClientRefusal> {
+  async githubGrants(account: AccountId, bot: BotId) {
+    const scope = await vault(this.env, account).githubScope(account, bot, null);
+    return scope?.repos.map(({ slug, access }) => ({ slug, access })) ?? null;
+  }
+
+  async githubAutoMerge(account: AccountId, bot: BotId, repo: string, number: number, head: string) {
+    return vault(this.env, account).automaticPull(bot, repo, number, head);
+  }
+
+  async githubLinks(token: string, bot: string) {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
-    const links = (await vault(this.env, who.account).githubLinks()).map(({ installation, label }) => ({ installation, label }));
+    const settings = await vault(this.env, who.account).githubSettings(bot as BotId);
     const state = this.env.STATE_KEY ? await signLinkState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS }) : null;
-    return { links, installUrl: state ? installUrl(this.env, state) : null };
+    return { ...settings, installUrl: state ? installUrl(this.env, state) : null };
   }
 
   /** The owner's own GitHub sign-in, as their login, or null. */
@@ -453,21 +462,29 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return url ? { url } : { error: "This Bucky has no GitHub sign-in." };
   }
 
-  async githubRepos(token: string, installation: number): Promise<InstalledRepo[] | ClientRefusal> {
+  async githubSelect(token: string, bot: string, login: string) {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    if (!BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).githubSelect(bot as BotId, login);
+  }
+
+  async githubRepos(token: string, installation: number, bot?: string): Promise<InstalledRepo[] | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!Number.isSafeInteger(installation)) return { error: "No such installation." };
-    return vault(this.env, who.account).githubRepos(who.account, installation);
+    if (bot !== undefined && !BOT_ID.test(bot)) return { error: "No such bot." };
+    return vault(this.env, who.account).githubRepos(who.account, installation, bot as BotId | undefined);
   }
 
-  async githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]) {
+  async githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[], login?: string) {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     if (!Number.isSafeInteger(installation) || !Array.isArray(repos) || !repos.every((r) => Number.isSafeInteger(r?.id) && (r.access === "read" || r.access === "write"))) {
       return { error: "Pick repositories, each read or write." };
     }
-    const done = await vault(this.env, who.account).githubAttach(who.account, bot as BotId, installation, repos.map(({ id, access }) => ({ id, access })));
+    const done = await vault(this.env, who.account).githubAttach(who.account, bot as BotId, installation, repos.map(({ id, access }) => ({ id, access })), login);
     return "error" in done ? done : { label: done.label, repos: done.repos };
   }
 

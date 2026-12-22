@@ -62,6 +62,7 @@ export interface Settings {
 export interface ConnectionInfo {
   enabled?: boolean;
   pending?: boolean;
+  expansion?: import("../../gateway/src/connectors/recipes.ts").ApiProposal;
   proposal?: import("../../gateway/src/connectors/recipes.ts").Proposal;
   id: string;
   provider: string;

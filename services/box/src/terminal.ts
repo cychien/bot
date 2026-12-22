@@ -64,6 +64,7 @@ interface Page {
 export class Terminals {
   private readonly live = new Map<SessionId, Live>();
   private readonly pages = new Map<SessionId, Page>();
+  private readonly operations = new Map<SessionId, Promise<void>>();
 
   private readonly config: BoxConfig;
   private readonly journal: Journal;
@@ -97,29 +98,34 @@ export class Terminals {
     this.now = parts.now ?? Date.now;
   }
 
-  async attach(frame: Extract<DeskFrame, { t: "attach" }>): Promise<void> {
+  attach(frame: Extract<DeskFrame, { t: "attach" }>, prepare?: () => Promise<void>): Promise<void> {
+    return this.ordered(frame.session.id, () => this.open(frame, prepare));
+  }
+
+  private async open(frame: Extract<DeskFrame, { t: "attach" }>, prepare?: () => Promise<void>): Promise<void> {
     const session = frame.session.id;
     if (this.live.get(session)?.ticket === frame.ticket) return;
     const held = this.journal.terminal(session);
-    if (held && held.ticket === frame.ticket && held.state !== "attached") return;
+    if (held && (held.writerEpoch > frame.writerEpoch || (held.ticket === frame.ticket && held.state !== "attached"))) return;
     if (this.live.has(session)) await this.hangUp(session);
     const refuse = (reason: string) => this.out.view({ t: "view", session, writerEpoch: frame.writerEpoch, view: "chat", reason });
     const id = frame.session.harness ?? "claude";
     const harness = this.harnesses.get(id);
     if (!harness) return refuse(`This conversation runs on ${HARNESS_NAMES[id]}, which this machine does not have.`);
-    const native = this.journal.native(session, id);
-    if (native === null) return refuse("This conversation has not run on this machine yet. Send it a message first, then open it in a terminal.");
+    const native = frame.standalone ? null : this.journal.native(session, id);
+    if (native === null && !frame.standalone) return refuse("No native session is available for this conversation. Open a separate native session from Session actions.");
     const why = await this.host.claim(session);
     if (why !== null) return refuse(why);
     let spec;
     try {
+      await prepare?.();
       spec = harness.terminal({ session: frame.session, native, choice: frame.choice ?? NO_CHOICE, ...this.context() });
     } catch (error) {
       this.host.release(session);
       return refuse((error as Error).message);
     }
     const again = held?.ticket === frame.ticket ? held : null;
-    const start = again ? again.start : (harness.transcript(native).at(-1)?.id ?? null);
+    const start = again ? again.start : native === null ? null : (harness.transcript(native).at(-1)?.id ?? null);
     this.journal.record({ k: "terminal", session, harness: id, native, writerEpoch: frame.writerEpoch, ticket: frame.ticket, start, since: again?.since ?? this.now(), state: "attached", cursor: null });
     const child = this.spawner("python3", ["-I", PTY_HELPER, String(frame.cols), String(frame.rows), "--", ...spec.argv], {
       cwd: spec.cwd,
@@ -132,8 +138,7 @@ export class Terminals {
       child.once("error", () => resolve());
     });
     const live: Live = { ticket: frame.ticket, child, socket: null, exited };
-    const unwatch = watchModel(harness, native, (model) => this.out.switched({ t: "switched", session, writerEpoch: frame.writerEpoch, model }));
-    void exited.then(unwatch);
+    if (native !== null) void exited.then(watchModel(harness, native, (model) => this.out.switched({ t: "switched", session, writerEpoch: frame.writerEpoch, model })));
     const pending: Buffer[] = [];
     let heldBytes = 0;
     const show = (chunk: Buffer) => {
@@ -200,7 +205,11 @@ export class Terminals {
 
   /** The terminal ended: end the TUI, then write back what was said in it. A session this machine never attached gets
    * one empty last page, so the Desk gives it back all the same. */
-  async detach(frame: Extract<DeskFrame, { t: "detach" }>): Promise<void> {
+  detach(frame: Extract<DeskFrame, { t: "detach" }>): Promise<void> {
+    return this.ordered(frame.session, () => this.close(frame));
+  }
+
+  private async close(frame: Extract<DeskFrame, { t: "detach" }>): Promise<void> {
     const held = this.journal.terminal(frame.session);
     if (!held || held.writerEpoch !== frame.writerEpoch) {
       if (held && held.writerEpoch > frame.writerEpoch) return;
@@ -213,6 +222,14 @@ export class Terminals {
       this.journal.record({ ...held, state: "detached" });
     }
     if (!this.pages.has(frame.session)) this.page(frame.session);
+  }
+
+  private ordered(session: SessionId, work: () => Promise<void>): Promise<void> {
+    const operation = (this.operations.get(session) ?? Promise.resolve()).catch(() => {}).then(work);
+    this.operations.set(session, operation);
+    return operation.finally(() => {
+      if (this.operations.get(session) === operation) this.operations.delete(session);
+    });
   }
 
   /** The Desk's cursor is not where the box's page started: page again from it. */
@@ -263,7 +280,7 @@ export class Terminals {
   private page(session: SessionId): void {
     const held = this.journal.terminal(session) as TerminalEntry;
     const harness = this.harnesses.get(held.harness);
-    const said = harness ? saidSince(harness.transcript(held.native), held.cursor ?? held.start, held.since) : [];
+    const said = harness && held.native !== null ? saidSince(harness.transcript(held.native), held.cursor ?? held.start, held.since) : [];
     const messages = said.slice(0, BACKFILL_PAGE);
     const more = said.length > BACKFILL_PAGE;
     const cursor = messages.at(-1)?.id ?? held.cursor ?? held.start;

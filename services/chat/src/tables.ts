@@ -42,6 +42,7 @@ const COLUMNS = [
   ["config_versions", "dependencies", "TEXT"],
   ["connections", "enabled", "INTEGER NOT NULL DEFAULT 1"],
   ["connections", "proposal", "TEXT"],
+  ["connections", "expansion", "TEXT"],
   ["connections", "pending", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "machine", "TEXT"],
   ["projects", "settings_rev", "INTEGER NOT NULL DEFAULT 0"],
@@ -63,21 +64,30 @@ const COLUMNS = [
   ["sessions", "context_seq", "INTEGER NOT NULL DEFAULT 0"],
   ["sessions", "writer", "TEXT NOT NULL DEFAULT 'chat'"],
   ["sessions", "writer_epoch", "INTEGER NOT NULL DEFAULT 0"],
+  ["harness_sessions", "context_version", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "harness", "TEXT"],
   ["turns", "handoff_through", "INTEGER"],
+  ["turns", "steer_target", "TEXT"],
   ["turns", "writer_epoch", "INTEGER"],
   ["turns", "info", "TEXT"],
   ["turns", "info_told", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "reply_to", "TEXT"],
   ["turns", "silent_completion", "INTEGER NOT NULL DEFAULT 0"],
+  ["turns", "inbox", "INTEGER"],
   ["outbox", "posted_at", "INTEGER"],
   ["tabs", "automation", "TEXT"],
   ["tabs", "view", "TEXT NOT NULL DEFAULT 'chat'"],
   ["chat_messages", "context_seq", "INTEGER"],
   ["chat_messages", "via", "TEXT"],
+  ["chat_messages", "inbox", "TEXT"],
+  ["chat_messages", "inbox_read", "INTEGER NOT NULL DEFAULT 0"],
+  ["chat_messages", "inbox_ref", "TEXT"],
 ] as const;
 
 const INDEXES = [
+  `CREATE INDEX IF NOT EXISTS chat_messages_inbox_by_id ON chat_messages (id) WHERE inbox IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_inbox_turn ON chat_messages (turn) WHERE inbox IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_unread ON chat_messages (bot) WHERE inbox IS NOT NULL AND inbox_read = 0`,
   `CREATE INDEX IF NOT EXISTS chat_messages_context ON chat_messages (session, context_seq) WHERE context_seq IS NOT NULL`,
 ] as const;
 
@@ -97,6 +107,7 @@ export function migrateDesk(sql: SqlStorage) {
     const has = sql.exec(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`, column).toArray().length;
     if (!has) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
+  sql.exec("DROP INDEX IF EXISTS chat_messages_inbox");
   for (const statement of INDEXES) sql.exec(statement);
   if (!before) return;
   const after = counts(sql);

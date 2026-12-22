@@ -1,8 +1,29 @@
 # Bucky 如何保留 Codex、Claude Code 的原生能力並使用 Gateway
 
+## 原生執行與 Chat 交接
+
+Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責啟動、辨認 session、轉譯 Chat 能呈現的事件，以及匯回 transcript。Terminal 走通用 PTY，傳送輸入、畫面和視窗大小。Harness 直接讀取自己的設定並處理指令、選單、確認和互動。原生互動形式增加時，Terminal 不需增加對應的 Bucky primitive。
+
+- 既有對話從 Chat 開啟時，Terminal 接管同一個 native session。Desk 以 writer epoch 約束並行寫入，Box 關閉 Chat 程序後才啟動 TUI。回 Chat 時，Box 在終止 TUI 後匯回該 session 可讀的訊息。
+- Chat 遇到尚未支援的 host request 時會回覆協定錯誤，讓 agent 自行決定能否換方法。若 harness 完成並給出答覆，保留答覆和狀態，在 Chat 標示曾有互動無法處理。發生錯誤或中斷時也保留原始狀態。若 harness 回報完成卻沒有答覆，Chat 和 Inbox 會提供原生接續入口。Bucky 不代替使用者批准，也不自動重送可能已生效的操作。
+- 使用者在執行中補充指令時，Desk 僅向支援 steering 的 Box 提議合併佇列首筆。Box 檢查目前 session 的能力。只有收到對應的確認，Desk 才會把該訊息記到執行中的 harness。未確認的訊息仍在佇列，稍後照常送出。
+- 回覆以 owner 在原生 CLI 會看到的內容為準。Harness 結束回合時只交出最後一則訊息。若它在繼續工作前已給出完整回答，Box 會把那段回答一併放進回覆。
+- 按 Stop 時，Box 先請 harness 自行中斷，2 秒內沒有回應才結束程序。已寫出的內容留在回覆，也留在該 session 的原生紀錄，下一則訊息可以接著做。
+- Subagent 的工具操作列為過程，它說的話不算 bot 的回覆。Adapter 不認得的工作類型以 harness 自己的名稱顯示。這些規則寫在 [harness 合約](../services/box/src/harness/harness.ts)，每個 harness 都要通過 `services/box/test/harness-contract.test.ts`。
+- 空白對話可直接開原生 TUI。既有對話也可從 Session actions 開一個 separate native session。它們使用相同 bot 的工作目錄與 harness。獨立 session 的檔案留在 workspace，對話由 harness 管理。目前原生啟動缺少跨 harness 的 session identity 回傳協定，因此不從多份 native transcript 猜測要接哪一條。
+- 可自行配置的 Box 可在本機 `config.json` 設定 `modelAuth: { "kind": "native" }`。CLI 使用該執行環境的原生 provider 設定與憑證，Codex Chat 也沿用原生的 sandbox 與 approval 設定。此方式適用於已能註冊的隔離 Box。使用短效 machine session 的代管環境仍走 Gateway。
+
+新增 harness 時，先接通原生執行與明確的 session 生命週期，再增加結構化 UI。若新 harness 提供 [ACP](https://agentclientprotocol.com/protocol/v1/initialization)，可用協定的 capability negotiation 避免重做共通事件。協定未涵蓋的操作仍可走 Terminal。Bucky 目前支援接入 Codex 與 Claude Code。個人主機註冊、第三種 harness 的接入，以及獨立 native session 的可驗證匯入仍需整合。Gateway 的外送路徑與 provider 的帳號授權也會影響可用功能。
+
+在 repo 根目錄啟動本機 dev stack 後，可對測試 bot 執行 `BUCKY_EVAL_EFFORT=medium node services/chat/scripts/eval-handoff.mjs test-3 codex=gpt-6.2-sol claude=sonnet`。替換 bot 與兩組 harness、model 即可重跑。這會建立三個對話、正常情況下使用八個真實模型回合，並在暫存目錄寫入結果。兩個方向都要保留同名附件順序、正確交付下載檔、切回後讀到檔內新產生的識別碼。第三題核對選項卡。各項分開評分，任一失敗時結束碼為 1。測試會套用所選模型的 bot 偏好，請使用專用測試 bot。
+
+部署時先更新 Chat Worker，再更新 Box。Chat Worker 會等待 Box 回報支援原生啟動，並在瀏覽器與 Box 配對後啟用 Terminal 輸入。
+
+## 代管 Gateway
+
 2026-12-22 · 已完成本機原型和測試，尚未部署。以下先列本次實作與驗證範圍，後半保留原先的方案比較。
 
-## 第一版實作
+### 第一版實作
 
 代管模式沿用同一套 Model Gateway、Vault、Box 與原版 CLI。每個 bot 執行在自己的 machine。預設模型登入屬於帳號，個別 bot 可改選登入。新增同帳號的 machine 時，Box 取得該 bot 的設定和臨時身分。供應商撤銷登入、要求重新驗證或不支援該登入方式時，仍需處理對應的登入流程。
 

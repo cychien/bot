@@ -17,9 +17,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { LandSpec } from "./land.ts";
 
-/** How Claude Code authenticates. Switching between the owner's subscription and an API key is this value, nothing
- * else: `childEnv` enforces it on every spawn, so a stray key in the Sprite's environment can never silently take over a
- * subscription session (Claude Code ranks ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY above CLAUDE_CODE_OAUTH_TOKEN). */
+/** How the CLI receives provider credentials. The legacy subscription and API key modes are Claude-specific. */
 export type ModelAuth =
   /** CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, in the service's environment. Every ANTHROPIC_* name is removed
    * from the child's environment. */
@@ -27,6 +25,7 @@ export type ModelAuth =
   /** ANTHROPIC_API_KEY read from `keyEnv`; `baseUrl` (for example Cloudflare AI Gateway's Anthropic endpoint) when model
    * traffic should be metered and capped in dollars there. CLAUDE_CODE_OAUTH_TOKEN is removed. */
   | { kind: "api-key"; keyEnv: string; baseUrl: string | null }
+  | { kind: "native" }
   /** Box obtains scoped credentials for Gateway, which holds the provider login. */
   | { kind: "gateway" };
 
@@ -140,6 +139,7 @@ function modelAuth(value: unknown): ModelAuth {
   if (value === undefined) return { kind: "subscription" };
   const v = fields(value, "modelAuth");
   if (v.kind === "subscription") return { kind: "subscription" };
+  if (v.kind === "native") return { kind: "native" };
   if (v.kind === "gateway") return { kind: "gateway" };
   if (v.kind === "api-key") {
     const keyEnv = text(v.keyEnv, "modelAuth.keyEnv");
@@ -147,7 +147,7 @@ function modelAuth(value: unknown): ModelAuth {
     const baseUrl = v.baseUrl === undefined || v.baseUrl === null ? null : url(v.baseUrl, "modelAuth.baseUrl", "https:").href;
     return { kind: "api-key", keyEnv, baseUrl };
   }
-  throw new ConfigError('modelAuth.kind must be "subscription", "api-key", or "gateway"');
+  throw new ConfigError('modelAuth.kind must be "subscription", "api-key", "native", or "gateway"');
 }
 
 export interface SpriteIdentity {

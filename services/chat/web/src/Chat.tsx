@@ -14,14 +14,17 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type Process as ProcessView, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
-import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions, leadingCommand } from "./commands";
+import { inlineSkills } from "../../src/skillCommands";
+import { MessageInput, OwnerText } from "./CommandText";
+import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
 import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
-import { CODEX_SIGN_IN, type HarnessId, workspaceUnauthorized } from "../../src/wire";
-import { type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
+import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
+import { pastedFile, preview } from "./longText";
+import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
 import { modelCommand } from "./models";
-import { composerOffers } from "./api";
+import { chatHistory, composerOffers } from "./api";
 import { cardLine } from "../../src/catalog";
 import { BUILT_IN } from "../../src/abilityFormat";
 import type { ComposerOffers } from "../../src/abilities";
@@ -37,7 +40,7 @@ import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { MenuItem, Submenu } from "./ui/menu";
 import { List, Row } from "./ui/panel";
-import { type Live, type Pending, conversationStarted, liveReply } from "./store";
+import { type Live, type Pending, conversationStarted, liveReply, visibleInChat } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
 
 interface SessionProps {
@@ -66,15 +69,17 @@ interface Props extends SessionProps {
   complete: boolean;
   onRename: (title: string) => void;
   onCloseTab: (tab: TabView) => void;
+  targetMessage?: number;
   onModel: (model: string, effort: string | null, harness: HarnessId) => void;
   /** Open the tab's conversation in a terminal, or bring it back to the chat. */
-  onView: (view: "chat" | "terminal") => void;
+  onView: (view: "chat" | "terminal", standalone?: true) => void;
   /** Why the terminal did not open, until dismissed. */
   notice: string | null;
   onNotice: () => void;
   onWake: () => void;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onResend: (pending: Pending) => void;
+  onDiscard: (pending: Pending) => void;
   onStop: () => void;
   onFresh: () => void;
   onRetry: () => void;
@@ -228,6 +233,7 @@ function SessionActions(props: Props) {
             <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(tab.title)} disabled={offline}>Rename session</MenuItem>
           )}
           <MenuItem icon={MessageAdd01Icon} onSelect={props.onFresh} disabled={busy || bot.state !== "ready"}>New conversation</MenuItem>
+          <MenuItem icon={ComputerTerminal01Icon} onSelect={() => props.onView("terminal", true)} disabled={offline || bot.state !== "ready" || busy || tab.queued || !!tab.view}>Open separate native session</MenuItem>
           <Submenu icon={MessageMultiple01Icon} label="All sessions" width={240}>
             {props.sessions.map(({ tab: session, mark }) => (
               <MenuItem
@@ -298,15 +304,37 @@ function followConversation(el: HTMLDivElement, reading: Element | null) {
   el.scrollTop += Math.max(0, offset - el.clientHeight / 3);
 }
 
+function useEarlierMessage({ bot, tab, targetMessage: id, messages, complete, link }: Props) {
+  const [result, setResult] = useState<{ id: number; message: MessageView | null }>();
+  const missing = id !== undefined && (messages.length > 0 || complete) && !messages.some(m => m.id === id);
+  useEffect(() => {
+    if (!missing || !id || link !== "open") return;
+    let active = true;
+    chatHistory(bot.id, tab.id, 1, id + 1).then(({ messages }) => {
+      const message = messages[0];
+      if (active) setResult({ id, message: message?.id === id && visibleInChat(message) ? message : null });
+    }).catch(() => { if (active) setResult({ id, message: null }); });
+    return () => { active = false; };
+  }, [bot.id, tab.id, id, missing, link]);
+  return missing && result?.id === id ? result.message : undefined;
+}
+
 function Conversation(props: Props) {
   const { bot, tab, messages, pending, live, link, onSend } = props;
+  const earlier = useEarlierMessage(props);
+  const target = useRef<HTMLDivElement>(null);
+  const located = useRef<number | undefined>(undefined);
   const { closing, reveal } = useReplyTransition(live);
   const writing = live ?? (closing && !messages.some((m) => m.role === "bot" && m.turn === closing.turn.id) ? closing : null);
-  const answer = useCallback((text: string) => onSend(text, []), [onSend]);
   const models = props.catalogs[tab.harness] ?? [];
   const scroller = useRef<HTMLDivElement>(null);
   const top = useRef<HTMLDivElement>(null);
   const scroll = useRef(new ConversationScroll());
+  const send = useCallback((text: string, attachments: AttachmentRef[]) => {
+    scroll.current.following = true;
+    onSend(text, attachments);
+  }, [onSend]);
+  const answer = useCallback((text: string) => send(text, []), [send]);
   const reading = useRef<Element | null>(null);
   const [newContent, setNewContent] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -328,10 +356,13 @@ function Conversation(props: Props) {
   const terminal = tab.view === "terminal" && !!tab.ticket;
   const actions = useComposerOffers(bot.id, props.infoSeq);
   const commands = useMemo(() => composerCommands(props.commands, actions), [props.commands, actions]);
+  const skills = useMemo(() => inlineSkills(actions), [actions]);
   const [picking, setPicking] = useState(false);
   const offline = link !== "open";
+  const canContinueNative = !offline && !busy && !tab.running && !tab.queued && !tab.view && bot.state === "ready";
+  const continueNative = useCallback(() => props.onView("terminal"), [props.onView]);
   const making = bot.state === "making";
-  const empty = bot.state !== "failed" && !conversationStarted(messages) && pending.length === 0 && !busy;
+  const empty = bot.state !== "failed" && !props.targetMessage && !conversationStarted(messages) && pending.length === 0 && !busy;
 
   /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
   function command(text: string): boolean {
@@ -353,6 +384,7 @@ function Conversation(props: Props) {
   }, []);
 
   const latest = messages.at(-1);
+  const latestConversationMessage = messages.findLast((m) => m.role === "bot" || m.role === "owner" || m.role === "divider");
   useLayoutEffect(() => {
     if (!scroll.current.following && latest?.role && latest.role !== "owner") setNewContent(true);
   }, [latest?.id, latest?.role, latest?.text]);
@@ -364,6 +396,19 @@ function Conversation(props: Props) {
   useLayoutEffect(() => {
     if (scroll.current.following) jumpToLatest();
   }, [jumpToLatest, latest?.id, live?.turn.id, pending.length]);
+
+  useLayoutEffect(() => {
+    const box = scroller.current;
+    const row = target.current;
+    if (!box || !row || located.current === props.targetMessage) return;
+    located.current = props.targetMessage;
+    row.scrollIntoView({ block: row.offsetHeight > box.clientHeight ? "start" : "center" });
+    scroll.current.following = atBottom(box);
+    scroll.current.measure(box);
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      row.animate([{ backgroundColor: "rgb(244 197 57 / 18%)" }, { backgroundColor: "transparent" }], { duration: 1600 });
+    }
+  }, [props.targetMessage, messages, earlier]);
 
   useEffect(() => {
     const el = scroller.current;
@@ -404,7 +449,7 @@ function Conversation(props: Props) {
   }, [props, loadingOlder]);
 
   return (
-    <>
+    <BotFiles value={bot.id}>
       <div
         hidden={terminal}
         ref={scroller}
@@ -427,20 +472,28 @@ function Conversation(props: Props) {
             {!props.complete && messages.length > 0 && loadingOlder ? "Loading…" : null}
           </div>
           {empty && <Empty bot={bot} main={tab.main} />}
-          {!empty && messages.map((m) => (
-            <Message key={m.id} message={m} reveal={m.role === "bot" && m.turn === reveal?.turn ? reveal : undefined} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
-          ))}
+          {earlier === null && <p className="note" role="alert">Couldn’t load the selected message. <a href={location.href}>Try again</a></p>}
+          {!empty && (earlier ? [earlier, ...messages] : messages).map((m) => {
+            const line = <Message key={m.id} message={m} skills={skills} reveal={m.role === "bot" && m.turn === reveal?.turn ? reveal : undefined} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />;
+            return m.id === props.targetMessage ? (
+              <div key={m.id} ref={target} className="flex min-w-0 flex-col rounded-md">
+                {line}
+                {earlier && messages.length > 0 && <p className="note mt-6">More recent messages</p>}
+              </div>
+            ) : line;
+          })}
           {pending.map((p) => (
             <div key={p.clientId} className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
               <Attachments items={p.attachments} />
-              {p.text && <div className={cx(OWNER_BUBBLE, p.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : "opacity-70")}>{p.text}</div>}
+              {p.text && <OwnerBubble text={p.text} skills={skills} className={p.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : "opacity-70"} />}
               <p className="m-0 text-12 text-ink-3">
                 {p.failed ? (
                   <>
                     <span className="text-bad">{p.failed}</span>{" "}
-                    <button type="button" className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink underline underline-offset-3" onClick={() => props.onResend(p)}>
-                      Retry
-                    </button>
+                    <span className="inline-flex gap-2.5">
+                      <UnsentAction label="Retry" onClick={() => props.onResend(p)} />
+                      <UnsentAction label="Delete" onClick={() => props.onDiscard(p)} />
+                    </span>
                   </>
                 ) : (
                   "Sending…"
@@ -470,10 +523,10 @@ function Conversation(props: Props) {
       )}
       {terminal && (
         <Suspense fallback={<div className="terminal-view" />}>
-          <TerminalView ticket={tab.ticket!} harness={tab.harness} onBack={() => props.onView("chat")} />
+          <TerminalView ticket={tab.ticket!} harness={tab.harness} standalone={tab.standalone === true} onBack={() => props.onView("chat")} />
         </Suspense>
       )}
-      {tab.view === "returning" && <Banner>Bringing what was said in the terminal into the chat…</Banner>}
+      {tab.view === "returning" && <Banner>{tab.standalone ? "Closing the native terminal…" : "Bringing what was said in the terminal into the chat…"}</Banner>}
       {props.notice && (
         <Banner action={<Button size="sm" variant="ghost" onClick={props.onNotice}>OK</Button>}>
           {props.notice}
@@ -484,6 +537,7 @@ function Conversation(props: Props) {
           bot={bot.id}
           draft={tab.id}
           commands={commands}
+          skills={skills}
           actions={actions}
           onCommand={command}
           onCompose={composing}
@@ -503,15 +557,41 @@ function Conversation(props: Props) {
               onPick={props.onModel}
             />
           }
-          onSend={props.onSend}
+          onSend={send}
           onStop={props.onStop}
         />
       )}
-    </>
+    </BotFiles>
   );
 }
 
-const OWNER_BUBBLE = "max-w-full rounded-[19px] bg-subtle px-4 py-2 text-15 leading-[1.5] whitespace-pre-wrap [overflow-wrap:anywhere]";
+function UnsentAction({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink underline underline-offset-3" onClick={onClick}>
+      {label}
+    </button>
+  );
+}
+
+function OwnerBubble({ text, skills, className }: { text: string; skills: ReadonlySet<string>; className?: string }) {
+  const start = useMemo(() => preview(text), [text]);
+  const [whole, setWhole] = useState(false);
+  return (
+    <div className={cx("max-w-full rounded-[19px] bg-subtle px-4 py-2 text-15 leading-[1.5] whitespace-pre-wrap [overflow-wrap:anywhere]", className)}>
+      <OwnerText text={whole ? text : start ?? text} skills={skills} />
+      {start !== null && (
+        <button
+          type="button"
+          aria-expanded={whole}
+          onClick={() => setWhole(!whole)}
+          className="m-0 mt-1 block cursor-pointer border-0 bg-transparent p-0 font-sans text-13 font-medium text-ink-2 outline-none hover:text-ink focus-visible:underline max-md:min-h-9"
+        >
+          {whole ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 /** What an empty tab shows: the computer being set up, a new bot ready for its first message, or a new line of work. */
 function Empty({ bot, main }: { bot: BotView; main: boolean }) {
@@ -566,7 +646,7 @@ const AbilityCard = lazy(() => import("./Cards").then((m) => ({ default: m.Abili
   default: ({ card }: { card: NonNullable<MessageView["card"]> }) => <p className="note">{cardLine(card)} · Reload to view card</p>,
 })));
 
-const Message = memo(function Message({ message, reveal, onAnswer, offline, active }: { active: boolean; message: MessageView; reveal?: ReplyMotion; onAnswer: (text: string) => void; offline: boolean }) {
+const Message = memo(function Message({ message, skills, reveal, onAnswer, offline, active, onContinueNative }: { active: boolean; message: MessageView; skills: ReadonlySet<string>; reveal?: ReplyMotion; onAnswer: (text: string) => void; offline: boolean; onContinueNative?: () => void }) {
   if (message.role === "note") return <p className="note">{linked(message.text)}</p>;
   if (message.role === "card" && message.card) {
     return (
@@ -579,11 +659,7 @@ const Message = memo(function Message({ message, reveal, onAnswer, offline, acti
     return (
       <div className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
         <Attachments items={message.attachments} />
-        {message.text && (
-          <div className={OWNER_BUBBLE}>
-            <OwnerText text={message.text} />
-          </div>
-        )}
+        {message.text && <OwnerBubble text={message.text} skills={skills} />}
       </div>
     );
   return (
@@ -593,11 +669,13 @@ const Message = memo(function Message({ message, reveal, onAnswer, offline, acti
       process={message.process}
       text={message.text}
       outcome={message.outcome}
+      attachments={message.attachments}
+      onContinueNative={onContinueNative}
     />
   );
 });
 
-function BotReply({ turn, process, text, status, startedAt, outcome, reveal }: {
+function BotReply({ turn, process, text, status, startedAt, outcome, reveal, attachments, onContinueNative }: {
   turn: string | null;
   reveal?: ReplyMotion;
   process: ProcessView | null;
@@ -605,30 +683,23 @@ function BotReply({ turn, process, text, status, startedAt, outcome, reveal }: {
   status?: string;
   startedAt?: number;
   outcome?: Outcome | null;
+  attachments?: AttachmentRef[];
+  onContinueNative?: () => void;
 }) {
   const note = outcomeNote(outcome ?? null);
   const streaming = status !== undefined;
-  if (!streaming && !text && !note && !process) return null;
+  if (!streaming && !text && !note && !process && !attachments?.length) return null;
   return (
     <article className="flex min-w-0 flex-col gap-1.5">
       {turn && (process || (streaming && !text)) && (
-        <Process turn={turn} process={process} status={status} startedAt={startedAt} hasReply={!!text.trim() || !!note} />
+        <Process turn={turn} process={process} status={status} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} />
       )}
       {text && <ReplyText streaming={streaming} reveal={reveal}>{text}</ReplyText>}
-      {note && <p className={cx("m-0 text-13 [overflow-wrap:anywhere]", outcome?.kind === "stopped" ? "text-ink-3" : "text-bad")}>{note}</p>}
+      <Attachments items={attachments} />
+      {note && <p className={cx("m-0 text-13 [overflow-wrap:anywhere]", outcome?.kind === "stopped" || outcome?.kind === "native-required" ? "text-ink-3" : "text-bad")}>{note}</p>}
+      {outcome?.nativeUnavailable && <p className="m-0 text-13 text-ink-3">This session requested an interaction that chat couldn’t handle.</p>}
+      {onContinueNative && <Button className="self-start" size="sm" variant="secondary" onClick={onContinueNative}>Open native terminal</Button>}
     </article>
-  );
-}
-
-function OwnerText({ text }: { text: string }) {
-  const c = leadingCommand(text);
-  return c ? (
-    <>
-      <span className="command">{c.command}</span>
-      {c.rest}
-    </>
-  ) : (
-    <>{text}</>
   );
 }
 
@@ -646,6 +717,8 @@ function outcomeNote(outcome: Outcome | null): string | null {
       return outcome.lost ? "Interrupted: the bot's computer lost this message before it finished. Send it again if it still matters." : "Interrupted: the bot restarted before it finished.";
     case "in-terminal":
       return "This conversation is open in a terminal on the bot's computer. Close it there, or start a new conversation.";
+    case "native-required":
+      return NATIVE_CONTINUATION;
     case "limited":
       return outcome.until === null ? "Usage limit reached." : `Usage limit reached; it resets at ${new Date(outcome.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
   }
@@ -665,14 +738,14 @@ function progressLabel(bot: BotView, live: Live, running: number, writing: boole
 }
 
 function LiveTurn({ bot, live, running, reveal }: { bot: BotView; live: Live; running: number; reveal?: ReplyMotion }) {
-  const { steps, text } = liveReply(live);
+  const { steps, text, writing } = liveReply(live);
   return (
     <BotReply
       turn={live.turn.id}
       reveal={reveal}
       process={steps.length ? { steps, omitted: 0 } : null}
       text={text}
-      status={progressLabel(bot, live, running, !!text)}
+      status={progressLabel(bot, live, running, writing)}
       startedAt={live.turn.startedAt}
     />
   );
@@ -730,6 +803,7 @@ function Composer(props: {
   /** The tab whose draft this is. */
   draft: string;
   commands: ComposerCommand[];
+  skills: ReadonlySet<string>;
   /** The installed abilities' actions, each offered while the composer is empty, and their manual skills. */
   actions: ComposerOffers;
   /** Acts on a message the chat handles itself, and says whether it did. */
@@ -753,9 +827,10 @@ function Composer(props: {
   const [active, setActive] = useState<number | null>(null);
   const listId = useId();
   const [dismissed, setDismissed] = useState(true);
+  const [caret, setCaret] = useState(text.length);
   const suggestions = useMemo(
-    () => dismissed ? null : groupedSuggestions(props.commands, text, props.actions.globalSkills),
-    [dismissed, props.commands, props.actions.globalSkills, text],
+    () => dismissed ? null : groupedSuggestions(props.commands, text, props.actions.globalSkills, caret, props.skills),
+    [dismissed, props.commands, props.actions.globalSkills, text, caret, props.skills],
   );
   const offering = suggestions !== null;
   const selected = offering ? Math.min(active ?? suggestions.preferred, suggestions.options.length - 1) : 0;
@@ -766,7 +841,8 @@ function Composer(props: {
   const picker = useRef<HTMLInputElement>(null);
   const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
-  const ready = !offline && !uploading && uploads.every((u) => u.ref) && (text.trim() !== "" || uploads.length > 0);
+  const written = text.trim() !== "" || uploads.length > 0;
+  const ready = !offline && !uploading && uploads.every((u) => u.ref) && written;
 
   useLayoutEffect(() => {
     selectedOption.current?.scrollIntoView({ block: "nearest" });
@@ -780,13 +856,6 @@ function Composer(props: {
     window.addEventListener(COMPOSE, onCompose);
     return () => window.removeEventListener(COMPOSE, onCompose);
   }, []);
-
-  useLayoutEffect(() => {
-    const el = area.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [text]);
 
   useEffect(() => () => uploads.forEach((u) => u.preview && URL.revokeObjectURL(u.preview)), []);
 
@@ -821,9 +890,16 @@ function Composer(props: {
   }
 
   function pick(command: Command) {
-    setText(`/${command.name} `);
+    const el = area.current;
+    if (!el || !suggestions) return;
+    const { start, end } = suggestions.token;
+    const space = end === text.length || text[end] === " " ? " " : "";
+    el.setRangeText(`/${command.name}${space}`, start, text[end] === " " ? end + 1 : end, "end");
+    setText(el.value);
+    setCaret(el.selectionEnd);
     setActive(null);
-    area.current?.focus();
+    el.focus();
+    setDismissed(true);
   }
 
   function submit() {
@@ -920,8 +996,10 @@ function Composer(props: {
           ))}
         </div>
       )}
-      <textarea
-        ref={area}
+      <MessageInput
+        area={area}
+        available={props.commands}
+        skills={props.skills}
         rows={1}
         value={text}
         disabled={offline}
@@ -931,20 +1009,29 @@ function Composer(props: {
         aria-autocomplete="list"
         aria-controls={offering ? listId : undefined}
         aria-activedescendant={offering && !touch ? `${listId}-${selected}` : undefined}
-        className="m-0 block max-h-50 min-h-6 w-full resize-none border-0 bg-transparent px-1 py-0.5 font-sans text-15 leading-[1.6] text-ink outline-none placeholder:text-ink-3 disabled:bg-transparent max-md:text-14"
-        onFocus={() => setDismissed(false)}
+        onFocus={(e) => {
+          setCaret(e.currentTarget.selectionStart);
+          setDismissed(false);
+        }}
         onBlur={() => setDismissed(true)}
+        onSelect={(e) => {
+          const { selectionStart, selectionEnd } = e.currentTarget;
+          setCaret(selectionStart === selectionEnd ? selectionStart : -1);
+          setActive(null);
+        }}
         onChange={(e) => {
           if (e.target.value) props.onCompose();
           setText(e.target.value);
+          setCaret(e.target.selectionStart);
           setDismissed(false);
           setActive(null);
         }}
         onPaste={(e) => {
           const files = [...e.clipboardData.files];
-          if (files.length) {
+          const long = files.length ? null : pastedFile(text, e.clipboardData.getData("text/plain"));
+          if (files.length || long) {
             e.preventDefault();
-            add(files);
+            add(long ? [long] : files);
           }
         }}
         onKeyDown={(e) => {
@@ -957,7 +1044,7 @@ function Composer(props: {
               return;
             }
             const chosen = offered[selected]!;
-            const complete = text === `/${chosen.name}`;
+            const complete = suggestions.token.name === chosen.name && caret === text.length;
             if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !complete)) {
               e.preventDefault();
               pick(chosen);
@@ -998,11 +1085,21 @@ function Composer(props: {
         />
         <span className="flex-1" />
         {props.model}
-        {busy ? (
-          <button type="button" onClick={props.onStop} aria-label="Stop" title="Stop" className="m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus">
-            <span className="block size-2.5 rounded-[2px] bg-white" />
+        {busy && (
+          <button
+            type="button"
+            onClick={props.onStop}
+            aria-label="Stop"
+            title="Stop"
+            className={cx(
+              "m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 p-0 outline-none focus-visible:shadow-focus",
+              written ? "bg-subtle text-ink hover:bg-line" : "bg-ink text-white hover:bg-ink/90",
+            )}
+          >
+            <span className="block size-2.5 rounded-[2px] bg-current" />
           </button>
-        ) : (
+        )}
+        {(!busy || written) && (
           <button aria-label="Send" title="Send" disabled={!ready} className="m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus disabled:cursor-default disabled:bg-ink/65 disabled:opacity-100">
             <Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} />
           </button>

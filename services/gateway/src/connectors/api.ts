@@ -2,6 +2,7 @@ import type { BotId, AccountId } from "../identity";
 import type { Env } from "../env";
 import { kek, seal, unseal } from "../seal";
 
+import { authorize, selectBindings, credentialFields, decodeSecrets, suppliedSecrets } from "./credentials";
 import { requestFor, customResult } from "./custom";
 import { apiRequest, apiResult } from "./request";
 import { API_PROVIDERS, ID, builtIn, readAllowed, validRecipe, type ApiProvider, type ConnectorEdit, type Outcome, type Recipe } from "./recipes";
@@ -37,12 +38,40 @@ export class ConnectorStore {
     } else if (edit.op === "remove" && !builtIn(id)) {
       this.clear(bot, id);
     } else if (edit.op === "connect" && !builtIn(id) && validRecipe(edit.recipe)) {
-      if (typeof edit.secret !== "string" || !/^[!-~]{8,4096}$/.test(edit.secret)) return { error: "Enter a valid access token." };
-      if (edit.recipe.definition && !this.customEgress()) return { error: "API access is unavailable on this Gateway." };
+      const { definition } = edit.recipe;
+      if (definition && !this.customEgress()) return { error: "API access is unavailable on this Gateway." };
       const recipe = JSON.stringify(edit.recipe);
-      const sealed = await seal(await kek(this.env), `${account}:connector:${bot}:${id}:${recipe}`, edit.secret);
-      this.sql.exec(`INSERT INTO connector_access (bot, id, enabled, recipe, sealed) VALUES (?, ?, 1, ?, ?)
-        ON CONFLICT(bot, id) DO UPDATE SET recipe = excluded.recipe, sealed = excluded.sealed`, bot, id, recipe, sealed);
+      const context = `${account}:connector:${bot}:${id}:`;
+      const key = await kek(this.env);
+      const before = this.sql.exec<{ recipe: string; sealed: string }>("SELECT recipe, sealed FROM connector_access WHERE bot = ? AND id = ?", bot, id).toArray()[0];
+      let text: string;
+      if (edit.recipe.provider === "api") {
+        const access = edit.recipe.definition;
+        const fields = credentialFields(access);
+        const supplied = suppliedSecrets(access, edit.secret);
+        if (!supplied) return invalid;
+        const old: Record<string, string> = {};
+        if (edit.previous) {
+          const previous = edit.previous;
+          if (previous.provider !== "api" || !before || before.recipe !== JSON.stringify(previous) || previous.definition.host !== access.host) return invalid;
+          const prior = credentialFields(previous.definition);
+          if (fields.some(f => prior.some(p => p.key === f.key && p.header.toLowerCase() !== f.header.toLowerCase()))) return invalid;
+          Object.assign(old, decodeSecrets(previous.definition, await unseal(key, context + before.recipe, before.sealed)));
+          if (recipe !== before.recipe && Object.keys(supplied).some(k => Object.hasOwn(old, k))) return invalid;
+          if (recipe === before.recipe && !Object.keys(supplied).length) return invalid;
+        }
+        const merged = Object.fromEntries(fields.map(f => [f.key, supplied[f.key] ?? old[f.key]]));
+        if (fields.some(f => !merged[f.key])) return { error: "Enter the missing credentials." };
+        text = fields.length === 1 ? merged[fields[0]!.key]! : JSON.stringify(merged);
+      } else {
+        if (edit.previous || typeof edit.secret !== "string" || !/^[!-~]{8,4096}$/.test(edit.secret)) return invalid;
+        text = edit.secret;
+      }
+      const sealed = await seal(key, context + recipe, text);
+      const result = before
+        ? this.sql.exec("UPDATE connector_access SET recipe = ?, sealed = ? WHERE bot = ? AND id = ? AND sealed = ?", recipe, sealed, bot, id, before.sealed)
+        : this.sql.exec("INSERT OR IGNORE INTO connector_access (bot, id, enabled, recipe, sealed) VALUES (?, ?, 1, ?, ?)", bot, id, recipe, sealed);
+      if (!result.rowsWritten) return { error: "This connection changed. Reopen it and try again." };
     } else return invalid;
     return { ok: true };
   }
@@ -59,16 +88,17 @@ export class ConnectorStore {
     const egress = this.customEgress();
     const route = r.provider === "custom" ? r.definition.routes[operation] : undefined;
     try {
-      const request = r.provider === "api" ? apiRequest(r.definition.host, input)
+      const { credentials, ...args } = input;
+      const selected = r.definition && selectBindings(r.definition, r.provider === "api" ? credentials : undefined);
+      if (r.definition && !selected) return { error: "Choose approved credential names with distinct headers. Check list_settings." };
+      const request = r.provider === "api" ? apiRequest(r.definition.host, args)
         : r.provider === "custom" && route ? requestFor(r.definition, route, input) : null;
       if (!endpoint && !request) return { error: "Invalid arguments. Use the operation's named inputs only." };
       if (request && !egress) return refused;
       const secret = await unseal(await kek(this.env), `${account}:connector:${bot}:${id}:${row.recipe}`, row.sealed);
       if (!current()) return refused;
-      if (r.definition && request && egress) {
-        const headers = new Headers({ accept: "application/json" });
-        if (r.definition.auth === "bearer") headers.set("authorization", "Bearer " + secret);
-        else headers.set("x-api-key", secret);
+      if (r.definition && request && egress && selected) {
+        const { headers, sensitive } = authorize(r.definition, selected, secret);
         if (request.body) headers.set("content-type", "application/json");
         if (egress !== "public") {
           headers.set("x-dev-target", request.url);
@@ -77,9 +107,12 @@ export class ConnectorStore {
         const res = await fetch(egress === "public" ? request.url : egress, {
           method: request.method, headers, body: request.body, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(10000),
         });
+        if (egress !== "public" && res.status === 502 && res.headers.get("x-bucky-connector-transport") === "unavailable") {
+          return { error: "The development Gateway could not connect to the provider. Try again later." };
+        }
         if (!res.ok) return { error: `The provider returned HTTP ${res.status}.` };
-        const text = route ? await customResult(res, route, secret) : await apiResult(res, secret);
-        if (readRecipe && !current()) return refused;
+        const text = route ? await customResult(res, route, sensitive) : await apiResult(res, sensitive);
+        if (!current()) return refused;
         return text ? { ok: true, text } : { error: "The response did not match the approved fields or safety limits." };
       }
       if (!endpoint) return refused;
