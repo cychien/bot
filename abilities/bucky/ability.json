@@ -25,7 +25,7 @@
           "choices": {
             "type": "Choices",
             "props": { "options": { "$state": "/data/options" }, "multi": { "$state": "/data/multi" }, "value": { "$bindState": "/ui/answer" } },
-            "visible": [{ "$state": "/card/open" }, { "$state": "/data/options" }],
+            "visible": { "$state": "/data/options" },
             "on": { "choose": { "action": "bucky.send", "params": { "send": { "$state": "/ui/answer" } } } }
           },
           "hint": { "type": "Text", "props": { "text": "Or type your own answer below.", "tone": "muted" }, "visible": { "$state": "/card/open" } }

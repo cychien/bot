@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { OwnerTools, answer } from "../src/owner.ts";
+import { attachFile } from "../src/artifacts.ts";
 
 const S = "0d7f3a52-6a8e-4c0b-9b0e-2f5d1c3e4a6b";
 
@@ -10,7 +14,7 @@ function harness(turn: string | null = "turn-1") {
   return { frames, ask: (message: object) => answer(message, S, turnOf, (f) => frames.push(f)) };
 }
 
-test("answers the MCP handshake and lists ask_user and notify_user", () => {
+test("answers the MCP handshake and lists the chat tools", () => {
   const { ask } = harness();
   assert.deepEqual(ask({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } }), {
     jsonrpc: "2.0",
@@ -19,7 +23,7 @@ test("answers the MCP handshake and lists ask_user and notify_user", () => {
   });
   assert.equal(ask({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
   const listed = ask({ jsonrpc: "2.0", id: 2, method: "tools/list" }) as { result: { tools: { name: string }[] } };
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ["ask_user", "notify_user"]);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ["ask_user", "notify_user", "attach_file"]);
   assert.deepEqual(ask({ jsonrpc: "2.0", id: 3, method: "resources/list" }), { jsonrpc: "2.0", id: 3, error: { code: -32601, message: "No method resources/list." } });
 });
 
@@ -76,5 +80,45 @@ test("the server answers only a session path with the secret, on localhost", asy
     assert.deepEqual(frames, [{ t: "notify", turn: "turn-1", text: "Look" }]);
   } finally {
     tools.close();
+  }
+});
+
+test("attach_file sends the complete workspace file for this turn and rejects an escaping symlink", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "box-attach-"));
+  const project = { name: "sample", dir: join(folder, "work") };
+  const config = { desk: new URL("wss://desk.example/v1/box/connect"), botToken: "bot-token", project };
+  const transmitted: { url: string; body: string | undefined }[] = [];
+  const tools = new OwnerTools(
+    session => session === S ? "turn-1" : null,
+    () => {},
+    undefined,
+    (turn, path) => attachFile(config, turn, path, async (url, init) => {
+      transmitted.push({ url: String(url), body: init?.body?.toString() });
+      return Response.json({ key: "uploaded", name: "result.csv", size: 6 });
+    }),
+  );
+  try {
+    await mkdir(project.dir);
+    await writeFile(join(project.dir, "result.csv"), "one,2\n");
+    await writeFile(join(folder, "outside"), "private");
+    await symlink(join(folder, "outside"), join(project.dir, "outside"));
+    const { url, secret } = await tools.listen();
+    const call = async (path: string) => {
+      const r = await fetch(`${url}/mcp/${S}`, {
+        method: "POST", headers: { authorization: `Bearer ${secret}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "attach_file", arguments: { path } } }),
+      });
+      return (await r.json() as { result: { isError?: boolean } }).result;
+    };
+    assert.equal((await call("outside")).isError, true);
+    assert.equal((await call("result.csv")).isError, undefined);
+    assert.equal((await call("result.csv")).isError, undefined);
+    assert.equal(transmitted.length, 2);
+    assert.deepEqual(transmitted[0], transmitted[1]);
+    assert.match(transmitted[0]!.url, /^https:\/\/desk\.example\/v1\/box\/artifacts\?turn=turn-1&/);
+    assert.equal(transmitted[0]!.body, "one,2\n");
+  } finally {
+    tools.close();
+    await rm(folder, { recursive: true, force: true });
   }
 });

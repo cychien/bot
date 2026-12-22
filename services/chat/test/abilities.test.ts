@@ -17,7 +17,7 @@ const CODING_VIEW = {
   name: "Coding",
   summary: "Builds, fixes, and ships changes in your repositories.",
   installed: null,
-  latest: "4.2.0",
+  latest: CODING_INSTALL.version,
   needs: [{ connector: "github", why: "Open pull requests and follow checks and reviews on GitHub." }],
   actions: [],
   skills: [],
@@ -154,7 +154,7 @@ describe("the catalog", () => {
     expect(parseChange("*", install)).toBe("Only the role and skills can be shared.");
     expect(parseChange("*", { op: "remove", kind: "ability", key: "coding" })).toBe("Abilities belong to one bot.");
     expect(parseChange("brew-site", { ...install, item: { ...install.item, key: "design" } })).toBe("There is no ability named design.");
-    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: "4.2.0" } } });
+    expect(parseChange("brew-site", install)).toEqual({ op: "put", item: { kind: "ability", key: "coding", body: { version: CODING_INSTALL.version } } });
   });
 });
 
@@ -168,7 +168,7 @@ describe("installing an ability", () => {
     const added = await change(install);
     expect(added.status).toBe(200);
     expect(added.body.rev).toBeGreaterThan(start.rev);
-    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.setup!.steps[0]!.rows[0]!.state])).toEqual([["coding", "4.2.0", "todo"]]);
+    expect(added.body.abilities!.map((a) => [a.id, a.installed, a.setup!.steps[0]!.rows[0]!.state])).toEqual([["coding", CODING_INSTALL.version, "todo"]]);
     expect(added.body.history[0]).toMatchObject({ kind: "ability", key: "coding", added: true, author: "user" });
     const bundle = await pulled();
     expect(bundle.abilities).toEqual([CODING_INSTALL]);
@@ -187,7 +187,7 @@ describe("installing an ability", () => {
     expect(await pulled()).toMatchObject({ instructions: "", abilities: [] });
 
     const undone = await change({ op: "undo", id: removed.body.history[0]!.id });
-    expect(undone.body.abilities!.map((a) => a.installed)).toEqual(["4.2.0"]);
+    expect(undone.body.abilities!.map((a) => a.installed)).toEqual([CODING_INSTALL.version]);
     expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
   });
 
@@ -224,7 +224,7 @@ describe("a release that changes an ability", () => {
     await runInDurableObject(desk(env), (_, state) => void new Desk(state, env));
     expect(await rows()).toEqual([
       { version: 1, body: '{"version":"1"}', author: "user" },
-      { version: 2, body: '{"version":"4.2.0"}', author: "bucky" },
+      { version: 2, body: JSON.stringify({ version: CODING_INSTALL.version }), author: "bucky" },
     ]);
     expect((await pulled() as unknown as { rev: number }).rev).toBe(before + 1);
     const { id, at, ...entry } = (await info()).history[0]!;

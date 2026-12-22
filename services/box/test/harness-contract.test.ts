@@ -136,6 +136,18 @@ for (const [name, the] of HARNESSES) {
       assert.equal(local(), before);
     });
 
+    it("opens a separate terminal with local provider settings and no resume arguments", () => {
+      const local = { ...config(), modelAuth: { kind: "native" } as const };
+      const provider = { CODEX_HOME: join(root, "codex"), CLAUDE_CONFIG_DIR: join(root, "claude"), ANTHROPIC_BASE_URL: "https://provider.example", OPENAI_BASE_URL: "https://provider.example/v1", OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "https://logs.example" };
+      const vars = { ...env(), ...provider };
+      const harness = name === "claude" ? new ClaudeHarness(local, undefined, undefined, vars) : new CodexHarness(local, undefined, undefined, vars);
+      const spec = harness.terminal({ session: { id: SESSION, fresh: true }, native: null, choice: { model: null, effort: null }, owner: null, machine: null });
+      for (const [key, value] of Object.entries(provider)) assert.equal(spec.env[key], value);
+      assert.equal(spec.cwd, local.project.dir);
+      assert.equal(spec.env.BOT_TOKEN, local.botToken);
+      assert.equal(spec.argv.some((arg) => arg === "--resume" || arg === "resume"), false);
+    });
+
     it("finishes each sent turn exactly once, with its reply", async () => {
       const run = new Run(make());
       run.session.send({ turn: "t1", content: "hello", choice: null });
@@ -153,6 +165,29 @@ for (const [name, the] of HARNESSES) {
           ["exited", null, null],
         ],
       );
+    });
+
+    it("keeps the harness outcome when a new host request is declined and offers continuation when blocked", async () => {
+      const run = new Run(make());
+      try {
+        run.session.send({ turn: "t1", content: "native interaction", choice: null });
+        await run.until("t1", () => run.finished("t1").length === 1);
+        assert.deepEqual(run.finished("t1").map(e => e.outcome), [{ kind: "done", nativeUnavailable: true }]);
+        assert.match(run.finished("t1")[0]!.reply, /echo: native interaction/);
+        assert.doesNotMatch(JSON.stringify(run.events), /do-not-publish-native-request/);
+        run.session.send({ turn: "t2", content: "again", choice: null });
+        await run.until("t2", () => run.finished("t2").length === 1);
+        assert.deepEqual(run.finished("t2").map(e => e.outcome), [{ kind: "done" }]);
+        run.session.send({ turn: "t3", content: "native interaction blocked", choice: null });
+        await run.until("t3", () => run.finished("t3").length === 1);
+        assert.deepEqual(run.finished("t3")[0]!.outcome, { kind: "native-required" });
+        run.session.send({ turn: "t4", content: "native interaction failed", choice: null });
+        await run.until("t4", () => run.finished("t4").length === 1);
+        assert.deepEqual(run.finished("t4")[0]!.outcome, { kind: "error", message: "Job cancelled upstream", nativeUnavailable: true });
+        assert.doesNotMatch(JSON.stringify(run.events), /do-not-publish-native-request/);
+      } finally {
+        await run.session.close("wait");
+      }
     });
 
     it("finishes a turn interrupted when the process dies under it, and stopped when the owner stops it", async () => {

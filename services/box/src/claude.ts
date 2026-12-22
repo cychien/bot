@@ -105,9 +105,10 @@ export class AuthError extends Error {}
 /** The harness receives the configured sign-in and the local endpoints for telemetry and tools. */
 export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxConfig, machine: MachineAuth | null = null): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(base)) if (value !== undefined && !key.startsWith("ANTHROPIC_")) env[key] = value;
-  for (const key of OTHER_ROUTES) delete env[key];
+  for (const [key, value] of Object.entries(base)) if (value !== undefined) env[key] = value;
   delete env.AUTORUN_BOUNDARY_PID;
+  if (auth.kind === "native") return { ...env, BOT_GATEWAY_URL: config.gateway.href.replace(/\/$/, ""), BOT_TOKEN: config.botToken };
+  for (const key of [...OTHER_ROUTES, ...Object.keys(env).filter((key) => key.startsWith("ANTHROPIC_"))]) delete env[key];
   if (auth.kind === "api-key") {
     const key = base[auth.keyEnv];
     if (!key) throw new AuthError(`modelAuth is api-key but ${auth.keyEnv} is not set`);
@@ -180,6 +181,7 @@ export type StreamMessage =
   | { type: "models"; models: ModelOption[] }
   /** Any other answer to a control request the box wrote. */
   | { type: "control" }
+  | { type: "host-request"; id: string }
   /** With --replay-user-messages, the owner's message echoed back: Claude Code took the turn. */
   | { type: "user"; isReplay: true }
   /** Tool calls' outputs, which Claude Code hands the model as a user message. */
@@ -241,6 +243,9 @@ export function parseLine(line: string): StreamMessage | null {
     return { type: "task", id: m.task_id, toolUseId: typeof m.tool_use_id === "string" ? m.tool_use_id : null };
   }
   if (m.type === "system" && m.subtype === "task_progress") return { type: "task_progress" };
+  if (m.type === "control_request" && typeof m.request_id === "string" && object(m.request)) {
+    return { type: "host-request", id: m.request_id };
+  }
   if (m.type === "control_response") {
     const list = object(object(m.response)?.response)?.models;
     const offered = Array.isArray(list) ? models(list.map(modelOption)) : null;
@@ -310,6 +315,7 @@ export const FRESH_READING: Reading = { turn: null, started: false, totals: null
 /** A turn's frame before the journal numbers it: everything the box says about a turn. */
 export type Emit =
   | Omit<Extract<BoxFrame, { t: "accepted" }>, "seq">
+  | Omit<Extract<BoxFrame, { t: "steered" }>, "seq">
   | Omit<Extract<BoxFrame, { t: "started" }>, "seq">
   | Extract<BoxFrame, { t: "progress" }>
   | Extract<BoxFrame, { t: "delta" }>
@@ -342,6 +348,7 @@ export function translate(message: StreamMessage, reading: Reading, session: str
     case "system":
     case "models":
     case "control":
+    case "host-request":
     case "tasks":
     case "task":
     case "task_progress":

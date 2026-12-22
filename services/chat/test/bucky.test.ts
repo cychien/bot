@@ -9,7 +9,7 @@ import type { CardView } from "../src/clientwire";
 import { Desk, desk } from "../src/desk";
 import type { Settings } from "../src/config";
 import type { BuckyAnswer, BuckyCall } from "../src/wire";
-import { Box, T0, call, device, fakeWorld, now, reset, rows, setNow, tick } from "./harness";
+import { Box, T0, call, device, fakeWorld, inbox, now, reset, rows, setNow, tick } from "./harness";
 
 beforeEach(async () => {
   await reset();
@@ -122,6 +122,32 @@ describe("the bot's own settings", () => {
     expect(JSON.parse(other.text).slice(0, 3)).toMatchObject(["slack", "github", "google"].map((key) => ({
       key, body: { enabled: false, status: "not_connected", setupUrl: "https://app.example.com/bots/seo/info?section=connections&" + key },
     })));
+  });
+
+  it("reports the current bot's GitHub grants on demand and sees a saved access change in the same turn", async () => {
+    await asked("Open a pull request for garden");
+    await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });
+    const grant = async (access: "read" | "write") => {
+      const response = await call("/v1/client/bots/brew-site/github", {
+        method: "PUT", session: "cs_phone", body: JSON.stringify({ installation: 77, repos: [{ id: 501, access }] }),
+      });
+      expect(response.status).toBe(200);
+    };
+    const github = async (token = "bot-brew") => {
+      const reply = await bucky({ id: crypto.randomUUID(), tool: "list_settings", args: { kind: "connector", key: "github" } }, token);
+      return JSON.parse(reply.text)[0].body;
+    };
+    await grant("read");
+    const connection = await github();
+    expect(connection.repos).toEqual([{ slug: "cychien/garden", access: "read" }]);
+    expect(connection.setupUrl).toBe("https://app.example.com/bots/brew-site/info?section=connections&github");
+    expect(connection.use).toContain("Can push");
+    expect((await github("bot-seo")).repos).toBeUndefined();
+    expect((await bucky({ id: "all", tool: "list_settings", args: { kind: "connector" } })).text).not.toContain("cychien/garden");
+    await grant("write");
+    expect((await github()).repos).toEqual([{ slug: "cychien/garden", access: "write" }]);
+    await desk(env).connectorEdited("brew-site", "github", "toggle", false);
+    expect((await github()).repos).toBeUndefined();
   });
 
   it("keeps a warm session ready when only a schedule changes", async () => {
@@ -750,6 +776,7 @@ describe("portable bot primitives", () => {
     const read = { method: "GET", path: "/orders" };
     expect((await ask("orders")).text).toContain("section=connections&review=orders");
     expect(JSON.parse((await ask("new-order")).text)).toMatchObject({ key: "orders", body: { status: "pending" } });
+    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "connection" }]);
     expect((await use(read)).ok).toBe(false);
     const grant = { op: "connect", provider: "api", definition, operations: ["request"], secret: "test-private-order-key" };
     for (const change of [{ host: "different.example.com" }, { auth: "x-api-key" }]) {
@@ -757,6 +784,7 @@ describe("portable bot primitives", () => {
     }
     const approved = await edit(grant);
     expect(approved.ok).toBe(true);
+    expect((await inbox()).items).toEqual([]);
     expect(await approved.text()).not.toContain(grant.secret);
     expect(JSON.parse((await use(read)).text)).toMatchObject({ account: "owner", bot: "brew-site", id: "orders", operation: "request", input: read });
     const other = await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app", caps: ["config"] });
@@ -779,6 +807,56 @@ describe("portable bot primitives", () => {
     await edit({ op: "remove" });
     expect((await use(read)).ok).toBe(false);
     expect(JSON.stringify(await rows("SELECT * FROM chat_messages"))).not.toContain(grant.secret);
+  });
+
+  it("keeps the original credential live during review and lets the owner approve, rotate and revoke just the added key", async () => {
+    await asked("Read orders and issue a refund.");
+    const definition = { host: "orders.example.com", auth: "x-api-key" };
+    const args = { id: "orders", provider: "api", reason: "Read orders", definition };
+    const ask = (extra: object = {}) => bucky({ id: crypto.randomUUID(), tool: "request_connector", args: { ...args, ...extra } });
+    const edit = (body: object) => call("/v1/client/bots/brew-site/connectors/orders", { session: "cs_phone", method: "POST", body: JSON.stringify(body) });
+    const connection = async () => (await info("brew-site")).connections![0]!;
+    const use = (credentials?: string[]) => bucky({
+      id: crypto.randomUUID(), tool: "call_connector", args: { id: args.id, operation: "request", input: { method: "GET", path: "/orders", credentials } },
+    });
+    const first = { op: "connect", provider: "api", definition, operations: ["request"], secret: "original-key" };
+    const extra = { key: "refunds", header: "X-Refund-Secret" };
+    const request = { definition: { host: definition.host, auth: "headers", fields: [extra] }, reason: "Issue refunds" };
+    expect((await ask()).ok).toBe(true);
+    expect((await edit(first)).ok).toBe(true);
+    expect((await ask({ definition: { ...definition, host: "other.example.com" } })).ok).toBe(false);
+    expect((await ask(request)).text).toContain("review=orders");
+    const expansion = (await connection()).expansion!;
+    expect(expansion.definition.extra).toEqual([{ ...extra, reason: request.reason }]);
+    expect((await use()).ok).toBe(true);
+    expect((await use(["refunds"])).ok).toBe(false);
+    expect((await ask({ definition: { ...definition, auth: "basic" } })).ok).toBe(false);
+    const listed = JSON.parse((await ask()).text);
+    expect(listed.body).toMatchObject({ status: "connected", awaitingApproval: ["refunds"], defaults: ["api-key"] });
+    expect((await edit({ op: "decline", definition, expansion })).ok).toBe(true);
+    expect((await connection()).expansion).toBeUndefined();
+    expect((await use()).ok).toBe(true);
+    const approve = { op: "approve", definition, expansion, secret: { refunds: "additional-key" } };
+    expect((await edit(approve)).status).toBe(409);
+    expect((await ask(request)).ok).toBe(true);
+    expect((await edit({ ...approve, secret: { ...approve.secret, "api-key": "override" } })).status).toBe(400);
+    expect((await edit({ ...approve, expansion: { ...expansion, reason: "changed" } })).status).toBe(409);
+    expect((await edit({ op: "toggle", enabled: false })).ok).toBe(true);
+    const response = await edit(approve);
+    expect(response.ok).toBe(true);
+    expect(await response.text()).not.toContain("additional-key");
+    expect((await use(["refunds"])).ok).toBe(false);
+    expect((await edit({ op: "toggle", enabled: true })).ok).toBe(true);
+    expect((await use(["api-key", "refunds"])).ok).toBe(true);
+    expect((await edit({ ...first, definition: expansion.definition, secret: { refunds: "rotated-key" } })).ok).toBe(true);
+    expect((await edit({ op: "revoke", definition: expansion.definition, key: "refunds" })).ok).toBe(true);
+    expect((await use(["refunds"])).ok).toBe(false);
+    expect((await use()).ok).toBe(true);
+    expect((await ask({ id: "sandbox", separate: true })).ok).toBe(true);
+    expect((await ask({ id: "unknown" })).text).toContain("Multiple connections");
+    expect((await info("brew-site")).connections).toHaveLength(2);
+    const data = JSON.stringify(await rows("SELECT * FROM connections"));
+    for (const value of ["original-key", "additional-key", "rotated-key"]) expect(data).not.toContain(value);
   });
 
   it("requires an exact grant for a new destination and operations before allowing access", async () => {

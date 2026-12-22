@@ -137,6 +137,11 @@ export class CodingPulls {
     return this.sql.exec<Tracked>("SELECT * FROM coding_pulls WHERE repo = ? AND number = ?", repo, number).toArray()[0];
   }
 
+  automatic(bot: BotId, slug: string, number: number, head: string): boolean {
+    return this.sql.exec("SELECT 1 FROM coding_pulls WHERE bot = ? AND slug = ? AND number = ? AND head = ? AND mode = 'auto' LIMIT 1",
+      bot, slug, number, head).toArray().length > 0;
+  }
+
   register(p: Publication, login: string, revise: boolean, pending: boolean): string | null {
     const old = this.get(p.repo, p.number);
     const matches = (r: Tracked) => r.bot === p.bot && r.installation === p.installation && r.login === login;

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { type AttachmentRef, type BotView, DEFAULT_MODEL, type MessageView, type ServerFrame, type TabView } from "../../src/clientwire";
-import { ApiError, me, signOut } from "./api";
+import { type AttachmentRef, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
+import { ApiError, chatHistory, me, signOut } from "./api";
 import { TurnTimings } from "./latency";
 import { clear, load, save } from "./cache";
 import { takeOpenIntent } from "./intent";
@@ -19,6 +19,7 @@ import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
 import { EMPTY, type State, closedTabs, conversationOf, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount, tabLayout } from "./store";
 
+const Inbox = lazy(() => import("./Inbox").then((m) => ({ default: m.Inbox })));
 const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
 const SignIn = lazy(() => import("./SignIn").then((m) => ({ default: m.SignIn })));
 const NewBot = lazy(() => import("./NewBot").then((m) => ({ default: m.NewBot })));
@@ -65,8 +66,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [place, setPlace] = useState<Place | null>(() => placeInPath());
   const [making, setDialog] = useState<boolean | null>(() => location.pathname === "/new" ? true : null);
   const setMaking = (open: boolean) => setDialog((previous) => previous === null && !open ? null : open);
-  const [reading, setReading] = useState(() => location.pathname.startsWith("/library"));
-  const [settings, setSettings] = useState(settingsInPath);
+  const [page, setPage] = useState(pageInPath);
   const notifications = useNotifications();
   const setup = useSetup();
   const wide = useWide();
@@ -134,34 +134,31 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     const onPop = () => {
       setPlace(placeInPath());
       setMaking(false);
-      setReading(location.pathname.startsWith("/library"));
-      setSettings(settingsInPath());
+      setPage(pageInPath());
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  function open(bot: string | null, replace = false, tab: string | null = null, info = false) {
-    const next = bot ? { bot, tab, info } : null;
+  function open(bot: string | null, replace = false, tab: string | null = null, info = false, message?: number) {
+    const next = bot ? { bot, tab, info, message } : null;
     history[replace ? "replaceState" : "pushState"](null, "", pathOf(next));
     setPlace(next);
     setMaking(false);
-    setReading(false);
-    setSettings(null);
+    setPage(null);
   }
 
   function toggleInfo(bot: string) {
-    if (!wide) return open(bot, false, place?.tab ?? null, !place?.info);
+    if (!wide) return open(bot, false, place?.tab ?? null, !place?.info, place?.message);
     localStorage.setItem("infoOpen", infoOpen ? "0" : "1");
     setInfoOpen(!infoOpen);
   }
 
-  function openSettings(path: SettingsPath) {
-    if (location.pathname !== path) history.pushState(null, "", path);
+  function openPage(path: SettingsPath | "/inbox", replace = false) {
+    if (location.pathname !== path) history[replace ? "replaceState" : "pushState"](null, "", path);
     setPlace(null);
     setMaking(false);
-    setReading(false);
-    setSettings(path);
+    setPage(path);
   }
 
   function startMaking() {
@@ -174,8 +171,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     if (location.pathname !== "/") history.replaceState(null, "", "/");
     setPlace(null);
     setMaking(false);
-    setReading(false);
-    setSettings(null);
+    setPage(null);
   }, [setup.done]);
 
   // `/new` opens the New bot dialog over the home page; the dialog itself has no address.
@@ -240,12 +236,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   async function older(bot: string, tab: string) {
     const first = state.messages[tab]?.[0];
-    const res = await fetch(`/v1/client/bots/${encodeURIComponent(bot)}/messages?tab=${encodeURIComponent(tab)}&limit=50${first ? `&before=${first.id}` : ""}`, {
-      credentials: "same-origin",
-    });
-    if (!res.ok) return;
-    const { messages } = (await res.json()) as { messages: MessageView[] };
-    dispatch({ kind: "older", tab, messages, complete: messages.length < 50 });
+    const page = await chatHistory(bot, tab, 50, first?.id).catch(() => null);
+    if (page) dispatch({ kind: "older", tab, messages: page.messages, complete: page.messages.length < 50 });
   }
 
   async function leave() {
@@ -255,14 +247,14 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   const locked = setup.done === false || (setup.done === null && state.bots.length === 0);
-  const elsewhere = !locked && (reading || settings !== null);
+  const elsewhere = !locked && page !== null;
   const homeBot = narrow || locked || elsewhere ? null : state.bots[0];
   const bot = (place ? state.bots.find((b) => b.id === place.bot) : homeBot) ?? null;
   const selected = bot?.id ?? null;
   const layout = bot ? tabLayout(state, bot.id) : null;
   const tabs = bot ? [...openTabs(state, bot.id), ...closedTabs(state, bot.id)] : [];
   const requested = place?.tab ? tabs.find((t) => t.id === place.tab) : undefined;
-  const tab = (requested?.closedAt === null ? requested : tabs.find((t) => t.id === layout?.active)) ?? null;
+  const tab = requested?.closedAt != null ? null : requested ?? tabs.find((t) => t.id === layout?.active) ?? null;
   const tabId = tab?.id ?? null;
   const visible = new Set(layout?.open);
   if (tabId) visible.add(tabId);
@@ -271,16 +263,21 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     if (selected && tabId) send(selected, tabId, text, attachments);
   }, [send, selected, tabId]);
 
+  const opened = useRef<Place | null>(null);
   useEffect(() => {
     if (requested && requested.closedAt !== null && link === "open") {
+      if (opened.current === place && requested.automation) {
+        openPage("/inbox", true);
+        return;
+      }
       const { bot, id } = requested;
       if (!tabFrame({ t: "tab", op: "reopen", bot, tab: id })) return;
       dispatch({ kind: "tab", tab: { ...requested, closedAt: null } });
-      if (!state.messages[id]?.length) void older(bot, id);
-    } else if (selected && tabId && tabId !== layout?.active) {
-      dispatch({ kind: "select-tab", bot: selected, id: tabId });
+    } else {
+      if (requested?.closedAt === null) opened.current = place;
+      if (selected && tabId && tabId !== layout?.active) dispatch({ kind: "select-tab", bot: selected, id: tabId });
     }
-  }, [selected, requested, tabId, layout?.active, link]);
+  }, [selected, requested, tabId, layout?.active, link, place]);
 
   const reads = useRef<BroadcastChannel | null>(null);
   useEffect(() => {
@@ -327,8 +324,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       const next = placeInPath();
       setPlace(next && { ...next, tab: next.tab ?? mainTabOf(next.bot) });
       setMaking(false);
-      setReading(false);
-      setSettings(null);
+      setPage(null);
     };
     const onMessage = (e: MessageEvent) => {
       const url = (e.data as { open?: unknown } | null)?.open;
@@ -356,9 +352,13 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   const showInfo = bot !== null && (wide ? infoOpen : place?.info === true);
   const chatting = !locked && bot !== null;
+  function readInbox(id: number, through: boolean) {
+    linkRef.current?.send({ t: "inbox-read", id, through });
+  }
   const chat = bot && {
     bot,
     sessions,
+    onCloseTab: closeTab,
     link,
     info: showInfo,
     onBack: () => open(null),
@@ -375,12 +375,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         narrow={narrow}
         selected={selected}
         collapsed={collapsed && !narrow}
-        settings={locked ? null : settings}
+        page={locked ? null : page}
         setup={setup}
         locked={locked}
         onHome={() => open(null)}
         onOpen={(b, t) => open(b, false, t)}
-        onSettings={openSettings}
+        onPage={openPage}
         onNew={startMaking}
         onCollapse={() => setCollapsed(!collapsed)}
         onSignOut={() => void leave()}
@@ -388,13 +388,28 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       <main className={`pane${chatting || elsewhere || locked ? "" : " empty"}`}>
         {locked ? (
           <Welcome offline={link !== "open"} setup={setup} onMake={startMaking} />
-        ) : settings ? (
+        ) : page === "/inbox" ? (
           <Suspense fallback={loading}>
-            <SettingsPage key={settings} path={settings} notifications={notifications} seq={state.infoSeq["*"]} offline={link !== "open"} bots={state.bots} onBack={() => open(null)} />
+            <Inbox
+              bots={state.bots}
+              unread={state.inboxUnread}
+              revision={state.inboxSeq}
+              offline={link !== "open"}
+              onBack={() => open(null)}
+              onRead={readInbox}
+              onOpen={(item) => {
+                if (!item.read) readInbox(item.id, false);
+                open(item.bot, false, item.tab, false, item.id);
+              }}
+            />
           </Suspense>
-        ) : reading ? (
+        ) : page === "/library" ? (
           <Suspense fallback={loading}>
             <Library sync={state.library} onSync={(sync) => dispatch({ kind: "frame", frame: { t: "library", sync } })} onBack={() => open(null)} />
+          </Suspense>
+        ) : page ? (
+          <Suspense fallback={loading}>
+            <SettingsPage key={page} path={page} notifications={notifications} seq={state.infoSeq["*"]} offline={link !== "open"} bots={state.bots} onBack={() => open(null)} />
           </Suspense>
         ) : bot && chat ? (
           <Suspense fallback={loading}>
@@ -412,11 +427,11 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
                 live={liveTurn(state, tab.id)}
                 onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
-                onCloseTab={closeTab}
+                targetMessage={place?.message}
                 onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
-                onView={(view) => {
+                onView={(view, standalone) => {
                   setNotice(null);
-                  linkRef.current?.send({ t: "view", bot: bot.id, tab: tab.id, view, ...terminalSize(window.innerWidth, window.innerHeight - 120) });
+                  linkRef.current?.send({ t: "view", bot: bot.id, tab: tab.id, view, ...terminalSize(window.innerWidth, window.innerHeight - 120), ...(standalone ? { standalone } : {}) });
                 }}
                 notice={notice?.tab === tab.id ? notice.text : null}
                 onNotice={() => setNotice(null)}
@@ -425,10 +440,13 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
                 onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
                 onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
-                onFresh={() => linkRef.current?.send({ t: "fresh", bot: bot.id, tab: tab.id })}
+                onFresh={() => {
+                  if (place?.message) open(bot.id, true, tab.id, place.info);
+                  linkRef.current?.send({ t: "fresh", bot: bot.id, tab: tab.id });
+                }}
                 onOlder={() => older(bot.id, tab.id)}
               />
-            ) : (
+            ) : requested && link === "open" ? loading : (
               <Chat key={bot.id} {...chat} tab={null} />
             )}
           </Suspense>
@@ -474,18 +492,24 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 interface Place {
   bot: string;
   tab: string | null;
+  message?: number;
   /** The bot's info instead of its chat, on a screen too narrow for both. */
   info: boolean;
 }
 
-function settingsInPath(): SettingsPath | null {
+function pageInPath(): SettingsPath | "/library" | "/inbox" | null {
   const path = location.pathname;
-  return path === "/settings" || path === "/billing" ? path : null;
+  if (path.startsWith("/library")) return "/library";
+  if (/^\/bots\/[^/]+\/inbox(?:\/info)?$/.test(path)) return "/inbox";
+  return path === "/settings" || path === "/billing" || path === "/inbox" ? path : null;
 }
 
 function placeInPath(): Place | null {
   const m = /^\/bots\/([^/]+)(?:\/tabs\/([^/]+))?(\/info)?$/.exec(location.pathname);
-  return m ? { bot: decodeURIComponent(m[1]!), tab: m[2] ? decodeURIComponent(m[2]) : null, info: m[3] !== undefined } : null;
+  if (!m) return null;
+  const message = m[2] ? Number(new URLSearchParams(location.search).get("message")) : 0;
+  return { bot: decodeURIComponent(m[1]!), tab: m[2] ? decodeURIComponent(m[2]) : null, info: m[3] !== undefined,
+    message: Number.isSafeInteger(message) && message > 0 ? message : undefined };
 }
 
 const WIDE = "(min-width: 1100px)";
@@ -514,8 +538,8 @@ function useMedia(media: string): boolean {
 function pathOf(place: Place | null): string {
   if (!place) return "/";
   const bot = `/bots/${encodeURIComponent(place.bot)}`;
-  const at = place.tab && place.tab !== mainTabOf(place.bot) ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
-  return place.info ? `${at}/info` : at;
+  const at = place.tab && (place.message || place.tab !== mainTabOf(place.bot)) ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
+  return `${at}${place.info ? "/info" : ""}${place.message ? `?message=${place.message}` : ""}`;
 }
 
 /** What a tab with no conversation yet runs on: the bot's agent and default model, with the effort last picked for it. */

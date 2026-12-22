@@ -4,24 +4,35 @@ import { repositorySelection } from "../web/src/githubSelection";
 
 describe("connection setup", () => {
   const connection = { id: "github", provider: "github", label: "GitHub orbit, 1 repository", canAsk: [] };
-  const linked = "orbit · No repositories selected";
   const authorize = { provider: null, url: async () => "https://example.com" };
 
-  it("shows a linked account in both views without granting the bot any repositories", () => {
-    expect(connectionState([], "github", { linked })).toEqual({
-      action: "Configure", connected: true, installed: true, detail: linked, connection: undefined,
+  it("only shows Connected for the bot with an explicit connection, even when the same account can authorize another bot", () => {
+    expect(connectionState([], "github", {})).toEqual({
+      action: "Connect", connected: false, installed: false, detail: undefined, connection: undefined,
     });
-    expect(connectionState([connection], "github", { linked })).toMatchObject({
+    expect(connectionState([connection], "github", {})).toMatchObject({
       action: "Configure", connected: true, installed: true, detail: connection.label, connection,
     });
+    expect(connectionState([{ ...connection, id: "other" }], "github")).toMatchObject({ installed: false, connected: false });
+    expect(connectionState([], "google", {})).toMatchObject({ installed: false, connected: false });
   });
 
   it("distinguishes accounts that need consent, sign-in or resuming", () => {
     expect(connectionState([], "github", { authorize })).toMatchObject({ action: "Connect", connected: false, installed: false });
     expect(connectionState([{ ...connection, pending: true }], "github")).toMatchObject({ action: "Connect", installed: false });
     expect(connectionState([connection], "google")).toMatchObject({ action: "Connect", installed: false });
-    expect(connectionState([], "github", { linked, authorize })).toMatchObject({ action: "Sign in", installed: true, connected: false });
-    expect(connectionState([{ ...connection, enabled: false }], "github", { linked, authorize })).toMatchObject({ action: "Resume", connected: false });
+    expect(connectionState([connection], "github", { authorize })).toMatchObject({ action: "Sign in", installed: true, connected: false });
+    expect(connectionState([{ ...connection, enabled: false }], "github", { authorize })).toMatchObject({ action: "Resume", connected: false });
+  });
+
+  it("lets the bot configure a selected identity even before it has repository access", () => {
+    expect(connectionState([], "github", { identity: "garden" })).toMatchObject({
+      action: "Configure", connected: true, installed: true, detail: "Signed in as garden",
+    });
+    expect(connectionState([connection], "github", { identity: "new-user" })).toMatchObject({
+      action: "Configure", connected: true, detail: "Signed in as new-user",
+    });
+    expect(connectionState([{ ...connection, enabled: false }], "github", { identity: "garden" })).toMatchObject({ action: "Resume", connected: false });
   });
 
   it("only resumes the matching bot, provider and callback shape during an authorization attempt", () => {

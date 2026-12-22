@@ -26,7 +26,14 @@ describe("prepareTurn", () => {
       handoff: { kind: "seed", messages: [{ role: "bot", text: "bbbb", at: 101, via: "claude" }, { role: "owner", text: "cc", at: 102, via: null }, { role: "bot", text: "dd", at: 103, via: "claude" }], omitted: 1 },
       through: 4,
     });
-    expect(prepareTurn(null, log("x", "yyyyyyyyyy"), 4)).toEqual({ handoff: { kind: "seed", messages: [{ role: "bot", text: "yyyy", at: 101, via: "claude" }], omitted: 1 }, through: 2 });
+    expect(prepareTurn(null, log("x", "yyyyyyyyyy"), 4)).toEqual({ handoff: { kind: "seed", messages: [{ role: "bot", text: "yyyy", at: 101, via: "claude" }], omitted: 1, truncated: true }, through: 2 });
+  });
+
+  it("counts history excluded by the database window as well as the character budget", () => {
+    const recent = log("one", "two", "three", "four").slice(2);
+    expect(prepareTurn(null, recent, 10).handoff?.omitted).toBe(2);
+    expect(prepareTurn(held(1), recent, 4).handoff?.omitted).toBe(2);
+    expect(prepareTurn(held(4), recent, 4, true).handoff?.omitted).toBe(3);
   });
 
   it("seeds a reseeded harness from the whole log even when it had consumed it, and an empty conversation with an empty seed", () => {

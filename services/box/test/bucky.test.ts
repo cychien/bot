@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { BuckyAnswer, BuckyCall } from "../../chat/src/wire.ts";
+import { openReplyFile, turnContent } from "../src/attachments.ts";
 import { changeUrl, forward } from "../src/bucky.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { codexArgs } from "../src/harness/codex.ts";
@@ -55,6 +56,36 @@ test("tells the model nothing changed when the Desk cannot be reached or answers
   assert.deepEqual(await forward(DESK, "bot-1", CALL, down), { ok: false, text: `Bucky could not be reached (no connection), ${refused}` });
 });
 
+test("conversation files use the original bytes, keep same-name account uploads distinct, and never overwrite workspace edits", async t => {
+  const root = mkdtempSync(join(tmpdir(), "box-history-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const config = { project: { dir: root, name: "brew" }, desk: DESK, botToken: "bot-1" };
+  const refs = ["1", "2"].map(n => ({
+    key: `files/aaaaaaaaaaaaaaaa/brew/${n.repeat(36)}/same.txt`, name: "same.txt", mime: "text/plain", size: 1,
+  }));
+  const download: typeof fetch = async (url, init) => {
+    assert.equal(init?.redirect, "error");
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer bot-1");
+    return new Response(decodeURIComponent(String(url)).includes(refs[0]!.key) ? "A" : "B");
+  };
+  await turnContent(config, "", refs, download);
+  const original = refs.map(r => join(root, "attachments", r.key.split("/").at(-2)!, r.name));
+  assert.deepEqual(original.map(p => readFileSync(p, "utf8")), ["A", "B"]);
+  writeFileSync(original[0]!, "changed");
+  const open: BuckyCall = { ...CALL, tool: "read_conversation", args: { file: "123.1" } };
+  const answer = await forward(DESK, "bot-1", open, respond(200, { ok: true, text: "", attachment: refs[0] }));
+  const restored = await openReplyFile(config, answer, download);
+  assert.equal(restored.ok, true);
+  assert.equal(readFileSync(JSON.parse(restored.text).path, "utf8"), "A");
+  assert.equal(readFileSync(original[0]!, "utf8"), "changed");
+  assert.equal(restored.text.includes("files/"), false);
+  assert.equal((await openReplyFile(config, answer, respond(200, "corrupt"))).ok, false);
+  assert.equal((await openReplyFile(config, { ...answer, attachment: { ...refs[0]!, name: "../bad" } }, download)).ok, false);
+  const redirected = mkdtempSync(join(root, "linked-"));
+  symlinkSync(root, join(redirected, "attachments"));
+  assert.equal((await openReplyFile({ ...config, project: { dir: redirected, name: "brew" } }, answer, download)).ok, false);
+});
+
 test("lists bucky's tools and relays a call with the session's running turn", async () => {
   const sent: BuckyCall[] = [];
   const send = async (call: BuckyCall): Promise<BuckyAnswer> => {
@@ -71,7 +102,7 @@ test("lists bucky's tools and relays a call with the session's running turn", as
   assert.match(JSON.stringify(listed.result.tools.find((t) => t.name === "list_settings")?.inputSchema), /"focus"/);
   assert.match(JSON.stringify(listed.result.tools.find((t) => t.name === "change_setting")?.inputSchema), /"required":\["kind","key","body"\]/);
   assert.match(listed.result.tools.find((t) => t.name === "change_setting")!.description, /kind 'memory'/);
-  assert.deepEqual(listed.result.tools.map(t => t.name), ["search_context", "list_settings", "change_setting", "finish_silently", "execute"]);
+  assert.deepEqual(listed.result.tools.map(t => t.name), ["read_conversation", "search_context", "list_settings", "change_setting", "finish_silently", "execute"]);
 
   assert.deepEqual(await ask({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "change_setting", arguments: CALL.args } }), {
     jsonrpc: "2.0",

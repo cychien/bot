@@ -9,12 +9,13 @@ import { DurableObject } from "cloudflare:workers";
 import { FOUNDER, accountId } from "../../gateway/src/identity";
 import { deskOf } from "./desk";
 import type { Env } from "./env";
-import { TERMINAL_REDIAL_MS, TERMINAL_REDRAW } from "./wire";
+import { TERMINAL_READY, TERMINAL_REDIAL_MS, TERMINAL_REDRAW, TERMINAL_WAIT } from "./wire";
 
 export const TICKET_TTL_MS = 60_000;
 export const TERMINAL_IDLE_MS = 30 * 60_000;
 /** How stale the idle alarm may run: activity moves it at most this often. */
 const TOUCH_EVERY_MS = 60_000;
+const HELD_OUTPUT_BYTES = 1 << 20;
 
 export type TerminalSide = "device" | "box";
 
@@ -49,6 +50,8 @@ export function newTicket(): string {
 
 export class Terminal extends DurableObject<Env> {
   private touchedAt = 0;
+  private readonly output: ArrayBuffer[] = [];
+  private outputBytes = 0;
 
   async open(claims: TicketClaims, now = Date.now()): Promise<void> {
     if (await this.ctx.storage.get<Stored>("terminal")) return;
@@ -75,8 +78,13 @@ export class Terminal extends DurableObject<Env> {
     this.ctx.acceptWebSocket(pair[1], [side]);
     for (const old of olds) hangUp(old, 1000, "replaced");
     if (this.paired()) {
+      for (const device of this.live("device")) device.send(TERMINAL_READY);
       if (side === "box" && stored.size) pair[1].send(stored.size);
-      if (side === "device") for (const box of this.live("box")) box.send(TERMINAL_REDRAW);
+      if (side === "device") {
+        for (const bytes of this.output.splice(0)) pair[1].send(bytes);
+        this.outputBytes = 0;
+        for (const box of this.live("box")) box.send(TERMINAL_REDRAW);
+      }
       await this.touch(Date.now(), true);
     }
     return new Response(null, { status: 101, webSocket: pair[0] });
@@ -89,7 +97,12 @@ export class Terminal extends DurableObject<Env> {
       const stored = await this.ctx.storage.get<Stored>("terminal");
       if (stored && !stored.ended) await this.ctx.storage.put("terminal", { ...stored, size: data } satisfies Stored);
     }
-    for (const peer of this.live(other(side))) {
+    const peers = this.live(other(side));
+    if (side === "box" && peers.length === 0 && typeof data !== "string" && this.outputBytes + data.byteLength <= HELD_OUTPUT_BYTES) {
+      this.output.push(data);
+      this.outputBytes += data.byteLength;
+    }
+    for (const peer of peers) {
       try {
         peer.send(data);
       } catch {
@@ -103,6 +116,7 @@ export class Terminal extends DurableObject<Env> {
     const side = sideOf(this.ctx.getTags(ws));
     if (side && this.live(side).some((live) => live !== ws)) return;
     if (side === "box" && code === 1000) return this.end("closed");
+    if (side === "box") for (const device of this.live("device")) device.send(TERMINAL_WAIT);
     const stored = await this.ctx.storage.get<Stored>("terminal");
     if (stored && !stored.ended) await this.ctx.storage.setAlarm(Date.now() + TERMINAL_REDIAL_MS);
   }
@@ -121,6 +135,8 @@ export class Terminal extends DurableObject<Env> {
     const stored = await this.ctx.storage.get<Stored>("terminal");
     if (!stored || stored.ended) return;
     await this.ctx.storage.put("terminal", { ...stored, ended: why } satisfies Stored);
+    this.output.length = 0;
+    this.outputBytes = 0;
     await this.ctx.storage.deleteAlarm();
     for (const ws of this.ctx.getWebSockets()) hangUp(ws, 1000, why);
     await deskOf(this.env, accountId(stored.claims.account ?? FOUNDER)).terminalEnded(stored.claims.session, stored.claims.writerEpoch);

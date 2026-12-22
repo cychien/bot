@@ -1,3 +1,5 @@
+import { allBindings, bindings, validAccess, type ApiAccess, type Credential } from "./credentials.js";
+
 export const API_PROVIDERS = {
   meta: {
     name: "Meta Ads",
@@ -25,15 +27,14 @@ export type Route = {
   rows?: string;
   fields: string[];
 };
-export type ApiAccess = { host: string; auth: "bearer" | "x-api-key" };
-export type Definition = ApiAccess & { routes: Record<string, Route> };
+export type Definition = { host: string; auth: "bearer" | "x-api-key"; routes: Record<string, Route> };
 export type Recipe = { operations: string[] } & (
   | { provider: ApiProvider; definition?: never }
   | { provider: "api"; definition: ApiAccess }
   | { provider: "custom"; definition: Definition }
 );
 export type Proposal = Recipe & { reason: string };
-export type ConnectorEdit = { op: "connect"; recipe: Recipe; secret: string } | { op: "toggle"; enabled: boolean } | { op: "remove" };
+export type ConnectorEdit = { op: "connect"; recipe: Recipe; secret: Credential; previous?: Recipe } | { op: "toggle"; enabled: boolean } | { op: "remove" };
 export type Outcome = { ok: true; text: string } | { error: string };
 
 export const ID = /^[a-z][a-z0-9-]{0,39}$/;
@@ -77,8 +78,9 @@ export function validRecipe(r: Recipe): boolean {
     return r.operations.every((op) => Object.hasOwn(API_PROVIDERS[r.provider].operations, op));
   }
   const d = r.definition;
-  if (!object(d) || !validHost(d.host) || (d.auth !== "bearer" && d.auth !== "x-api-key")) return false;
-  if (r.provider === "api") return only(d, ["host", "auth"]) && r.operations.length === 1 && r.operations[0] === "request";
+  if (!object(d) || !validHost(d.host) || typeof d.auth !== "string") return false;
+  if (r.provider === "api") return only(d, ["host", "auth", "fields", "extra"]) && r.operations.length === 1 && r.operations[0] === "request" && validAccess(r.definition);
+  if (d.auth !== "bearer" && d.auth !== "x-api-key") return false;
   const routes = r.definition.routes;
   return only(d, ["host", "auth", "routes"]) &&
     object(routes) && Object.keys(routes).length === r.operations.length && r.operations.every((op) => Object.hasOwn(routes, op) && validRoute(routes[op]!));
@@ -89,5 +91,28 @@ export function proposal(args: Record<string, unknown>): Proposal | null {
   if (typeof id !== "string" || !ID.test(id) || builtIn(id) || typeof reason !== "string" || !reason.trim() || reason.length > 300 || /https?:\/\/|[\u0000-\u001f]/i.test(reason)) return null;
   if (recipe.provider === "api" && recipe.operations === undefined) recipe.operations = ["request"];
   const r = recipe as Recipe;
-  return validRecipe(r) ? { ...r, reason: reason.trim() } : null;
+  return validRecipe(r) && (r.provider !== "api" || !r.definition.extra) ? { ...r, reason: reason.trim() } : null;
+}
+
+export type ApiProposal = Extract<Proposal, { provider: "api" }>;
+
+export function extendAccess(active: ApiProposal, request: ApiProposal): ApiProposal | null {
+  if (active.definition.host !== request.definition.host) return null;
+  const current = allBindings(active.definition);
+  const extra = [...active.definition.extra ?? []];
+  for (const field of bindings(request.definition)) {
+    const saved = current.find(f => f.key === field.key);
+    if (saved && saved.header.toLowerCase() !== field.header.toLowerCase()) return null;
+    if (!saved) extra.push({ ...field, reason: request.reason });
+  }
+  if (extra.length === (active.definition.extra?.length ?? 0)) return active;
+  const definition = { ...active.definition, extra };
+  return validAccess(definition) ? { ...active, definition } : null;
+}
+
+export function revokeAccess(active: ApiProposal, key: string): ApiProposal | null {
+  const { extra, ...base } = active.definition;
+  if (!extra?.some(f => f.key === key)) return null;
+  const remaining = extra.filter(f => f.key !== key);
+  return { ...active, definition: remaining.length ? { ...base, extra: remaining } : base };
 }

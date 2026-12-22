@@ -2,7 +2,7 @@
   "$schema": "../ability.schema.json",
   "format": 1,
   "id": "coding",
-  "version": "4.2.0",
+  "version": "4.2.2",
   "name": "Coding",
   "summary": "Builds, fixes, and ships changes in your repositories.",
   "description": "Plan, build and test changes. Coding follows CI and feedback on its pull requests. Choose which changes wait for your approval on GitHub.",
@@ -136,7 +136,7 @@
       "label": "Preview the current work"
     }
   ],
-  "instructions": "Coding offers optional guides at ~/.agents/abilities/coding/package/skills/<topic>/SKILL.md for feature, bug-fix, architect, review, verify and setup. Use preview to show current work on request. For an authorized PR or merge, see pull-request for publishing, owner review and commit previews. Installation alone does not request publication.",
+  "instructions": "Coding guides live at ~/.agents/abilities/coding/package/skills/<topic>/SKILL.md for feature, bug-fix, architect, review, verify and setup. For a missing checkout or before publishing, call list_settings({\"kind\":\"connector\",\"key\":\"github\"}) to match the repo and check this bot's access. Use bucky://github.com/OWNER/REPO.git for Git. For REST on older machines, identify Coding explicitly with python3 ~/.agents/abilities/coding/package/gh.py api repos/OWNER/REPO -H 'User-Agent: bucky-coding'. Skip machine-wide searches, gh auth and Sprite connectors. If the repo is read-only, work locally. When asked to publish, share setupUrl and explain how to select Can push. Use preview to show work on request. The owner's /pull-request command requests auto-merge under their Coding review setting unless they specify otherwise. For routine changes like a hidden README comment, run pull.ts without --review. Use --review only for an explicit review request or a sensitive decision. For a PR without merge permission, follow the PR-only steps in pull-request. Installation alone does not request publication.",
   "commands": {
     "previews-remove": {
       "run": [

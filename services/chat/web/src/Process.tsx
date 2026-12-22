@@ -67,7 +67,7 @@ export function Process({ turn, process, status, startedAt, hasReply }: Props) {
     );
   }
 
-  const { label, extra, failed } = activitySummary(process);
+  const { label, extra } = activitySummary(process);
   const active = live && !hasReply ? running(process.steps) : null;
   const current = active ? activeLabel(active) : status;
   const headline = open ? status : current;
@@ -85,7 +85,6 @@ export function Process({ turn, process, status, startedAt, hasReply }: Props) {
           {headline ?? label}
           {!live && extra && <span className="@max-[520px]/chat:hidden"> · {extra}</span>}
         </span>
-        {failed > 0 && <span className="shrink-0 text-bad">· {failed} failed</span>}
         {time}
         {live && <Icon icon={ArrowRight01Icon} size={14} className="process-chevron" />}
       </button>
@@ -140,7 +139,6 @@ function byId(steps: TranscriptStep[]) {
 }
 
 function Tools({ tools, activity, details, onOpen }: { tools: Tool[]; activity?: string; details: ReturnType<typeof byId> | null; onOpen: () => void }) {
-  const failed = tools.filter((t) => t.failed).length;
   const [open, setOpen] = useState(false);
   return (
     <details className="tools" onToggle={(e) => {
@@ -148,10 +146,7 @@ function Tools({ tools, activity, details, onOpen }: { tools: Tool[]; activity?:
       if (e.currentTarget.open && tools.some((t) => t.id)) onOpen();
     }}>
       <summary className={activity ? "active" : undefined}>
-        <span className="min-w-0">
-          {activity ?? phrase(tools)}
-          {failed > 0 && <span className="text-bad"> · {failed} failed</span>}
-        </span>
+        <span className="min-w-0">{activity ?? phrase(tools)}</span>
         <Icon icon={ArrowRight01Icon} size={13} className="process-chevron" />
       </summary>
       {open && <ol>

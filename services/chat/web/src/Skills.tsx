@@ -1,4 +1,4 @@
-import { FileUploadIcon, FileZipIcon, FolderOpenIcon, PencilEdit02Icon, Store01Icon } from "@hugeicons/core-free-icons";
+import { FileUploadIcon, FileZipIcon, Folder02Icon, FolderOpenIcon } from "@hugeicons/core-free-icons";
 import { type ChangeEvent, useRef, useState } from "react";
 import type { Change, Item, Settings } from "../../src/config";
 import { AbilityDialog } from "./Abilities";
@@ -8,10 +8,10 @@ import { abilityUses } from "./abilityUses";
 import { type SkillDraft, SkillEditor } from "./SkillEditor";
 import { abilityImage, skillImage } from "./rowImages";
 import { importSkill } from "./skillImport";
-import { AddButton, Button } from "./ui/button";
-import { Catalog } from "./ui/catalog";
+import { AddButton, Button, IconButton } from "./ui/button";
+import { Catalog, MarketplaceButton } from "./ui/catalog";
 import { Dialog } from "./ui/dialog";
-import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
+import { Menu, MenuItem } from "./ui/menu";
 import { CHIP, Empty, Group, List, Pill, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 
 type Props = { info: Settings; onInfo: (next: Settings) => void; resume?: AbilityReturn | null; problem: string | null; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> };
@@ -50,12 +50,10 @@ function Abilities({ info, onInfo, resume, problem, offline, busy, apply }: Prop
       title="Abilities"
       compact
       action={
-        <Menu align="end" width={224} trigger={<AddButton label="Add ability" size="sm" />}>
-          <MenuItem icon={Store01Icon} onSelect={() => {
-            setFailed(false);
-            setBrowsing(true);
-          }}>Install from marketplace</MenuItem>
-        </Menu>
+        <MarketplaceButton label="Ability marketplace" onClick={() => {
+          setFailed(false);
+          setBrowsing(true);
+        }} />
       }
     >
       {installed.length === 0 ? (
@@ -123,6 +121,7 @@ export function Skills(props: Props) {
   const shared = info.scope === "*";
   const [editing, setEditing] = useState<SkillDraft | null>(null);
   const [importing, setImporting] = useState(false);
+  const locked = offline || busy || importing;
   const [problem, setProblem] = useState<string | null>(null);
   const folder = useRef<HTMLInputElement>(null);
   const archive = useRef<HTMLInputElement>(null);
@@ -152,17 +151,17 @@ export function Skills(props: Props) {
         title="Skills"
         compact={!shared}
         action={
-          <Menu align="end" width={224} trigger={<AddButton label="Add skill" size="sm" disabled={offline || busy || importing} />}>
-            <MenuItem icon={PencilEdit02Icon} onSelect={() => {
+          <div className="flex items-center">
+            <Menu align="end" trigger={<IconButton icon={Folder02Icon} label="Import skill" size="sm" className="not-hover:text-ink-3/60" disabled={locked} />}>
+              <MenuItem icon={FolderOpenIcon} onSelect={() => folder.current?.click()}>Import folder</MenuItem>
+              <MenuItem icon={FileZipIcon} onSelect={() => archive.current?.click()}>Import ZIP</MenuItem>
+              <MenuItem icon={FileUploadIcon} onSelect={() => files.current?.click()}>Import files</MenuItem>
+            </Menu>
+            <AddButton label="New skill" size="sm" aria-haspopup="dialog" disabled={locked} onClick={() => {
               setProblem(null);
               setEditing({ key: "", mode: "new", files: [{ path: "SKILL.md", text: NEW_SKILL }] });
-            }}>Create skill</MenuItem>
-            {!shared && <MenuItem icon={Store01Icon} disabled onSelect={() => {}}>Install from marketplace</MenuItem>}
-            <MenuSeparator />
-            <MenuItem icon={FolderOpenIcon} onSelect={() => folder.current?.click()}>Import folder</MenuItem>
-            <MenuItem icon={FileZipIcon} onSelect={() => archive.current?.click()}>Import ZIP</MenuItem>
-            <MenuItem icon={FileUploadIcon} onSelect={() => files.current?.click()}>Import files</MenuItem>
-          </Menu>
+            }} />
+          </div>
         }
       >
         <input ref={folder} type="file" hidden multiple webkitdirectory="" aria-label="Import folder" onChange={read} />
@@ -180,7 +179,7 @@ export function Skills(props: Props) {
                 lead={<RowIcon kind="skill" image={skillImage(s.key, s.body.files)} />}
                 title={s.key}
                 detail={s.body.enabled === false ? "Paused" : s.body.description}
-                disabled={offline || busy || importing}
+                disabled={locked}
                 onClick={() => setEditing({ key: s.key, mode: "edit", files: s.body.files })}
                 actions={<Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />}
               />

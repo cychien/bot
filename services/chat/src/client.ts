@@ -1,9 +1,12 @@
 // The owner's chat client: sign-in with a passkey the gateway keeps, a session cookie, and the client's WebSocket to the
 // Desk. Everything here answers 401 without a live session; the static shell the assets binding serves holds no data.
+import { revokeAccess, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
+import { credentialFields, suppliedSecrets } from "../../gateway/src/connectors/credentials";
+import { githubLabel } from "../../gateway/src/connector";
 import { clientDevice } from "../../gateway/src/principal";
 import type { ClientSite } from "../../gateway/src/contract";
 import { FOUNDER, type SignedIn } from "../../gateway/src/identity";
-import { attachmentKey, isAccountAttachment } from "./attachments";
+import { attachmentKey, attachmentName, isAccountAttachment } from "./attachments";
 import { deskOf } from "./desk";
 import type { Env } from "./env";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
@@ -124,7 +127,7 @@ function signedIn(answer: { session: string } | { error: string }): Response {
 async function upload(request: Request, env: Env, session: SignedIn): Promise<Response> {
   const params = new URL(request.url).searchParams;
   const bot = params.get("bot") ?? "";
-  const name = (params.get("name") ?? "").replace(/[/\\\u0000-\u001f]/g, "_").slice(0, 120);
+  const name = attachmentName(params.get("name") ?? "");
   const size = Number(request.headers.get("content-length"));
   if (!name) return json({ error: "The file has no name." }, 400);
   if (!Number.isSafeInteger(size) || size < 0) return json({ error: "The upload has no length." }, 411);
@@ -264,6 +267,11 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return library(request, env, site, token, path);
   }
   if (path.startsWith("/v1/client/models")) return models(request, env, token, path);
+  if (path === "/v1/client/inbox" && method === "GET") {
+    const params = new URL(request.url).searchParams;
+    const before = Number(params.get("before"));
+    return json(await desk().inbox(Number.isSafeInteger(before) && before > 0 ? before : Number.MAX_SAFE_INTEGER, params.get("filter") === "actions"));
+  }
   if (path === "/v1/client/machines" && method === "GET") return answered(await env.GATEWAY.clientMachineOptions(token));
   if (path === "/v1/client/plan" && method === "GET") return answered(await env.GATEWAY.plan(token));
   if (path === "/v1/client/plan/cap" && method === "POST") {
@@ -286,14 +294,44 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const c = (await object.info(bot))?.connections?.find((c) => c.id === id);
     if (!c) return json({ error: "Connector not found." }, 404);
     const b = await body(request);
-    let edit: import("../../gateway/src/connectors/recipes").ConnectorEdit;
-    if (b.op === "connect" && c.proposal && typeof b.secret === "string" && b.provider === c.provider && JSON.stringify(b.operations) === JSON.stringify(c.proposal.operations)
-      && JSON.stringify(b.definition) === JSON.stringify(c.proposal.definition)) {
-      const { reason: _, ...recipe } = c.proposal;
-      edit = { op: "connect", recipe, secret: b.secret };
+    const invalid = () => json({ error: "Check this connector’s settings and try again." }, 400);
+    const changed = () => json({ error: "This connection changed. Reopen it and try again." }, 409);
+    const active = c.proposal;
+    if (b.op === "approve" || b.op === "decline" || b.op === "revoke") {
+      if (active?.provider !== "api" || c.pending || JSON.stringify(b.definition) !== JSON.stringify(active.definition)) return changed();
+      const expansion = c.expansion ?? null;
+      const revoke = b.op === "revoke";
+      if (revoke ? expansion || typeof b.key !== "string" : !expansion || JSON.stringify(b.expansion) !== JSON.stringify(expansion)) return changed();
+      const next = revoke ? revokeAccess(active, String(b.key)) : b.op === "approve" ? expansion : active;
+      if (!next) return invalid();
+      if (b.op !== "decline") {
+        const { reason, ...recipe } = next;
+        const { reason: oldReason, ...previous } = active;
+        const secret = suppliedSecrets(next.definition, revoke ? {} : b.secret);
+        const saved = new Set(credentialFields(active.definition).map(f => f.key));
+        const missing = credentialFields(next.definition).filter(f => !saved.has(f.key));
+        if (!secret || missing.length !== Object.keys(secret).length || missing.some(f => !secret[f.key])) return invalid();
+        const result = await env.GATEWAY.editConnector(token, bot, id, { op: "connect", previous, recipe, secret });
+        if ("error" in result) return json(result, 400);
+      }
+      if (!await object.updateAccess(bot, id, active, expansion, next)) return changed();
+      return json(await object.info(bot));
+    }
+    let edit: ConnectorEdit;
+    if (b.op === "connect" && active && b.provider === c.provider && JSON.stringify(b.operations) === JSON.stringify(active.operations)
+      && JSON.stringify(b.definition) === JSON.stringify(active.definition)) {
+      const { reason: _, ...recipe } = active;
+      if (recipe.provider === "api") {
+        const secret = suppliedSecrets(recipe.definition, b.secret);
+        if (!secret || !Object.keys(secret).length || (c.pending && credentialFields(recipe.definition).some(f => !secret[f.key]))) return invalid();
+        edit = { op: "connect", recipe, secret, ...(!c.pending && { previous: recipe }) };
+      } else {
+        if (typeof b.secret !== "string" || !/^[!-~]{8,4096}$/.test(b.secret)) return invalid();
+        edit = { op: "connect", recipe, secret: b.secret };
+      }
     } else if (b.op === "remove" && c.proposal) edit = { op: "remove" };
     else if (b.op === "toggle" && !c.pending && typeof b.enabled === "boolean") edit = { op: "toggle", enabled: b.enabled };
-    else return json({ error: "Check this connector's settings and try again." }, 400);
+    else return invalid();
     const result = await env.GATEWAY.editConnector(token, bot, id, edit);
     if ("error" in result) return json(result, 400);
     await object.connectorEdited(bot, id, edit.op, edit.op === "connect" || (edit.op === "toggle" && edit.enabled));
@@ -322,6 +360,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   if (path === "/v1/client/slack" && method === "POST") return answered(await env.GATEWAY.slackLink(token, String((await body(request)).refreshToken ?? "")));
   const repos = /^\/v1\/client\/github\/(\d+)\/repos$/.exec(path);
   if (repos && method === "GET") return answered(await env.GATEWAY.githubRepos(token, Number(repos[1])));
+  const botRepos = /^\/v1\/client\/bots\/([^/]+)\/github\/(\d+)\/repos$/.exec(path);
+  if (botRepos && method === "GET") return answered(await env.GATEWAY.githubRepos(token, Number(botRepos[2]), decodeURIComponent(botRepos[1]!)));
   const coding = /^\/v1\/client\/bots\/([^/]+)\/github\/coding$/.exec(path);
   if (coding && method === "POST") {
     const bot = decodeURIComponent(coding[1]!);
@@ -342,14 +382,23 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const object = desk();
     if (bot === "*" || !(await object.info(bot))) return json({ error: "Bot not found." }, 404);
     if (method === "GET") {
+      if (new URL(request.url).searchParams.has("identity")) return answered(await env.GATEWAY.githubLinks(token, bot));
       const [links, connection] = await Promise.all([env.GATEWAY.githubLinks(token, bot), env.GATEWAY.githubConnection(token, bot)]);
       if ("error" in links) return json(links, 400);
       if (connection && "error" in connection) return json(connection, 400);
       return json({ ...links, connection });
     }
+    if (method === "POST") {
+      const { login } = await body(request);
+      if (typeof login !== "string" || !login) return json({ error: "Choose a GitHub account." }, 400);
+      const selected = await env.GATEWAY.githubSelect(token, bot, login);
+      if ("error" in selected) return json(selected, 400);
+      await object.connectionChanged(bot, { id: "github", provider: "github", label: githubLabel(selected.login, selected.count) }, "github");
+      return json(await object.info(bot));
+    }
     if (method === "PUT") {
-      const { installation, repos: picks } = await body(request);
-      const done = await env.GATEWAY.githubAttach(token, bot, Number(installation), Array.isArray(picks) ? picks : []);
+      const { installation, repos: picks, login } = await body(request);
+      const done = await env.GATEWAY.githubAttach(token, bot, Number(installation), Array.isArray(picks) ? picks : [], typeof login === "string" ? login : undefined);
       if ("error" in done) return json(done, 400);
       await object.connectionChanged(bot, { id: "github", provider: "github", label: githubLabel(done.label, done.repos.length) }, "github");
       return json(await object.info(bot));
@@ -482,10 +531,6 @@ const GOOGLE_NAMES: Record<string, string> = { gmail: "Gmail", calendar: "Calend
 
 function googleLabel(email: string, products: string[]): string {
   return `Google ${email}: ${products.map((p) => GOOGLE_NAMES[p] ?? p).join(", ")}`;
-}
-
-function githubLabel(owner: string, count: number): string {
-  return `GitHub ${owner}, ${count} ${count === 1 ? "repository" : "repositories"}`;
 }
 
 /** People who may ask a bot through Slack, by member id; null when any is malformed. */

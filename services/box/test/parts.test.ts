@@ -259,6 +259,10 @@ describe("configuration", () => {
     assert.deepEqual(config().hold, { graceS: 30, processGraceS: 3600, doorbellPort: 8080, stuckS: 1800 });
   });
 
+  test("supports local CLI authentication without a provider key setting", () => {
+    assert.deepEqual(load({ ...good, modelAuth: { kind: "native" } }).config().modelAuth, { kind: "native" });
+  });
+
   test("each problem names its field", () => {
     const cases: [unknown, NodeJS.ProcessEnv, RegExp][] = [
       [good, {}, /BOT_TOKEN/],

@@ -14,7 +14,7 @@ import { claudeMessages, claudeModel, claudeProjectDir, readText } from "./trans
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
-import { sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
+import { NativeInteraction, UNSUPPORTED_REQUEST, sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
 
 export const END_GRACE_MS = 10_000;
 const TAIL_LIMIT = 4000;
@@ -60,7 +60,7 @@ export class ClaudeHarness implements Harness {
 
   terminal(spec: TerminalOpen): TerminalSpec {
     return {
-      argv: [this.config.claude, "--resume", spec.native, "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...claudeArgs(botHome(this.env.HOME ?? homedir()), !!spec.owner), ...choiceArgs(spec.choice)],
+      argv: [this.config.claude, ...(spec.native === null ? [] : ["--resume", spec.native]), "--mcp-config", mcpConfig(this.config, spec.session.id, spec.owner), ...claudeArgs(botHome(this.env.HOME ?? homedir()), !!spec.owner), ...choiceArgs(spec.choice)],
       env: { ...childEnv(sessionEnv(this.env, spec.session), this.config.modelAuth, this.config, spec.machine), ...(spec.owner ? { [SECRET_ENV]: spec.owner.secret } : {}) },
       cwd: this.config.project.dir,
     };
@@ -97,6 +97,7 @@ class ClaudeSession implements HarnessSession {
   private readonly child: ChildProcess;
   private readonly tasks: Tasks;
   private inflight: TurnId | null = null;
+  private readonly interaction = new NativeInteraction();
   private reading: Reading = FRESH_READING;
   private choice: ModelChoice;
   private active: number;
@@ -189,11 +190,19 @@ class ClaudeSession implements HarnessSession {
     }
     if (message.type === "models") return this.on({ t: "catalog", catalog: { models: message.models, defaultModel: null } });
     if (message.type === "control") return;
+    if (message.type === "host-request") {
+      this.interaction.requested(this.inflight);
+      this.child.stdin?.write(JSON.stringify({
+        type: "control_response", response: { subtype: "error", request_id: message.id, error: UNSUPPORTED_REQUEST },
+      }) + "\n");
+      return;
+    }
     if (this.inflight === null && this.ending === null && ((message.type === "system" && this.initialized) || (message.type === "assistant" && !message.subagent))) this.own();
     if (message.type === "system") {
       this.initialized = true;
       this.on({ t: "offers", commands: message.commands, skills: message.skills });
     }
+    const draft = this.reading.draft;
     const { emits, reading } = translate(message, this.reading, "", this.now());
     this.reading = reading;
     for (const emit of emits) {
@@ -201,7 +210,9 @@ class ClaudeSession implements HarnessSession {
       else if (emit.t === "progress" || emit.t === "delta") this.on(emit);
       else if (emit.t === "finished") {
         this.inflight = null;
-        this.on({ t: "finished", turn: emit.turn, outcome: emit.outcome, reply: emit.reply, usage: emit.usage, at: emit.at });
+        const outcome = this.interaction.outcome(emit.turn, emit.outcome, emit.reply);
+        const reply = outcome.kind === "native-required" || (outcome.nativeUnavailable && outcome.kind === "error") ? draft : emit.reply;
+        this.on({ t: "finished", turn: emit.turn, outcome, reply, usage: emit.usage, at: emit.at });
       }
     }
   }
@@ -222,7 +233,8 @@ class ClaudeSession implements HarnessSession {
 
   private finish(turn: TurnId, outcome: Outcome): void {
     this.inflight = null;
-    this.on({ t: "finished", turn, outcome, reply: "", usage: null, at: this.now() });
+    const resolved = this.interaction.outcome(turn, outcome);
+    this.on({ t: "finished", turn, outcome: resolved, reply: resolved.nativeUnavailable ? this.reading.draft : "", usage: null, at: this.now() });
   }
 
   private keep(text: string): void {

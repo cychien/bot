@@ -50,6 +50,8 @@ export interface Handoff {
   kind: "seed" | "delta";
   messages: HandoffMessage[];
   omitted: number;
+  truncated?: true;
+  references?: string;
 }
 
 export interface HandoffMessage {
@@ -101,6 +103,8 @@ export type DeskFrame =
    * is the model the session runs the turn with: the box switches a live process to it before the turn. `handoff` is
    * what the turn's harness has not seen of the conversation, absent in the common case. */
   | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; connectors?: string[]; rev?: number }
+  /** Offer the queue head to the running turn. It stays queued until the box confirms it with steered. */
+  | { t: "steer"; turn: TurnId; target: TurnId; session: SessionId; text: string; choice: ModelChoice; attachments?: AttachmentRef[] }
   | { t: "warm"; session: SessionRef }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
@@ -124,7 +128,7 @@ export type DeskFrame =
    * in a PTY, and dial the Terminal at `ticket`. Sent again on every link open while the session's writer is the
    * terminal and it has not been detached; a box already running that ticket ignores it. `choice` is the model the
    * conversation runs on in the chat, so the TUI runs on it too. */
-  | { t: "attach"; session: SessionRef; ticket: string; writerEpoch: number; cols: number; rows: number; choice?: ModelChoice }
+  | { t: "attach"; session: SessionRef; ticket: string; writerEpoch: number; cols: number; rows: number; choice?: ModelChoice; standalone?: true }
   /** The terminal ended: end the TUI, then send what was said in it as `backfill` pages. Sent again on every link open
    * until the last page is committed. */
   | { t: "detach"; session: SessionId; writerEpoch: number }
@@ -148,6 +152,8 @@ export const TERMINAL_SIZE_LIMIT = 1000;
 export const TERMINAL_REDIAL_MS = 5 * 60_000;
 /** The text frame a Terminal sends the box when a device joins: its TUI draws the whole screen again for that device. */
 export const TERMINAL_REDRAW = '{"redraw":true}';
+export const TERMINAL_READY = '{"ready":true}';
+export const TERMINAL_WAIT = '{"ready":false}';
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
  * tool step is a name and a short summary, never file contents. */
@@ -162,9 +168,10 @@ export type Step =
 /** The most of a tool call's input or output a step carries. */
 export const DETAIL_LIMIT = 2000;
 
-export type Outcome =
+export type Outcome = { nativeUnavailable?: true } & (
   | { kind: "done" }
   | { kind: "error"; message: string }
+  | { kind: "native-required" }
   /** Ended by the owner's Stop. */
   | { kind: "stopped" }
   /** The box restarted or the process died mid-turn. Not retried by anyone: the turn may have had effects. `lost`: the
@@ -173,7 +180,10 @@ export type Outcome =
   /** Claude Code refused the session because it is open elsewhere on this Sprite (the owner's terminal). */
   | { kind: "in-terminal" }
   /** The subscription's usage limit; `until` when Claude Code said when it resets. */
-  | { kind: "limited"; until: number | null };
+  | { kind: "limited"; until: number | null }
+);
+
+export const NATIVE_CONTINUATION = "An interaction in this turn needs the native terminal. Open it to review the session and continue.";
 
 /** One turn's model usage, from Claude Code's stream-json `result`: the difference from the process's previous result,
  * because a resumed process reports totals that include earlier turns. Dollars are Claude Code's own API-price
@@ -236,6 +246,7 @@ export type BoxFrame =
   | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[]; caps?: string[]; harnesses?: HarnessId[] }
   | { t: "synced"; rev: number; ok: boolean; detail: string | null }
   | { t: "accepted"; seq: number; turn: TurnId }
+  | { t: "steered"; seq: number; turn: TurnId; target: TurnId; session: SessionId; at: number }
   /** Not durable: the turn's harness has no native session for the conversation here and the turn carries no seed.
    * The box took nothing; the Desk sends the turn again with one. */
   | { t: "reseed"; turn: TurnId }
@@ -381,7 +392,7 @@ export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "
 export const QUESTION_LIMIT = 2000;
 export const OPTIONS_LIMIT = 8;
 
-export const BUCKY_TOOLS = ["search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "finish_silently"] as const;
+export const BUCKY_TOOLS = ["read_conversation", "search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "finish_silently"] as const;
 export type BuckyTool = (typeof BUCKY_TOOLS)[number];
 
 /** One call of the bot's own `bucky` tools, as its box relays it to `POST /v1/box/change`. `id` is the MCP call's id,
@@ -396,6 +407,7 @@ export interface BuckyCall {
 export interface BuckyAnswer {
   ok: boolean;
   text: string;
+  attachment?: AttachmentRef;
 }
 export const OPTION_LIMIT = 200;
 
@@ -542,7 +554,11 @@ function handoff(value: unknown): Handoff | null {
     if (m.via !== null && !harnessId(m.via)) return null;
     messages.push({ role: m.role, text: cut(m.text, HANDOFF_BUDGET_CHARS), at: m.at, via: m.via });
   }
-  return { kind: v.kind, messages, omitted: v.omitted };
+  return {
+    kind: v.kind, messages, omitted: v.omitted,
+    ...(v.truncated === true ? { truncated: true } : {}),
+    ...(typeof v.references === "string" && v.references ? { references: cut(v.references, HANDOFF_BUDGET_CHARS) } : {}),
+  };
 }
 
 function step(value: unknown): Step | null {
@@ -566,15 +582,18 @@ function step(value: unknown): Step | null {
 
 function outcome(value: unknown): Outcome | null {
   const v = object(value);
+  const notice = v?.nativeUnavailable === true ? { nativeUnavailable: true as const } : {};
   switch (v?.kind) {
     case "interrupted":
-      return v.lost === true ? { kind: "interrupted", lost: true } : { kind: "interrupted" };
+      return { kind: "interrupted", ...(v.lost === true ? { lost: true } : {}), ...notice };
     case "done":
+      return { kind: "done", ...notice };
     case "stopped":
     case "in-terminal":
+    case "native-required":
       return { kind: v.kind };
     case "error":
-      return typeof v.message === "string" ? { kind: "error", message: cut(v.message, TEXT_LIMIT) } : null;
+      return typeof v.message === "string" ? { kind: "error", message: cut(v.message, TEXT_LIMIT), ...notice } : null;
     case "limited":
       return v.until === null || finite(v.until) ? { kind: "limited", until: v.until } : null;
     default:
@@ -605,6 +624,12 @@ export function parseDeskFrame(data: string): DeskFrame | null {
     case "warm": {
       const session = sessionRef(f.session);
       return session ? { t: "warm", session } : null;
+    }
+    case "steer": {
+      const choice = modelChoice(f.choice);
+      const attachments = f.attachments === undefined ? [] : attachmentRefs(f.attachments);
+      if (!id(f.session) || !id(f.turn) || !id(f.target) || f.target === f.turn || typeof f.text !== "string" || !choice || !attachments) return null;
+      return { t: "steer", turn: f.turn, target: f.target, session: f.session, text: f.text, choice, ...(attachments.length ? { attachments } : {}) };
     }
     case "turn": {
       const session = sessionRef(f.session);
@@ -653,7 +678,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       const session = sessionRef(f.session);
       const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
       if (!session || !ticket(f.ticket) || !count(f.writerEpoch) || !size(f.cols) || !size(f.rows) || choice === null) return null;
-      return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows, ...(choice ? { choice } : {}) };
+      return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows, ...(choice ? { choice } : {}), ...(f.standalone === true ? { standalone: true } : {}) };
     }
     case "detach":
       return id(f.session) && count(f.writerEpoch) ? { t: "detach", session: f.session, writerEpoch: f.writerEpoch } : null;
@@ -682,7 +707,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start") } : {}),
         ...(harnesses ? { harnesses } : {}),
       };
     }
@@ -691,6 +716,9 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         ? { t: "synced", rev: f.rev, ok: f.ok, detail: f.detail?.slice(0, 600) ?? null } : null;
     case "accepted":
       return count(f.seq) && id(f.turn) ? { t: "accepted", seq: f.seq, turn: f.turn } : null;
+    case "steered":
+      return count(f.seq) && id(f.turn) && id(f.target) && f.target !== f.turn && id(f.session) && finite(f.at)
+        ? { t: "steered", seq: f.seq, turn: f.turn, target: f.target, session: f.session, at: f.at } : null;
     case "reseed":
       return id(f.turn) ? { t: "reseed", turn: f.turn } : null;
     case "forgotten":

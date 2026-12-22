@@ -33,7 +33,9 @@ export function gitAccess(scope: GithubScope | null, repo: RepoName, need: Acces
   const slug = `${repo.owner}/${repo.name}`;
   const entry = scope?.repos.find((r) => r.slug.toLowerCase() === slug.toLowerCase());
   if (!scope || !entry) return { status: 404, message: `This bot's GitHub connection does not include ${slug}.` };
-  if (need === "write" && entry.access !== "write") return { status: 403, message: `This bot's GitHub connection is read-only for ${slug}.` };
+  if (need === "write" && entry.access !== "write") {
+    return { status: 403, message: `This bot's GitHub connection is read-only for ${slug}. Ask the owner to select Can push for this repository in Connections > GitHub and save.` };
+  }
   return { installation: scope.installation, id: entry.id };
 }
 
@@ -62,7 +64,7 @@ export const readOwnerState = (env: Env, value: string, now: number) => readStat
 /** GitHub's own sign-in page for the App, coming back to GITHUB_SIGNED_IN with `state`. */
 export function ownerSignInUrl(env: Env, origin: string, state: string): string | null {
   if (!env.GITHUB_CLIENT_ID) return null;
-  const query = new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID, state, redirect_uri: `${origin}${GITHUB_SIGNED_IN}` });
+  const query = new URLSearchParams({ client_id: env.GITHUB_CLIENT_ID, state, redirect_uri: `${origin}${GITHUB_SIGNED_IN}`, prompt: "select_account" });
   return `${env.GITHUB_WEB || GITHUB_WEB}/login/oauth/authorize?${query}`;
 }
 
@@ -106,16 +108,25 @@ export async function refreshedOwner(env: Env, t: OwnerToken, now: number): Prom
 export async function installationOwned(env: Env, code: string, installation: number): Promise<{ label: string; installer: string; owner: OwnerToken } | { error: string }> {
   const owner = await ownerToken(env, code, Date.now());
   if ("error" in owner) return owner.error === "GitHub did not sign you in. Try again." ? { error: "GitHub did not confirm who installed the App. Connect GitHub again." } : owner;
+  const found = (await userInstallations(env, owner, installation))[0];
+  return found ? { label: found.label, installer: owner.login, owner } : { error: "Your GitHub account cannot see that installation, so it was not connected." };
+}
+
+export async function userInstallations(env: Env, owner: OwnerToken, requested?: number) {
+  aim(env);
+  const result: { id: number; label: string }[] = [];
   for (let page = 1; page <= PAGES; page++) {
-    const list = await expect<{ installations: { id: number; account?: { login?: string } }[] }>(
+    const list = await expect<{ installations: { id: number; app_id?: number; account?: { login?: string } }[] }>(
       await github(`/user/installations?per_page=100&page=${page}`, owner.access),
       "your installations",
     );
-    const found = list.installations.find((i) => i.id === installation);
-    if (found) return { label: found.account?.login ?? `installation ${installation}`, installer: owner.login, owner };
-    if (list.installations.length < 100) break;
+    for (const item of list.installations) {
+      if (requested !== undefined ? item.id !== requested : item.app_id !== Number(env.GITHUB_APP_ID)) continue;
+      result.push({ id: item.id, label: item.account?.login ?? `installation ${item.id}` });
+    }
+    if ((requested !== undefined && result.length) || list.installations.length < 100) break;
   }
-  return { error: "Your GitHub account cannot see that installation, so it was not connected." };
+  return result;
 }
 
 interface UserRepository {

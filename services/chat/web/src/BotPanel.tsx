@@ -4,6 +4,7 @@ import {
   Delete02Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
+  SourceCodeIcon,
   UserCircleIcon,
 } from "@hugeicons/core-free-icons";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -30,7 +31,7 @@ import { Field, Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { FlyLogo, HarnessLogo } from "./ui/logos";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
-import { CHIP, Group, Hint, Problem, ROW_ICONS } from "./ui/panel";
+import { CHIP, Group, Hint, Problem } from "./ui/panel";
 
 const SECTIONS = [
   { id: "about", label: "About" },
@@ -188,7 +189,7 @@ export function BotPanel(props: BotPanelProps) {
         ) : section === "about" ? (
           <About {...props} info={info} busy={busy} apply={apply} />
         ) : section === "automations" ? (
-          <Automations info={info} offline={offline} busy={busy} apply={apply} runs={props.runs} />
+          <Automations info={info} offline={offline} busy={busy} apply={apply} runs={props.runs} onOpenTab={props.onOpenTab} />
         ) : section === "connections" ? (
           <Connections bot={bot.id} info={info} offline={offline} onInfo={receive} link={link} />
         ) : section === "memory" ? (
@@ -369,7 +370,7 @@ function Activity({ info }: { info: Settings }) {
         return (
           <li key={`${isLog ? "log" : "change"}:${v.id}`} className="relative flex h-7 items-center gap-2 not-last:after:absolute not-last:after:top-6 not-last:after:left-2 not-last:after:h-2 not-last:after:w-px not-last:after:bg-line-2">
             <span title={kind} className="grid size-4 shrink-0 place-items-center">
-              <Icon icon={activityIcon(v)} label={kind === title ? undefined : kind} size={14} strokeWidth={1.7} />
+              <ActivityIcon entry={v} label={kind === title ? undefined : kind} />
             </span>
             <span title={`${title} ${detail}`} className="flex min-w-0 items-baseline gap-1 text-ink-2">
               <strong className={cx("truncate font-medium text-ink", isLog && "max-w-1/2 shrink-0")}>{title}</strong>
@@ -383,12 +384,43 @@ function Activity({ info }: { info: Settings }) {
   );
 }
 
-function activityIcon(v: Version | NonNullable<Settings["activity"]>[number]) {
-  if ("ability" in v || v.kind === "ability") return ROW_ICONS.ability.icon;
-  if (v.kind === "automation") return v.rule ? ROW_ICONS.trigger.icon : ROW_ICONS.routine.icon;
-  if (v.kind === "skill") return ROW_ICONS.skill.icon;
-  if (v.kind === "memory") return AiBrain01Icon;
-  return UserCircleIcon;
+const ACTIVITY_MARKS = {
+  skill: (
+    <g transform="rotate(-6 12 12)">
+      <path d="M19.5 17H7a2.5 2.5 0 0 0 0 5h12.5V3H7.5a3 3 0 0 0-3 3v13.5" />
+      <path d="M12 5.8Q12.9 9 16.1 10Q12.9 10.9 12 14.2Q11.1 10.9 7.9 10Q11.1 9 12 5.8" fill="currentColor" strokeWidth=".85" />
+    </g>
+  ),
+  routine: (
+    <>
+      <path d="M16.4 19.5A9.2 9.2 0 1 1 20.3 11.5M11.1 7V12L14.6 14" />
+      <path d="M16.9 11.2h6.3l-3.1 4Z" fill="currentColor" strokeWidth=".8" />
+    </>
+  ),
+  trigger: (
+    <>
+      <path d="M12 1.8C10.4 4.6 6.5 8.2 6.5 11.3a5.5 5.5 0 0 0 11 0C17.5 8.2 13.6 4.6 12 1.8ZM4.2 15.8C-2 18.4 4.2 22 12 22s14-3.6 7.8-6.2" />
+      <path d="m13.2 7.1-4 4.7h2.3l-.7 2.8 4-4.6h-2.25Z" fill="currentColor" strokeWidth=".55" />
+    </>
+  ),
+};
+
+function ActivityIcon({ entry, label }: { entry: Version | NonNullable<Settings["activity"]>[number]; label?: string }) {
+  const props = { label, size: 14, strokeWidth: 1.7 };
+  if ("ability" in entry || entry.kind === "ability") return <Icon icon={SourceCodeIcon} {...props} />;
+  if (entry.kind === "memory") return <Icon icon={AiBrain01Icon} {...props} />;
+  if (entry.kind !== "automation" && entry.kind !== "skill") return <Icon icon={UserCircleIcon} {...props} />;
+
+  const mark = entry.kind === "skill" ? "skill" : entry.rule ? "trigger" : "routine";
+  return (
+    <svg
+      viewBox="0 0 24 24" width={14} height={14}
+      fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.85}
+      role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}
+    >
+      {ACTIVITY_MARKS[mark]}
+    </svg>
+  );
 }
 
 function when(at: number): string {

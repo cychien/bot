@@ -1,7 +1,7 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { newTicket, TERMINAL_IDLE_MS, TICKET_TTL_MS, terminal, type TicketClaims } from "../src/terminal";
-import { TERMINAL_REDIAL_MS, TERMINAL_REDRAW } from "../src/wire";
+import { TERMINAL_READY, TERMINAL_REDIAL_MS, TERMINAL_REDRAW } from "../src/wire";
 
 const CLAIMS = (ticket: string): TicketClaims => ({ ticket, bot: "brew", sprite: "bot-brew", session: "s1", writerEpoch: 3 });
 
@@ -73,10 +73,24 @@ describe("a terminal ticket", () => {
 
     device.ws!.send(new TextEncoder().encode("ls\r"));
     box.ws!.send(new TextEncoder().encode("\x1b[2Jtotal 0\r\n"));
-    await until(() => box.got.length === 2 && device.got.length === 1);
+    await until(() => box.got.length === 2 && device.got.length === 2);
     expect(await text(box.got[1]!)).toBe("ls\r");
-    expect(await text(device.got[0]!)).toBe("\x1b[2Jtotal 0\r\n");
+    expect(device.got[0]).toBe(TERMINAL_READY);
+    expect(await text(device.got[1]!)).toBe("\x1b[2Jtotal 0\r\n");
     expect(await terminal(env, ticket).state()).toEqual({ claims: CLAIMS(ticket), ended: null, paired: true });
+  });
+
+  it("signals readiness only when both sides join and gives a late device the initial screen", async () => {
+    const ticket = await opened();
+    const box = await dial(ticket, "box");
+    const screen = new TextEncoder().encode("\x1b[2JOpening native prompt");
+    box.ws!.send(screen);
+    await runInDurableObject(terminal(env, ticket), () => {});
+    expect((await terminal(env, ticket).state())?.paired).toBe(false);
+    const device = await dial(ticket, "device");
+    await until(() => device.got.length === 2);
+    expect(device.got[0]).toBe(TERMINAL_READY);
+    expect(await text(device.got[1]!)).toBe("\x1b[2JOpening native prompt");
   });
 
   it("asks the box to redraw for each device that joins it, and not for a box that joins a device", async () => {

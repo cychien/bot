@@ -1,15 +1,11 @@
-import { GridViewIcon, Search01Icon } from "@hugeicons/core-free-icons";
+import { Search01Icon, Store01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useState } from "react";
-import { Button } from "./button";
+import { IconButton } from "./button";
 import { Input } from "./field";
 import { Icon } from "./icon";
 
-export function BrowseButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
-  return (
-    <Button lead={<Icon icon={GridViewIcon} size={14} />} className="w-full not-first:mt-3" onClick={onClick} aria-haspopup="dialog">
-      {children}
-    </Button>
-  );
+export function MarketplaceButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return <IconButton icon={Store01Icon} iconSize={16} label={label} className="not-hover:text-ink-3/60" onClick={onClick} aria-haspopup="dialog" />;
 }
 
 type Entry = {

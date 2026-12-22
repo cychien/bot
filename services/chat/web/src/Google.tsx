@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { explain, type GoogleProduct, type GoogleSettings, googleSettings, setGoogle } from "./api";
-import type { AccountStatus } from "./connectionState";
 import { type AppProps, ConnectForm, NeededBy } from "./ConnectorAccess";
 import { Checkbox } from "./ui/field";
 import { Hint, List, ROW_PADDING } from "./ui/panel";
@@ -11,12 +10,6 @@ const PRODUCTS: { id: GoogleProduct; name: string; does: string }[] = [
   { id: "drive", name: "Drive", does: "Find and read your files" },
 ];
 const ALL = PRODUCTS.map(p => p.id);
-
-export async function googleAccount(bot: string, configured: boolean): Promise<AccountStatus> {
-  if (configured) return {};
-  const account = (await googleSettings(bot)).links[0];
-  return account ? { linked: `${account.label} · No products selected` } : {};
-}
 
 export function Google(props: AppProps) {
   const { bot, info, offline, busy, returned, authorize } = props;

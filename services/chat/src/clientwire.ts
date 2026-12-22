@@ -67,6 +67,7 @@ export interface TabView {
   view?: TabMode;
   /** The terminal's ticket while it is open, for every device of the owner to join. */
   ticket?: string;
+  standalone?: true;
   /** The routine or rule whose run opened it. Absent: a person's. */
   automation?: string;
   /** Whether that automation runs on a schedule or on events; absent once it was removed. */
@@ -90,6 +91,22 @@ export function tabTitle(text: string): string {
 
 export type Role = "owner" | "bot" | "divider" | "note" | "card";
 
+export interface InboxItem {
+  id: number;
+  bot: string;
+  tab: string;
+  title: string;
+  kind: "routine" | "trigger" | "question" | "review" | "pull" | "approval" | "connection" | "notice" | "error" | "native";
+  summary: string;
+  at: number;
+  read: boolean;
+}
+
+export interface InboxPage {
+  items: InboxItem[];
+  more: boolean;
+}
+
 /** A value in a card's data, as an ability's card fields hold it. */
 export type CardValue = string | number | boolean | null | (string | number | boolean)[];
 
@@ -101,8 +118,15 @@ export interface CardView {
   ability: string;
   card: string;
   data: Record<string, CardValue>;
+  autoMerge?: boolean;
   state: "open" | "closed";
   outcome: string | null;
+}
+
+export function cardInbox(card: CardView): "question" | "review" | "pull" | null {
+  if (card.state !== "open") return null;
+  if (card.ability === "bucky") return card.card === "question" ? "question" : null;
+  return card.autoMerge ? "pull" : "review";
 }
 
 function changeTitle(title: string) {
@@ -230,6 +254,7 @@ export interface TurnView {
 
 export type EventBody =
   | { kind: "info"; bot: string; rev: number }
+  | { kind: "inbox"; unread: number }
   | { kind: "message"; message: MessageView }
   | { kind: "turn"; turn: TurnView }
   | { kind: "bot"; bot: BotView }
@@ -271,6 +296,7 @@ export type ClientFrame =
   | { t: "focus"; bot: string | null; tab: string | null; composing?: true }
   /** Interaction reported by older clients. */
   | { t: "active"; bot: string }
+  | { t: "inbox-read"; id: number; through: boolean }
   /** `tab` null means the bot's main tab, as an older page sends it. */
   | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
   | { t: "stop"; bot: string; tab: string | null }
@@ -286,7 +312,7 @@ export type ClientFrame =
   /** The harness the bot's new conversations start on. */
   | { t: "harness"; bot: string; harness: HarnessId }
   /** Open the tab's conversation in a terminal of `cols` by `rows`, or bring it back to the chat. */
-  | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number }
+  | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number; standalone?: true }
   /** `provider`: the computer it lives on, one the Create form offered; absent from an app built before the choice.
    * `harness`: the agent its conversations start on; absent means Claude Code. */
   | { t: "make"; clientId: string; name: string; job: string; provider?: string; harness?: HarnessId; avatar?: string }
@@ -298,11 +324,11 @@ export type ClientFrame =
 
 export type ServerFrame =
   /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
-  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs> }
+  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs>; inboxUnread?: number }
   /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
   | ({ t: "event"; seq: number } & EventBody)
   /** Steps aren't in the event log, so catch-up also refreshes unfinished turns. */
-  | { t: "ready"; seq: number; turns?: TurnView[] }
+  | { t: "ready"; seq: number; turns?: TurnView[]; inboxUnread?: number }
   /** The owner's message is stored; the device swaps its pending copy for `message`. */
   | { t: "sent"; clientId: string; message: MessageView }
   /** The bot a `make` asked for is being set up; the device opens its chat. */
@@ -384,6 +410,9 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab, ...(frame.composing === true ? { composing: true } : {}) } : null;
     case "active":
       return typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "active", bot: frame.bot } : null;
+    case "inbox-read":
+      return frame.bot === undefined && typeof frame.id === "number" && Number.isSafeInteger(frame.id) && frame.id > 0 && typeof frame.through === "boolean"
+        ? { t: "inbox-read", id: frame.id, through: frame.through } : null;
     case "timing": {
       const clientId = text(frame.clientId, 64);
       const timing = browserTiming(frame.timing);
@@ -413,7 +442,7 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return bot && harnessId(frame.harness) ? { t: "harness", bot, harness: frame.harness } : null;
     case "view":
       if (!bot || (frame.view !== "chat" && frame.view !== "terminal") || !termSize(frame.cols) || !termSize(frame.rows)) return null;
-      return { t: "view", bot, tab, view: frame.view, cols: frame.cols, rows: frame.rows };
+      return { t: "view", bot, tab, view: frame.view, cols: frame.cols, rows: frame.rows, ...(frame.standalone === true ? { standalone: true } : {}) };
     case "make": {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);

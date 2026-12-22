@@ -6,7 +6,7 @@ import { ConnectHarness } from "./ConnectHarness";
 import { HARNESSES, HARNESS_PROVIDER, visibleLogins } from "./harnesses";
 import { ClaudeLogo, OpenAILogo } from "./ui/logos";
 import { Menu, MenuItem } from "./ui/menu";
-import { Empty, Group, List, Problem, Row, RowButton, RowIcon } from "./ui/panel";
+import { ConnectedBadge, Empty, Group, List, Problem, Row, RowButton, RowIcon } from "./ui/panel";
 
 const PROVIDERS = ["anthropic", "openai"] as const;
 const PROVIDER: Record<ModelProvider, string> = { anthropic: "Claude", openai: "OpenAI" };
@@ -115,7 +115,12 @@ export function ModelSignIns({ bot, offline, title = "Model sign-ins", onLogins 
               <Row
                 key={provider}
                 lead={<RowIcon logo={LOGO[provider]} />}
-                title={PROVIDER[provider]}
+                title={
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                    {PROVIDER[provider]}
+                    {current?.state === "ok" && <ConnectedBadge />}
+                  </span>
+                }
                 detail={current ? `${expired ? "Expired · " : ""}${current.label}` : options}
                 warn={expired}
                 trail={current ? undefined : <span className="text-13 font-medium text-ink-2">Connect</span>}

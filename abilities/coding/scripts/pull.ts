@@ -42,12 +42,12 @@ async function gateway<T>(path: string, method = "GET", data?: unknown): Promise
   if (!BOT_GATEWAY_URL || !BOT_TOKEN) throw new Error("Run this on a connected bot.");
   const response = await fetch(new URL(path, BOT_GATEWAY_URL), {
     method, redirect: "error", signal: AbortSignal.timeout(60_000),
-    headers: { authorization: `Bearer ${BOT_TOKEN}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${BOT_TOKEN}`, "content-type": "application/json", "user-agent": "bucky-coding" },
     body: JSON.stringify(data),
   });
   if (!response.ok) {
-    const problem = await response.json().catch(() => null) as { message?: string } | null;
-    throw new Error(problem?.message ?? `GitHub returned HTTP ${response.status}.`);
+    const problem = await response.json().catch(() => null) as { message?: string; title?: string } | null;
+    throw new Error(problem?.message ?? problem?.title ?? `GitHub returned HTTP ${response.status}.`);
   }
   return await response.json() as T;
 }

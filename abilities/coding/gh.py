@@ -70,6 +70,7 @@ def call(method, path, accept="application/vnd.github+json", headers=(), body=No
         raise Refused("BOT_GATEWAY_URL and BOT_TOKEN are not set: this is not a bot's shell")
     request = urllib.request.Request(f"{gateway.rstrip('/')}/github/api/{path}", data=body, method=method)
     request.add_header("authorization", f"Bearer {token}")
+    request.add_header("user-agent", "bucky-coding")
     request.add_header("accept", accept)
     for name, value in headers:
         request.add_header(name, value)
@@ -81,7 +82,10 @@ def call(method, path, accept="application/vnd.github+json", headers=(), body=No
     except urllib.error.HTTPError as e:
         text = e.read().decode(errors="replace")
         try:
-            text = json.loads(text).get("message", text)
+            problem = json.loads(text)
+            message = problem.get("message") or problem.get("title")
+            if isinstance(message, str) and message:
+                text = message
         except (ValueError, AttributeError):
             pass
         raise Refused(f"HTTP {e.code}: {text.strip()} ({method} {path})") from None
@@ -177,6 +181,9 @@ def pr(args):
 
 def main(argv):
     try:
+        if argv in (["--help"], ["-h"]):
+            print(__doc__.strip())
+            return 0
         if argv in (["install"], ["uninstall"]):
             install() if argv[0] == "install" else uninstall()
         elif argv[:1] == ["api"]:

@@ -19,7 +19,7 @@ function StoneEyes({ spacing, y = 53, scale = 1 }: { spacing: number; y?: number
 export function GhostRiverStone() {
   const shade = useId();
   return (
-    <svg viewBox="0 0 100 100" width="100%" height="100%" className="block" style={frame("#eeedfa")} aria-hidden="true">
+    <svg viewBox="0 0 100 100" width="100%" height="100%" className="block" aria-hidden="true">
       <defs>
         <radialGradient id={shade} cx="42%" cy="26%" r="77%">
           <stop stopColor="#fafaff" />

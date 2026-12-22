@@ -21,7 +21,7 @@ export const TOOLS = [
   {
     name: "ask_user",
     description:
-      "Ask the owner a question in their chat app, and notify their phone. Use it instead of AskUserQuestion, which this chat does not have, whenever you need the owner's decision or information to go on. When the answer is a choice, give 2 to 8 short options; the owner can also type an answer of their own. After calling it, end your turn without more words about it: the owner's answer arrives as their next message.",
+      "Ask the owner a question in their chat app, and notify their phone. Use this card when a decision or missing information blocks the task. When the answer is a choice, give 2 to 8 short options; the owner can also type an answer of their own. After calling it, end your turn without more words about it: the owner's answer arrives as their next message.",
     inputSchema: {
       type: "object",
       properties: {
@@ -35,26 +35,45 @@ export const TOOLS = [
   {
     name: "notify_user",
     description:
-      "Send the owner a push notification and a note in their chat app, and keep working. Use it when the owner must act on something while you go on: a pull request ready for their review, a login or a payment only they can do. Not for progress reports, and not for the reply at the end of your turn, which reaches them anyway.",
+      "Send the owner an Inbox item, a chat note and a push notification, and keep working. Use it when the owner needs to act while you continue, such as reviewing a pull request, signing in or paying. Skip progress updates and duplicate requests already shown as questions or cards.",
     inputSchema: {
       type: "object",
       properties: { message: { type: "string", description: "What the owner needs to do, in one or two sentences." } },
       required: ["message"],
     },
   },
+  {
+    name: "attach_file",
+    description: "Deliver a downloadable file in Bucky. Call this for each finished file the owner asks for. The chat displays a download when this call succeeds.",
+    _meta: { "anthropic/alwaysLoad": true },
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string", description: "Path to one file in the bot's workspace, relative or absolute." } },
+      required: ["path"],
+    },
+  },
 ] as const;
 
 type OwnerFrame = Extract<Emit, { t: "ask" | "notify" }>;
+type AttachFile = (turn: TurnId, path: string) => Promise<BuckyAnswer>;
 
 /** One JSON-RPC message to `chat` from `session`'s harness. */
-export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void): object | null {
+export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, attach?: AttachFile): object | Promise<object> | null {
   const r = rpc(message, "chat", TOOLS);
-  return "done" in r ? r.done : { jsonrpc: "2.0", id: r.id, result: call(r.name, r.args, session, turnOf, emit) };
+  if ("done" in r) return r.done;
+  const reply = (result: object) => ({ jsonrpc: "2.0", id: r.id, result });
+  const turn = turnOf(session);
+  if (turn === null) return reply(text("No turn of this session is running, so the owner cannot be reached this way now.", true));
+  if (r.name === "attach_file") {
+    const path = typeof r.args.path === "string" ? r.args.path : "";
+    if (!path.trim()) return reply(text("attach_file needs the path to a finished file.", true));
+    if (!attach) return reply(text("File delivery is unavailable on this machine.", true));
+    return attach(turn, path).then(result => reply(text(result.text, !result.ok)));
+  }
+  return reply(call(r.name, r.args, turn, emit));
 }
 
-function call(name: string, args: Record<string, unknown>, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void) {
-  const turn = turnOf(session);
-  if (turn === null) return text("No turn of this session is running, so the owner cannot be reached this way now.", true);
+function call(name: string, args: Record<string, unknown>, turn: TurnId, emit: (frame: OwnerFrame) => void) {
   if (name === "ask_user") {
     const question = typeof args.question === "string" ? args.question.trim() : "";
     if (!question) return text("ask_user needs a question.", true);
@@ -96,11 +115,13 @@ export class OwnerTools {
   private readonly turnOf: (session: string) => TurnId | null;
   private readonly emit: (frame: OwnerFrame) => void;
   private readonly bucky: (call: BuckyCall) => Promise<BuckyAnswer>;
+  private readonly attach?: AttachFile;
 
-  constructor(turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, bucky: (call: BuckyCall) => Promise<BuckyAnswer> = async () => unreachable("no Desk")) {
+  constructor(turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, bucky: (call: BuckyCall) => Promise<BuckyAnswer> = async () => unreachable("no Desk"), attach?: AttachFile) {
     this.turnOf = turnOf;
     this.emit = emit;
     this.bucky = bucky;
+    this.attach = attach;
   }
 
   listen(): Promise<OwnerChannel> {
@@ -116,7 +137,7 @@ export class OwnerTools {
       } catch {
         return res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Not JSON." } }));
       }
-      const reply = server === "bucky" ? await buckyAnswer(message, session, this.turnOf, this.bucky) : answer(message, session, this.turnOf, this.emit);
+      const reply = await (server === "bucky" ? buckyAnswer(message, session, this.turnOf, this.bucky) : answer(message, session, this.turnOf, this.emit, this.attach));
       if (reply === null) return res.writeHead(202).end();
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
     });

@@ -111,6 +111,10 @@ export interface GithubLinkInfo {
   label: string;
 }
 
+export function githubLabel(login: string, count: number) {
+  return count ? `GitHub ${login}, ${count} ${count === 1 ? "repository" : "repositories"}` : `GitHub ${login}`;
+}
+
 export type CodingRepository =
   | { state: "ready" }
   | { state: "enable"; branch: string; protect: boolean; settings: boolean; refresh?: boolean }
@@ -122,6 +126,8 @@ export interface GithubRepoInfo {
   slug: string;
   access: "read" | "write";
 }
+
+export type GithubGrant = Pick<GithubRepoInfo, "slug" | "access">;
 
 /** The owner's Google actions, made with their client session; the account is the session's. */
 export interface GoogleContract {
@@ -135,10 +141,13 @@ export interface GoogleContract {
 
 /** The owner's GitHub actions, made with their client session; the account is the session's. */
 export interface GithubContract {
+  githubGrants(account: AccountId, bot: BotId): Promise<GithubGrant[] | null>;
+  githubAutoMerge(account: AccountId, bot: BotId, repo: string, number: number, head: string): Promise<boolean>;
   /** The account's linked installations, and where to install the App to add one (it comes back to `bot`'s settings). */
-  githubLinks(token: string, bot: string): Promise<{ links: GithubLinkInfo[]; installUrl: string | null } | { error: string }>;
-  githubRepos(token: string, installation: number): Promise<(GithubRepoInfo & { private: boolean })[] | { error: string }>;
-  githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<{ label: string; repos: GithubRepoInfo[] } | { error: string }>;
+  githubLinks(token: string, bot: string): Promise<{ links: GithubLinkInfo[]; installUrl: string | null; login: string | null; selected: boolean } | { error: string }>;
+  githubSelect(token: string, bot: string, login: string): Promise<{ login: string; count: number } | { error: string }>;
+  githubRepos(token: string, installation: number, bot?: string): Promise<(GithubRepoInfo & { private: boolean })[] | { error: string }>;
+  githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[], login?: string): Promise<{ label: string; repos: GithubRepoInfo[] } | { error: string }>;
   githubConnection(token: string, bot: string): Promise<{ installation: number; label: string; repos: GithubRepoInfo[] } | null | { error: string }>;
   githubCoding(token: string, bot: string, repo: string, id: number, plan: Extract<CodingRepository, { state: "enable" }> | null): Promise<CodingRepository | { error: string }>;
   githubDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;

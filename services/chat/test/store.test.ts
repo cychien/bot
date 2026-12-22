@@ -6,7 +6,7 @@ import type { Settings, Version } from "../src/config";
 import { TEXT_LIMIT, cut } from "../src/wire";
 import { abilityUses } from "../web/src/abilityUses";
 import { activitySummary, change, describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, cacheChanges, type State, closedTabs, conversationOf, conversationStarted, liveReply, markOf, openTabs, reduce, runningCount, tabLayout } from "../web/src/store";
+import { EMPTY, cacheChanges, type State, closedTabs, conversationOf, conversationStarted, liveReply, liveTurn, markOf, openTabs, reduce, runningCount, tabLayout } from "../web/src/store";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({
@@ -28,6 +28,24 @@ const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
   reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null, avatarSeed: "k1" }], tabs, messages, turns: [], commands: {}, models: {} } });
 
 describe("tabs in the client", () => {
+  it("keeps the live draft on screen when a follow-up waits for steering", () => {
+    const turn = { id: "c:a", bot: "brew", tab: "a", steps: [] };
+    const state = snapshot([tab("a")], []);
+    const running = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "turn", turn: { ...turn, state: "started" } } });
+    const writing = reduce(running, { kind: "frame", frame: { t: "delta", bot: "brew", tab: "a", turn: turn.id, text: "Today" } });
+    const queued = reduce(writing, { kind: "frame", frame: { t: "event", seq: 3, kind: "turn", turn: { ...turn, id: "c:z", state: "queued" } } });
+    expect(liveTurn(queued, "a")?.draft).toBe("Today");
+  });
+
+  it("syncs Inbox badges independently of tab reads and refreshes counts on reconnect", () => {
+    const state = snapshot([tab("a")], [message(1, "a")]);
+    const received = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "inbox", unread: 1 } });
+    const seen = reduce(received, { kind: "seen", seen: { a: 1 } });
+    expect(seen.inboxUnread).toBe(1);
+    expect(seen.inboxSeq).toBe(2);
+    expect(reduce(seen, { kind: "frame", frame: { t: "ready", seq: 3 } }).inboxUnread).toBe(0);
+  });
+
   it("hides legacy Undo and rule approval cards without losing history or other cards", () => {
     const a = tab("a");
     const card = { id: "v:1", ability: "bucky", card: "change", data: { pending: false }, state: "open" as const, outcome: null };

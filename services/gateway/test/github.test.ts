@@ -152,7 +152,7 @@ describe("what a bot's GitHub connection lets it reach", () => {
   it("allows the granted repositories by id, refuses a write to a read-only one, and hides the rest", () => {
     expect(gitAccess(scope, { owner: "Cychien", name: "Garden" }, "write")).toEqual({ installation: 77, id: 501 });
     expect(gitAccess(scope, { owner: "cychien", name: "notes" }, "read")).toEqual({ installation: 77, id: 502 });
-    expect(gitAccess(scope, { owner: "cychien", name: "notes" }, "write")).toEqual({ status: 403, message: "This bot's GitHub connection is read-only for cychien/notes." });
+    expect(gitAccess(scope, { owner: "cychien", name: "notes" }, "write")).toEqual({ status: 403, message: expect.stringMatching(/read-only for cychien\/notes.*Can push/) });
     expect(gitAccess(scope, { owner: "cychien", name: "bot" }, "read")).toEqual({ status: 404, message: "This bot's GitHub connection does not include cychien/bot." });
     expect(gitAccess(null, { owner: "cychien", name: "garden" }, "read")).toEqual({ status: 404, message: "This bot's GitHub connection does not include cychien/garden." });
   });
@@ -258,7 +258,9 @@ describe("a bot's repositories, through the git proxy", () => {
     const token = await botToken("garden");
     await installed();
     await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }]);
+    expect(await rpc.githubGrants(FOUNDER, "garden" as BotId)).toEqual([{ slug: "cychien/garden", access: "write" }]);
     userRepos[0]!.permissions.push = false;
+    expect(await rpc.githubGrants(FOUNDER, "garden" as BotId)).toEqual([{ slug: "cychien/garden", access: "read" }]);
     expect((await git(token, "cychien/garden")).status).toBe(200);
     expect(await rpc.githubConnection(session, "garden")).toMatchObject({ repos: [{ id: 501, access: "read" }] });
     codingApi = undefined;
@@ -268,6 +270,7 @@ describe("a bot's repositories, through the git proxy", () => {
     expect((await gateway("/github/api/repos/cychien/garden/issues", { method: "POST", headers })).status).toBe(403);
     for (const status of [401, 403, 404, 500]) {
       repositoryStatus = status;
+      expect(await rpc.githubGrants(FOUNDER, "garden" as BotId)).toBeNull();
       expect((await git(token, "cychien/garden")).status).toBe(404);
       expect(await rpc.githubEvent("issues", "unverified", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
     }
@@ -319,6 +322,7 @@ describe("a bot's repositories, through the git proxy", () => {
     await rpc.editConnector(session, "garden", "github", { op: "toggle", enabled: false });
     codingApi = undefined;
     sent = [];
+    expect(await rpc.githubGrants(FOUNDER, "garden" as BotId)).toBeNull();
     for (const token of tokens) expect((await git(token, "cychien/garden")).status).toBe(404);
     expect(await rpc.githubEvent("issues", "paused", JSON.stringify(ISSUE))).toEqual({ bots: 0 });
     expect(sent).toEqual([]);
@@ -366,7 +370,7 @@ describe("a bot's repositories, through the git proxy", () => {
   it("clones a granted repository with a token for that repository id, and refuses the rest", async () => {
     const session = await ledger(env).createClientSession("phone");
     const token = await botToken("garden");
-    expect(await (await git(token, "cychien/garden")).json()).toEqual({ message: "This bot's GitHub connection does not include cychien/garden." });
+    expect(await (await git(token, "cychien/garden")).text()).toContain("This bot's GitHub connection does not include cychien/garden.");
     await installed();
     await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "write" }, { id: 502, access: "read" }]);
     codingApi = undefined;
@@ -379,11 +383,15 @@ describe("a bot's repositories, through the git proxy", () => {
     expect(sent.at(-1)).toMatchObject({ url: "https://github.com/cychien/garden.git/info/refs?service=git-upload-pack", auth: `Basic ${btoa("x-access-token:ghs_501_read")}` });
 
     const other = await git(token, "cychien/bot");
-    expect([other.status, await other.json()]).toEqual([404, { message: "This bot's GitHub connection does not include cychien/bot." }]);
+    expect([other.status, await other.text()]).toEqual([404, "This bot's GitHub connection does not include cychien/bot.\n"]);
     const readOnly = await git(token, "cychien/notes", "git-receive-pack");
-    expect([readOnly.status, await readOnly.json()]).toEqual([403, { message: "This bot's GitHub connection is read-only for cychien/notes." }]);
+    expect(readOnly.headers.get("content-type")).toMatch(/^text\/plain/);
+    const message = (await readOnly.text()).trim();
+    expect([readOnly.status, message]).toEqual([403, expect.stringMatching(/read-only for cychien\/notes.*Can push.*Connections > GitHub/)]);
+    const pr = await gateway("/github/api/repos/cychien/notes/pulls", { method: "POST", headers: { authorization: "Bearer " + token } });
+    expect([pr.status, await pr.json()]).toEqual([403, { message }]);
     const ungated = await git(token, "cychien/garden", "git-receive-pack");
-    expect([ungated.status, await ungated.json()]).toEqual([403, { message: "No write to cychien/garden: no active ruleset applies to main. Open Coding settings and select Enable for cychien/garden." }]);
+    expect([ungated.status, await ungated.text()]).toEqual([403, "No write to cychien/garden: no active ruleset applies to main. Open Coding settings and select Enable for cychien/garden.\n"]);
     const otherBot = await git(await botToken("seo"), "cychien/garden");
     expect(otherBot.status).toBe(404);
 
@@ -511,6 +519,22 @@ describe("Coding auto-merge", () => {
     };
     return { info, ci, reviews, status, refuse: () => { failure = "Resource not accessible by integration"; } };
   }
+
+  it("identifies automatic cards only for the publishing bot, PR and exact head", async () => {
+    const { publish } = await setup();
+    const automatic = (bot = "garden", slug = repo, number = 12, sha = head) =>
+      rpc.githubAutoMerge(FOUNDER, bot as BotId, slug, number, sha);
+    expect(await automatic()).toBe(false);
+    expect((await publish()).status).toBe(200);
+    expect(await automatic("garden", repo.toUpperCase())).toBe(true);
+    expect(await automatic("other")).toBe(false);
+    expect(await automatic("garden", "cychien/other")).toBe(false);
+    expect(await automatic("garden", repo, 13)).toBe(false);
+    expect(await automatic("garden", repo, 12, "d".repeat(40))).toBe(false);
+    mode = "review";
+    expect((await publish({ review: true })).status).toBe(200);
+    expect(await automatic()).toBe(false);
+  });
 
   it("ships private PRs with no native rulesets or auto-merge, waiting for the current CI", async () => {
     const { session, publish } = await setup();

@@ -98,6 +98,17 @@ export class Supervisor {
     for (const { turn } of this.journal.unfinished()) this.finish(turn, { kind: "interrupted" });
   }
 
+  canSteer(session: SessionId, target: TurnId): boolean {
+    const hot = this.hot.get(session);
+    return !!hot && hot.inflight === target && !hot.ending && !!hot.process.steer;
+  }
+
+  steer(frame: Extract<DeskFrame, { t: "steer" }>, content: string | UserBlock[]): void {
+    const hot = this.hot.get(frame.session);
+    if (!hot?.process.steer || !this.canSteer(frame.session, frame.target) || this.journal.turn(frame.turn)) return;
+    hot.process.steer({ turn: frame.turn, content: withSkillCommand(content, this.home, hot.process.harness), choice: frame.choice });
+  }
+
   /** A turn from the Desk, on the harness it names (none: Claude Code).
    *   journal knows the turn             -> nothing: it runs here, or its `finished` is in the unacked frames or acked
    *   the session's process is busy      -> wait behind its turn
@@ -379,6 +390,8 @@ export class Supervisor {
         return;
       case "started":
         return this.out.emit({ t: "started", turn: event.turn, session: hot.session, at: event.at });
+      case "steered":
+        return this.out.emit({ ...event, session: hot.session });
       case "own":
         this.record(hot, event.turn, event.at);
         this.out.emit({ t: "started", turn: event.turn, session: hot.session, at: event.at, own: true });

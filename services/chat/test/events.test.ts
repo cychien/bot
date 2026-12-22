@@ -6,7 +6,7 @@ import { type Automation, type AutomationRow, describeRule } from "../src/automa
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
 import { STRANGER_NOTE, directAsk, eventRunKey, fired, runInput, standing } from "../src/rules";
-import { Box, call, device, finishSilently, gateway, now, reset, rows, tick, fakeWorld } from "./harness";
+import { Box, call, device, finishSilently, gateway, inbox, now, reset, rows, tick, fakeWorld } from "./harness";
 import { WORKING_TEXT } from "../src/replies";
 
 beforeEach(async () => {
@@ -249,10 +249,10 @@ describe("a run's reply in its Slack thread", () => {
     return { box, turn: turn.turn };
   }
 
-  it.each([false, true])("keeps a silent rule in Bucky regardless of silent completion (%s)", async (quiet) => {
+  it.each([{}, { inbox: true }, { inbox: true, quiet: true }])("routes a silent Slack rule to Bucky independently of Slack replies (%j)", async ({ inbox: deliver, quiet }) => {
     const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
     await connectSlack();
-    await addRule(rule({}, { reply: "silent", filter: { thread: "no" } }));
+    await addRule(rule({ inbox: deliver }, { reply: "silent", filter: { thread: "no" } }));
     const post = event({ kind: "slack.message", actor: STRANGER, fields: { ts: "1.2", thread: "no" }, reply: target });
     expect((await trigger([post, post])).map((r) => r.runs)).toEqual([1, 0]);
     await tick(0);
@@ -266,6 +266,7 @@ describe("a run's reply in its Slack thread", () => {
     await tick(2000);
     expect(await rows("SELECT closed_at IS NOT NULL AS archived FROM tabs WHERE automation = 'triage'")).toEqual([{ archived: 1 }]);
     expect(await rows("SELECT text FROM chat_messages WHERE text = 'Recorded.'")).toEqual([{ text: "Recorded." }]);
+    expect((await inbox()).items).toMatchObject(deliver && !quiet ? [{ kind: "trigger", summary: "Recorded." }] : []);
     expect(await rows("SELECT * FROM outbox")).toEqual([]);
     expect(await gateway().replies()).toEqual([]);
   });
@@ -356,10 +357,26 @@ describe("the owner's Slack settings for a bot", () => {
 describe("the owner's GitHub settings for a bot", () => {
   const send = (path: string, body: unknown, method: string) => call(path, { session: "cs_phone", method, body: JSON.stringify(body) });
 
+  it("keeps an explicitly selected login separate from repository access and other bots", async () => {
+    await Box.connect("bot-brew", { caps: ["config", "info"] });
+    await device();
+    await gateway().signOwnerIn("cychien");
+    const path = "/v1/client/bots/brew-site/github";
+    const read = async () => (await call(path, { session: "cs_phone" })).json();
+    expect(await read()).toMatchObject({ login: "cychien", selected: false, connection: null });
+    expect((await send(path, { login: "unknown" }, "POST")).status).toBe(400);
+    const info = await (await send(path, { login: "cychien" }, "POST")).json() as Settings;
+    expect(info.connections).toMatchObject([{ id: "github", provider: "github", label: "GitHub cychien" }]);
+    expect(await read()).toMatchObject({ login: "cychien", selected: true, connection: null });
+    expect((await send(path, {}, "DELETE")).ok).toBe(true);
+    expect(await read()).toMatchObject({ login: "cychien", selected: false, connection: null });
+  });
+
   it("shows where to install the App, gives the bot repositories, records the connection, and removes it", async () => {
     await Box.connect("bot-brew", { caps: ["config", "info"] });
     const phone = await device();
     expect(await (await call("/v1/client/bots/brew-site/github", { session: "cs_phone" })).json()).toEqual({
+      login: null, selected: false,
       links: [{ installation: 77, label: "cychien" }],
       installUrl: "https://github.com/apps/bucky/installations/new?state=brew-site",
       connection: null,

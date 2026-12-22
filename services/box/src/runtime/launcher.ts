@@ -2,6 +2,7 @@ import { fork, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { loadConfig } from "../config.ts";
 import { Doorbell } from "../link.ts";
 import { MachineSession } from "./session.ts";
@@ -246,7 +247,15 @@ async function run() {
   }, session ? delivery => session.accept(delivery) : undefined);
   await bell.listen();
   if (session) {
-    await session.ready();
+    for (;;) {
+      try {
+        await session.ready();
+        break;
+      } catch {
+        failed();
+        await delay(5_000);
+      }
+    }
     setInterval(() => void session.ready().catch(failed), 30_000).unref();
   }
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {

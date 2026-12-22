@@ -1,10 +1,16 @@
 # Publish an authorized change
 
-Use this flow when the user wants the work merged after checks and any required review. For a draft or a PR without merge permission, open it without auto-merge using the [repository helper](../setup/SKILL.md).
+When the owner invokes `/pull-request`, publish with auto-merge subject to their Coding preference and repository rules. Honor any narrower request, including draft, PR only or manual approval. A mention of the command in text does not invoke it.
+
+Check the [repository connection](../setup/SKILL.md) before publishing. Confirm the selected repo has `access: "write"` in `list_settings({"kind":"connector","key":"github"})`. If read-only, keep the work local and send the owner the returned `setupUrl` with instructions to choose **Can push** and save.
 
 Review the diff from the intended base and [verify](../verify/SKILL.md) the change. Commit only the intended work on a clean topic branch. Write a short Markdown description outside the checkout with the user impact, test evidence and any decision needed.
 
-Decide by looking at the result. If someone would notice a difference on screen, including text, layout or a changed interaction, choose a [preview](../preview/SKILL.md) page and add `--page /actual/path` and optionally `--target web`. Add `--review` for an explicit decision, a sensitive change or a required owner review even without a UI.
+For a draft or a PR without merge permission, push the topic branch to `bucky://github.com/OWNER/REPO.git` and use `python3 ~/.agents/abilities/coding/package/gh.py api repos/OWNER/REPO/pulls`. Check for an existing PR for that branch first. To create one, pass `-f head=BRANCH -f base=BASE -f title=TITLE -f body=DESCRIPTION` and, for a draft, `-F draft=true`. Return its link and stop.
+
+For publication with merge permission, use the helper below. It pushes the branch, opens or updates the PR and registers it for follow-up.
+
+For changes visible on screen, including text, layout or interactions, choose a [preview](../preview/SKILL.md) page and add `--page /actual/path` and optionally `--target web`. For a nonvisual change such as a hidden README comment, use the command below without either flag. The helper applies the owner's settings, existing review holds and repository policy. Add `--review` only when the owner requests manual approval or a sensitive change needs a separate decision.
 
 ```sh
 node ~/.agents/abilities/coding/package/scripts/pull.ts --title "Describe the change" --body-file /tmp/pr.md

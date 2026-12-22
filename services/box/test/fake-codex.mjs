@@ -36,12 +36,14 @@ let current = null;
 let turns = existsSync(threadFile("x")) ? 0 : 0;
 let login = null;
 let experimental = false;
+let responded;
 
 async function run(turnId, text, model, effort) {
   notify("turn/started", { threadId: thread, turn: { id: turnId, status: "inProgress", items: [], error: null } });
   if (text === "die") return process.stdout.write("", () => process.exit(137));
   if (text.startsWith("slow:")) await sleep(Number(text.slice(5)));
   if (current?.id !== turnId) return;
+  if (current.steers.length) text = current.steers.join(" ");
   const done = (status, error = null) => {
     current = null;
     notify("turn/completed", { threadId: thread, turn: { id: turnId, status, items: [], error, durationMs: 42 } });
@@ -54,6 +56,20 @@ async function run(turnId, text, model, effort) {
   if (text === "blocked") {
     notify("error", { threadId: thread, turnId, willRetry: true, error: { message: "unexpected status 403 Forbidden: <html><head><title>Unable to load site</title></head></html>", codexErrorInfo: null, additionalDetails: null } });
     return;
+  }
+  if (text === "native tools") {
+    notify("item/completed", { threadId: thread, turnId, item: { type: "webSearch", id: "search", query: "Python release notes" } });
+    notify("item/completed", { threadId: thread, turnId, item: { type: "mcpToolCall", id: "failed", server: "bucky", tool: "execute", status: "failed" } });
+  }
+  if (text.startsWith("native interaction")) {
+    const response = new Promise((resolve) => { responded = resolve; });
+    write({ id: "native-request", method: "future/interaction", params: { turnId, private: "do-not-publish-native-request" } });
+    const info = await response;
+    responded = undefined;
+    if (current?.id !== turnId) return;
+    if (info.error?.code !== -32601) return done("failed", { message: "Expected the chat host to decline the request" });
+    if (text.endsWith("blocked")) return done("completed");
+    if (text.endsWith("failed")) return done("failed", { message: "Job cancelled upstream" });
   }
   if (text === "tool" || text.startsWith("bg:")) {
     const id = text === "tool" ? "c1" : "c2";
@@ -85,6 +101,7 @@ async function run(turnId, text, model, effort) {
 
 async function handle(m) {
   if (m.id === undefined) return;
+  if (m.id === "native-request" && m.method === undefined) return responded?.(m);
   const p = m.params ?? {};
   switch (m.method) {
     case "initialize":
@@ -110,11 +127,18 @@ async function handle(m) {
       return answer(m.id, { thread: { id: thread }, model: p.model ?? "gpt-6.3-astra", cwd: p.cwd });
     case "turn/start": {
       const id = `t-${randomUUID()}`;
-      current = { id };
+      current = { id, steers: [] };
       answer(m.id, { turn: { id, status: "inProgress", items: [], error: null } });
       const text = p.input.map((i) => (i.type === "text" ? i.text : `[${i.type}]`)).join(" ");
       writeFileSync(threadFile(thread), "x".repeat(turns + 1));
       return run(id, text, p.model, p.effort);
+    }
+    case "turn/steer": {
+      if (!current || p.threadId !== thread || p.expectedTurnId !== current.id) return refuse(m.id, -32600, "turn mismatch");
+      const text = p.input.map(i => i.type === "text" ? i.text : `[${i.type}]`).join(" ");
+      if (text === "reject") return refuse(m.id, -32600, "not steerable");
+      current.steers.push(text);
+      return answer(m.id, { turnId: current.id });
     }
     case "turn/interrupt":
       answer(m.id, {});

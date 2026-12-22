@@ -105,10 +105,15 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   let expiresAt = Date.now() + 110_000;
   let token = mode === "session" ? `bks1.k.account.bot.1.machine.${expiresAt}.signature` : "test";
   let sessionsIssued = 0;
+  let refusedAtStartup = false;
   const desk = await FakeDesk.start(token);
   const gateway = createServer(async (req, res) => {
     const path = "/v1/machine/runtime";
     if (req.url === "/v1/machine/session" && req.headers.authorization === "Bearer " + locator) {
+      if (!refusedAtStartup) {
+        refusedAtStartup = true;
+        return res.writeHead(503).end();
+      }
       if (sessionsIssued++) {
         expiresAt = Date.now() + 900_000;
         token = `bks1.k.account.bot.1.machine.${expiresAt}.renewed`;
@@ -183,7 +188,7 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   return { desk, reports, until, turn, home, child, codex, claude, box, target, doorbellPort };
 }
 
-test("a managed launcher starts the Box with only a locator and keeps its session out of the CLI", async t => {
+test("a managed launcher retries a failed startup lease and keeps its session out of the CLI", async t => {
   const { desk, home, until, doorbellPort } = await machine(t, "session");
   await until("current");
   const ring = await fetch("http://127.0.0.1:" + doorbellPort + "/doorbell", { method: "POST", body: "{}" });

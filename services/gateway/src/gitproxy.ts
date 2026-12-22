@@ -54,22 +54,23 @@ export function parseApiPath(method: string, path: string): { repo: RepoName; ne
 const unauthorized = () =>
   new Response("Send this bot's token as the password.\n", { status: 401, headers: { "www-authenticate": 'Basic realm="Bucky"', "content-type": "text/plain" } });
 
-/** An installation token for one repository and access, or the answer that refuses it. */
-async function tokenFor(env: Env, caller: MachineCaller, repo: RepoName, need: "read" | "write"): Promise<(ConnectionToken & { scope?: { installation: number; id: number } }) | Response> {
+type Authorization = (ConnectionToken & { scope?: { installation: number; id: number } }) | { status: number; message: string };
+
+async function tokenFor(env: Env, caller: MachineCaller, repo: RepoName, need: "read" | "write"): Promise<Authorization> {
   if (caller.kind === "bot") {
     const allowed = gitAccess(await vault(env, caller.who.account).githubScope(caller.who.account, caller.who.bot, caller.epoch), repo, need);
-    if ("status" in allowed) return json({ message: allowed.message }, allowed.status);
+    if ("status" in allowed) return allowed;
     const auth = await connectionToken(env, allowed.installation, repo, allowed.id, need, Date.now());
-    return "error" in auth ? json({ message: auth.message }, auth.status === 409 ? 403 : auth.status) : { ...auth, scope: allowed };
+    return "error" in auth ? { message: auth.message, status: auth.status === 409 ? 403 : auth.status } : { ...auth, scope: allowed };
   }
-  if (!canUseLegacyGithub(caller.kind)) return json({ message: "Reissue this machine token from the admin page." }, 403);
+  if (!canUseLegacyGithub(caller.kind)) return { message: "Reissue this machine token from the admin page.", status: 403 };
   try {
     const minted = await installationToken(env, { repo, access: need }, Date.now());
     if (!("error" in minted)) return { token: minted.token };
-    return json({ message: minted.message }, minted.status === 409 ? 403 : minted.status);
+    return { message: minted.message, status: minted.status === 409 ? 403 : minted.status };
   } catch (error) {
     if (!(error instanceof GitHubFailure)) throw error;
-    return json({ message: error.message }, 502);
+    return { message: error.message, status: 502 };
   }
 }
 
@@ -135,13 +136,14 @@ export async function gitProxy(request: Request, env: Env, ctx: ExecutionContext
   const caller = await gitCaller(request, env, started);
   if (!caller) return unauthorized();
   const auth = await tokenFor(env, caller, git.repo, git.service === "git-receive-pack" ? "write" : "read");
-  if (auth instanceof Response) {
+  if ("status" in auth) {
     record(env, ctx, caller, `git.${git.service}`, git.repo, auth.status, started);
-    return auth;
+    // Git displays remote errors only for text/plain responses.
+    return new Response(auth.message + "\n", { status: auth.status });
   }
   if (auth.managed && !await topicPush(request, auth.managed.branch)) {
     record(env, ctx, caller, `git.${git.service}`, git.repo, 403, started);
-    return json({ message: "Push to a topic branch and open a pull request. Bucky keeps the default branch and tags unchanged." }, 403);
+    return new Response("Push to a topic branch and open a pull request. Bucky keeps the default branch and tags unchanged.\n", { status: 403 });
   }
   const basic = `Basic ${btoa(`x-access-token:${auth.token}`)}`;
   const response = await forward(`${env.GITHUB_WEB || GIT_UPSTREAM}/${git.repo.owner}/${git.repo.name}.git/${git.rest}`, request, basic);
@@ -156,9 +158,9 @@ export async function githubApiProxy(request: Request, env: Env, ctx: ExecutionC
   const caller = await gitCaller(request, env, started);
   if (!caller) return json({ message: "Send this bot's token as a Bearer token." }, 401);
   const auth = await tokenFor(env, caller, api.repo, api.need);
-  if (auth instanceof Response) {
+  if ("status" in auth) {
     record(env, ctx, caller, `github.${api.need}`, api.repo, auth.status, started);
-    return auth;
+    return json({ message: auth.message }, auth.status);
   }
   if (auth.managed && !await pullEdit(request, api.repo, api.rest)) {
     record(env, ctx, caller, "github.write", api.repo, 403, started);
@@ -188,7 +190,7 @@ export async function publishPull(request: Request, env: Env, ctx: ExecutionCont
   };
   try {
     const auth = await tokenFor(env, caller, repo, "write");
-    if (auth instanceof Response) return auth;
+    if ("status" in auth) return result(auth.status, { message: auth.message });
     const { token, scope, managed } = auth;
     const path = `/repos/${input.repo}/pulls/${number}`;
     const pull = await codingPull(env, input.repo, number, token, head, input.parent);

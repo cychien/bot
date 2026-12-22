@@ -28,6 +28,7 @@ export interface Automation {
   prompt: string;
   /** `new`: every run is its own conversation in the bot's list. `continue`: one conversation carried across runs. */
   conversation: "new" | "continue";
+  inbox?: boolean;
   /** Null for the bot's defaults. */
   harness: HarnessId | null;
   model: string | null;
@@ -36,6 +37,10 @@ export interface Automation {
 }
 
 export type AutomationBody = Omit<Automation, "id">;
+
+export function sendsToInbox(automation: AutomationBody): boolean {
+  return automation.inbox ?? automation.trigger.on === "schedule";
+}
 
 /** A routine or a rule is which trigger it has, never a field that could disagree with it. */
 export function kindOf(automation: Pick<Automation, "trigger">): "routine" | "rule" {
@@ -87,6 +92,7 @@ export function parseAutomation(id: string, input: unknown): Automation | string
   if (input.harness !== undefined && input.harness !== null && !HARNESSES.includes(input.harness as HarnessId)) return `Choose an agent: ${HARNESSES.join(" or ")}.`;
   if (!optional(input.model, 100) || !optional(input.effort, 40)) return "Invalid model or effort.";
   if (input.enabled !== undefined && typeof input.enabled !== "boolean") return "Say whether it is on with true or false.";
+  if (input.inbox !== undefined && typeof input.inbox !== "boolean") return "Use true or false for Inbox delivery.";
   const trigger = parseTrigger(input.trigger);
   if (typeof trigger === "string") return trigger;
   return {
@@ -95,6 +101,7 @@ export function parseAutomation(id: string, input: unknown): Automation | string
     trigger,
     prompt,
     conversation,
+    ...(typeof input.inbox === "boolean" && { inbox: input.inbox }),
     harness: (input.harness as HarnessId | null | undefined) ?? null,
     model: (input.model as string | null | undefined) ?? null,
     effort: (input.effort as string | null | undefined) ?? null,

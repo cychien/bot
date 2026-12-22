@@ -29,7 +29,7 @@ export interface TerminalEntry {
   k: "terminal";
   session: SessionId;
   harness: HarnessId;
-  native: string;
+  native: string | null;
   writerEpoch: number;
   ticket: string;
   /** The transcript's newest message when the terminal opened, and when that was: what was said after it is the
@@ -210,6 +210,10 @@ export class Journal {
         this.setNative(entry.session, entry.harness, entry.native, entry.at);
         return;
       case "frame":
+        if (entry.frame.t === "steered") {
+          const { turn, session, at } = entry.frame;
+          this.turns.set(turn, { session, state: "finished", acceptedAt: at, finishedAt: at });
+        }
         if (entry.frame.t === "finished") this.finished(entry.frame.turn, entry.frame.at);
         this.highest = Math.max(this.highest, entry.frame.seq);
         if (entry.frame.seq > this.acked) this.frames.set(entry.frame.seq, entry.frame);

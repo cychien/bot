@@ -105,6 +105,12 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 
 使用者在 ChatGPT 或 Claude 帳號連結的服務沿用 provider 的授權。共用同一模型登入的 bot 可能同時有權使用這些服務。若 owner 指定帳號或服務，遵守指定的範圍。需要登入或公開來源不足、且現有工具無法完成任務時，才查 Bucky Connections。透過 Bucky 設定的每份授權只限該 bot 使用。暫停或移除 Bucky Connection 不會改變 provider 帳號的授權。
 
+使用者請 bot 交付檔案時，agent 按原本的方式在工作區建立並驗證檔案，再用 `chat.attach_file` 附在當次回覆。Codex 和 Claude Code 共用這個工具，登入的 owner 可在聊天下載。沿用聊天附件的每檔 25 MB 和每則 10 檔上限。交付失敗時回報缺少的檔案，機器路徑只供在 terminal 裡開啟。
+
+切換 harness 時，Desk 按實際處理順序交接已接收的訊息、問題及選項、附件清單與 bot 交付的檔案。未處理的排隊訊息留到自己的 turn。長對話只直接帶入近期內容，若有省略或截斷會告知 agent。舊版 session 第一次接收新格式時，另補最近的問題和檔案參照，保留原有進度。Box 確認接收後才記錄格式版本。
+
+在 Chat turn 內，agent 可用 `bucky.read_conversation` 查這個 session 的紀錄。無參數時按畫面順序由新到舊回傳，將 `next` 傳入 `cursor` 取下一頁。同一筆長訊息按 `offset` 接續。用 `file` 傳入清單中的 ID，Box 會在 workspace 另存一份原始檔。不同 tab 共用 bot 的檔案系統。此工具只在當前 session 查找資料，無法隔離 agent 透過其他工具讀寫的 workspace 檔案。
+
 ## 誰知道什麼
 
 1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
@@ -127,7 +133,21 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 {"id":"orders","provider":"api","definition":{"host":"orders.example.com","auth":"bearer"},"reason":"查詢與更新訂單"}
 ```
 
-同一 bot 會沿用相同 hostname 和 auth 的 Connection，包括待授權與已暫停的項目。owner 確認網域並在 Connections 輸入限制權限的 key。Gateway 支援 `bearer` 和 `x-api-key`。新 hostname 需另行授權。這份授權允許 bot 使用該 key 在該 hostname 的全部權限，包含服務端允許的寫入和刪除。新增 method 或 path 不會再要求確認。
+Connection 由 account、bot 和 id 識別。先查 `list_settings`，同一帳號、環境和 hostname 沿用原 id。不同 hostname 另行授權。同一 hostname 的另一個帳號或測試環境用新 id 和 `separate: true`。有多筆符合時需明確指定 id。帳號已安裝 GitHub App 或登入 Google，仍需個別授權給 bot。
+
+owner 確認網域並在 Connections 輸入限制權限的 key。每把 key 綁定名稱和送出的 header，授權包含服務端允許的寫入和刪除。新增 method 或 path 不需要登記。常用格式有 `bearer`、`x-api-key` 和 `basic`。用 `headers` 可一次申請多個欄位，包含 `Authorization`（Bearer）、`Basic`（帳號和密碼）和 API 認證 header。agent 只指定欄位名稱，永遠不傳 key 的值。
+
+例如查訂單已用 `token`，退款還需要一把 secret。以原 id 再呼叫 `request_connector`，只申請缺的欄位。等待或拒絕期間原授權不變。核准後可單獨更換或撤回追加的 key。已暫停的連線仍維持暫停。
+
+```json
+{"id":"orders","provider":"api","definition":{"host":"orders.example.com","auth":"headers","fields":[{"key":"refunds","header":"X-Refund-Secret"}]},"reason":"處理退貨退款"}
+```
+
+`list_settings` 的 `credentials` 列出已核准的名稱和 header，`defaults` 是最初的組合，`awaitingApproval` 列出待確認的名稱。呼叫時省略 `input.credentials` 會沿用原組合。明確指定時，Gateway 只送出選取的 key。同一個 header 一次選一把，`batch_read` 沿用同樣的規則。
+
+```json
+{"id":"orders","operation":"request","input":{"method":"POST","path":"/orders/7/refunds","credentials":["token","refunds"]}}
+```
 
 查到狀態為 `connected` 後，使用回傳的 Connection id 呼叫 `call_connector`。
 
@@ -171,9 +191,15 @@ Owner 需確認網域屬於服務供應商，並提供限縮權限的 key。Gate
 
 正式 Gateway 透過 [Cloudflare Workers 公開網路限制](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public) 連線，每次僅允許 HTTPS、固定 host 和路徑，遇 redirect 即停。開發環境由 `npm run dev` 啟動僅聽 loopback 的轉送服務。每次查詢 IPv4，拒絕私有或保留位址，使用查過的 IP 連線並以原始 host 驗證 TLS。API 金鑰只在授權畫面填入，勿放進定義、聊天、Storage 或 Skill。
 
-## 執行完成時的通知
+## Inbox 與執行完成時的通知
 
-Routine 或 Trigger 若只在特定情況需要通知，Agent 應在 prompt 寫明條件。確認查詢成功且本次不需提醒時，最後呼叫 `bucky.finish_silently`，再結束本次執行。這個決定只關閉當次成功完成的 Bucky 推播。執行紀錄照常保留，沿用同一個 session 的下一次執行會重新判斷。舊排程成功且回覆為空時也不送出預設的 Done. 推播。
+Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 的結果與待處理項目，按時間由新到舊排列。每筆顯示來源 bot，未讀數和「Mark all as read」涵蓋所有 bot。Routine 和 Trigger 在背景跑完會自動關閉 session，執行紀錄可從 Bot info 的 Run history 開啟。如果 owner 在這次執行期間加入或開啟新對話、正在使用 terminal，或還有其他 turn 執行中，就保留 session。過去的追問不影響下一次執行。
+
+用「Send results to Inbox」或 automation 的 `body.inbox` 控制成功結果的投遞。Routine 預設開啟，Trigger 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會標為已讀並定位到原 session 的該則訊息。沿用同一 session 的多次執行各有一筆結果。
+
+任何對話的提問、核准、連線權限請求和 review 都會出現在 Needs you，已讀後仍保留到處理完。主動通知和自動執行失敗也會進 Inbox，未讀期間列在 Needs you。這些項目不受 `body.inbox` 影響。
+
+Routine 或 Trigger 若只在特定情況需要通知，Agent 應在 prompt 寫明條件。確認查詢成功且本次不需提醒時，最後呼叫 `bucky.finish_silently`，再結束本次執行。當次成功完成的 Inbox 結果和 Bucky 推播會一起略過，回覆為空時亦同。執行紀錄照常保留，沿用同一個 session 的下一次執行會重新判斷。
 
 直接對話和 Slack 直接提問不能使用這個工具。錯誤、中斷、提問和主動通知維持原有流程。Slack 是否回覆來源頻道仍由 `trigger.reply` 控制。
 

@@ -39,10 +39,29 @@ export interface TurnInput {
   choice: ModelChoice | null;
 }
 
+export const UNSUPPORTED_REQUEST = "Chat cannot handle this interaction. Continue another authorized way if possible. If user input is needed, ask in chat. Do not assume approval or repeat side effects.";
+
+export class NativeInteraction {
+  private turn: TurnId | null = null;
+
+  requested(turn: TurnId | null): void {
+    if (turn !== null) this.turn = turn;
+  }
+
+  outcome(turn: TurnId, outcome: Outcome, reply = ""): Outcome {
+    if (this.turn !== turn) return outcome;
+    this.turn = null;
+    if (outcome.kind === "done" && !reply.trim()) return { kind: "native-required" };
+    if (outcome.kind === "done" || outcome.kind === "error" || outcome.kind === "interrupted") return { ...outcome, nativeUnavailable: true };
+    return outcome;
+  }
+}
+
 export type HarnessEvent =
   /** The harness named a new session itself; the supervisor journals it so the session resumes. */
   | { t: "native"; id: string }
   | { t: "started"; turn: TurnId; at: number }
+  | { t: "steered"; turn: TurnId; target: TurnId; at: number }
   /** The harness began a turn by itself, after background work ended, with none of the owner's open. */
   | { t: "own"; turn: TurnId; at: number }
   | { t: "progress"; turn: TurnId; steps: Step[] }
@@ -70,6 +89,7 @@ export interface HarnessSession {
   readonly closing?: boolean;
   /** Start a turn. One at a time: the supervisor sends the next after `finished`. */
   send(turn: TurnInput): void;
+  steer?(turn: TurnInput): void;
   /** Stop the turn in flight (the owner's Stop); it finishes `stopped` and the session stays resumable. */
   interrupt(): void;
   background(stuckMs: number): Background;
@@ -100,7 +120,7 @@ export interface Harness {
 
 export interface TerminalOpen {
   session: SessionRef;
-  native: string;
+  native: string | null;
   /** The model the conversation runs on in the chat. */
   choice: ModelChoice;
   owner: OwnerChannel | null;

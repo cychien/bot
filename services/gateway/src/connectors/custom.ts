@@ -33,7 +33,14 @@ export async function boundedJson(response: Response): Promise<unknown> {
   }
 }
 
-export async function customResult(response: Response, route: Route, secret: string): Promise<string | null> {
+export function secretForms(secrets: string[]) {
+  return secrets.flatMap(secret => {
+    const encoded = btoa(secret);
+    return [secret, encodeURIComponent(secret), encoded, encoded.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")];
+  });
+}
+
+export async function customResult(response: Response, route: Route, secrets: string[]): Promise<string | null> {
   let data = await boundedJson(response);
   for (const part of route.rows?.split(".") ?? []) {
     if (!data || typeof data !== "object" || !Object.hasOwn(data, part)) return null;
@@ -41,7 +48,7 @@ export async function customResult(response: Response, route: Route, secret: str
   }
   const rows = Array.isArray(data) ? data : [data];
   const values = [];
-  const sensitive = [secret, encodeURIComponent(secret), btoa(secret)];
+  const sensitive = secretForms(secrets);
   for (const row of rows.slice(0, 100)) {
     if (!row || typeof row !== "object" || Array.isArray(row)) return null;
     const picked: Record<string, unknown> = {};

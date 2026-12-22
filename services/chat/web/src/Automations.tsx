@@ -2,7 +2,7 @@ import { HistoryIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
-import { type AutomationBody, describeRule, describeSchedule } from "../../src/automations";
+import { type AutomationBody, describeRule, describeSchedule, sendsToInbox } from "../../src/automations";
 import { AddButton, Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Checkbox, Field, Input, Textarea } from "./ui/field";
@@ -25,6 +25,7 @@ interface Draft {
   timezone: string;
   prompt: string;
   continues: boolean;
+  inbox: boolean;
   paused: boolean;
 }
 
@@ -35,12 +36,13 @@ const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** The bot's automations: routines that run on a schedule, and rules that someone else's event sets off. The owner
  * makes and edits routines here; the bot makes rules, and the owner pauses or removes them here. */
-export function Automations({ info, offline, busy, apply, runs }: {
+export function Automations({ info, offline, busy, apply, runs, onOpenTab }: {
   info: Settings;
   offline: boolean;
   busy: boolean;
   apply: (change: Change) => Promise<boolean>;
   runs: TabView[];
+  onOpenTab: (tab: string) => void;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -63,6 +65,7 @@ export function Automations({ info, offline, busy, apply, runs }: {
       prompt: draft.prompt,
       trigger: { on: "schedule", cron: cronOf(draft), timezone: draft.timezone },
       conversation: draft.continues ? "continue" : "new",
+      inbox: draft.inbox,
       harness: existing?.harness ?? null,
       model: existing?.model ?? null,
       effort: existing?.effort ?? null,
@@ -148,7 +151,7 @@ export function Automations({ info, offline, busy, apply, runs }: {
         )}
       </Group>
 
-      {runs.length > 0 && <RunHistory runs={runs} />}
+      {runs.length > 0 && <RunHistory runs={runs} onOpenTab={onOpenTab} offline={offline} />}
 
       <Dialog
         open={ruleOpen}
@@ -173,6 +176,13 @@ export function Automations({ info, offline, busy, apply, runs }: {
             <div className="min-w-0">
               <h3 className="m-0 mb-2 text-13 font-medium">How it works</h3>
               <p className="m-0 max-h-[42dvh] overflow-y-auto overscroll-contain rounded-field bg-subtle p-3 text-13 leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{rule.body.prompt}</p>
+            </div>
+            <div className="flex items-center justify-between gap-3 text-14">
+              Send results to Inbox
+              <Toggle label="Send results to Inbox" on={sendsToInbox(rule.body)} disabled={offline || busy} onChange={async (inbox) => {
+                setProblem(null);
+                if (!await apply({ op: "put", item: { kind: "automation", key: rule.key, body: { ...rule.body, inbox } } })) setProblem("Could not update Inbox delivery. Please try again.");
+              }} />
             </div>
             {trigger.connection === "slack" && (
               <div className="flex items-center justify-between gap-3 text-14">
@@ -276,6 +286,10 @@ export function Automations({ info, offline, busy, apply, runs }: {
               />
             </Field>
             <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
+              <Checkbox className="mt-1" checked={draft.inbox} onChange={(e) => setDraft({ ...draft, inbox: e.target.checked })} />
+              <span>Send results to Inbox</span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
               <Checkbox className="mt-1" checked={draft.continues} onChange={(e) => setDraft({ ...draft, continues: e.target.checked })} />
               <span>Keep one conversation across runs, so each run remembers the last</span>
             </label>
@@ -292,12 +306,12 @@ export function Automations({ info, offline, busy, apply, runs }: {
 }
 
 function blank(): Draft {
-  return { key: null, title: "", frequency: "day", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: false, paused: false };
+  return { key: null, title: "", frequency: "day", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: false, inbox: true, paused: false };
 }
 
 function draftOf(routine: Routine): Draft {
   const trigger = routine.body.trigger as Extract<AutomationBody["trigger"], { on: "schedule" }>;
-  const base = { ...blank(), key: routine.key, title: routine.body.title, cron: trigger.cron, timezone: trigger.timezone, prompt: routine.body.prompt, continues: routine.body.conversation === "continue", paused: !routine.body.enabled };
+  const base = { ...blank(), key: routine.key, title: routine.body.title, cron: trigger.cron, timezone: trigger.timezone, prompt: routine.body.prompt, continues: routine.body.conversation === "continue", inbox: sendsToInbox(routine.body), paused: !routine.body.enabled };
   const pad = (n: string) => n.padStart(2, "0");
   const timed = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-6]|1-5)$/.exec(trigger.cron);
   if (timed) {
@@ -328,7 +342,7 @@ function freshKey(title: string, taken: Set<string>): string {
   return key;
 }
 
-function RunHistory({ runs }: { runs: TabView[] }) {
+function RunHistory({ runs, offline, onOpenTab }: { runs: TabView[]; offline: boolean; onOpenTab: (tab: string) => void }) {
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState(30);
   return (
@@ -345,9 +359,12 @@ function RunHistory({ runs }: { runs: TabView[] }) {
                 const title = tabName(tab);
                 const date = new Date(tab.lastActivityAt);
                 return (
-                  <li key={tab.id} className="flex items-center gap-3 border-0 border-t border-solid border-line py-2.5 first:border-t-0 first:pt-0 last:pb-0">
-                    <span className="truncate text-14" title={title}>{title}</span>
-                    <time dateTime={date.toISOString()} className="ml-auto shrink-0 text-12 whitespace-nowrap text-ink-3 tabular-nums">{date.toLocaleString()}</time>
+                  <li key={tab.id} className="border-0 border-t border-solid border-line first:border-t-0">
+                    <button type="button" disabled={offline && tab.closedAt !== null} onClick={() => { setOpen(false); onOpenTab(tab.id); }}
+                      className="flex w-full cursor-pointer items-center gap-3 rounded-sm border-0 bg-transparent px-2 py-2.5 text-left font-sans hover:bg-subtle disabled:opacity-50">
+                      <span className="truncate text-14" title={title}>{title}</span>
+                      <time dateTime={date.toISOString()} className="ml-auto shrink-0 text-12 whitespace-nowrap text-ink-3 tabular-nums">{date.toLocaleString()}</time>
+                    </button>
                   </li>
                 );
               })}

@@ -73,7 +73,9 @@ function serve() {
   out({ type: "system", subtype: "init", cwd: process.cwd(), tools: ["Bash"], model: "fake", slash_commands: ["compact", "doctor", "seo-data"], terminal_slash_commands: ["doctor"], skills: ["seo-data"] });
   let queue = Promise.resolve();
   createInterface({ input: process.stdin }).on("line", (line) => {
-    queue = queue.then(() => answer(JSON.parse(line)));
+    const message = JSON.parse(line);
+    if (message.type === "control_response") return responded?.(message.response);
+    queue = queue.then(() => answer(message));
   });
   process.stdin.on("end", () => queue.then(() => process.exit(0)));
 }
@@ -84,6 +86,8 @@ function control({ request_id, request }) {
   const response = request.subtype === "initialize" ? { response: { commands: [], models: MODELS } } : {};
   process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, ...response } }) + "\n");
 }
+
+let responded;
 
 async function answer(message) {
   if (message.type === "control_request") return control(message);
@@ -96,6 +100,16 @@ async function answer(message) {
   const replay = JSON.stringify({ type: "user", message: message.message, isReplay: true, session_id: session }) + "\n";
   if (text === "die") return new Promise(() => process.stdout.write(replay, () => process.exit(137)));
   process.stdout.write(replay);
+  if (text.startsWith("native interaction")) {
+    const response = new Promise((resolve) => { responded = resolve; });
+    out({ type: "control_request", request_id: "native-request", request: { subtype: "future_interaction", private: "do-not-publish-native-request" } });
+    const info = await response;
+    responded = undefined;
+    if (info?.request_id !== "native-request" || info.subtype !== "error") return result("Expected the chat host to decline the request", true);
+    if (text.endsWith("blocked")) return result("");
+    if (text.endsWith("failed")) return result("Job cancelled upstream", true);
+  }
+  if (text === "wait-until-stopped") return new Promise(() => {});
   if (text.startsWith("slow:")) await new Promise((r) => setTimeout(r, Number(text.slice(5))));
   if (text === "limit") return result("You've hit your limit · resets 3pm (UTC)", true);
   if (text === "tool") {

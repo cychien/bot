@@ -1,6 +1,8 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import type { LibraryChange, LibraryFile, LibrarySync, LibraryTree, TranscriptStep } from "../../src/clientwire";
+import type { InboxPage, LibraryChange, LibraryFile, LibrarySync, LibraryTree, MessageView, TranscriptStep } from "../../src/clientwire";
 import type { ComposerOffers } from "../../src/abilities";
+import type { ApiProposal } from "../../../gateway/src/connectors/recipes";
+import type { ApiAccess, Credential } from "../../../gateway/src/connectors/credentials";
 import type { Change, Settings } from "../../src/config";
 import type { CodingRepository, SlackLinkView } from "../../../gateway/src/connector";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
@@ -26,6 +28,19 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   const data = (await response.json().catch(() => ({}))) as { error?: string };
   if (!response.ok) throw new ApiError(data.error ?? `HTTP ${response.status}`, response.status);
   return data as T;
+}
+
+export function inboxPage(actions: boolean, before?: number): Promise<InboxPage> {
+  const query = new URLSearchParams();
+  if (actions) query.set("filter", "actions");
+  if (before) query.set("before", String(before));
+  return call("GET", `/v1/client/inbox?${query}`);
+}
+
+export function chatHistory(bot: string, tab: string, limit: number, before?: number): Promise<{ messages: MessageView[] }> {
+  const query = new URLSearchParams({ tab, limit: String(limit) });
+  if (before) query.set("before", String(before));
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/messages?${query}`);
 }
 
 export function deviceName(): string {
@@ -116,7 +131,14 @@ export async function undoChange(bot: string, id: number): Promise<void> {
   await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
 }
 
-export function editConnector(bot: string, id: string, change: { op: "toggle"; enabled: boolean } | { op: "remove" } | { op: "connect"; provider: string; operations: string[]; definition?: import("../../../gateway/src/connectors/recipes").ApiAccess; secret: string }): Promise<Settings> {
+export type ConnectorChange =
+  | { op: "toggle"; enabled: boolean }
+  | { op: "remove" }
+  | { op: "approve" | "decline"; definition: ApiAccess; expansion: ApiProposal; secret?: Credential }
+  | { op: "revoke"; definition: ApiAccess; key: string }
+  | { op: "connect"; provider: string; operations: string[]; definition?: ApiAccess; secret: Credential };
+
+export function editConnector(bot: string, id: string, change: ConnectorChange): Promise<Settings> {
   return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/connectors/${encodeURIComponent(id)}`, change);
 }
 
@@ -147,6 +169,8 @@ export function setSlackCanAsk(bot: string, canAsk: { id: string; name: string }
 export type GithubRepo = { id: number; slug: string; access: "read" | "write" };
 export type GithubRepository = GithubRepo & { private: boolean };
 export type GithubSettings = {
+  login: string | null;
+  selected: boolean;
   links: { installation: number; label: string }[];
   installUrl: string | null;
   connection: { installation: number; label: string; repos: GithubRepo[] } | null;
@@ -160,9 +184,12 @@ export function githubSettings(bot: string): Promise<GithubSettings> {
   return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/github`);
 }
 
-/** The owner's own GitHub sign-in: their login, or null when a card's approval could not be theirs yet. */
-export function githubOwner(): Promise<{ login: string | null }> {
-  return call("GET", "/v1/client/github/owner");
+export function githubIdentity(bot: string): Promise<Omit<GithubSettings, "connection">> {
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/github?identity`);
+}
+
+export function selectGithub(bot: string, login: string): Promise<Settings> {
+  return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/github`, { login });
 }
 
 /** Where the owner signs in to GitHub as themselves, coming back to this bot's settings. */
@@ -170,12 +197,12 @@ export function githubOwnerLink(bot: string): Promise<{ url: string }> {
   return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/github/owner`, {});
 }
 
-export function githubRepos(installation: number): Promise<GithubRepository[]> {
-  return call("GET", `/v1/client/github/${installation}/repos`);
+export function githubRepos(bot: string, installation: number): Promise<GithubRepository[]> {
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/github/${installation}/repos`);
 }
 
-export function setGithub(bot: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<Settings> {
-  return call("PUT", `/v1/client/bots/${encodeURIComponent(bot)}/github`, { installation, repos });
+export function setGithub(bot: string, login: string, installation: number, repos: { id: number; access: "read" | "write" }[]): Promise<Settings> {
+  return call("PUT", `/v1/client/bots/${encodeURIComponent(bot)}/github`, { login, installation, repos });
 }
 
 export function removeGithub(bot: string): Promise<Settings> {
