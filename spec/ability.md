@@ -284,7 +284,7 @@ Cards are how an ability shows something in the chat: a change ready to ship, a 
 - **The bot**: the `bucky` MCP server, which every harness the bot runs on gets, has the `show_card` tool, `{ ability, card, data }`, answers with the card's id; `update_card` with `{ card, data?, outcome? }` replaces the fields it gives while the card is open, and closes it with one of its outcomes. The tools only offer the cards of abilities the bot has.
 - **Bucky**: a pull request land holds for the owner shows as Coding's `change-ready` on its own, and closes when it merges, closes, or parks.
 
-A card belongs to the tab it was shown in, appears on every device, and sends the owner a notification when it is the first open card of that bot.
+A card belongs to the tab it was shown in, appears on every device, and sends the owner a notification, unless it is a pull request that merges on its own.
 
 ### Closing a card
 

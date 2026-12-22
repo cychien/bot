@@ -502,6 +502,16 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     );
     return json({ messages });
   }
+  const sessions = /^\/v1\/client\/bots\/([^/]+)\/sessions(?:\/([^/]+))?$/.exec(path);
+  if (sessions && method === "GET") {
+    const bot = decodeURIComponent(sessions[1]!);
+    if (sessions[2]) {
+      const tab = await desk().sessionTab(bot, decodeURIComponent(sessions[2]));
+      return tab ? json({ tab }) : json({ error: "not_found" }, 404);
+    }
+    const params = new URL(request.url).searchParams;
+    return json(await desk().sessions(bot, params.get("list") === "runs" ? "runs" : "history", params.get("before"), (params.get("q") ?? "").slice(0, 200)));
+  }
   const turn = /^\/v1\/client\/turns\/([^/]+)\/transcript$/.exec(path);
   if (turn && method === "GET") {
     const steps = await desk().transcript(decodeURIComponent(turn[1]!));

@@ -1,4 +1,5 @@
-import { type AttachmentRef, type BotView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, fold } from "../../src/clientwire";
+import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../../src/sessionLimits";
 import { TEXT_LIMIT, isAnswer } from "../../src/wire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
@@ -49,15 +50,16 @@ interface TabLayout {
 
 export interface State {
   inboxUnread: number;
+  /** What needs the owner now, the newest first. */
+  needs: Need[];
   inboxSeq: number;
   /** The seq of each scope's last `info` event: a panel showing that scope reloads when it moves. */
   infoSeq: Record<string, number>;
   seq: number | null;
   bots: BotView[];
-  /** Every bot's tabs, closed ones included, in the order they opened. */
+  /** The sessions this device knows of: each bot's recent ones, and any it opened. The server keeps the rest. */
   tabs: TabView[];
   layouts: Record<string, TabLayout>;
-  /** Keep the latest divider so late history cannot bring an earlier conversation back. */
   messages: Record<string, MessageView[]>;
   live: Record<string, Live>;
   pending: Pending[];
@@ -75,7 +77,39 @@ export interface State {
   library: LibrarySync | null;
 }
 
-export const EMPTY: State = { seq: null, bots: [], tabs: [], layouts: {}, messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {}, inboxUnread: 0, inboxSeq: 0 };
+export const EMPTY: State = { seq: null, bots: [], tabs: [], layouts: {}, messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {}, inboxUnread: 0, needs: [], inboxSeq: 0 };
+
+/** The shape `saved` keeps a state in. */
+const FORMAT = 2;
+
+export type SavedState = Omit<State, "seen"> & { format: number; seen?: State["seen"] };
+
+/** What is worth keeping on the device: the latest messages of each bot's recent sessions, as a snapshot brings them. */
+export function saved(state: State): SavedState {
+  const kept = new Set(Object.values(state.layouts).map((l) => l.active));
+  for (const { id: bot } of state.bots) {
+    const recent = state.tabs.filter((t) => t.bot === bot && state.messages[t.id]).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    for (const { id } of recent.slice(0, SNAPSHOT_CONVERSATIONS)) kept.add(id);
+  }
+  const messages: State["messages"] = {};
+  const complete: State["complete"] = {};
+  for (const [tab, list] of Object.entries(state.messages)) {
+    if (!kept.has(tab)) continue;
+    messages[tab] = list.slice(-SNAPSHOT_MESSAGES);
+    if (state.complete[tab] && list.length <= SNAPSHOT_MESSAGES) complete[tab] = true;
+  }
+  const live = Object.fromEntries(Object.entries(state.live).map(([id, turn]) => [id, { ...turn, draft: "" }]));
+  return { ...state, format: FORMAT, seen: {}, messages, complete, live };
+}
+
+function unsent(p: Pending): Pending {
+  return { ...p, failed: p.failed ?? "Not sent: the app closed first." };
+}
+
+function without<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
+  const { [key]: _, ...rest } = value;
+  return rest;
+}
 
 export function cacheChanges(previous: State | null, state: State) {
   return {
@@ -103,31 +137,21 @@ export type Action =
   | { kind: "tab"; tab: TabView }
   | { kind: "select-tab" | "close-tab"; bot: string; id: string }
   | { kind: "bot"; bot: BotView }
-  | { kind: "restore"; state: State };
-
-function fromLastDivider(messages: MessageView[]): MessageView[] {
-  const index = messages.findLastIndex((m) => m.role === "divider");
-  return index > 0 ? messages.slice(index) : messages;
-}
-
-function currentHistories(messages: State["messages"]): State["messages"] {
-  return Object.fromEntries(Object.entries(messages).map(([tab, list]) => [tab, fromLastDivider(list)]));
-}
+  | { kind: "order"; bots: string[] }
+  | { kind: "restore"; state: SavedState };
 
 export function visibleInChat({ card }: MessageView): boolean {
   return card?.ability !== "bucky" || card.card !== "change";
 }
 
 export function conversationOf(state: State, tab: string) {
-  const messages = state.messages[tab]?.filter(visibleInChat) ?? [];
-  if (messages[0]?.role === "divider") return { messages: messages.slice(1), complete: true };
-  return { messages, complete: state.complete[tab] ?? false };
+  return { messages: state.messages[tab]?.filter(visibleInChat) ?? [], complete: state.complete[tab] ?? false };
 }
 
 function merge(list: MessageView[], add: MessageView[]): MessageView[] {
   const byId = new Map(list.map((m) => [m.id, m]));
   for (const m of add) byId.set(m.id, m);
-  return fromLastDivider([...byId.values()].sort((a, b) => a.id - b.id));
+  return [...byId.values()].sort((a, b) => a.id - b.id);
 }
 
 function withMessage(state: State, message: MessageView): State {
@@ -150,6 +174,10 @@ function withBot(state: State, bot: BotView): State {
   return { ...state, bots };
 }
 
+function withOrder(state: State, bots: string[]): State {
+  return { ...state, bots: arranged(state.bots, bots, (bot) => bot.id) };
+}
+
 function withTab(state: State, tab: TabView): State {
   const tabs = state.tabs.some((t) => t.id === tab.id) ? state.tabs.map((t) => (t.id === tab.id ? tab : t)) : [...state.tabs, tab];
   const next = { ...state, tabs };
@@ -158,41 +186,46 @@ function withTab(state: State, tab: TabView): State {
   return next;
 }
 
+/** The session a device opens a bot with before it has chosen any: the one used last. */
+function firstTab(tabs: TabView[]): string | null {
+  const open = tabs.filter((t) => t.closedAt === null && (!t.automation || t.joined));
+  return open.reduce<TabView | null>((last, t) => (last && last.lastActivityAt >= t.lastActivityAt ? last : t), null)?.id ?? null;
+}
+
 function layoutsFor({ bots, tabs }: Pick<State, "bots" | "tabs">, saved: State["layouts"] = {}): State["layouts"] {
-  const groups = new Map<string, string[]>(bots.map((b) => [b.id, []]));
-  for (const tab of tabs) {
-    const ids = groups.get(tab.bot) ?? [];
-    if (tab.closedAt === null) {
-      if (tab.main) ids.unshift(tab.id);
-      else ids.push(tab.id);
-    }
-    groups.set(tab.bot, ids);
-  }
-  return Object.fromEntries(Array.from(groups, ([bot, ids]) => {
+  const known = new Set(tabs.filter((t) => t.closedAt === null).map((t) => t.id));
+  return Object.fromEntries(bots.map(({ id: bot }) => {
     const previous = Object.hasOwn(saved, bot) ? saved[bot] : undefined;
-    const visible = previous && new Set(previous.open);
-    const open = visible ? ids.filter((id) => visible.has(id)) : ids;
-    const active = previous?.active && open.includes(previous.active) ? previous.active : open[0] ?? null;
-    return [bot, { open, active }];
+    if (!previous) {
+      const first = firstTab(tabs.filter((t) => t.bot === bot));
+      return [bot, { open: first ? [first] : [], active: first }];
+    }
+    const open = previous.open.filter((id) => known.has(id));
+    return [bot, { open, active: previous.active && open.includes(previous.active) ? previous.active : open[0] ?? null }];
   }));
+}
+
+/** The tabs this device holds open that a full snapshot had no room for. */
+function leftOut(state: State, tabs: TabView[]): TabView[] {
+  const sent = new Set(tabs.map((t) => t.id));
+  const count = new Map<string, number>();
+  for (const { bot } of tabs) count.set(bot, (count.get(bot) ?? 0) + 1);
+  return state.tabs
+    .filter((t) => (count.get(t.bot) ?? 0) >= SNAPSHOT_TABS && !sent.has(t.id) && t.closedAt === null && state.layouts[t.bot]?.open.includes(t.id))
+    .map((t) => ({ ...t, running: false, queued: false }));
 }
 
 export function tabLayout(state: State, bot: string): TabLayout {
   if (Object.hasOwn(state.layouts, bot)) return state.layouts[bot]!;
-  const open = openTabs(state, bot).map((t) => t.id);
-  return { open, active: open[0] ?? null };
+  const first = firstTab(state.tabs.filter((t) => t.bot === bot));
+  return { open: first ? [first] : [], active: first };
 }
 
 function selectTab(state: State, bot: string, id: string): State {
-  const current = tabLayout(state, bot);
-  if (current.active === id && Object.hasOwn(state.layouts, bot)) return state;
+  const { open, active } = tabLayout(state, bot);
+  if (active === id && Object.hasOwn(state.layouts, bot)) return state;
   if (!state.tabs.some((t) => t.bot === bot && t.id === id && t.closedAt === null)) return state;
-  let open = current.open;
-  if (!open.includes(id)) {
-    const visible = new Set([...open, id]);
-    open = openTabs(state, bot).map((t) => t.id).filter((id) => visible.has(id));
-  }
-  return { ...state, layouts: { ...state.layouts, [bot]: { open, active: id } } };
+  return { ...state, layouts: { ...state.layouts, [bot]: { open: open.includes(id) ? open : [...open, id], active: id } } };
 }
 
 function closeTab(state: State, bot: string, id: string): State {
@@ -204,7 +237,7 @@ function closeTab(state: State, bot: string, id: string): State {
   return { ...state, layouts: { ...state.layouts, [bot]: { open, active } } };
 }
 
-function without(state: State, bot: string, tab?: string): State {
+function withoutBot(state: State, bot: string, tab?: string): State {
   const gone = new Set(state.tabs.filter((t) => t.bot === bot && (tab === undefined || t.id === tab)).map((t) => t.id));
   const keep = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([tab]) => !gone.has(tab)));
   const live = Object.fromEntries(Object.entries(state.live).filter(([, l]) => tab === undefined ? l.turn.bot !== bot : l.turn.tab !== tab));
@@ -226,25 +259,23 @@ function without(state: State, bot: string, tab?: string): State {
 export function reduce(state: State, action: Action): State {
   switch (action.kind) {
     case "restore":
-      // A state saved before tabs keys its messages by bot, and one before catalogs lacks what only a snapshot carries:
-      // the snapshot replaces it. Turns still going stay, since the catch-up after `seq` carries each later change to
-      // them; their draft does not, as deltas are never logged.
-      if (!Array.isArray(action.state.tabs) || action.state.catalogs === undefined) return state;
+      // Turns still going stay, since the catch-up after `seq` carries each later change to them; their draft does not,
+      // as deltas are never logged. Of a state in an older shape only what the server does not have is kept.
+      if (action.state.format !== FORMAT) {
+        const { layouts = {}, pending = [], seen = {} } = action.state;
+        return { ...state, layouts, pending: pending.map(unsent), seen: mergeSeen(seen, state.seen) };
+      }
       return {
-        ...action.state,
-        inboxUnread: typeof action.state.inboxUnread === "number" ? action.state.inboxUnread : 0,
+        ...without(action.state, "format"),
+        needs: action.state.needs ?? [],
         inboxSeq: 0,
-        messages: currentHistories(action.state.messages),
         seen: mergeSeen(action.state.seen ?? {}, state.seen),
         seq: action.state.bots.some((bot) => !bot.avatarSeed) ? null : action.state.seq,
         layouts: layoutsFor(action.state, action.state.layouts),
-        models: action.state.models ?? {},
         library: null,
         infoSeq: {},
-        bots: action.state.bots.map((b) => ({ ...b, model: b.model ?? null, efforts: b.efforts ?? {} })),
-        tabs: action.state.tabs.map((t) => ({ ...t, model: t.model ?? null, effort: t.effort ?? null, harness: t.harness ?? "claude" })),
         live: Object.fromEntries(Object.entries(action.state.live ?? {}).map(([id, live]) => [id, { ...live, draft: "" }])),
-        pending: action.state.pending.map((p) => ({ ...p, failed: p.failed ?? "Not sent: the app closed first." })),
+        pending: action.state.pending.map(unsent),
       };
     case "pending":
       return { ...state, pending: [...state.pending.filter((p) => p.clientId !== action.pending.clientId), action.pending] };
@@ -265,6 +296,8 @@ export function reduce(state: State, action: Action): State {
       return closeTab(state, action.bot, action.id);
     case "bot":
       return withBot(state, action.bot);
+    case "order":
+      return withOrder(state, action.bots);
     case "seen": {
       const seen = mergeSeen(state.seen, action.seen);
       return seen === state.seen ? state : { ...state, seen };
@@ -277,9 +310,10 @@ export function reduce(state: State, action: Action): State {
 function frame(state: State, f: ServerFrame): State {
   switch (f.t) {
     case "snapshot": {
+      const tabs = [...f.tabs, ...leftOut(state, f.tabs)];
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.tab] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs: f.tabs, layouts: layoutsFor(f, state.layouts), messages: currentHistories(messages), live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {}, inboxUnread: f.inboxUnread ?? 0, inboxSeq: f.seq };
+      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs, layouts: layoutsFor({ bots: f.bots, tabs }, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {}, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], inboxSeq: f.seq };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -288,21 +322,22 @@ function frame(state: State, f: ServerFrame): State {
       const next = { ...state, seq: Math.max(state.seq ?? 0, f.seq) };
       if (f.kind === "message") return withMessage(next, f.message);
       if (f.kind === "turn") return withTurn(next, f.turn);
-      if (f.kind === "gone") return without(next, f.id);
-      if (f.kind === "tab-gone") return without(closeTab(next, f.bot, f.id), f.bot, f.id);
+      if (f.kind === "gone") return withoutBot(next, f.id);
+      if (f.kind === "tab-gone") return withoutBot(closeTab(next, f.bot, f.id), f.bot, f.id);
       if (f.kind === "commands") return { ...next, commands: { ...next.commands, [f.bot]: f.commands } };
       if (f.kind === "models") return { ...next, models: { ...next.models, [f.bot]: f.models } };
       if (f.kind === "catalog") return { ...next, catalogs: { ...next.catalogs, [f.bot]: { ...next.catalogs[f.bot], [f.harness]: f.models } } };
       if (f.kind === "tab") return withTab(next, f.tab);
       if (f.kind === "info") return { ...next, infoSeq: { ...next.infoSeq, [f.bot]: f.seq } };
-      if (f.kind === "inbox") return { ...next, inboxUnread: f.unread, inboxSeq: f.seq };
+      if (f.kind === "inbox") return { ...next, inboxUnread: f.unread, needs: f.needs ?? [], inboxSeq: f.seq };
       if (f.kind === "bot") return withBot(next, f.bot);
+      if (f.kind === "order") return withOrder(next, f.bots);
       return next;
     }
     case "made":
       return withBot(state, f.bot);
     case "ready": {
-      let next: State = { ...state, seq: f.seq, inboxUnread: f.inboxUnread ?? 0 };
+      let next: State = { ...state, seq: f.seq, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [] };
       for (const turn of f.turns ?? []) next = withTurn(next, turn);
       return next;
     }
@@ -338,27 +373,57 @@ export function mainTabOf(bot: string): string {
   return `main:${bot}`;
 }
 
-/** A bot's open tabs, Main first, then in the order they opened. */
 export function openTabs(state: State, bot: string): TabView[] {
-  return state.tabs.filter((t) => t.bot === bot && t.closedAt === null).sort((a, b) => Number(b.main) - Number(a.main));
+  return state.tabs.filter((t) => t.bot === bot && t.closedAt === null);
 }
 
-/** A bot's closed tabs, the last closed first. */
-export function closedTabs(state: State, bot: string): TabView[] {
-  return state.tabs.filter((t) => t.bot === bot && t.closedAt !== null).sort((a, b) => b.closedAt! - a.closedAt!);
+/** Whether History lists a session: the owner had a part in it, or the bot wrote there for them. */
+export function inHistory(state: State, tab: TabView): boolean {
+  if (tab.automation) return tab.joined === true;
+  return tab.title !== "" || tab.view === "terminal" || conversationStarted(state.messages[tab.id] ?? []);
 }
 
-/** What a tab's mark in the tab bar says: the bot asks something, it works, it waits for a slot, or it said something
- * the owner has not seen. */
-export type Mark = "question" | "running" | "queued" | "unread" | null;
+/** The bot's sessions used last. */
+export function recentSessions(state: State, bot: string): TabView[] {
+  return openTabs(state, bot).filter((t) => inHistory(state, t)).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+}
+
+/** The loudest mark among the sessions this device has shut, which only History shows. */
+export function markElsewhere(state: State, bot: string): "needs" | "unread" | null {
+  const { open } = tabLayout(state, bot);
+  const marks = state.tabs.filter((t) => t.bot === bot && !open.includes(t.id) && inHistory(state, t)).map((t) => markOf(state, t));
+  return marks.includes("needs") ? "needs" : marks.includes("unread") ? "unread" : null;
+}
+
+/** Where a bot opens when the owner picks it: on what needs them, else on the newest reply they have not seen; null for
+ * where they left it. */
+export function landing(state: State, bot: string): { tab: string; message?: number } | null {
+  const need = state.needs.find((n) => n.bot === bot);
+  if (need) return { tab: need.tab, message: need.id };
+  const lastId = (t: TabView) => state.messages[t.id]?.at(-1)?.id ?? 0;
+  const [replied] = openTabs(state, bot)
+    .filter((t) => inHistory(state, t) && hasNews(state, t))
+    .sort((a, b) => lastId(b) - lastId(a));
+  return replied ? { tab: replied.id } : null;
+}
+
+/** What a session's mark says, the loudest first: it needs the owner, it works, it waits for a slot, or it answered
+ * since this device showed it. */
+export type Mark = "needs" | "running" | "queued" | "unread" | null;
 
 export function markOf(state: State, tab: TabView): Mark {
-  const messages = state.messages[tab.id] ?? [];
-  if (messages.some((m) => m.card?.ability === "bucky" && m.card.card === "question" && m.card.state === "open")) return "question";
+  if (state.needs.some((need) => need.tab === tab.id)) return "needs";
   if (tab.running) return "running";
   if (tab.queued) return "queued";
-  const last = messages.findLast((m) => m.role !== "owner" && m.role !== "divider" && visibleInChat(m));
-  return last && last.id > (state.seen[tab.id] ?? 0) ? "unread" : null;
+  return hasNews(state, tab) ? "unread" : null;
+}
+
+/** Whether the bot answered in a tab since this device showed it. An automation's result is the Inbox's to tell. */
+function hasNews(state: State, { id, automation }: TabView): boolean {
+  const seen = state.seen[id];
+  if (seen === undefined) return false;
+  const last = state.messages[id]?.findLast((m) => m.role !== "owner" && visibleInChat(m) && !(automation && m.turn && /^[re]:/.test(m.turn)));
+  return last !== undefined && last.id > seen;
 }
 
 /** How many of a bot's tabs run now. */

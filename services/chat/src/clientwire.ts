@@ -41,6 +41,15 @@ export interface BotView {
   avatarSeed: string;
 }
 
+const BOTS_ORDERED = 1_000;
+
+/** `items` in the order `ids` gives, then those it does not name, in the order they had. */
+export function arranged<T>(items: T[], ids: string[], idOf: (item: T) => string): T[] {
+  const at = new Map(ids.map((id, i) => [id, i]));
+  const place = (item: T) => at.get(idOf(item)) ?? ids.length;
+  return items.toSorted((a, b) => place(a) - place(b));
+}
+
 /** The models each of a bot's agents offers. */
 export type Catalogs = Partial<Record<HarnessId, ModelOption[]>>;
 
@@ -70,6 +79,8 @@ export interface TabView {
   standalone?: true;
   /** The routine or rule whose run opened it. Absent: a person's. */
   automation?: string;
+  /** Set once the owner spoke in an automation's run: it is listed among their sessions from then on. */
+  joined?: true;
   /** Whether that automation runs on a schedule or on events; absent once it was removed. */
   openedBy?: "routine" | "rule";
 }
@@ -89,7 +100,21 @@ export function tabTitle(text: string): string {
   return line.length <= TAB_TITLE_FROM_MESSAGE ? line : `${line.slice(0, TAB_TITLE_FROM_MESSAGE - 1).trimEnd()}…`;
 }
 
-export type Role = "owner" | "bot" | "divider" | "note" | "card";
+export type Role = "owner" | "bot" | "note" | "card";
+
+/** One row of History or of Run history. `line` is what was said last in it, or where a search found its words, which
+ * `message` then points at. */
+export interface SessionItem {
+  tab: TabView;
+  line: string;
+  message: number | null;
+}
+
+export interface SessionPage {
+  items: SessionItem[];
+  /** Where the next page starts; null at the end. */
+  next: string | null;
+}
 
 export interface InboxItem {
   id: number;
@@ -100,6 +125,30 @@ export interface InboxItem {
   summary: string;
   at: number;
   read: boolean;
+}
+
+const REQUESTS = ["question", "approval", "review", "connection"] as const;
+const WARNINGS = ["notice", "error", "native"] as const;
+
+const quoted = (kinds: readonly string[]) => kinds.map((kind) => `'${kind}'`).join(", ");
+export const WARNING_KINDS = quoted(WARNINGS);
+/** The messages that need the owner: a request until it is answered, a warning until it is read. */
+export const NEEDS_OWNER = `(inbox IN (${quoted(REQUESTS)}) OR (inbox IN (${WARNING_KINDS}) AND inbox_read = 0))`;
+
+/** One thing that needs the owner, as `NEEDS_OWNER` finds it. */
+export interface Need {
+  id: number;
+  bot: string;
+  tab: string;
+  kind: (typeof REQUESTS)[number] | (typeof WARNINGS)[number];
+}
+
+export function isWarning(kind: InboxItem["kind"]): boolean {
+  return (WARNINGS as readonly string[]).includes(kind);
+}
+
+export function needsOwner({ kind, read }: Pick<InboxItem, "kind" | "read">): boolean {
+  return (REQUESTS as readonly string[]).includes(kind) || (isWarning(kind) && !read);
 }
 
 export interface InboxPage {
@@ -254,7 +303,7 @@ export interface TurnView {
 
 export type EventBody =
   | { kind: "info"; bot: string; rev: number }
-  | { kind: "inbox"; unread: number }
+  | { kind: "inbox"; unread: number; needs?: Need[] }
   | { kind: "message"; message: MessageView }
   | { kind: "turn"; turn: TurnView }
   | { kind: "bot"; bot: BotView }
@@ -267,6 +316,7 @@ export type EventBody =
   | { kind: "models"; bot: string; models: ModelOption[] }
   /** The models one of the bot's agents offers, so a conversation can move to it. */
   | { kind: "catalog"; bot: string; harness: HarnessId; models: ModelOption[] }
+  | { kind: "order"; bots: string[] }
   | { kind: "gone"; id: string };
 
 export interface BrowserTiming {
@@ -301,11 +351,12 @@ export type ClientFrame =
   /** `tab` null means the bot's main tab, as an older page sends it. */
   | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
   | { t: "stop"; bot: string; tab: string | null }
-  | { t: "fresh"; bot: string; tab: string | null }
   /** The device names a new tab's id itself, so it can show the tab at once and a resent `open` makes one tab. */
   | { t: "tab"; op: "open"; bot: string; tab: string }
   | { t: "tab"; op: "rename"; bot: string; tab: string; title: string }
-  | { t: "tab"; op: "close" | "reopen" | "delete"; bot: string; tab: string }
+  /** `leave`: the owner closed the tab on this device. The session stays, and its process on the bot's machine ends once
+   * it has nothing left to do. `close` and `delete` are from older pages. */
+  | { t: "tab"; op: "leave" | "close" | "reopen" | "delete"; bot: string; tab: string }
   /** The owner picked a model and effort in a tab, as `/model` does: its conversation runs its next turn with them, and
    * every new tab of the bot starts on them. */
   /** `harness`: the agent the model is one of, which moves the tab's conversation to it; none means the one it is on. */
@@ -313,23 +364,25 @@ export type ClientFrame =
   /** The harness the bot's new conversations start on. */
   | { t: "harness"; bot: string; harness: HarnessId }
   /** Open the tab's conversation in a terminal of `cols` by `rows`, or bring it back to the chat. */
-  | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number; standalone?: true }
+  | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number }
   /** `provider`: the computer it lives on, one the Create form offered; absent from an app built before the choice.
    * `harness`: the agent its conversations start on; absent means Claude Code. */
   | { t: "make"; clientId: string; name: string; job: string; provider?: string; harness?: HarnessId; avatar?: string }
   | { t: "retry"; bot: string }
   | { t: "rename"; bot: string; name: string }
+  /** The owner arranged the bot list: every bot, the first on top. */
+  | { t: "order"; bots: string[] }
   /** A bot's picture as an `AVATAR_TYPES` data URL, or null to remove it. */
   | { t: "avatar"; bot: string; image: string | null }
   | { t: "delete"; bot: string };
 
 export type ServerFrame =
   /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
-  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs>; inboxUnread?: number }
+  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs>; inboxUnread?: number; needs?: Need[] }
   /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
   | ({ t: "event"; seq: number } & EventBody)
   /** Steps aren't in the event log, so catch-up also refreshes unfinished turns. */
-  | { t: "ready"; seq: number; turns?: TurnView[]; inboxUnread?: number }
+  | { t: "ready"; seq: number; turns?: TurnView[]; inboxUnread?: number; needs?: Need[] }
   /** The owner's message is stored; the device swaps its pending copy for `message`. */
   | { t: "sent"; clientId: string; message: MessageView }
   /** The bot a `make` asked for is being set up; the device opens its chat. */
@@ -442,11 +495,9 @@ export function parseClientFrame(data: string): ClientFrame | null {
     }
     case "stop":
       return bot ? { t: "stop", bot, tab } : null;
-    case "fresh":
-      return bot ? { t: "fresh", bot, tab } : null;
     case "tab": {
       if (!bot || tab === null) return null;
-      if (frame.op === "open" || frame.op === "close" || frame.op === "reopen" || frame.op === "delete") return { t: "tab", op: frame.op, bot, tab };
+      if (frame.op === "open" || frame.op === "leave" || frame.op === "close" || frame.op === "reopen" || frame.op === "delete") return { t: "tab", op: frame.op, bot, tab };
       const title = frame.op === "rename" ? text(frame.title, TAB_TITLE_LIMIT) : null;
       return title !== null && title.trim() !== "" ? { t: "tab", op: "rename", bot, tab, title: title.trim() } : null;
     }
@@ -458,7 +509,7 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return bot && harnessId(frame.harness) ? { t: "harness", bot, harness: frame.harness } : null;
     case "view":
       if (!bot || (frame.view !== "chat" && frame.view !== "terminal") || !termSize(frame.cols) || !termSize(frame.rows)) return null;
-      return { t: "view", bot, tab, view: frame.view, cols: frame.cols, rows: frame.rows, ...(frame.standalone === true ? { standalone: true } : {}) };
+      return { t: "view", bot, tab, view: frame.view, cols: frame.cols, rows: frame.rows };
     case "make": {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);
@@ -483,6 +534,9 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const name = text(frame.name, BOT_NAME_LIMIT)?.trim();
       return bot && name ? { t: "rename", bot, name } : null;
     }
+    case "order":
+      if (!Array.isArray(frame.bots) || frame.bots.length > BOTS_ORDERED || !frame.bots.every((id) => text(id, 200) !== null)) return null;
+      return { t: "order", bots: frame.bots };
     case "avatar":
       return bot && (frame.image === null || avatarImage(frame.image)) ? { t: "avatar", bot, image: frame.image as string | null } : null;
     case "delete":

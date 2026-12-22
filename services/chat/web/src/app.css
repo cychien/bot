@@ -21,18 +21,12 @@
   --color-canvas: #f8f8f9;
   --color-surface: #fbfbfb;
 
-  --color-attn: #ea7a1f;
+  --color-attn: #d10f4f;
   --color-hat: #f4c539;
   --color-hat-ink: #8a5a00;
   --color-wash: #fdf6e3;
   --color-wash-ink: #5c3d00;
 
-  --color-routine-soft: #e6f0ff;
-  --color-routine-ink: #2563cf;
-  --color-trigger-soft: #deeee8;
-  --color-trigger-ink: #17624d;
-  --color-skill-soft: #fce7f3;
-  --color-skill-ink: #c22670;
   --color-command-ink: #166bd1;
   --color-ability-soft: #f0e8ff;
   --color-ability-ink: #783bcc;

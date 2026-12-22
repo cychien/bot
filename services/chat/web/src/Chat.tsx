@@ -5,9 +5,8 @@ import {
   ArrowUp02Icon,
   Cancel01Icon,
   ComputerTerminal01Icon,
+  HistoryIcon,
   InformationCircleIcon,
-  MessageAdd01Icon,
-  MessageMultiple01Icon,
   MoreHorizontalIcon,
   PencilEdit02Icon,
   PlusIcon,
@@ -18,6 +17,7 @@ import { inlineSkills } from "../../src/skillCommands";
 import { MessageInput, OwnerText } from "./CommandText";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
+import { SessionHistory } from "./SessionHistory";
 import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
 import { pastedFile, preview } from "./longText";
@@ -31,22 +31,30 @@ import type { ComposerOffers } from "../../src/abilities";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
-import { SessionMenu } from "./SessionMenu";
 import { BotFace } from "./ui/avatar";
 import { AddButton, Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
-import { MenuItem, Submenu } from "./ui/menu";
+import { Menu, MenuItem } from "./ui/menu";
 import { List, Row } from "./ui/panel";
+import { Spinner } from "./ui/spinner";
 import { type Live, type Pending, conversationStarted, liveReply, visibleInChat } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
 
 interface SessionProps {
   bot: BotView;
-  sessions: Session[];
+  /** The tabs this device has open for the bot. */
+  tabs: Session[];
+  /** The bot's sessions, the last used first. */
+  recent: Session[];
+  /** What History has to say of the sessions shut on this device. */
+  elsewhere: "needs" | "unread" | null;
+  /** What this device knows of a session the server listed. */
+  sessionOf: (tab: TabView) => Session;
   onOpenTab: (id: string) => void;
+  onOpenSession: (tab: TabView, message?: number) => void;
   onNewTab: () => void;
   link: LinkState;
   onBack: () => void;
@@ -56,7 +64,6 @@ interface SessionProps {
 
 interface Props extends SessionProps {
   tab: TabView;
-  onDeleteTab: (tab: TabView) => void;
   /** How many of the bot's tabs run now. */
   running: number;
   commands: Command[];
@@ -72,7 +79,7 @@ interface Props extends SessionProps {
   targetMessage?: number;
   onModel: (model: string, effort: string | null, harness: HarnessId) => void;
   /** Open the tab's conversation in a terminal, or bring it back to the chat. */
-  onView: (view: "chat" | "terminal", standalone?: true) => void;
+  onView: (view: "chat" | "terminal") => void;
   /** Why the terminal did not open, until dismissed. */
   notice: string | null;
   onNotice: () => void;
@@ -81,15 +88,36 @@ interface Props extends SessionProps {
   onResend: (pending: Pending) => void;
   onDiscard: (pending: Pending) => void;
   onStop: () => void;
-  onFresh: () => void;
   onRetry: () => void;
   onOlder: () => Promise<void>;
+}
+
+interface HeaderProps extends SessionProps {
+  onHistory: () => void;
 }
 
 const CHAT = "chat @container/chat flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased";
 
 export function Chat(props: Props | (SessionProps & { tab: null })) {
-  if (!props.tab) return <SessionPicker {...props} />;
+  const [browsing, setBrowsing] = useState(false);
+  const onHistory = () => setBrowsing(true);
+  return (
+    <>
+      {props.tab ? <OpenSession {...props} onHistory={onHistory} /> : <SessionPicker {...props} onHistory={onHistory} />}
+      <SessionHistory
+        open={browsing}
+        onOpenChange={setBrowsing}
+        bot={props.bot.id}
+        offline={props.link !== "open"}
+        isOpen={(id) => props.tabs.some(({ tab }) => tab.id === id)}
+        sessionOf={props.sessionOf}
+        onOpenSession={props.onOpenSession}
+      />
+    </>
+  );
+}
+
+function OpenSession(props: Props & HeaderProps) {
   const { bot, tab, onOpenTab } = props;
   return (
     <Tabs.Root render={<section />} className={CHAT} aria-label={`Chat with ${bot.name}`} value={tab.id} onValueChange={onOpenTab}>
@@ -104,7 +132,7 @@ export function Chat(props: Props | (SessionProps & { tab: null })) {
   );
 }
 
-function ChatHeader({ bot, onBack, onInfo, children }: Pick<SessionProps, "bot" | "onBack" | "onInfo"> & { children: React.ReactNode }) {
+function ChatHeader({ bot, onBack, onInfo, children }: SessionProps & { children: React.ReactNode }) {
   return (
     <header className="flex shrink-0 items-center gap-x-1 pt-[env(safe-area-inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-x-0.5 max-md:px-1 max-[540px]:flex-wrap">
       <IconButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} className="md:hidden" />
@@ -124,13 +152,34 @@ function ChatHeader({ bot, onBack, onInfo, children }: Pick<SessionProps, "bot" 
   );
 }
 
-function SessionPicker(props: SessionProps) {
-  const { bot, sessions, onOpenTab, onNewTab, link } = props;
-  const empty = sessions.length === 0;
+const ELSEWHERE = {
+  needs: { label: "History, needs you", color: "bg-attn" },
+  unread: { label: "History, new reply", color: "bg-ok" },
+};
+
+function HistoryButton({ elsewhere, onHistory }: Pick<HeaderProps, "elsewhere" | "onHistory">) {
+  const news = elsewhere && ELSEWHERE[elsewhere];
+  return (
+    <span className="relative grid">
+      <IconButton icon={HistoryIcon} label={news ? news.label : "History"} onClick={onHistory} />
+      {news && <span aria-hidden="true" className={cx("pointer-events-none absolute right-0.5 bottom-0.5 size-1.75 rounded-full shadow-[0_0_0_1.5px_white]", news.color)} />}
+    </span>
+  );
+}
+
+/** How many sessions the picker offers; History has the rest. */
+const PICKER_SESSIONS = 5;
+
+function SessionPicker(props: HeaderProps) {
+  const { bot, recent, onOpenTab, onNewTab, onHistory, link } = props;
+  const empty = recent.length === 0;
   return (
     <section className={CHAT} aria-label={`Chat with ${bot.name}`}>
       <ChatHeader {...props}>
-        <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} className="ml-auto" />
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          <HistoryButton {...props} />
+          <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} />
+        </div>
       </ChatHeader>
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-10">
         <div className="m-auto flex w-full max-w-95 flex-col items-center gap-4">
@@ -141,29 +190,30 @@ function SessionPicker(props: SessionProps) {
           {!empty && (
             <div className="w-full">
               <List>
-                {sessions.map(({ tab, mark }) => (
+                {recent.slice(0, PICKER_SESSIONS).map(({ tab, mark }) => (
                   <Row
                     key={tab.id}
                     lead={<SessionIcon mark={mark} />}
                     title={tabName(tab)}
                     onClick={() => onOpenTab(tab.id)}
-                    disabled={tab.closedAt !== null && link !== "open"}
                   />
                 ))}
               </List>
             </div>
           )}
-          <Button icon={PlusIcon} variant={empty ? "primary" : "secondary"} onClick={onNewTab} disabled={link !== "open" || bot.state === "deleting"}>
-            New session
-          </Button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button icon={PlusIcon} variant={empty ? "primary" : "secondary"} onClick={onNewTab} disabled={link !== "open" || bot.state === "deleting"}>
+              New session
+            </Button>
+            {recent.length > PICKER_SESSIONS && <Button icon={HistoryIcon} variant="ghost" onClick={onHistory}>History</Button>}
+          </div>
         </div>
       </div>
     </section>
   );
 }
 
-function SessionTabs({ bot, tab: current, sessions, onNewTab, onCloseTab, link }: Props) {
-  const visible = sessions.filter((session) => session.open);
+function SessionTabs({ bot, tab: current, tabs: visible, onNewTab, onCloseTab, link }: Props) {
   const multiple = visible.length > 1;
   const disabled = link !== "open" || bot.state === "deleting";
   const rail = useRef<HTMLDivElement>(null);
@@ -199,10 +249,10 @@ function SessionTabs({ bot, tab: current, sessions, onNewTab, onCloseTab, link }
               <button
                 type="button"
                 aria-label={`Close ${tabName(tab)}`}
-                title="Close session"
+                title="Close tab"
                 tabIndex={tab.id === current.id ? 0 : -1}
                 onClick={() => onCloseTab(tab)}
-                className="pointer-events-none absolute top-1/2 right-1.75 grid size-4.5 -translate-y-1/2 place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 opacity-0 outline-none after:absolute after:-inset-0.75 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 hover:text-ink focus-visible:opacity-100 focus-visible:shadow-focus"
+                className="pointer-events-none absolute top-1/2 right-1.75 grid size-4.5 -translate-y-1/2 place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 opacity-0 outline-none after:absolute after:-inset-0.75 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 pointer-coarse:group-has-aria-selected/tab:pointer-events-auto pointer-coarse:group-has-aria-selected/tab:opacity-100 hover:text-ink focus-visible:opacity-100 focus-visible:shadow-focus"
               >
                 <Icon icon={Cancel01Icon} size={13} />
               </button>
@@ -215,7 +265,7 @@ function SessionTabs({ bot, tab: current, sessions, onNewTab, onCloseTab, link }
   );
 }
 
-function SessionActions(props: Props) {
+function SessionActions(props: Props & HeaderProps) {
   const { bot, tab } = props;
   const busy = props.live !== null;
   const offline = props.link !== "open";
@@ -223,31 +273,10 @@ function SessionActions(props: Props) {
   return (
     <>
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
-        <SessionMenu
-          tab={tab}
-          disabled={offline || bot.state === "deleting"}
-          onDelete={props.onDeleteTab}
-          trigger={<IconButton icon={MoreHorizontalIcon} iconSize={22} label="Session actions" />}
-        >
-          {!tab.main && (
-            <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(tab.title)} disabled={offline}>Rename session</MenuItem>
-          )}
-          <MenuItem icon={MessageAdd01Icon} onSelect={props.onFresh} disabled={busy || bot.state !== "ready"}>New conversation</MenuItem>
-          <MenuItem icon={ComputerTerminal01Icon} onSelect={() => props.onView("terminal", true)} disabled={offline || bot.state !== "ready" || busy || tab.queued || !!tab.view}>Open separate native session</MenuItem>
-          <Submenu icon={MessageMultiple01Icon} label="All sessions" width={240}>
-            {props.sessions.map(({ tab: session, mark }) => (
-              <MenuItem
-                key={session.id}
-                disabled={session.closedAt !== null && offline}
-                checked={session.id === tab.id}
-                lead={<SessionIcon mark={mark} />}
-                onSelect={() => session.id !== tab.id && props.onOpenTab(session.id)}
-              >
-                {tabName(session)}
-              </MenuItem>
-            ))}
-          </Submenu>
-        </SessionMenu>
+        <Menu align="end" width={210} trigger={<IconButton icon={MoreHorizontalIcon} iconSize={22} label="Session actions" />}>
+          <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(tab.title)} disabled={offline}>Rename session</MenuItem>
+        </Menu>
+        <HistoryButton {...props} />
         <IconButton
           icon={ComputerTerminal01Icon}
           label={tab.view === "terminal" ? "Back to chat" : "Open in terminal"}
@@ -362,7 +391,8 @@ function Conversation(props: Props) {
   const canContinueNative = !offline && !busy && !tab.running && !tab.queued && !tab.view && bot.state === "ready";
   const continueNative = useCallback(() => props.onView("terminal"), [props.onView]);
   const making = bot.state === "making";
-  const empty = bot.state !== "failed" && !props.targetMessage && !conversationStarted(messages) && pending.length === 0 && !busy;
+  const unloaded = bot.state === "ready" && messages.length === 0 && !props.complete && pending.length === 0 && !busy;
+  const empty = !unloaded && bot.state !== "failed" && !props.targetMessage && !conversationStarted(messages) && pending.length === 0 && !busy;
 
   /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
   function command(text: string): boolean {
@@ -384,7 +414,7 @@ function Conversation(props: Props) {
   }, []);
 
   const latest = messages.at(-1);
-  const latestConversationMessage = messages.findLast((m) => m.role === "bot" || m.role === "owner" || m.role === "divider");
+  const latestConversationMessage = messages.findLast((m) => m.role === "bot" || m.role === "owner");
   useLayoutEffect(() => {
     if (!scroll.current.following && latest?.role && latest.role !== "owner") setNewContent(true);
   }, [latest?.id, latest?.role, latest?.text]);
@@ -467,11 +497,12 @@ function Conversation(props: Props) {
           updateScrollFade(el);
         }}
       >
-        <div className={cx("thread mx-auto flex flex-col gap-6 px-5 pt-2 pb-4 max-md:gap-5 max-md:px-1 max-md:pt-0", empty && "h-full")}>
+        <div className={cx("thread mx-auto flex flex-col gap-6 px-5 pt-2 pb-4 max-md:gap-5 max-md:px-1 max-md:pt-0", (empty || unloaded) && "h-full")}>
           <div ref={top} className="min-h-px text-center text-13 text-ink-3">
             {!props.complete && messages.length > 0 && loadingOlder ? "Loading…" : null}
           </div>
           {empty && <Empty bot={bot} main={tab.main} />}
+          {unloaded && (offline ? <p className="note">This session loads once you’re back online.</p> : <div role="status" aria-label="Loading session" className="grid flex-1 place-items-center"><Spinner size={20} /></div>)}
           {earlier === null && <p className="note" role="alert">Couldn’t load the selected message. <a href={location.href}>Try again</a></p>}
           {!empty && (earlier ? [earlier, ...messages] : messages).map((m) => {
             const line = <Message key={m.id} message={m} skills={skills} reveal={m.role === "bot" && m.turn === reveal?.turn ? reveal : undefined} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />;
@@ -600,7 +631,7 @@ function Empty({ bot, main }: { bot: BotView; main: boolean }) {
       ? ["Setting up its computer", `This takes about half a minute. You can leave this page; ${bot.name} keeps going.`]
       : main
         ? [`${bot.name} is ready`, "Tell it what to do. It works on its own computer and reports back here."]
-        : ["A new line of work", `${bot.name} starts a fresh conversation here, beside its others.`];
+        : ["A new line of work", `${bot.name} starts fresh here, beside its other sessions.`];
   return (
     <div className="grid flex-1 place-items-center p-6">
       <div className="flex max-w-95 flex-col items-center text-center">
@@ -716,7 +747,7 @@ function outcomeNote(outcome: Outcome | null): string | null {
     case "interrupted":
       return outcome.lost ? "Interrupted: the bot's computer lost this message before it finished. Send it again if it still matters." : "Interrupted: the bot restarted before it finished.";
     case "in-terminal":
-      return "This conversation is open in a terminal on the bot's computer. Close it there, or start a new conversation.";
+      return "This conversation is open in a terminal on the bot's computer. Close it there, or start a new session.";
     case "native-required":
       return NATIVE_CONTINUATION;
     case "limited":
@@ -730,10 +761,8 @@ function progressLabel(bot: BotView, live: Live, running: number, writing: boole
   if (live.turn.state === "queued") {
     if (bot.paused && !bot.online) return "Paused";
     if (running >= RUNNING_TABS) return `Waiting for ${running} running sessions`;
-    if (bot.online) return "Waiting to run";
   }
-  if (bot.online || live.turn.state === "started") return "Thinking";
-  if (bot.waiting === undefined) return "Waking up";
+  if (bot.online || bot.waiting === undefined || live.turn.state === "started") return "Thinking";
   return bot.waiting === 1 ? "Waiting for your other bot" : `Waiting for ${bot.waiting} other bots`;
 }
 
@@ -794,6 +823,8 @@ function useComposerOffers(bot: string, seq: number | undefined): ComposerOffers
   }, [bot, seq]);
   return cached?.bot === bot && cached.seq === seq ? cached.offers : noOffers;
 }
+
+/** What the owner typed in each tab and has not sent, kept while the app runs. */
 
 /** What the owner typed in each tab and has not sent, kept while the app runs. */
 const drafts = new Map<string, string>();

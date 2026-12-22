@@ -3,7 +3,7 @@ import {
   GitPullRequestIcon, InboxCheckIcon, Notification01Icon, TickDouble01Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
-import type { BotView, InboxItem, InboxPage } from "../../src/clientwire";
+import { type BotView, type InboxItem, type InboxPage, needsOwner } from "../../src/clientwire";
 import { inboxPage } from "./api";
 import { BotFace } from "./ui/avatar";
 import { Button, IconButton } from "./ui/button";
@@ -28,6 +28,7 @@ const sources = {
 interface InboxProps {
   bots: BotView[];
   unread: number;
+  needs: number;
   revision: number;
   offline: boolean;
   onBack: () => void;
@@ -36,7 +37,7 @@ interface InboxProps {
 }
 
 export function Inbox(props: InboxProps) {
-  const [actions, setActions] = useState(false);
+  const [actions, setActions] = useState(props.needs > 0);
   return (
     <section aria-labelledby="inbox-title" className="h-full overflow-y-auto overscroll-contain bg-white font-sans text-14 text-ink antialiased">
       <div className="mx-auto w-full max-w-180 px-5 pt-[calc(--spacing(5)+env(safe-area-inset-top))] pb-[calc(--spacing(10)+env(safe-area-inset-bottom))] md:px-8 md:pt-11">
@@ -125,6 +126,7 @@ function InboxList({ bots, revision, offline, unread, onRead, onOpen, actions, o
 
 function InboxRow({ item, bot, disabled, onOpen }: { item: InboxItem; bot?: BotView; disabled: boolean; onOpen: InboxProps["onOpen"] }) {
   const source = sources[item.kind];
+  const needsYou = needsOwner(item);
   const date = new Date(item.at);
   const today = new Date();
   const time = date.toDateString() === today.toDateString()
@@ -134,9 +136,11 @@ function InboxRow({ item, bot, disabled, onOpen }: { item: InboxItem; bot?: BotV
     <li className="border-0 border-b border-solid border-line">
       <button type="button" disabled={disabled} onClick={() => onOpen(item)}
         className="group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-start gap-3 rounded-md border-0 bg-transparent px-2 py-4 text-left font-sans outline-none hover:bg-canvas focus-visible:shadow-focus disabled:cursor-default">
-        <span className="relative mt-0.5 grid size-8 shrink-0 place-items-center rounded-md bg-subtle">
+        <span className={cx("relative mt-0.5 grid size-8 shrink-0 place-items-center rounded-md", !("kind" in source) && "bg-subtle")}>
           {"kind" in source ? <RowIcon kind={source.kind} /> : <Icon icon={source.icon} size={17} className={item.kind === "error" ? "text-bad" : "text-ink-2"} />}
-          {!item.read && <span role="img" aria-label="Unread" className="absolute -top-px -right-px size-2 rounded-full bg-ok ring-2 ring-white" />}
+          {(needsYou || !item.read) && (
+            <span role="img" aria-label={needsYou ? "Needs you" : "Unread"} className={cx("absolute -top-px -right-px size-2 rounded-full ring-2 ring-white", needsYou ? "bg-attn" : "bg-ok")} />
+          )}
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2 text-12 text-ink-3">

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { type AttachmentRef, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
-import { ApiError, chatHistory, me, signOut } from "./api";
+import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { Front } from "./front";
 import { TurnTimings } from "./latency";
 import { clear, load, save } from "./cache";
@@ -18,7 +18,7 @@ import { Link, type LinkState } from "./socket";
 import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
-import { EMPTY, type State, closedTabs, conversationOf, liveTurn, mainTabOf, markOf, openTabs, reduce, runningCount, tabLayout } from "./store";
+import { EMPTY, type State, conversationOf, landing, liveTurn, mainTabOf, markOf, markElsewhere, openTabs, recentSessions, reduce, runningCount, tabLayout } from "./store";
 
 const Inbox = lazy(() => import("./Inbox").then((m) => ({ default: m.Inbox })));
 const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
@@ -185,21 +185,36 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     return linkRef.current?.send(frame) ?? false;
   }
 
-  function newTab(bot: string) {
+  function newTab(bot: string): string | null {
     const id = crypto.randomUUID();
-    if (!tabFrame({ t: "tab", op: "open", bot, tab: id })) return;
+    if (!tabFrame({ t: "tab", op: "open", bot, tab: id })) return null;
     const now = Date.now();
     dispatch({ kind: "tab", tab: { id, bot, title: "", main: false, closedAt: null, running: false, queued: false, lastActivityAt: now, ...defaultChoice(state.bots.find((b) => b.id === bot)) } });
+    dispatch({ kind: "older", tab: id, messages: [], complete: true });
     open(bot, false, id);
+    return id;
+  }
+
+  function showView(bot: string, tab: string, view: "chat" | "terminal") {
+    setNotice(null);
+    linkRef.current?.send({ t: "view", bot, tab, view, ...terminalSize(window.innerWidth, window.innerHeight - 120) });
+  }
+
+  function openFromList(bot: string) {
+    const target = landing(state, bot);
+    if (target) open(bot, false, target.tab, false, target.message);
+    else open(bot);
+  }
+
+  function orderBots(bots: string[]) {
+    if (linkRef.current?.send({ t: "order", bots })) dispatch({ kind: "order", bots });
   }
 
   function closeTab(tab: TabView) {
+    const active = tabId === tab.id;
     dispatch({ kind: "close-tab", bot: tab.bot, id: tab.id });
-    if (place?.bot === tab.bot && tabId === tab.id) open(tab.bot, true, null, place.info);
-  }
-
-  function deleteTab(tab: TabView) {
-    tabFrame({ t: "tab", op: "delete", bot: tab.bot, tab: tab.id });
+    tabFrame({ t: "tab", op: "leave", bot: tab.bot, tab: tab.id });
+    if (active) open(tab.bot, true, null, place?.info);
   }
 
   function pickModel(bot: BotView, tab: TabView, model: string, effort: string | null, harness: HarnessId) {
@@ -254,13 +269,14 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const bot = (place ? state.bots.find((b) => b.id === place.bot) : homeBot) ?? null;
   const selected = bot?.id ?? null;
   const layout = bot ? tabLayout(state, bot.id) : null;
-  const tabs = bot ? [...openTabs(state, bot.id), ...closedTabs(state, bot.id)] : [];
-  const requested = place?.tab ? tabs.find((t) => t.id === place.tab) : undefined;
-  const tab = requested?.closedAt != null ? null : requested ?? tabs.find((t) => t.id === layout?.active) ?? null;
+  const tabOf = (id: string | null | undefined) => (bot && id ? state.tabs.find((t) => t.id === id && t.bot === bot.id) : undefined);
+  const wanted = bot ? place?.tab ?? null : null;
+  const requested = tabOf(wanted);
+  const tab = wanted ? (requested?.closedAt === null ? requested : null) : tabOf(layout?.active) ?? null;
   const tabId = tab?.id ?? null;
-  const visible = new Set(layout?.open);
-  if (tabId) visible.add(tabId);
-  const sessions = tabs.filter((tab) => !tab.automation || tab.closedAt === null).map((tab) => ({ tab, mark: markOf(state, tab), open: visible.has(tab.id) }));
+  const sessionOf = (tab: TabView) => ({ tab, mark: markOf(state, tab) });
+  const shown = layout ? layout.open.map(tabOf).filter((t) => t !== undefined) : [];
+  if (tab && !shown.includes(tab)) shown.push(tab);
   const sendHere = useCallback((text: string, attachments: AttachmentRef[]) => {
     if (selected && tabId) send(selected, tabId, text, attachments);
   }, [send, selected, tabId]);
@@ -351,8 +367,19 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   useEffect(() => {
     if (!place || state.seq === null) return;
     if (!selected) open(null, true);
-    else if (place.tab && !requested && link === "open") open(selected, true, null, place.info);
-  }, [selected, place, requested, link, state.seq]);
+  }, [selected, place, state.seq]);
+
+  // A session this device does not hold, such as one from a notification or an old link.
+  const missing = wanted && !requested && link === "open" && state.seq !== null ? wanted : null;
+  useEffect(() => {
+    if (!missing || !selected) return;
+    let current = true;
+    sessionTab(selected, missing).then(
+      ({ tab }) => { if (current) dispatch({ kind: "tab", tab }); },
+      (error) => { if (current && error instanceof ApiError && error.status === 404) open(selected, true, null, place?.info); },
+    );
+    return () => { current = false; };
+  }, [selected, missing]);
 
   const showInfo = bot !== null && (wide ? infoOpen : place?.info === true);
   const chatting = !locked && bot !== null;
@@ -361,14 +388,21 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }
   const chat = bot && {
     bot,
-    sessions,
+    tabs: shown.map(sessionOf),
+    recent: recentSessions(state, bot.id).map(sessionOf),
+    elsewhere: markElsewhere(state, bot.id),
+    sessionOf: (tab: TabView) => sessionOf(tabOf(tab.id) ?? tab),
     onCloseTab: closeTab,
     link,
     info: showInfo,
     onBack: () => open(null),
     onInfo: () => toggleInfo(bot.id),
     onOpenTab: (id: string) => open(bot.id, false, id),
-    onNewTab: () => newTab(bot.id),
+    onOpenSession: (tab: TabView, message?: number) => {
+      if (!tabOf(tab.id)) dispatch({ kind: "tab", tab });
+      open(bot.id, false, tab.id, false, message);
+    },
+    onNewTab: () => void newTab(bot.id),
   };
   return (
     <div className={`home${chatting || elsewhere ? " has-chat" : ""}${showInfo ? (wide ? " with-info" : " info-only") : ""}${collapsed && !narrow ? " sidebar-collapsed" : ""}`}>
@@ -383,7 +417,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         setup={setup}
         locked={locked}
         onHome={() => open(null)}
-        onOpen={(b, t) => open(b, false, t)}
+        onOpen={openFromList}
+        onOrder={orderBots}
         onPage={openPage}
         onNew={startMaking}
         onCollapse={() => setCollapsed(!collapsed)}
@@ -397,6 +432,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             <Inbox
               bots={state.bots}
               unread={state.inboxUnread}
+              needs={state.needs.length}
               revision={state.inboxSeq}
               offline={link !== "open"}
               onBack={() => open(null)}
@@ -422,7 +458,6 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 key={bot.id}
                 {...chat}
                 tab={tab}
-                onDeleteTab={deleteTab}
                 running={runningCount(state, bot.id)}
                 commands={state.commands[bot.id] ?? []}
                 infoSeq={state.infoSeq[bot.id]}
@@ -433,10 +468,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
                 targetMessage={place?.message}
                 onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
-                onView={(view, standalone) => {
-                  setNotice(null);
-                  linkRef.current?.send({ t: "view", bot: bot.id, tab: tab.id, view, ...terminalSize(window.innerWidth, window.innerHeight - 120), ...(standalone ? { standalone } : {}) });
-                }}
+                onView={(view) => showView(bot.id, tab.id, view)}
                 notice={notice?.tab === tab.id ? notice.text : null}
                 onNotice={() => setNotice(null)}
                 onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, composing: true })}
@@ -445,13 +477,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}
                 onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
                 onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
-                onFresh={() => {
-                  if (place?.message) open(bot.id, true, tab.id, place.info);
-                  linkRef.current?.send({ t: "fresh", bot: bot.id, tab: tab.id });
-                }}
                 onOlder={() => older(bot.id, tab.id)}
               />
-            ) : requested && link === "open" ? loading : (
+            ) : wanted && link !== "offline" ? loading : (
               <Chat key={bot.id} {...chat} tab={null} />
             )}
           </Suspense>
@@ -473,15 +501,11 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               key={bot.id}
               bot={bot}
               seq={state.infoSeq[bot.id]}
-              currentTab={tabId}
-              onNewTab={() => newTab(bot.id)}
-              sessions={sessions}
-              runs={tabs.filter((tab) => tab.automation)}
+              working={openTabs(state, bot.id).some((tab) => tab.running || tab.view === "terminal" || tab.view === "returning")}
               offline={link !== "open"}
               wide={wide}
               onBack={() => toggleInfo(bot.id)}
-              onOpenTab={(id) => open(bot.id, false, id)}
-              onDeleteTab={deleteTab}
+              onOpenSession={chat!.onOpenSession}
               onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) ?? false}
               onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image })}
               onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
@@ -543,7 +567,7 @@ function useMedia(media: string): boolean {
 function pathOf(place: Place | null): string {
   if (!place) return "/";
   const bot = `/bots/${encodeURIComponent(place.bot)}`;
-  const at = place.tab && (place.message || place.tab !== mainTabOf(place.bot)) ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
+  const at = place.tab ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
   return `${at}${place.info ? "/info" : ""}${place.message ? `?message=${place.message}` : ""}`;
 }
 

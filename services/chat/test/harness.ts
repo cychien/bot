@@ -179,6 +179,8 @@ export async function reset(): Promise<void> {
     for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "native_messages", "automations", "connections", "bot_storage", "context_documents", "context_catalog", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
+    state.storage.sql.exec("DELETE FROM message_terms");
+    state.storage.sql.exec("UPDATE message_terms_at SET through = 0");
   });
 }
 

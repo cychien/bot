@@ -199,6 +199,18 @@ Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot �
 
 任何對話的提問、核准、連線權限請求和 review 都會出現在 Needs you，已讀後仍保留到處理完。主動通知和自動執行失敗也會進 Inbox，未讀期間列在 Needs you。這些項目不受 `body.inbox` 影響。
 
+App 只用三種顏色提示，sidebar、session tab、History 和 Inbox 的意思相同：
+
+- 桃紅：需要 owner 處理，也就是 Needs you 的項目。Sidebar 的 bot 會寫出原因。Inbox 的數字只計算這些項目。
+- 黃色：工作中。
+- 綠色：有新內容可看，不急。Bot 回覆 owner 後，在對應的 session tab 和 History 顯示，開啟後消失，sidebar 不顯示。Routine 和 Trigger 的結果只在 Inbox 顯示綠點。
+
+其餘時候 sidebar 只顯示 bot 名稱。點擊 bot 會依序開啟需要處理的那則訊息、最新的未讀回覆所在的 session，都沒有才回到上次的位置。
+
+Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長按再拖，鍵盤用 Alt 加上下鍵。順序存在帳號，所有裝置一致。Bot 的活動和改名都不改變位置，新 bot 排在最後。主動通知和執行失敗在 owner 打開該 session 時就算已讀，不必再到 Inbox 點一次。
+
+推播用於需要處理的項目、對 owner 訊息的回覆，以及送進 Inbox 的 Routine 結果。Owner 正在看那個 session 時不推播。PR 合併或可自動合併時不推播。同一次執行已經提問或請求 review，完成時不再推播。
+
 Routine 或 Trigger 若只在特定情況需要通知，Agent 應在 prompt 寫明條件。確認查詢成功且本次不需提醒時，最後呼叫 `bucky.finish_silently`，再結束本次執行。當次成功完成的 Inbox 結果和 Bucky 推播會一起略過，回覆為空時亦同。執行紀錄照常保留，沿用同一個 session 的下一次執行會重新判斷。
 
 直接對話和 Slack 直接提問不能使用這個工具。錯誤、中斷、提問和主動通知維持原有流程。Slack 是否回覆來源頻道仍由 `trigger.reply` 控制。

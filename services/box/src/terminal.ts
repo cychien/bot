@@ -113,7 +113,7 @@ export class Terminals {
     const harness = this.harnesses.get(id);
     if (!harness) return refuse(`This conversation runs on ${HARNESS_NAMES[id]}, which this machine does not have.`);
     const native = frame.standalone ? null : this.journal.native(session, id);
-    if (native === null && !frame.standalone) return refuse("No native session is available for this conversation. Open a separate native session from Session actions.");
+    if (native === null && !frame.standalone) return refuse("No native session is available for this conversation. Start a new session and open it in the terminal.");
     const why = await this.host.claim(session);
     if (why !== null) return refuse(why);
     let spec;

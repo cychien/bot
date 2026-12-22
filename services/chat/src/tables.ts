@@ -1,3 +1,7 @@
+import { createMessageSearch } from "./messageSearch";
+import { NEEDS_OWNER } from "./clientwire";
+import { SESSION_INDEXES } from "./sessions";
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS context_catalog (bot TEXT PRIMARY KEY, revision TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS context_documents (
@@ -63,6 +67,7 @@ const COLUMNS = [
   ["projects", "answered_at", "INTEGER"],
   ["projects", "opened_at", "INTEGER"],
   ["projects", "limited_until", "INTEGER"],
+  ["projects", "position", "INTEGER"],
   ["sessions", "harness", "TEXT NOT NULL DEFAULT 'claude'"],
   ["sessions", "context_seq", "INTEGER NOT NULL DEFAULT 0"],
   ["sessions", "writer", "TEXT NOT NULL DEFAULT 'chat'"],
@@ -79,6 +84,8 @@ const COLUMNS = [
   ["turns", "inbox", "INTEGER"],
   ["outbox", "posted_at", "INTEGER"],
   ["tabs", "automation", "TEXT"],
+  ["tabs", "listed", "INTEGER NOT NULL DEFAULT 1"],
+  ["tabs", "away", "INTEGER NOT NULL DEFAULT 0"],
   ["tabs", "view", "TEXT NOT NULL DEFAULT 'chat'"],
   ["chat_messages", "context_seq", "INTEGER"],
   ["chat_messages", "via", "TEXT"],
@@ -91,6 +98,10 @@ const INDEXES = [
   `CREATE INDEX IF NOT EXISTS chat_messages_inbox_by_id ON chat_messages (id) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_inbox_turn ON chat_messages (turn) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_unread ON chat_messages (bot) WHERE inbox IS NOT NULL AND inbox_read = 0`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_waiting ON chat_messages (tab) WHERE inbox IN ('question', 'approval')`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_needs ON chat_messages (tab) WHERE ${NEEDS_OWNER}`,
+  `CREATE INDEX IF NOT EXISTS sessions_terminal ON sessions (tab) WHERE writer = 'terminal'`,
+  ...SESSION_INDEXES,
   `CREATE INDEX IF NOT EXISTS chat_messages_context ON chat_messages (session, context_seq) WHERE context_seq IS NOT NULL`,
 ] as const;
 
@@ -110,8 +121,11 @@ export function migrateDesk(sql: SqlStorage) {
     const has = sql.exec(`SELECT 1 FROM pragma_table_info('${table}') WHERE name = ?`, column).toArray().length;
     if (!has) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
   }
+  sql.exec(`UPDATE projects SET position = named.at FROM (SELECT name, row_number() OVER (ORDER BY name) AS at FROM projects) AS named
+    WHERE projects.name = named.name AND NOT EXISTS (SELECT 1 FROM projects WHERE position IS NOT NULL)`);
   sql.exec("DROP INDEX IF EXISTS chat_messages_inbox");
   for (const statement of INDEXES) sql.exec(statement);
+  createMessageSearch(sql);
   if (!before) return;
   const after = counts(sql);
   if (JSON.stringify(before) !== JSON.stringify(after)) throw new Error("Desk migration changed row counts");

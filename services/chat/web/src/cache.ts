@@ -1,4 +1,4 @@
-import { cacheChanges, mergeSeen, type State } from "./store";
+import { cacheChanges, mergeSeen, saved, type SavedState, type State } from "./store";
 
 // The last state this device drew, kept in IndexedDB so the app opens to the last chat before the socket connects.
 const DB = "bots";
@@ -28,7 +28,7 @@ function open(): Promise<IDBDatabase> {
   });
 }
 
-export async function load(): Promise<State | null> {
+export async function load(): Promise<SavedState | null> {
   try {
     const db = await open();
     return await new Promise((resolve) => {
@@ -36,7 +36,7 @@ export async function load(): Promise<State | null> {
       const chat = store.get(KEY);
       const seen = store.get(SEEN);
       store.transaction.oncomplete = () => {
-        const state = chat.result as State | undefined;
+        const state = chat.result as SavedState | undefined;
         resolve(state ? { ...state, seen: mergeSeen(state.seen ?? {}, seen.result ?? {}) } : null);
       };
       store.transaction.onabort = () => resolve(null);
@@ -52,19 +52,16 @@ export async function save(state: State, previous: State | null): Promise<void> 
   try {
     const db = await open();
     const store = db.transaction(STORE, "readwrite").objectStore(STORE);
-    if (changed.chat) {
-      const live = Object.fromEntries(Object.entries(state.live).map(([id, turn]) => [id, { ...turn, draft: "" }]));
-      store.put({ ...state, seen: {}, live }, KEY);
-    }
+    if (changed.chat) store.put(saved(state), KEY);
     if (changed.seen) {
       // Merge inside one transaction so a slower window cannot undo another window's reads.
       const req = store.get(SEEN);
       req.onsuccess = () => {
-        const saved: State["seen"] = req.result ?? {};
+        const stored: State["seen"] = req.result ?? {};
         const removed = Object.keys(previous?.seen ?? {}).filter((tab) => !Object.hasOwn(state.seen, tab));
-        const next = mergeSeen(saved, state.seen);
+        const next = mergeSeen(stored, state.seen);
         for (const tab of removed) delete next[tab];
-        if (next !== saved || removed.length) store.put(next, SEEN);
+        if (next !== stored || removed.length) store.put(next, SEEN);
       };
     }
   } catch {

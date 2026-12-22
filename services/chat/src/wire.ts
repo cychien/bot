@@ -110,6 +110,9 @@ export type DeskFrame =
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
   | { t: "stop"; session: SessionId }
+  /** The owner closed the session's tab: end its process once it has nothing left to do. The session resumes on its next
+   * turn. Sent only to a box with the `release` cap. */
+  | { t: "release"; session: SessionId }
   /** Durable frames up to `seq` arrived; the box may forget them. */
   | { t: "ack"; seq: number }
   /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. `caps`
@@ -678,6 +681,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return count(f.rev) ? { t: "sync", rev: f.rev } : null;
     case "stop":
       return id(f.session) ? { t: "stop", session: f.session } : null;
+    case "release":
+      return id(f.session) ? { t: "release", session: f.session } : null;
     case "ack":
       return count(f.seq) ? { t: "ack", seq: f.seq } : null;
     case "welcome":
@@ -731,7 +736,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),

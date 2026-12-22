@@ -56,6 +56,8 @@ interface Hot {
   slept?: { since: number; ms: number };
   /** Started before the skills or the global AGENTS.md changed, which a harness reads only at start: it ends once idle. */
   stale: boolean;
+  /** The owner closed its tab: it ends once idle, unless a turn or a warm comes first. */
+  released: boolean;
   gone: boolean;
 }
 
@@ -130,6 +132,7 @@ export class Supervisor {
     if (this.journal.turn(frame.turn) !== null) return;
     if (this.held.has(frame.session.id)) return this.refuse(frame, "", { kind: "in-terminal" });
     const hot = this.hot.get(frame.session.id);
+    if (hot) hot.released = false;
     if (hot?.waiting.some((w) => w.turn === frame.turn)) return;
     if (hot && (hot.inflight !== null || hot.ending !== null || hot.waiting.length > 0)) {
       hot.waiting.push(frame);
@@ -172,6 +175,7 @@ export class Supervisor {
     const target = session.harness ?? "claude";
     const hot = this.hot.get(session.id);
     if (hot) {
+      hot.released = false;
       if (hot.inflight !== null || hot.waiting.length) return;
       if (hot.ending === "reap" || hot.ending === "switch") hot.warmAfterExit = session;
       else if (hot.process.harness !== target && hot.ending === null) {
@@ -205,6 +209,14 @@ export class Supervisor {
 
   release(session: SessionId): void {
     this.held.delete(session);
+  }
+
+  /** The owner closed the session's tab: its process gives its memory back, now or once its work is done. */
+  letGo(session: SessionId): void {
+    const hot = this.hot.get(session);
+    if (!hot) return;
+    hot.released = true;
+    if (this.idle(hot)) this.retire(hot);
   }
 
   /** The owner's Stop: its in-flight turn finishes `stopped`, and a new process takes the session up again at once, so
@@ -303,13 +315,14 @@ export class Supervisor {
   }
 
   /** End processes idle for `hold.processGraceS` of the machine's waking time, and within seconds all but those of the
-   * conversations last spoken in and of one warmed for its first turn. */
+   * conversations last spoken in and of one warmed for its first turn. One whose tab is closed ends at once. */
   reap(): void {
     const idle = [...this.hot.values()].filter((h) => this.idle(h)).sort((a, b) => b.process.lastActivity() - a.process.lastActivity());
-    const resting = new Set([...idle.filter((h) => h.used).slice(0, RESTING), ...idle.filter((h) => !h.used).slice(0, 1)]);
+    const open = idle.filter((h) => !h.released);
+    const resting = new Set([...open.filter((h) => h.used).slice(0, RESTING), ...open.filter((h) => !h.used).slice(0, 1)]);
     for (const hot of idle) {
       const graceMs = resting.has(hot) ? this.config.hold.processGraceS * 1000 : SURPLUS_IDLE_MS;
-      if (this.now() - hot.process.lastActivity() - this.sleptOf(hot) >= graceMs) this.retire(hot);
+      if (hot.released || this.now() - hot.process.lastActivity() - this.sleptOf(hot) >= graceMs) this.retire(hot);
     }
   }
 
@@ -394,7 +407,7 @@ export class Supervisor {
 
   private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const hot = { session: session.id, ref: session, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, gone: false } as Omit<Hot, "process"> as Hot;
+    const hot = { session: session.id, ref: session, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, released: false, gone: false } as Omit<Hot, "process"> as Hot;
     const native = this.journal.native(session.id, harness);
     hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
     this.hot.set(session.id, hot);
@@ -462,7 +475,7 @@ export class Supervisor {
     const next = hot.waiting[0];
     if (next && ((hot.stale && !hot.process.background(this.config.hold.stuckS * 1000).working) || (next.session.harness ?? "claude") !== hot.process.harness)) this.switchAway(hot);
     else if (next) this.send(hot, hot.waiting.shift()!);
-    else if (hot.stale && this.idle(hot)) this.retire(hot);
+    else if ((hot.stale || hot.released) && this.idle(hot)) this.retire(hot);
   }
 
   private exited(hot: Hot): void {
@@ -473,7 +486,7 @@ export class Supervisor {
     const waiting = hot.waiting;
     hot.waiting = [];
     for (const frame of waiting) this.turn(frame);
-    if (waiting.length || hot.ending === "shutdown") return;
+    if (waiting.length || hot.ending === "shutdown" || hot.released) return;
     const next = hot.warmAfterExit ?? (hot.ending === "stop" ? hot.ref : null);
     if (next) this.warm(next);
   }

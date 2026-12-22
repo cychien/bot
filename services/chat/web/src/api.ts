@@ -1,5 +1,5 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import type { InboxPage, LibraryChange, LibraryFile, LibrarySync, LibraryTree, MessageView, TranscriptStep } from "../../src/clientwire";
+import type { InboxPage, LibraryChange, LibraryFile, LibrarySync, LibraryTree, MessageView, SessionPage, TabView, TranscriptStep } from "../../src/clientwire";
 import type { ComposerOffers } from "../../src/abilities";
 import type { ApiProposal } from "../../../gateway/src/connectors/recipes";
 import type { ApiAccess, Credential } from "../../../gateway/src/connectors/credentials";
@@ -41,6 +41,18 @@ export function chatHistory(bot: string, tab: string, limit: number, before?: nu
   const query = new URLSearchParams({ tab, limit: String(limit) });
   if (before) query.set("before", String(before));
   return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/messages?${query}`);
+}
+
+/** The bot's sessions, the last active first: those the owner has a part in, or its automations' runs. */
+export function sessionPage(bot: string, list: "history" | "runs", before: string | null = null, search = ""): Promise<SessionPage> {
+  const query = new URLSearchParams({ list });
+  if (before) query.set("before", before);
+  if (search) query.set("q", search);
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/sessions?${query}`);
+}
+
+export function sessionTab(bot: string, tab: string): Promise<{ tab: TabView }> {
+  return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/sessions/${encodeURIComponent(tab)}`);
 }
 
 export function deviceName(): string {

@@ -189,6 +189,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         const turn = { ...frame, receivedAt: Date.now() };
         intake = track(intake.then(() => take(turn))).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
       } else if (frame.t === "warm") prewarm(frame.session);
+      else if (frame.t === "release") supervisor.letGo(frame.session);
       else if (frame.t === "attach") attach(frame);
       else if (frame.t === "detach") void track(terminals.detach(frame)).catch((error) => console.error(`box: terminal ${frame.session}:`, error));
       else if (frame.t === "resend") terminals.resend(frame);

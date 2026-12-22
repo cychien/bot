@@ -36,12 +36,19 @@ async function project(repos: string[] = []): Promise<Box> {
 }
 
 /** The owner's message to brew-site from the phone; its turn id and, once the box has it, its session id. */
-async function ask(box: Box, text: string): Promise<{ turn: string; session: string }> {
+async function ask(box: Box, text: string, tab?: string): Promise<{ turn: string; session: string }> {
   const clientId = `m${++sent}`;
-  await phone.send({ t: "send", bot: "brew-site", clientId, text });
+  await phone.send({ t: "send", bot: "brew-site", ...(tab ? { tab } : {}), clientId, text });
   const turn = `c:${clientId}`;
   const row = (await rows("SELECT session FROM turns WHERE id = ?", turn))[0];
   return { turn, session: box.turns().find((t) => t.turn === turn)?.session.id ?? String(row?.session ?? "") };
+}
+
+/** The owner's + : a new session of brew-site; its tab id. */
+async function newSession(): Promise<string> {
+  const tab = `new-${++sent}`;
+  await phone.send({ t: "tab", op: "open", bot: "brew-site", tab });
+  return tab;
 }
 
 const notes = () => phone.lines("brew-site").filter(([role]) => role === "note").map(([, text]) => text);
@@ -195,7 +202,7 @@ describe("boxes", () => {
       sql.exec("UPDATE projects SET current = ?", t.session);
       new Desk(state, env as unknown as Env);
       expect(sql.exec("SELECT id, bot, title, current, main, closed_at FROM tabs").toArray()).toEqual([
-        { id: "main:brew-site", bot: "brew-site", title: "Main", current: t.session, main: 1, closed_at: null },
+        { id: "main:brew-site", bot: "brew-site", title: "hi", current: t.session, main: 1, closed_at: null },
       ]);
       expect(sql.exec("SELECT DISTINCT tab FROM chat_messages").toArray()).toEqual([{ tab: "main:brew-site" }]);
       expect(sql.exec("SELECT DISTINCT tab FROM sessions").toArray()).toEqual([{ tab: "main:brew-site" }]);
@@ -232,8 +239,10 @@ describe("boxes", () => {
         "chat_messages_context",
         "chat_messages_inbox_by_id",
         "chat_messages_inbox_turn",
+        "chat_messages_needs",
         "chat_messages_tab",
         "chat_messages_unread",
+        "chat_messages_waiting",
         "config_current",
         "config_versions",
         "connections",
@@ -244,6 +253,12 @@ describe("boxes", () => {
         "events",
         "harness_sessions",
         "land_events",
+        "message_terms",
+        "message_terms_at",
+        "message_terms_config",
+        "message_terms_data",
+        "message_terms_docsize",
+        "message_terms_idx",
         "native_messages",
         "outbox",
         "outbox_due",
@@ -254,10 +269,14 @@ describe("boxes", () => {
         "recent_activity",
         "sessions",
         "sessions_tab",
+        "sessions_terminal",
         "settings",
         "setup_asks",
         "tabs",
         "tabs_bot",
+        "tabs_listed",
+        "tabs_open",
+        "tabs_runs",
         "turns",
         "turns_session",
       ]);
@@ -341,7 +360,7 @@ describe("turns", () => {
     expect(saved.map((m: { text: string }) => m.text).join("")).toBe(reply);
   });
 
-  it("a follow-up continues the session, and a new conversation starts a fresh one", async () => {
+  it("a follow-up continues the session, and a new tab starts a fresh one", async () => {
     const box = await project();
     const a = await ask(box, "one");
     await box.durable({ t: "accepted", turn: a.turn });
@@ -349,8 +368,7 @@ describe("turns", () => {
     const follow = await ask(box, "two");
     expect(box.turns().at(-1)).toMatchObject({ turn: follow.turn, session: { id: a.session, fresh: false } });
     await box.durable({ t: "finished", turn: follow.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
-    await phone.send({ t: "fresh", bot: "brew-site" });
-    const fresh = await ask(box, "three");
+    const fresh = await ask(box, "three", await newSession());
     expect(box.turns().at(-1)!.session.fresh).toBe(true);
     expect(fresh.session).not.toBe(a.session);
   });
@@ -516,8 +534,7 @@ describe("turns", () => {
   it("a turn left sent by a dropped link while another session hit the usage limit goes again when the limit ends", async () => {
     const box = await project();
     const a = await ask(box, "one");
-    await phone.send({ t: "fresh", bot: "brew-site" });
-    const b = await ask(box, "two");
+    const b = await ask(box, "two", await newSession());
     const until = T0 + 2 * HOUR;
     await box.durable({ t: "accepted", turn: b.turn });
     await box.durable({ t: "finished", turn: b.turn, outcome: { kind: "limited", until }, reply: "", usage: null, at: now() });
@@ -540,8 +557,7 @@ describe("turns", () => {
     const until = T0 + 2 * HOUR;
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "limited", until }, reply: "", usage: null, at: now() });
     await ask(box, "two");
-    await phone.send({ t: "fresh", bot: "brew-site" });
-    await ask(box, "three");
+    await ask(box, "three", await newSession());
     expect(box.turns()).toHaveLength(1);
     expect(notes()).toEqual(["The usage limit lasts until Dec 7 11:00; this message runs then."]);
     await tick(until - now());
@@ -837,21 +853,6 @@ describe("waking a Sprite", () => {
     expect(notes()).toEqual([]);
     const back = await Box.connect();
     expect(back.turns()).toEqual([{ t: "turn", turn: next.turn, session: { id: t.session, fresh: false }, text: "again" , choice: { model: null, effort: null } }]);
-  });
-
-  it("a new conversation's fresh session is started at once, and pressing it again before a message changes nothing", async () => {
-    const box = await project();
-    const a = await ask(box, "one");
-    await box.durable({ t: "finished", turn: a.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
-    await phone.send({ t: "fresh", bot: "brew-site" });
-    await phone.send({ t: "fresh", bot: "brew-site" });
-    expect(await wakes()).toHaveLength(1);
-    const warmed = (await wakes())[0]!.warm;
-    expect(warmed).toEqual({ id: expect.any(String), fresh: true });
-    expect(warmed.id).not.toBe(a.session);
-    expect(phone.lines("brew-site").filter(([role]) => role === "divider")).toHaveLength(1);
-    const b = await ask(box, "two");
-    expect(box.turns().at(-1)).toMatchObject({ turn: b.turn, session: warmed });
   });
 
   it("rings the doorbell with the session to warm, retries every 15 s three times, then says so once", async () => {
@@ -1443,7 +1444,7 @@ describe("a bot's harness", () => {
   const CLAUDE_MODELS = [{ value: "default", name: "Default", description: "Sonnet", efforts: ["low", "high"] }];
   const CODEX_MODELS = [{ value: "gpt-5.5", name: "GPT-5.5", description: "Frontier", efforts: ["low", "medium", "high"] }];
 
-  it("starts a new conversation on the picked harness, and holds it for a box that does not have that harness", async () => {
+  it("starts a new session on the picked harness, and holds it for a box that does not have that harness", async () => {
     const old = await project();
     const first = await ask(old, "one");
     expect(old.turns().at(-1)!.session).toEqual({ id: first.session, fresh: true });
@@ -1455,9 +1456,9 @@ describe("a bot's harness", () => {
     expect(old.turns().at(-1)).toMatchObject({ turn: follow.turn, session: { id: first.session, fresh: false } });
     await old.durable({ t: "finished", turn: follow.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
 
-    await phone.send({ t: "fresh", bot: "brew-site" });
-    const held = await ask(old, "three");
-    await ask(old, "four");
+    const other = await newSession();
+    const held = await ask(old, "three", other);
+    await ask(old, "four", other);
     expect(old.turns().map((t) => t.turn)).toEqual([first.turn, follow.turn]);
     expect(notes()).toEqual(["brew-site is set to run on Codex, which its machine does not have yet. The message waits until it does, or switch the bot back in its settings."]);
 
@@ -1469,7 +1470,6 @@ describe("a bot's harness", () => {
     expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot).toMatchObject({ harness: "codex", harnesses: ["claude", "codex"] });
 
     await phone.send({ t: "harness", bot: "brew-site", harness: "claude" });
-    await phone.send({ t: "fresh", bot: "brew-site" });
     await updated.durable({ t: "finished", turn: held.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
     expect(updated.turns().at(-1)!.session).toEqual({ id: held.session, fresh: false });
   });
@@ -1493,7 +1493,7 @@ describe("a bot's harness", () => {
     expect(later.frames[0]!.models).toEqual({ "brew-site": CODEX_MODELS });
   });
 
-  it("keeps a conversation on its harness when the bot's changes; a pick on another harness's list moves it, and a new conversation starts on the bot's", async () => {
+  it("keeps a conversation on its harness when the bot's changes; a pick on another harness's list moves it, and a new session starts on the bot's", async () => {
     const box = await project();
     await box.send({ t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "https://http--brew-site--default--bot-979.sprites.app", hot: [], repos: [], harnesses: ["claude", "codex"] });
     await box.send({ t: "models", models: [...CLAUDE_MODELS, { value: "opus", name: "Opus", description: "Opus", efforts: [] }] });
@@ -1515,8 +1515,7 @@ describe("a bot's harness", () => {
     await box.durable({ t: "finished", turn: moved.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
 
     await phone.send({ t: "harness", bot: "brew-site", harness: "claude" });
-    await phone.send({ t: "fresh", bot: "brew-site" });
-    const fresh = await ask(box, "four");
+    const fresh = await ask(box, "four", await newSession());
     expect(box.turns().at(-1)).toMatchObject({ turn: fresh.turn, session: { fresh: true }, choice: { model: null, effort: null } });
     expect(box.turns().at(-1)!.session.harness).toBeUndefined();
   });

@@ -104,8 +104,7 @@ export interface Turn {
 
 export type TabId = string;
 
-/** A line of work in a bot's chat: a sequence of sessions, the last its `current`, each new conversation in it starting
- * another. */
+/** One conversation of a bot's chat, which the owner knows as a session: `current` is the harness session behind it. */
 export interface Tab {
   id: TabId;
   bot: string;
@@ -118,6 +117,8 @@ export interface Tab {
   closedAt: number | null;
   /** The routine whose run opened it; null for a person's. */
   automation: string | null;
+  /** History shows it: the owner spoke in it, or the bot wrote in it outside an automation's run. */
+  listed: boolean;
 }
 
 /** Turns of this many of a bot's sessions run at once; another session's turn waits queued until one finishes. Each is a

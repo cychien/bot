@@ -295,7 +295,7 @@ describe("Terminals", () => {
     await terminals().attach({ ...attach, session: { id: S1, fresh: false, harness: "codex" } });
     assert.deepEqual(views.map((v) => v.reason), [
       "A reply is still on its way. Open the terminal once it is done.",
-      "No native session is available for this conversation. Open a separate native session from Session actions.",
+      "No native session is available for this conversation. Start a new session and open it in the terminal.",
       "This conversation runs on Codex, which this machine does not have.",
     ]);
     assert.equal(dialed.length, 0);
