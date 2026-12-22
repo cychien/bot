@@ -7,17 +7,16 @@ import { Icon } from "./ui/icon";
 export interface Session {
   tab: TabView;
   mark: Mark;
-  open: boolean;
 }
 
 export function tabName(tab: TabView): string {
-  return tab.main ? "Main" : tab.title || "New session";
+  return tab.title || (tab.view === "terminal" ? "Terminal" : "New session");
 }
 
 const STATUS = {
   running: { label: "Working", color: "bg-hat" },
   queued: { label: "Waiting to run", color: "bg-hat" },
-  question: { label: "Asks you something", color: "bg-bad" },
+  needs: { label: "Needs you", color: "bg-attn" },
   unread: { label: "New reply", color: "bg-ok" },
 };
 

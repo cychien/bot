@@ -1,5 +1,5 @@
 import { Menu as BaseMenu } from "@base-ui/react/menu";
-import { ArrowRight01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import { Tick02Icon } from "@hugeicons/core-free-icons";
 import type { ReactElement, ReactNode } from "react";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
@@ -39,24 +39,6 @@ export function Menu({ trigger, side = "bottom", ...popup }: PopupProps & { read
       <BaseMenu.Trigger render={trigger} />
       <MenuPopup side={side} {...popup} />
     </BaseMenu.Root>
-  );
-}
-
-export function Submenu({ icon, label, children, width }: {
-  readonly icon: IconData;
-  readonly label: string;
-  readonly children: ReactNode;
-  readonly width?: number;
-}) {
-  return (
-    <BaseMenu.SubmenuRoot>
-      <BaseMenu.SubmenuTrigger className={cx(ITEM, DEFAULT_ITEM, "data-popup-open:bg-subtle")}>
-        <Icon icon={icon} size={16} className="text-ink-2" />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        <Icon icon={ArrowRight01Icon} size={14} className="text-ink-3" />
-      </BaseMenu.SubmenuTrigger>
-      <MenuPopup width={width}>{children}</MenuPopup>
-    </BaseMenu.SubmenuRoot>
   );
 }
 

@@ -115,7 +115,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files", "release"], harnesses: ["claude", "codex"] });
   });
 
   test("steers one Codex turn in place, deduplicating offers and journaling them across restart", async () => {
@@ -879,6 +879,35 @@ describe("box against a fake Desk", () => {
     assert.equal(starts().length, 1);
   });
 
+  test("a closed tab's process ends once its work is done, and its next message resumes the session", async () => {
+    const { supervisor } = await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "c:one", session: { id: S1, fresh: true }, text: "slow:300" });
+    await desk.until("the turn started", () => supervisor.inflight(S1) === "c:one");
+    desk.send({ t: "release", session: S1 });
+    await desk.until("finished", () => desk.finished("c:one") !== undefined);
+    assert.equal(desk.finished("c:one")!.outcome.kind, "done");
+    await desk.until("the process ended", () => supervisor.sessions().length === 0);
+    desk.send({ t: "turn", turn: "c:two", session: { id: S1, fresh: false }, text: "back" });
+    await desk.until("resumed", () => desk.finished("c:two") !== undefined);
+    assert.equal(reply("c:two"), "echo: back (turn 1 of this process, 2 in session)");
+    assert.equal(starts().length, 2);
+    desk.send({ t: "release", session: S1 });
+    await desk.until("the idle process ended", () => supervisor.sessions().length === 0);
+  });
+
+  test("a message to a session given back while it works keeps its process", async () => {
+    const { supervisor } = await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "c:one", session: { id: S1, fresh: true }, text: "slow:300" });
+    await desk.until("the turn started", () => supervisor.inflight(S1) === "c:one");
+    supervisor.letGo(S1);
+    desk.send({ t: "turn", turn: "c:two", session: { id: S1, fresh: false }, text: "more" });
+    await desk.until("finished", () => desk.finished("c:two") !== undefined);
+    assert.deepEqual(supervisor.sessions(), [S1]);
+    assert.equal(starts().length, 1);
+  });
+
   test("a warm hint during a config refresh starts one replacement after the old process exits", async () => {
     const { supervisor } = await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
@@ -1293,6 +1322,29 @@ describe("keeping the Sprite awake", () => {
 
   test("a background shell holds the Sprite until it ends, then the turn Claude Code starts itself holds it until its result", async () => {
     await watch("bg:300", [true, false]);
+  });
+
+  test("a closed tab's process stays until its background work has ended and been reported", async () => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const supervisor = new Supervisor(c, journal, new DeskLink(c, journal, () => [], { frame() {}, opened() {} }), undefined, undefined, env());
+    supervisor.turn({ t: "turn", turn: "bg:1", session: { id: S1, fresh: true }, text: "bg:300" });
+    supervisor.letGo(S1);
+    const until = async (met: () => boolean) => {
+      const deadline = Date.now() + 5_000;
+      while (!met() && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+      assert.ok(met());
+    };
+    await until(() => supervisor.inflight(S1) === null);
+    supervisor.reap();
+    assert.deepEqual(supervisor.sessions(), [S1]);
+    await until(() => {
+      supervisor.reap();
+      return supervisor.sessions().length === 0;
+    });
+    assert.equal(journal.unfinished().length, 0);
+    await supervisor.shutdown();
+    journal.close();
   });
 
   test("a sentinel only waits, so the Sprite may sleep while it runs, and the turn its end starts holds it again", async () => {

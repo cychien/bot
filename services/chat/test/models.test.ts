@@ -67,14 +67,8 @@ describe("the model picker", () => {
     expect(read("use /model")).toBe(null);
   });
 
-  it("keeps each bot's models as its Sprite last listed them, and reads a cache saved before models", () => {
+  it("keeps each bot's models as its Sprite last listed them", () => {
     const listed = reduce(EMPTY, { kind: "frame", frame: { t: "event", seq: 3, kind: "models", bot: "brew", models: MODELS } });
     expect(listed.models).toEqual({ brew: MODELS });
-    const old = { ...EMPTY, bots: [{ id: "brew", name: "brew", online: true, state: "ready", job: null }], tabs: [{ id: "main:brew", bot: "brew", title: "Main", main: true, closedAt: null, running: false, queued: false, lastActivityAt: 0 }] };
-    delete (old as { models?: unknown }).models;
-    const restored = reduce(EMPTY, { kind: "restore", state: old as never });
-    expect(restored.models).toEqual({});
-    expect(restored.bots[0]).toMatchObject({ model: null, efforts: {} });
-    expect(restored.tabs[0]).toMatchObject({ model: null, effort: null });
   });
 });

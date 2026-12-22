@@ -1,4 +1,4 @@
-import { ArrowRight01Icon, SourceCodeIcon } from "@hugeicons/core-free-icons";
+import { ArrowDown01Icon, ArrowRight01Icon, SourceCodeIcon } from "@hugeicons/core-free-icons";
 import { type ButtonHTMLAttributes, type ComponentType, type ReactNode, useState } from "react";
 import routine from "../assets/routine.svg?inline";
 import skill from "../assets/skill.svg?inline";
@@ -36,6 +36,31 @@ export function GroupAction({ children, ...props }: ButtonHTMLAttributes<HTMLBut
   );
 }
 
+/** A list that starts with its first `limit` items and opens to all of them. */
+export function Expandable<T>({ items, limit, label, children }: { readonly items: readonly T[]; readonly limit: number; readonly label: string; readonly children: (shown: readonly T[]) => ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const hidden = items.length - limit;
+  return (
+    <>
+      {children(expanded ? items : items.slice(0, limit))}
+      {hidden > 0 && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={expanded ? `Show fewer ${label}` : `Show ${hidden} more ${label}`}
+          onClick={() => setExpanded(!expanded)}
+          className="-mx-2 my-0 flex h-8 w-[calc(100%+--spacing(4))] cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2 text-left font-sans text-12 font-medium text-ink-3 outline-none hover:bg-canvas hover:text-ink focus-visible:shadow-focus"
+        >
+          <span className="grid w-4 shrink-0 place-items-center">
+            <Icon icon={ArrowDown01Icon} size={14} className={cx(expanded && "rotate-180")} />
+          </span>
+          {expanded ? "Show less" : `Show ${hidden} more`}
+        </button>
+      )}
+    </>
+  );
+}
+
 /** Rows in one bordered card, each divided from the one before. */
 export function List({ children }: { readonly children: ReactNode }) {
   return <div className="overflow-hidden rounded-[14px] border border-solid border-line bg-white [&>*+*]:border-0 [&>*+*]:border-t [&>*+*]:border-solid [&>*+*]:border-line">{children}</div>;
@@ -43,24 +68,15 @@ export function List({ children }: { readonly children: ReactNode }) {
 
 export const ROW_PADDING = "px-3 py-2";
 
-const ROW_ICONS = {
-  routine: { src: routine, background: "bg-routine-soft" },
-  trigger: { src: trigger, background: "bg-trigger-soft" },
-  skill: { src: skill, background: "bg-skill-soft" },
-};
+const PEBBLES = { routine, trigger, skill };
 
-type RowIconProps = { kind: keyof typeof ROW_ICONS | "ability"; image?: string } | { icon: IconData } | { logo: ComponentType<{ size: number }> };
+type RowIconProps = { kind: keyof typeof PEBBLES | "ability"; image?: string } | { icon: IconData } | { logo: ComponentType<{ size: number }> };
 
 export function RowIcon(props: RowIconProps) {
   const [broken, setBroken] = useState<string | null>(null);
   const image = "image" in props && props.image !== broken ? props.image : undefined;
   if (!image && "kind" in props && props.kind !== "ability") {
-    const { src, background } = ROW_ICONS[props.kind];
-    return (
-      <span className={cx("grid size-8 shrink-0 place-items-center rounded-md", background)}>
-        <img src={src} alt="" width={28} height={28} />
-      </span>
-    );
+    return <img src={PEBBLES[props.kind]} alt="" width={32} height={32} className="block shrink-0" />;
   }
   const ability = !image && "kind" in props;
   const size = 19;

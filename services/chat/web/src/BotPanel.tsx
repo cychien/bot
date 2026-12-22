@@ -19,19 +19,17 @@ import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
 import { activitySummary } from "./history";
 import { activeTime } from "./activeTime";
 import { Memory } from "./Memory";
-import { type Session, SessionIcon, tabName } from "./SessionMark";
-import { SessionMenu } from "./SessionMenu";
 import { RoleField } from "./RoleField";
 import { Skills } from "./Skills";
 import { AvatarPicker, BotFace } from "./ui/avatar";
-import { AddButton, Button, IconButton } from "./ui/button";
+import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { FlyLogo, HarnessLogo } from "./ui/logos";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
-import { CHIP, Group, Hint, Problem } from "./ui/panel";
+import { CHIP, Expandable, Group, Hint, Problem } from "./ui/panel";
 
 const SECTIONS = [
   { id: "about", label: "About" },
@@ -40,6 +38,7 @@ const SECTIONS = [
   { id: "skills", label: "Skills" },
   { id: "memory", label: "Memory" },
 ] as const;
+const ACTIVITY_SHOWN = 10;
 /** The query a link into the panel names its section with, such as a connector's redirect back from its consent. */
 const SECTION_QUERY = "section";
 
@@ -64,16 +63,12 @@ export interface BotPanelProps {
   bot: BotView;
   /** Moves whenever the bot's settings change, so they are read again. */
   seq: number | undefined;
-  currentTab: string | null;
-  onNewTab: () => void;
-  sessions: Session[];
-  runs: TabView[];
+  working: boolean;
   offline: boolean;
   /** Beside the chat; otherwise it is the whole screen and leads back to the chat. */
   wide: boolean;
   onBack: () => void;
-  onOpenTab: (tab: string) => void;
-  onDeleteTab: (tab: TabView) => void;
+  onOpenSession: (tab: TabView) => void;
   onHarness: (harness: HarnessId) => boolean;
   /** A new picture as a data URL, or null to remove it. */
   onAvatar: (image: string | null) => void;
@@ -182,14 +177,11 @@ export function BotPanel(props: BotPanelProps) {
         {problem && <Problem>{problem}</Problem>}
         {info?.detail && <p className="m-0 mb-4 rounded-field bg-subtle px-3 py-2 text-13 text-ink-2">{info.detail}</p>}
         {!info ? (
-          <>
-            {!problem && <p role="status" className="shimmer m-0 w-fit text-13 text-ink-3">Loading</p>}
-            {section === "about" && <Sessions {...props} />}
-          </>
+          !problem && <p role="status" className="shimmer m-0 w-fit text-13 text-ink-3">Loading</p>
         ) : section === "about" ? (
           <About {...props} info={info} busy={busy} apply={apply} />
         ) : section === "automations" ? (
-          <Automations info={info} offline={offline} busy={busy} apply={apply} runs={props.runs} onOpenTab={props.onOpenTab} />
+          <Automations bot={bot.id} info={info} offline={offline} busy={busy} apply={apply} onOpenSession={props.onOpenSession} />
         ) : section === "connections" ? (
           <Connections bot={bot.id} info={info} offline={offline} onInfo={receive} link={link} />
         ) : section === "memory" ? (
@@ -202,46 +194,10 @@ export function BotPanel(props: BotPanelProps) {
   );
 }
 
-function Sessions({ bot, sessions, currentTab, onNewTab, offline, onOpenTab, onDeleteTab }: BotPanelProps) {
-  const disabled = offline || bot.state === "deleting";
-  return (
-    <Group
-      title="Sessions"
-      compact
-      action={<AddButton size="sm" label="New session" onClick={onNewTab} disabled={disabled} />}
-    >
-      <ul className="-mx-2 my-0 grid list-none p-0">
-        {sessions.map(({ tab, mark }) => (
-          <li key={tab.id} className="relative flex min-w-0 items-center rounded-md pr-2 hover:bg-canvas not-last:after:absolute not-last:after:inset-x-2 not-last:after:bottom-0 not-last:after:h-px not-last:after:bg-line">
-            <button
-              type="button"
-              onClick={() => onOpenTab(tab.id)}
-              disabled={tab.closedAt !== null && offline}
-              title={tabName(tab)}
-              aria-current={tab.id === currentTab ? "page" : undefined}
-              className="flex h-8 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2 text-left text-13 outline-none focus-visible:shadow-focus"
-            >
-              <SessionIcon mark={mark} size={15} />
-              <span className="truncate">{tabName(tab)}</span>
-            </button>
-            <SessionMenu
-              tab={tab}
-              trigger={<MoreButton label={`More options for ${tabName(tab)}`} />}
-              disabled={disabled}
-              onDelete={onDeleteTab}
-            />
-          </li>
-        ))}
-      </ul>
-    </Group>
-  );
-}
-
 function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
-  const { bot, sessions, offline, info, busy, apply, onHarness, onAvatar, onDelete } = props;
+  const { bot, working, offline, info, busy, apply, onHarness, onAvatar, onDelete } = props;
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const working = sessions.some(({ tab }) => tab.running || tab.view === "terminal" || tab.view === "returning");
   const activeSeconds = useActiveSeconds(bot.id, bot.online, working);
   const profile = info.items.find((i) => i.kind === "profile")?.body ?? { name: bot.name, job: bot.job ?? "" };
   const role = profile.job.trim();
@@ -296,7 +252,7 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (c
         )}
       </div>
       {missing ? (
-        <Hint warn>Its computer does not have {HARNESS_NAMES[bot.harness]} yet. New conversations wait until it does.</Hint>
+        <Hint warn>Its computer does not have {HARNESS_NAMES[bot.harness]} yet. New sessions wait until it does.</Hint>
       ) : bot.state === "ready" && !info.synced ? (
         <Hint>The latest change reaches the bot by its next message.</Hint>
       ) : null}
@@ -308,8 +264,6 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (c
           <span className={CHIP}>empty</span>
         )}
       </Group>
-
-      <Sessions {...props} />
 
       {(info.history.length > 0 || !!info.activity?.length) && (
         <Group title="Activity" compact>
@@ -359,50 +313,39 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (c
 }
 
 function Activity({ info }: { info: Settings }) {
-  const shown = [...(info.activity ?? []), ...info.history].sort((a, b) => b.at - a.at).slice(0, 20);
+  const entries = [...(info.activity ?? []), ...info.history].sort((a, b) => b.at - a.at);
   return (
-    <ol className="m-0 list-none p-0 text-12 text-ink-3">
-      {shown.map((v) => {
-        const isLog = "ability" in v;
-        const { kind, title, detail } = isLog
-          ? { kind: "Ability", title: info.abilities?.find((a) => a.id === v.ability)?.name ?? v.ability, detail: `reported “${v.text}”` }
-          : activitySummary(v);
-        return (
-          <li key={`${isLog ? "log" : "change"}:${v.id}`} className="relative flex h-7 items-center gap-2 not-last:after:absolute not-last:after:top-6 not-last:after:left-2 not-last:after:h-2 not-last:after:w-px not-last:after:bg-line-2">
-            <span title={kind} className="grid size-4 shrink-0 place-items-center">
-              <ActivityIcon entry={v} label={kind === title ? undefined : kind} />
-            </span>
-            <span title={`${title} ${detail}`} className="flex min-w-0 items-baseline gap-1 text-ink-2">
-              <strong className={cx("truncate font-medium text-ink", isLog && "max-w-1/2 shrink-0")}>{title}</strong>
-              <span className={cx("truncate", !isLog && "shrink-0")}> {detail}</span>
-            </span>
-            <time dateTime={new Date(v.at).toISOString()} className="ml-auto shrink-0 whitespace-nowrap text-ink-3/80 tabular-nums">{when(v.at)}</time>
-          </li>
-        );
-      })}
-    </ol>
+    <Expandable items={entries} limit={ACTIVITY_SHOWN} label="activity entries">
+      {(shown) => (
+        <ol className="m-0 list-none p-0 text-12 text-ink-3">
+          {shown.map((v) => {
+            const isLog = "ability" in v;
+            const { kind, title, detail } = isLog
+              ? { kind: "Ability", title: info.abilities?.find((a) => a.id === v.ability)?.name ?? v.ability, detail: `reported “${v.text}”` }
+              : activitySummary(v);
+            return (
+              <li key={`${isLog ? "log" : "change"}:${v.id}`} className="relative flex h-7 items-center gap-2 not-last:after:absolute not-last:after:top-6 not-last:after:left-2 not-last:after:h-2 not-last:after:w-px not-last:after:bg-line-2">
+                <span title={kind} className="grid size-4 shrink-0 place-items-center">
+                  <ActivityIcon entry={v} label={kind === title ? undefined : kind} />
+                </span>
+                <span title={`${title} ${detail}`} className="flex min-w-0 items-baseline gap-1 text-ink-2">
+                  <strong className={cx("truncate font-medium text-ink", isLog && "max-w-1/2 shrink-0")}>{title}</strong>
+                  <span className={cx("truncate", !isLog && "shrink-0")}> {detail}</span>
+                </span>
+                <time dateTime={new Date(v.at).toISOString()} className="ml-auto shrink-0 whitespace-nowrap text-ink-3/80 tabular-nums">{when(v.at)}</time>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+    </Expandable>
   );
 }
 
 const ACTIVITY_MARKS = {
-  skill: (
-    <g transform="rotate(-6 12 12)">
-      <path d="M19.5 17H7a2.5 2.5 0 0 0 0 5h12.5V3H7.5a3 3 0 0 0-3 3v13.5" />
-      <path d="M12 5.8Q12.9 9 16.1 10Q12.9 10.9 12 14.2Q11.1 10.9 7.9 10Q11.1 9 12 5.8" fill="currentColor" strokeWidth=".85" />
-    </g>
-  ),
-  routine: (
-    <>
-      <path d="M16.4 19.5A9.2 9.2 0 1 1 20.3 11.5M11.1 7V12L14.6 14" />
-      <path d="M16.9 11.2h6.3l-3.1 4Z" fill="currentColor" strokeWidth=".8" />
-    </>
-  ),
-  trigger: (
-    <>
-      <path d="M12 1.8C10.4 4.6 6.5 8.2 6.5 11.3a5.5 5.5 0 0 0 11 0C17.5 8.2 13.6 4.6 12 1.8ZM4.2 15.8C-2 18.4 4.2 22 12 22s14-3.6 7.8-6.2" />
-      <path d="m13.2 7.1-4 4.7h2.3l-.7 2.8 4-4.6h-2.25Z" fill="currentColor" strokeWidth=".55" />
-    </>
-  ),
+  skill: <path d="M12 2.5C13.2 9 15 10.8 21.5 12 15 13.2 13.2 15 12 21.5 10.8 15 9 13.2 2.5 12 9 10.8 10.8 9 12 2.5Z" fill="currentColor" stroke="none" />,
+  routine: <path d="M18.4 6.8A8.25 8.25 0 1 0 20.25 12M12 7.8V12l2.8 1.8" strokeWidth={2} />,
+  trigger: <path d="M13.6 2.5 5.5 13.6h5.3L9.6 21.5l8.6-11.6h-5.6Z" fill="currentColor" strokeWidth={1} />,
 };
 
 function ActivityIcon({ entry, label }: { entry: Version | NonNullable<Settings["activity"]>[number]; label?: string }) {
@@ -415,7 +358,7 @@ function ActivityIcon({ entry, label }: { entry: Version | NonNullable<Settings[
   return (
     <svg
       viewBox="0 0 24 24" width={14} height={14}
-      fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.85}
+      fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round"
       role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}
     >
       {ACTIVITY_MARKS[mark]}

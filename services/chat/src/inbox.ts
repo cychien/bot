@@ -1,5 +1,5 @@
 import { cardLine } from "./catalog";
-import { cardInbox, type InboxItem, type InboxPage, storedCard } from "./clientwire";
+import { cardInbox, type InboxItem, type InboxPage, type Need, NEEDS_OWNER, storedCard } from "./clientwire";
 import { cut, NATIVE_CONTINUATION, type Outcome } from "./wire";
 
 type Kind = InboxItem["kind"];
@@ -23,6 +23,16 @@ export function backfillInbox(sql: SqlStorage): void {
 
 export function unreadCount(sql: SqlStorage): number {
   return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chat_messages WHERE inbox IS NOT NULL AND inbox_read = 0").one().n;
+}
+
+const NEEDS_SENT = 100;
+
+/** What needs the owner now, the newest first. */
+export function needs(sql: SqlStorage): Need[] {
+  return sql.exec<{ id: number; bot: string; tab: string; kind: Need["kind"] }>(
+    `SELECT m.id, m.bot, m.tab, m.inbox AS kind FROM chat_messages m INDEXED BY chat_messages_needs JOIN tabs t ON m.tab = t.id AND m.bot = t.bot
+     WHERE ${NEEDS_OWNER} ORDER BY m.id DESC LIMIT ?`, NEEDS_SENT,
+  ).toArray();
 }
 
 type Entry = {
@@ -58,9 +68,7 @@ function summary(row: Entry): string {
 
 export function inboxPage(sql: SqlStorage, before: number, actions: boolean): InboxPage {
   const limit = 40;
-  const filter = actions
-    ? "AND (m.inbox IN ('question', 'approval', 'review', 'connection') OR (m.inbox IN ('notice', 'error', 'native') AND m.inbox_read = 0))"
-    : "";
+  const filter = actions ? `AND ${NEEDS_OWNER}` : "";
   const rows = sql.exec<Entry>(
     `SELECT m.id, m.bot, m.tab, t.title, m.inbox AS kind, substr(m.text,1,1200) AS text, m.card, m.outcome, m.at, m.inbox_read
      FROM chat_messages m JOIN tabs t ON m.tab = t.id AND m.bot = t.bot

@@ -1,5 +1,6 @@
 import { HistoryIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
+import { useSessionPages } from "./sessionPages";
 import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
 import { type AutomationBody, describeRule, describeSchedule, sendsToInbox } from "../../src/automations";
@@ -36,13 +37,13 @@ const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** The bot's automations: routines that run on a schedule, and rules that someone else's event sets off. The owner
  * makes and edits routines here; the bot makes rules, and the owner pauses or removes them here. */
-export function Automations({ info, offline, busy, apply, runs, onOpenTab }: {
+export function Automations({ bot, info, offline, busy, apply, onOpenSession }: {
+  bot: string;
   info: Settings;
   offline: boolean;
   busy: boolean;
   apply: (change: Change) => Promise<boolean>;
-  runs: TabView[];
-  onOpenTab: (tab: string) => void;
+  onOpenSession: (tab: TabView) => void;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -151,7 +152,7 @@ export function Automations({ info, offline, busy, apply, runs, onOpenTab }: {
         )}
       </Group>
 
-      {runs.length > 0 && <RunHistory runs={runs} onOpenTab={onOpenTab} offline={offline} />}
+      <RunHistory key={bot} bot={bot} latest={info.runs} onOpenSession={onOpenSession} offline={offline} />
 
       <Dialog
         open={ruleOpen}
@@ -342,9 +343,10 @@ function freshKey(title: string, taken: Set<string>): string {
   return key;
 }
 
-function RunHistory({ runs, offline, onOpenTab }: { runs: TabView[]; offline: boolean; onOpenTab: (tab: string) => void }) {
+function RunHistory({ bot, latest, offline, onOpenSession }: { bot: string; latest: Settings["runs"]; offline: boolean; onOpenSession: (tab: TabView) => void }) {
   const [open, setOpen] = useState(false);
-  const [limit, setLimit] = useState(30);
+  const { items, next, loading, more } = useSessionPages(bot, "runs", "", latest);
+  if (!items?.length) return null;
   return (
     <>
       <button type="button" onClick={() => setOpen(true)} className="mt-4 flex min-h-6 cursor-pointer items-center gap-1 rounded-sm border-0 bg-transparent p-0.5 text-12 text-ink-3/80 hover:text-ink-2 focus-visible:shadow-focus">
@@ -355,12 +357,12 @@ function RunHistory({ runs, offline, onOpenTab }: { runs: TabView[]; offline: bo
         {open && (
           <div className="max-h-[65dvh] min-w-0 overflow-y-auto overscroll-contain">
             <ol className="m-0 list-none p-0">
-              {runs.toSorted((a, b) => b.lastActivityAt - a.lastActivityAt).slice(0, limit).map((tab) => {
+              {items.map(({ tab }) => {
                 const title = tabName(tab);
                 const date = new Date(tab.lastActivityAt);
                 return (
                   <li key={tab.id} className="border-0 border-t border-solid border-line first:border-t-0">
-                    <button type="button" disabled={offline && tab.closedAt !== null} onClick={() => { setOpen(false); onOpenTab(tab.id); }}
+                    <button type="button" disabled={offline && tab.closedAt !== null} onClick={() => { setOpen(false); onOpenSession(tab); }}
                       className="flex w-full cursor-pointer items-center gap-3 rounded-sm border-0 bg-transparent px-2 py-2.5 text-left font-sans hover:bg-subtle disabled:opacity-50">
                       <span className="truncate text-14" title={title}>{title}</span>
                       <time dateTime={date.toISOString()} className="ml-auto shrink-0 text-12 whitespace-nowrap text-ink-3 tabular-nums">{date.toLocaleString()}</time>
@@ -369,7 +371,7 @@ function RunHistory({ runs, offline, onOpenTab }: { runs: TabView[]; offline: bo
                 );
               })}
             </ol>
-            {runs.length > limit && <Button className="mt-3" variant="ghost" onClick={() => setLimit(limit + 30)}>Show more</Button>}
+            {next && <Button className="mt-3" variant="ghost" loading={loading} onClick={more}>Show more</Button>}
           </div>
         )}
       </Dialog>
