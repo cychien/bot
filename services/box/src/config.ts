@@ -32,7 +32,8 @@ export type ModelAuth =
 /** When the box holds its link to the Desk and its Claude Code processes. The Sprite goes warm 17-50 s after it is idle
  * and keeps its processes; an idle `claude` holding connections to Anthropic was measured not to keep it awake. So
  * processes live long (`processGraceS`) and a follow-up needs no spawn, while the link hangs up `graceS` after the last
- * turn, and the Desk's doorbell (the Sprite's private URL routed to `doorbellPort`) wakes it for the next one. */
+ * turn, unless the gateway's pool holds the machine, and the Desk's doorbell (the Sprite's private URL routed to
+ * `doorbellPort`) wakes it for the next one. */
 export interface Hold {
   graceS: number;
   processGraceS: number;

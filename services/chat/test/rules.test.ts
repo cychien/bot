@@ -48,9 +48,9 @@ const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Tu
 describe("routing and delivery", () => {
   it("the tab's current session continues, else a new one starts in that tab", () => {
     const c = session("c");
-    expect(plan(tab, c, "n", 5)).toEqual({ kind: "continue", session: c });
-    expect(plan(tab, session("x", "t2"), "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true, writer: "chat", writerEpoch: 0 } });
-    expect(plan(tab, null, "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true, writer: "chat", writerEpoch: 0 } });
+    expect(plan(tab, c, () => "n", 5)).toEqual({ kind: "continue", session: c });
+    expect(plan(tab, session("x", "t2"), () => "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true, writer: "chat", writerEpoch: 0 } });
+    expect(plan(tab, null, () => "n", 5)).toEqual({ kind: "start", session: { id: "n", project: "brew-site", tab: "t1", createdAt: 5, lastTurnAt: 5, fresh: true, writer: "chat", writerEpoch: 0 } });
   });
 
   it("a turn of another session starts only while fewer than 4 of the bot's sessions run", () => {

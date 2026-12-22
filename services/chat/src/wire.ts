@@ -114,7 +114,7 @@ export type DeskFrame =
   | { t: "ack"; seq: number }
   /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. `caps`
    * names what this Desk does: `pool` when the gateway's machine pool holds the Sprite's keep-awake lease from the
-   * Desk's reports, so the box stops holding its own. `open`: the
+   * Desk's reports, so the box stops holding its own; `resumed` when it answers a hello that says so. `open`: the
    * turns the Desk holds as accepted or started here, so a box that never journaled one (its Sprite replaced, or its
    * disk lost) can say so with `forgotten`. */
   | { t: "welcome"; limitedUntil: number | null; caps?: string[]; open?: TurnId[] }
@@ -246,8 +246,11 @@ export interface SetupReport {
 export type BoxFrame =
   /** First frame on every connection. `project` is the bot this Sprite runs (its id in the client),
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
-   * derives; `hot` lists sessions with a live process (a turn to them starts without a spawn). */
-  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[]; caps?: string[]; harnesses?: HarnessId[] }
+   * derives; `hot` lists sessions with a live process (a turn to them starts without a spawn). `rev` is the settings
+   * revision it runs: a box that is current gets its turns at once, without a `sync` round trip. `resumed`: the
+   * machine just resumed and no doorbell has rung yet; a Desk that did not ask for the machine closes the link
+   * `sleeping`, as a preview or a shell can resume it too. */
+  | { t: "hello"; v: number; project: string; sprite: string; url: string; hot: SessionId[]; repos: RepoSlug[]; caps?: string[]; harnesses?: HarnessId[]; rev?: number; resumed?: true }
   | { t: "synced"; rev: number; ok: boolean; detail: string | null }
   | { t: "accepted"; seq: number; turn: TurnId }
   | { t: "steered"; seq: number; turn: TurnId; target: TurnId; session: SessionId; at: number }
@@ -730,6 +733,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         repos: slugs,
         ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files") } : {}),
         ...(harnesses ? { harnesses } : {}),
+        ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
+        ...(f.resumed === true ? { resumed: true } : {}),
       };
     }
     case "synced":

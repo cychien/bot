@@ -8,7 +8,7 @@ Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責
 - Chat 遇到尚未支援的 host request 時會回覆協定錯誤，讓 agent 自行決定能否換方法。若 harness 完成並給出答覆，保留答覆和狀態，在 Chat 標示曾有互動無法處理。發生錯誤或中斷時也保留原始狀態。若 harness 回報完成卻沒有答覆，Chat 和 Inbox 會提供原生接續入口。Bucky 不代替使用者批准，也不自動重送可能已生效的操作。
 - 使用者在執行中補充指令時，Desk 僅向支援 steering 的 Box 提議合併佇列首筆。Box 檢查目前 session 的能力。只有收到對應的確認，Desk 才會把該訊息記到執行中的 harness。未確認的訊息仍在佇列，稍後照常送出。
 - 回覆以 owner 在原生 CLI 會看到的內容為準。Harness 結束回合時只交出最後一則訊息。若它在繼續工作前已給出完整回答，Box 會把那段回答一併放進回覆。
-- 按 Stop 時，Box 先請 harness 自行中斷，2 秒內沒有回應才結束程序。已寫出的內容留在回覆，也留在該 session 的原生紀錄，下一則訊息可以接著做。
+- 按 Stop 時，Box 先請 harness 自行中斷，2 秒內沒有回應就強制結束。中斷後程序一律換新，Box 立刻為同一個 session 開好下一個，owner 接著寫訊息時不用等它啟動。已寫出的內容留在回覆，也留在該 session 的原生紀錄，下一則訊息可以接著做。
 - Subagent 的工具操作列為過程，它說的話不算 bot 的回覆。Adapter 不認得的工作類型以 harness 自己的名稱顯示。這些規則寫在 [harness 合約](../services/box/src/harness/harness.ts)，每個 harness 都要通過 `services/box/test/harness-contract.test.ts`。
 - 空白對話可直接開原生 TUI。既有對話也可從 Session actions 開一個 separate native session。它們使用相同 bot 的工作目錄與 harness。獨立 session 的檔案留在 workspace，對話由 harness 管理。目前原生啟動缺少跨 harness 的 session identity 回傳協定，因此不從多份 native transcript 猜測要接哪一條。
 - 可自行配置的 Box 可在本機 `config.json` 設定 `modelAuth: { "kind": "native" }`。CLI 使用該執行環境的原生 provider 設定與憑證，Codex Chat 也沿用原生的 sandbox 與 approval 設定。此方式適用於已能註冊的隔離 Box。使用短效 machine session 的代管環境仍走 Gateway。
@@ -32,7 +32,7 @@ Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責
 | 原生 WebSearch、Apps、模型串流 | CLI 使用 Box 的 loopback HTTPS endpoint，Model Gateway 只向固定 provider 加入帳號憑證。ChatGPT 經既有 egress relay。Codex 預設使用 live search，workspace discovery 回傳的 chatgpt.com origin 映射回本機 endpoint。帳號 Connector 權限由 provider 管理 |
 | 一般網頁、公開 API、公開 Git | CLI 或 shell 直接連線。失敗時先嘗試其他公開來源。登入或特定資料源有必要時才考慮 Connection |
 | Bucky GitHub、其他 Connections | 使用 `bucky://github.com/OWNER/REPO.git` 或 Bucky tools。Gateway 在實際操作時檢查該 bot 的 grant、資源與權限。舊的私有 clone 可執行 `git remote set-url origin bucky://github.com/OWNER/REPO.git`。Coding 發 PR 會在這次操作指定授權的 remote |
-| 代管身分 | 啟用 `MACHINE_SESSIONS=1` 的新 bot 僅保存簽名 locator。Gateway 以 MachinePool 內的歸屬和位置為準，透過已登記的私人 doorbell 交付 15 分鐘的 machine session。發起要求的 HTTP 回應沒有 token。launcher 比對一次性 challenge，以 IPC 更新 Box，Desk 再驗證同一個 bot |
+| 代管身分 | 啟用 `MACHINE_SESSIONS=1` 的新 bot 僅保存簽名 locator。Gateway 以 MachinePool 內的歸屬和位置為準，透過已登記的私人 doorbell 交付 15 分鐘的 machine session。發起要求的 HTTP 回應沒有 token。launcher 比對一次性 challenge，以 IPC 更新 Box，Desk 再驗證同一個 bot。睡過期限的 machine 一醒來就換新，不等 doorbell |
 | CLI 子程序 | 持有本機隨機身分。Box 在請求送出時加入最長 5 分鐘的 OpenAI、Anthropic、Git、MCP、OTLP 或 preview 憑證，期限不超過 machine session。接近到期時並行請求共用一次續期。模型回應照常串流，不重送推論 |
 
 **安全範圍** 仍須把整台 machine 視為同一信任邊界。惡意程式可讀 workspace、呼叫當前身分有權使用的工具、把讀到的資料送上網，也可能竊取同權限程序的短期身分。隔離 bot、縮短 token 壽命與將 provider secret 存在 Vault 能降低風險。它們無法保證已授權資料不會外洩。過期檢查針對新請求與重新驗證，既有串流不會在到期秒數被強制中斷。
@@ -70,7 +70,7 @@ Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責
 | [既有 production 量測](latency.md)，10 輪重用 process | 瀏覽器首字 p50 為 1.256 秒 | 既有小樣本，未測新架構。歷史 HTTP 喚醒休眠 Sprite 常見 2.3 至 2.4 秒，個別更慢 |
 | 假設新增 20 次相依的跨機往返 | 每次多 5、50、150 ms 分別增加 0.1、1、3 秒 | 只計新增且無法重疊的等待。檔案留在同一環境，遠端交付整個工作，可減少往返次數 |
 
-Bucky 12 月 1 至 16 日的歷史帳單分析記錄一般主機每醒著一小時約 US$0.047 至 0.059，較重建置的 bot 平均 US$0.102，Box 閒置約 US$0.039。帳單與 usage API 的 CPU、RAM 量曾有兩倍落差，原因尚待核對。此處直接用歷史帳單的單位成本，未再加倍。[Fly 公開費率](https://fly.io/pricing/)依 CPU、記憶體及儲存各自計算，不能將上述綜合數字當固定單價。
+Bucky 12 月 1 至 16 日的歷史帳單分析記錄一般主機每醒著一小時約 US$0.047 至 0.059，較重建置的 bot 平均 US$0.102，Box 閒置約 US$0.039。帳單與 usage API 的 CPU、RAM 量到 2026-12-15 仍有兩倍落差，12 月 19 和 20 日已經一致。此處直接用歷史帳單的單位成本，未再加倍。[Fly 公開費率](https://fly.io/pricing/)依 CPU、記憶體及儲存各自計算，不能將上述綜合數字當固定單價。
 
 - 一台每月醒著 60 小時的一般主機，以 US$0.059 計約 US$3.54。另加閒置等級第二台，跟著醒 60 小時增加 US$2.34，只醒 12 小時增加約 US$0.47，整月 730 小時增加 US$28.47。未扣移走的原工作量，另有休眠儲存、流量及平台費用。第二台若要實際編譯，應改用對應費率。
 - [現有 Plus 超額費率](../services/gateway/src/meter.ts)為每個工作小時 US$0.15。若重負載機加一台輕量常駐於工作期間的機器，每開機小時約 US$0.141。每個計費工作小時只要對應超過約 1.064 小時的雙機開機時間，估計主機費就高於超額收入。這只衡量超額時段，沒有推算整體毛利。

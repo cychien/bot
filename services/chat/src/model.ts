@@ -133,9 +133,9 @@ export function mainTab(bot: string): TabId {
  * becomes the tab's current. */
 export type Plan = { kind: "continue"; session: Session } | { kind: "start"; session: Session };
 
-export function plan(tab: Tab, current: Session | null, newId: SessionId, now: number): Plan {
+export function plan(tab: Tab, current: Session | null, newId: () => SessionId, now: number): Plan {
   if (current && current.tab === tab.id) return { kind: "continue", session: current };
-  return { kind: "start", session: { id: newId, project: tab.bot, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true, writer: "chat", writerEpoch: 0 } };
+  return { kind: "start", session: { id: newId(), project: tab.bot, tab: tab.id, createdAt: now, lastTurnAt: now, fresh: true, writer: "chat", writerEpoch: 0 } };
 }
 
 /** Whether a turn of another session may start now: fewer than RUNNING_TABS of the bot's other sessions have one on its
