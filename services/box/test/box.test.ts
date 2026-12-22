@@ -4,16 +4,18 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { type Server, createServer } from "node:http";
+import { type AddressInfo, type Socket, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test, type TestContext } from "node:test";
+import { WebSocket, WebSocketServer } from "ws";
 import { catalog, installOf } from "../../chat/src/abilities.ts";
 import type { BoxFrame, Step } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { Journal } from "../src/journal.ts";
 import { DeskLink } from "../src/link.ts";
+import { ANSWER_MS } from "../src/modelsockets.ts";
 import { type Daemon, start } from "../src/main.ts";
 import { Supervisor } from "../src/supervisor.ts";
 import { FakeDesk } from "./fake-desk.ts";
@@ -116,6 +118,26 @@ describe("box against a fake Desk", () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
     assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files", "release"], harnesses: ["claude", "codex"] });
+  });
+
+  test("a reconnect says which settings it runs", async () => {
+    const bundle = (rev: number) => Buffer.from(JSON.stringify({ rev, profile: { name: "Test" }, instructions: "", skills: [], abilities: [] }));
+    const hellos = () => desk.frames.filter((f): f is Extract<BoxFrame, { t: "hello" }> => f.t === "hello");
+    desk.files.set("/v1/box/config", bundle(1));
+    await boot();
+    await desk.until("hello", () => desk.connected && hellos().length === 1);
+    assert.equal(hellos()[0]!.rev, undefined);
+    desk.send({ t: "sync", rev: 1 });
+    await desk.until("synced", () => desk.frames.some((f) => f.t === "synced" && f.rev === 1 && f.ok));
+    desk.drop();
+    await desk.until("hello again", () => hellos().length === 2);
+    assert.equal(hellos()[1]!.rev, 1);
+    desk.files.set("/v1/box/config", bundle(2));
+    desk.send({ t: "sync", rev: 2 });
+    await desk.until("synced again", () => desk.frames.some((f) => f.t === "synced" && f.rev === 2 && f.ok));
+    desk.drop();
+    await desk.until("the last hello", () => hellos().length === 3);
+    assert.equal(hellos()[2]!.rev, 2);
   });
 
   test("steers one Codex turn in place, deduplicating offers and journaling them across restart", async () => {
@@ -338,6 +360,101 @@ describe("box against a fake Desk", () => {
     } finally {
       gateway.close();
     }
+  });
+
+  describe("model connections across a sleep", () => {
+    let daemon: Daemon;
+    let gateway: Server;
+    let models: WebSocketServer;
+
+    beforeEach(async () => {
+      gateway = createServer((_request, response) => {
+        response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ claude: null, codex: { env: {}, config: {}, chatgpt: { accountId: "acct", accessToken: "a", planType: null } }, git: {}, leases: { openai: "openai-1", expiresAt: Date.now() + 300_000 } }));
+      });
+      models = new WebSocketServer({ server: gateway });
+      models.on("connection", (socket) => socket.on("message", (data) => socket.send(`model: ${data}`)));
+      gateway.listen(0, "127.0.0.1");
+      await once(gateway, "listening");
+      daemon = await boot({ ...config(), gateway: new URL(`http://127.0.0.1:${(gateway.address() as AddressInfo).port}/`), modelAuth: { kind: "gateway" } });
+      await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+      await turn("c:first", true);
+    });
+
+    afterEach(() => {
+      models.close();
+      gateway.closeAllConnections();
+      gateway.close();
+    });
+
+    async function turn(id: string, fresh: boolean): Promise<void> {
+      desk.send({ t: "turn", turn: id, session: { id: S1, fresh, harness: "codex" }, text: "hi" });
+      await desk.until(id, () => desk.finished(id) !== undefined);
+    }
+
+    /** What Codex keeps open between turns, opened at the address its process was given. */
+    async function modelSocket(): Promise<WebSocket> {
+      const base = /openai_base_url=\\"(https:[^"\\]+)/.exec(readFileSync(join(root, "codex.jsonl"), "utf8"))![1]!;
+      const socket = new WebSocket(`${base.replace("https:", "wss:")}/responses`, { rejectUnauthorized: false });
+      socket.on("error", () => {});
+      await once(socket, "open");
+      return socket;
+    }
+
+    async function ask(socket: WebSocket, text: string): Promise<string> {
+      const answer = once(socket, "message", { signal: AbortSignal.timeout(2000) });
+      socket.send(text);
+      return String((await answer)[0]);
+    }
+
+    async function sleepFor(t: TestContext, ms: number): Promise<void> {
+      desk.sleep();
+      await desk.until("the end of the link", () => !desk.connected);
+      const clock = Date.now;
+      t.mock.method(Date, "now", () => clock() + ms);
+    }
+
+    /** What a sleep does to a connection its peer has forgotten: it still looks open, and nothing comes back on it. */
+    function silence(): void {
+      for (const model of models.clients) (model as unknown as { _socket: Socket })._socket.pause();
+    }
+
+    test("carry on after a nap they outlived", async (t) => {
+      const socket = await modelSocket();
+      await sleepFor(t, 10_000);
+      await fetch(`http://127.0.0.1:${daemon.port}/doorbell`, { method: "POST", body: JSON.stringify({ warm: { id: S1, fresh: false, harness: "codex" } }) });
+      await desk.until("the link", () => desk.connected);
+      await new Promise((r) => setTimeout(r, ANSWER_MS + 200));
+      assert.equal(await ask(socket, "two"), "model: two");
+      assert.equal(models.clients.size, 1);
+    });
+
+    for (const [when, slept, within] of [["a nap they did not", 10_000, ANSWER_MS + 1000], ["a longer sleep", 60_000, ANSWER_MS / 2]] as const) {
+      test(`end after ${when}, and are open again before the process asks`, async (t) => {
+        const socket = await modelSocket();
+        const closed = once(socket, "close", { signal: AbortSignal.timeout(within) });
+        silence();
+        const [forgotten] = models.clients;
+        await sleepFor(t, slept);
+        await closed;
+        const live = () => [...models.clients].filter((model) => model !== forgotten).length;
+        await desk.until("the upstream half", () => live() === 1);
+        assert.equal(await ask(await modelSocket(), "two"), "model: two");
+        assert.equal(live(), 1);
+      });
+    }
+
+    test("are never ended under a running turn", async (t) => {
+      const socket = await modelSocket();
+      const clock = Date.now;
+      desk.send({ t: "turn", turn: "c:long", session: { id: S1, fresh: false, harness: "codex" }, text: "slow:600" });
+      await desk.until("running", () => desk.of("c:long").some((f) => f.t === "started"));
+      const paused = t.mock.method(Date, "now", () => clock() + 60_000);
+      await desk.until("done", () => desk.finished("c:long") !== undefined);
+      assert.equal(socket.readyState, WebSocket.OPEN);
+      const closed = once(socket, "close", { signal: AbortSignal.timeout(ANSWER_MS + 1000) });
+      paused.mock.mockImplementation(() => clock() + 120_000);
+      await closed;
+    });
   });
 
   test("a turn runs once: accepted, started, progress, finished with the reply and the turn's usage", async () => {
@@ -639,6 +756,28 @@ describe("box against a fake Desk", () => {
     assert.equal(existsSync(log), false);
   });
 
+  for (const harness of ["claude", "codex"] as const) {
+    test(`a ${harness} process kept ready is no work, for the next conversation or after a Stop`, async () => {
+      desk.caps = ["pool"];
+      const { supervisor } = await boot();
+      const whys = () => desk.frames.flatMap((f) => (f.t === "busy" ? [f.why] : []));
+      const standby = { id: S2, fresh: true, harness } as const;
+      const session = { id: S1, fresh: true, harness } as const;
+      await desk.until("the first busy frame", () => whys().length === 1);
+      desk.send({ t: "warm", session: standby });
+      await desk.until("the process that stands by", () => supervisor.canReuse(standby));
+      assert.equal(supervisor.busy(), false);
+      desk.send({ t: "turn", turn: "c:long", session, text: "stream:100" });
+      await desk.until("at work", () => whys().length === 2);
+      desk.send({ t: "stop", session: S1 });
+      await desk.until("the process after the Stop", () => supervisor.canReuse(session));
+      assert.equal(supervisor.busy(), false);
+      await desk.until("idle again", () => whys().length === 3);
+      assert.ok(supervisor.canReuse(standby));
+      assert.deepEqual(whys(), [[], ["session"], []]);
+    });
+  }
+
   test("answers a welcome's open turns with the ones its journal never took, and only those", async () => {
     await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
@@ -896,6 +1035,19 @@ describe("box against a fake Desk", () => {
     await desk.until("the idle process ended", () => supervisor.sessions().length === 0);
   });
 
+  test("a stopped turn whose tab is closed starts no process again", async () => {
+    const { supervisor } = await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "c:one", session: { id: S1, fresh: true }, text: "slow:5000" });
+    await desk.until("the process started", () => starts().length === 1);
+    desk.send({ t: "stop", session: S1 });
+    desk.send({ t: "release", session: S1 });
+    await desk.until("the process ended", () => desk.finished("c:one") !== undefined && supervisor.sessions().length === 0);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(supervisor.sessions(), []);
+    assert.equal(starts().length, 1);
+  });
+
   test("a message to a session given back while it works keeps its process", async () => {
     const { supervisor } = await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
@@ -951,6 +1103,117 @@ describe("box against a fake Desk", () => {
       for (const socket of sockets) socket.destroy();
       stalled.close();
     }
+  });
+
+  test("a machine told to sleep stays off the link while the close is still under way, and a ring then dials at once", async () => {
+    const daemon = await boot();
+    const ring = () => fetch(`http://127.0.0.1:${daemon.port}/doorbell`, { method: "POST", body: JSON.stringify({ warm: null }) });
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    await ring();
+    const slow = desk.sleepSlowly();
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(desk.connections, 1);
+    slow.finish();
+    await desk.until("the end of the link", () => !desk.connected);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(desk.connections, 1);
+
+    await ring();
+    await desk.until("the link a ring opens", () => desk.connected && desk.connections === 2);
+    const cut = desk.sleepSlowly();
+    await new Promise((r) => setTimeout(r, 200));
+    await ring();
+    await desk.until("a link past the one still closing", () => desk.connections === 3, 1000);
+    cut.finish();
+  });
+
+  describe("a machine that resumes", () => {
+    let daemon: Daemon;
+    let asleep: number;
+    const ring = () => fetch(`http://127.0.0.1:${daemon.port}/doorbell`, { method: "POST", body: JSON.stringify({ warm: null }) });
+    const hellos = () => desk.frames.filter((f) => f.t === "hello");
+
+    beforeEach(async (t) => {
+      const clock = Date.now;
+      asleep = 0;
+      (t as TestContext).mock.method(Date, "now", () => clock() + asleep);
+      desk.caps = ["pool", "resumed"];
+      daemon = await boot();
+      await desk.until("hello", () => hellos().length === 1);
+      assert.equal(hellos()[0]!.resumed, undefined);
+      desk.sleep();
+      await desk.until("the end of the link", () => !desk.connected);
+    });
+
+    test("is on the link before any doorbell, and takes a turn there", async () => {
+      asleep += 60_000;
+      await desk.until("a hello nobody rang for", () => hellos().length === 2, 700);
+      assert.equal(hellos()[1]!.resumed, true);
+      desk.send({ t: "turn", turn: "c:woken", session: { id: S1, fresh: true }, text: "hi" });
+      await desk.until("the reply", () => desk.finished("c:woken") !== undefined);
+      await ring();
+      await new Promise((r) => setTimeout(r, 1200));
+      assert.equal(desk.connections, 2);
+    });
+
+    test("stays on the link while the Desk has yet to answer, however long it slept", async () => {
+      desk.welcomeMs = 1_200;
+      asleep += 3600_000;
+      await desk.until("a hello nobody rang for", () => hellos().length === 2, 700);
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(desk.connections, 2);
+      assert.ok(desk.connected && !desk.frames.some((f) => f.t === "leaving"));
+      desk.drop();
+      await desk.until("the link again, though nobody rang", () => hellos().length === 3);
+    });
+
+    test("goes back off it when the Desk did not ask for the machine, until a doorbell does", async () => {
+      desk.refusal = Promise.resolve();
+      asleep += 60_000;
+      await desk.until("the refused hello", () => hellos().length === 2 && !desk.connected, 700);
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(desk.connections, 2);
+      await ring();
+      await desk.until("the link a ring opens", () => hellos().length === 3, 700);
+      assert.equal(hellos()[2]!.resumed, undefined);
+    });
+
+    test("dials again at once when the doorbell crossed the refusal", async () => {
+      let refuse = () => {};
+      desk.refusal = new Promise((resolve) => (refuse = resolve));
+      asleep += 60_000;
+      await desk.until("the hello", () => hellos().length === 2, 700);
+      await ring();
+      refuse();
+      await desk.until("the link the ring wants", () => hellos().length === 3, 700);
+      assert.equal(hellos()[2]!.resumed, undefined);
+    });
+
+    test("waits for the doorbell on a Desk that cannot tell why it resumed", async () => {
+      desk.caps = ["pool"];
+      await ring();
+      await desk.until("hello", () => hellos().length === 2);
+      desk.sleep();
+      await desk.until("the end of the link", () => !desk.connected);
+      asleep += 60_000;
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(desk.connections, 2);
+    });
+  });
+
+  test("after a Stop the conversation has a process again before the owner writes", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "c:1", session: { id: S1, fresh: true }, text: "slow:5000" });
+    await desk.until("started", () => desk.of("c:1").some((f) => f.t === "started"));
+    desk.send({ t: "stop", session: S1 });
+    await desk.until("stopped", () => desk.finished("c:1") !== undefined);
+    assert.equal(desk.finished("c:1")!.outcome.kind, "stopped");
+    await desk.until("the next process", () => starts().length === 2);
+    desk.send({ t: "turn", turn: "c:2", session: { id: S1, fresh: false }, text: "hi" });
+    await desk.until("the reply", () => desk.finished("c:2") !== undefined);
+    assert.equal(desk.finished("c:2")!.timing!.process, "prewarmed");
+    assert.equal(starts().length, 2);
   });
 
   test("the doorbell prewarms Codex after idle without opening Claude", async () => {
@@ -1128,6 +1391,114 @@ describe("a conversation's harness", () => {
     assert.deepEqual(seen.frames.find((f) => f.t === "finished" && f.turn === "c3")!.outcome, { kind: "done" });
   });
 
+  test("a doorbell does not wait on a dial made with a token that was replaced", async (t) => {
+    const dials: string[] = [];
+    const server = createTcpServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", (data) => dials.push(/authorization: Bearer (\S+)/i.exec(String(data))![1]!));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const c = { ...config(), desk: new URL(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v1/box/connect`), botToken: "old" };
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const link = new DeskLink(c, journal, () => [], { frame: () => {}, opened: () => {} });
+    t.after(() => {
+      link.hangUp();
+      server.close();
+      journal.close();
+    });
+    link.dial();
+    await until("the first dial", () => dials.length === 1);
+    link.rung();
+    c.botToken = "new";
+    link.rung();
+    await until("the second", () => dials.length === 2);
+    assert.deepEqual(dials, ["old", "new"]);
+  });
+
+  test("new skills restart the process of the conversation last spoken in and of one warmed for its first turn, and only end the others", async (t) => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const seen = recorder();
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+    t.after(async () => {
+      await supervisor.shutdown();
+      journal.close();
+    });
+    for (const session of [S2, S1]) {
+      supervisor.turn({ t: "turn", turn: `c:${session}`, session: { id: session, fresh: true }, text: "hi" });
+      await until("the reply", () => seen.frames.some((f) => f.t === "finished" && f.turn === `c:${session}`));
+    }
+    const next = { id: randomUUID(), fresh: true };
+    supervisor.warm(next);
+    await until("the warmed process", () => starts().length === 3);
+    supervisor.refresh();
+    await until("two new processes", () => starts().length === 5 && supervisor.sessions().length === 2);
+    assert.deepEqual(supervisor.sessions().sort(), [S1, next.id].sort());
+    assert.ok(supervisor.canReuse({ id: S1, fresh: false }) && supervisor.canReuse(next));
+  });
+
+  test("at rest, keeps a process for the two conversations last spoken in and one not begun, since each slows every wake", async (t) => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const seen = recorder();
+    let now = Date.now();
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, () => now, env());
+    t.after(async () => {
+      await supervisor.shutdown();
+      journal.close();
+    });
+    for (const id of [randomUUID(), S2, S1]) {
+      supervisor.turn({ t: "turn", turn: `c:${id}`, session: { id, fresh: true }, text: "hi" });
+      await until("the reply", () => seen.frames.some((f) => f.t === "finished" && f.turn === `c:${id}`));
+      now += 100;
+    }
+    const next = [randomUUID(), randomUUID()].map((id) => ({ id, fresh: true }));
+    for (const session of next) {
+      supervisor.warm(session);
+      now += 100;
+    }
+    await until("every process", () => starts().length === 5);
+    supervisor.reap();
+    assert.equal(supervisor.sessions().length, 5);
+    now += 5_000;
+    supervisor.reap();
+    await until("the end of two", () => supervisor.sessions().length === 3);
+    const [first, second, unused] = [S1, S2, next.find(({ id }) => supervisor.sessions().includes(id))?.id];
+    assert.deepEqual(supervisor.sessions().sort(), [first, second, unused].sort());
+  });
+
+  test("a night asleep does not end a process: only its waking idle time counts", async t => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const seen = recorder();
+    let now = Date.now();
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, () => now, env());
+    t.after(async () => {
+      await supervisor.shutdown();
+      journal.close();
+    });
+    const night = 9 * 3600_000;
+    const pass = (ms: number, slept = 0) => {
+      now += ms + slept;
+      if (slept) supervisor.slept(slept);
+      supervisor.reap();
+    };
+    const say = async (turn: string, fresh: boolean) => {
+      supervisor.turn({ t: "turn", turn, session: { id: S1, fresh }, text: "hi" });
+      await until(turn, () => seen.frames.some((f) => f.t === "finished" && f.turn === turn));
+    };
+    await say("c1", true);
+    pass(1800_000, night);
+    pass(0, night);
+    await say("c2", false);
+    pass(3500_000);
+    pass(0, night);
+    assert.equal(starts().length, 1);
+    pass(200_000);
+    await until("the end of the process", () => supervisor.sessions().length === 0);
+  });
+
   test("routes Codex questions to the owner's chat once, separately from progress and replies", async () => {
     const c = config();
     const seen = recorder();
@@ -1169,7 +1540,7 @@ describe("a conversation's harness", () => {
     }
   });
 
-  test("a settings refresh after Codex prewarming still serves both queued messages", async () => {
+  for (const when of ["while the prewarmed Codex ends", "once another took its place"]) test(`a settings refresh still serves both messages sent ${when}`, async () => {
     const c = config();
     const journal = Journal.open(join(c.home, "journal.jsonl"));
     const seen = recorder();
@@ -1180,7 +1551,7 @@ describe("a conversation's harness", () => {
       supervisor.warm(session);
       await until("warm Codex", () => ready);
       supervisor.refresh();
-      await until("retirement", () => !supervisor.sessions().length);
+      if (when.startsWith("once")) await until("its replacement", () => supervisor.canReuse(session));
       supervisor.turn({ t: "turn", turn: "first", session, text: "can you search?" });
       supervisor.turn({ t: "turn", turn: "second", session: { ...session, fresh: false }, text: "today's weather" });
       await until("both answers", () => seen.frames.filter(f => f.t === "finished").length === 2);

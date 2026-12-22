@@ -251,6 +251,11 @@ export class ConfigSync {
     return this.running !== null;
   }
 
+  /** The revision this machine runs, 0 while it changes. */
+  get rev(): number {
+    return this.busy() ? 0 : this.held;
+  }
+
   need(rev: number): void {
     if (rev <= this.held && this.running === null) {
       this.report({ t: "synced", rev: this.held, ok: true, detail: null });

@@ -788,10 +788,10 @@ export class MachinePool extends DurableObject<Env> {
   /** Every bot `toSuspend` names, each confirmed idle at its Desk first. */
   private async sleepPass(cell: Cell): Promise<void> {
     const now = Date.now();
-    for (const machine of toSuspend(cell.state, this.config.sleep, this.config.pool.freeSlotMargin, now)) {
-      const resident = cell.state.residents.get(machine);
-      if (!resident || resident.phase !== "running") continue;
-      if (standing(resident.report, this.config.sleep, Date.now()) !== "idle") continue;
+    const due = (at: number) => toSuspend(cell.state, this.config.sleep, this.config.pool.freeSlotMargin, at);
+    for (const machine of due(now)) {
+      if (!due(Date.now()).includes(machine)) continue;
+      const resident = cell.state.residents.get(machine)!;
       const fenced = await this.confirmIdle(resident);
       if (cell.state.residents.get(machine) !== resident) continue;
       const next: Resident = fenced ? { ...resident, phase: "suspending", since: now } : { ...resident, idleSince: Date.now() };
@@ -856,7 +856,7 @@ export class MachinePool extends DurableObject<Env> {
     for (const a of done.admitted) await this.started(cell, a);
   }
 
-  /** Renews the lease of every busy or watched bot before it lapses. */
+  /** Renews the lease of every bot that is not idle before it lapses. */
   private async renewLeases(cell: Cell, now: number): Promise<void> {
     for (const r of cell.state.residents.values()) {
       const lease = this.leases.get(r.machine);
@@ -993,6 +993,7 @@ export function machineSettings(form: FormData, current: PoolView): { settings: 
   const read: Record<string, number | string> = {
     idleTimeoutS: number("idleTimeoutS", s.sleep.idleTimeoutMs / 1000),
     watchWindowS: number("watchWindowS", s.sleep.watchWindowMs / 1000),
+    lingerS: number("lingerS", s.sleep.lingerMs / 1000),
     prewakeS: number("prewakeS", s.sleep.prewakeMs / 1000),
     freeSlotMargin: number("freeSlotMargin", s.pool.freeSlotMargin),
     alertAt: number("alertAt", s.pool.alertAt),
@@ -1017,7 +1018,7 @@ export function machineSettings(form: FormData, current: PoolView): { settings: 
   return {
     settings: {
       pool: { freeSlotMargin: n.freeSlotMargin!, alertAt: n.alertAt! },
-      sleep: { idleTimeoutMs: n.idleTimeoutS! * 1000, watchWindowMs: n.watchWindowS! * 1000, prewakeMs: n.prewakeS! * 1000 },
+      sleep: { idleTimeoutMs: n.idleTimeoutS! * 1000, watchWindowMs: n.watchWindowS! * 1000, lingerMs: n.lingerS! * 1000, prewakeMs: n.prewakeS! * 1000 },
       providers,
       cellDefaults: s.cellDefaults,
     },

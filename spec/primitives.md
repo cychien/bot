@@ -310,7 +310,7 @@ place 優先用頻道 ID。僅知道名稱時，使用 `place: null` 和 `filter
 
 [測試方法和實測結果](./latency.md) 包含低成本真實模型樣本、可重跑的本機 benchmark 和 Gateway 分段計時。
 
-- 主路徑是 browser、Desk、box 既有 WebSocket 和原生 CLI。已連線的 box 宣告 warm capability 後，focus 可預先啟動該 session 的 process。未連線的 Sprite 沿用按頻率限制的 doorbell。預熱不發送模型訊息，仍佔用 CLI process 資源。
+- 主路徑是 browser、Desk、box 既有 WebSocket 和原生 CLI。已連線的 box 宣告 warm capability 後，focus 可預先啟動該 session 的 process。未連線的 Sprite 沿用按頻率限制的 doorbell。Machine 閒著時，Desk 另請 box 為下一個新對話待命一個 process，新對話沿用它的 session id。預熱不發送模型訊息，仍佔用 CLI process 資源。
 - 首個 delta 直接送出，後續快照沿用 100 ms 合併。附件讀取和模型認證可並行。只調整排程或事件時，Desk 更新版本並通知 UI，無需重載 CLI。更動實際 instructions 和 skills 時，Desk 等待 box 回報同步，再派送新 turn。忙碌的 process 完成當前 turn 後，下一個 turn 以原生 session resume。
 - Composer 只取啟用中的 ability id、actions 和 manual skill metadata。設定頁需要時才載入完整資料。Vite 的入口 JavaScript 約 496 kB，打開已有 card 的聊天仍會下載相關 chunk。
 - 可在 services/gateway、services/chat、services/box、services/tools 和 services/telemetry 各跑 `npm run typecheck` 與 `npm test`，在 services/chat 加跑 `npm run build`。本機 Chrome 搭配 Miniflare、模擬 box 和 provider，另由 box 整合測試跑真 daemon 與測試 CLI。這些檢查不會呼叫正式模型或廣告帳戶。

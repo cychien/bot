@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { type AttachmentRef, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
+import { Front } from "./front";
 import { TurnTimings } from "./latency";
 import { clear, load, save } from "./cache";
 import { takeOpenIntent } from "./intent";
@@ -75,6 +76,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [infoOpen, setInfoOpen] = useState(() => placeInPath()?.info === true || localStorage.getItem("infoOpen") === "1");
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
+  const [front] = useState(() => new Front((frame) => linkRef.current?.send(frame) ?? false));
   const [notice, setNotice] = useState<{ tab: string; text: string } | null>(null);
   const seq = useRef<number | null>(null);
   seq.current = state.seq;
@@ -323,16 +325,18 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     };
   }, [tabId, latest, seen]);
 
-  // The Desk pushes nothing about the tab a device has in front of the owner.
   useEffect(() => {
-    const tell = () => {
-      const visible = document.visibilityState === "visible" && tabId !== null;
-      linkRef.current?.send({ t: "focus", bot: visible ? selected : null, tab: visible ? tabId : null });
+    const shown = () => (document.visibilityState === "visible" && selected !== null && tabId !== null ? { bot: selected, tab: tabId } : null);
+    const onVisible = () => front.show(shown());
+    const onReturn = () => front.show(shown(), true);
+    if (link === "open") front.show(shown());
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onReturn);
     };
-    if (link === "open") tell();
-    document.addEventListener("visibilitychange", tell);
-    return () => document.removeEventListener("visibilitychange", tell);
-  }, [selected, tabId, link]);
+  }, [front, selected, tabId, link]);
 
   useEffect(() => {
     const go = (url: string) => {

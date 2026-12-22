@@ -13,11 +13,17 @@ export class FakeDesk {
   readonly files = new Map<string, Buffer>();
   connections = 0;
   ack = true;
+  /** The bot token it takes; one that ran out is refused. */
+  token: string;
   /** What its welcome names: `["pool"]` for a Desk whose machine the gateway's pool holds. */
   caps: string[] | null = null;
   /** The turns its welcome names as open on this machine. */
   open: string[] | null = null;
   onHello: (desk: FakeDesk) => void = () => {};
+  /** How long its welcome takes: a round trip, on a real network. */
+  welcomeMs = 0;
+  /** Set for a Desk that did not ask for the machine: it closes a hello that says `resumed` once this resolves. */
+  refusal: Promise<void> | null = null;
   private readonly server: WebSocketServer;
   private readonly http: Server;
   private socket: WebSocket | null = null;
@@ -26,15 +32,16 @@ export class FakeDesk {
   private constructor(http: Server, server: WebSocketServer, token: string) {
     this.http = http;
     this.server = server;
+    this.token = token;
     http.on("request", (request, response) => {
       const key = decodeURIComponent((request.url ?? "").replace(/^\/v1\/box\/attachments\//, ""));
       const file = this.files.get(key);
-      if (request.headers.authorization !== `Bearer ${token}`) response.writeHead(401).end();
+      if (request.headers.authorization !== `Bearer ${this.token}`) response.writeHead(401).end();
       else if (!file) response.writeHead(404).end();
       else response.writeHead(200).end(file);
     });
     server.on("connection", (socket, request) => {
-      if (request.headers.authorization !== `Bearer ${token}`) {
+      if (request.headers.authorization !== `Bearer ${this.token}`) {
         socket.close(4401, "unauthorized");
         return;
       }
@@ -47,10 +54,9 @@ export class FakeDesk {
         if (!frame) throw new Error(`the box sent a frame the wire does not parse: ${text}`);
         this.frames.push(frame);
         if (frame.t === "retire") socket.close(UPDATE_CLOSE, "runtime update");
-        if (frame.t === "hello") {
-          this.send({ t: "welcome", limitedUntil: null, ...(this.caps ? { caps: this.caps } : {}), ...(this.open ? { open: this.open } : {}) });
-          this.onHello(this);
-        }
+        if (frame.t === "hello" && frame.resumed && this.refusal) void this.refusal.then(() => socket.close(1000, "sleeping"));
+        else if (frame.t === "hello" && this.welcomeMs) setTimeout(() => this.connected && this.welcome(), this.welcomeMs);
+        else if (frame.t === "hello") this.welcome();
         if ("seq" in frame && this.ack) this.send({ t: "ack", seq: frame.seq });
         for (const wake of this.waiters.splice(0)) wake();
       });
@@ -67,6 +73,11 @@ export class FakeDesk {
     http.listen(0, "127.0.0.1");
     await once(http, "listening");
     return new FakeDesk(http, server, token);
+  }
+
+  private welcome(): void {
+    this.send({ t: "welcome", limitedUntil: null, ...(this.caps ? { caps: this.caps } : {}), ...(this.open ? { open: this.open } : {}) });
+    this.onHello(this);
   }
 
   get url(): string {
@@ -90,6 +101,14 @@ export class FakeDesk {
 
   sleep(): void {
     this.socket?.close(1000, "sleeping");
+  }
+
+  /** A sleep whose close handshake is still under way until `finish` runs, as it is for a round trip on a real network. */
+  sleepSlowly(): { finish: () => void } {
+    const { _socket: tcp } = this.socket as unknown as { _socket: import("node:net").Socket };
+    tcp.pause();
+    this.sleep();
+    return { finish: () => tcp.resume() };
   }
 
   /** Frames about one turn, each durable one once however often it was resent. */

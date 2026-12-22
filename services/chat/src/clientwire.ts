@@ -342,8 +342,9 @@ export type ClientFrame =
   | { t: "timing"; clientId: string; timing: BrowserTiming }
   | { t: "hello"; since: number | null; caps?: string[]; timezone?: string }
   /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden: a tab a
-   * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. */
-  | { t: "focus"; bot: string | null; tab: string | null; composing?: true }
+   * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. `opened` when the
+   * person just brought it there, and `composing` while they write: either wakes a sleeping bot. */
+  | { t: "focus"; bot: string | null; tab: string | null; opened?: true; composing?: true }
   /** Interaction reported by older clients. */
   | { t: "active"; bot: string }
   | { t: "inbox-read"; id: number; through: boolean }
@@ -475,7 +476,7 @@ export function parseClientFrame(data: string): ClientFrame | null {
         since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null,
       };
     case "focus":
-      return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab, ...(frame.composing === true ? { composing: true } : {}) } : null;
+      return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab, ...(frame.opened === true ? { opened: true } : {}), ...(frame.composing === true ? { composing: true } : {}) } : null;
     case "active":
       return typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "active", bot: frame.bot } : null;
     case "inbox-read":

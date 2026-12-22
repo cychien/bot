@@ -17,6 +17,8 @@ export interface LinkHandlers {
   opened(): void;
   /** The harnesses this machine runs, declared in hello. */
   harnesses?(): HarnessId[];
+  /** The settings revision this machine runs, declared in hello; 0 for none. */
+  settingsRev?(): number;
   /** The Desk acked durable frames through `seq`. */
   acked?(seq: number): void;
   retired?(): void;
@@ -32,6 +34,11 @@ export class DeskLink implements Outbound {
   private nextDialAt = 0;
   private hungUp = false;
   private welcomeBy: number | null = null;
+  private closingSince: number | null = null;
+  private dialedWith = "";
+  /** The machine resumed and no doorbell has said why. */
+  private unrung = false;
+  private deskTakesResumed = false;
   private lastHeard = 0;
   private lastPing = 0;
   /** When the box last hung up on purpose: a ring after it is a reason to dial again. */
@@ -64,12 +71,17 @@ export class DeskLink implements Outbound {
     this.hungUp = false;
     const token = this.config.botToken;
     const socket = new WebSocket(this.config.desk, { headers: { Authorization: "Bearer " + token } } as WebSocketInit);
+    let helloUnrung = false;
     this.socket = socket;
+    this.dialedWith = token;
     this.welcomeBy = this.now() + HANDSHAKE_MS;
+    this.closingSince = null;
     socket.onopen = () => {
       if (this.socket !== socket) return;
       this.attempt = 0;
       this.lastHeard = this.lastPing = this.now();
+      const rev = this.handlers.settingsRev?.();
+      helloUnrung = this.unrung;
       this.send({
         t: "hello",
         v: WIRE_VERSION,
@@ -80,6 +92,8 @@ export class DeskLink implements Outbound {
         repos: landRepos(this.config.land.runnerJson),
         caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files", "release"],
         harnesses: this.handlers.harnesses?.() ?? ["claude"],
+        ...(rev ? { rev } : {}),
+        ...(helloUnrung ? { resumed: true } : {}),
       });
       for (const frame of this.journal.unacked()) this.send(frame);
       if (token !== this.config.botToken) this.renew();
@@ -95,6 +109,8 @@ export class DeskLink implements Outbound {
       this.socket = null;
       if (event.code === UPDATE_CLOSE) this.handlers.retired?.();
       if (event.code === 1000 && event.reason === "sleeping") {
+        const rungSince = helloUnrung && this.welcomeBy !== null && !this.unrung;
+        if (rungSince) return this.dial();
         this.hungUpAt = this.now();
         return;
       }
@@ -109,12 +125,14 @@ export class DeskLink implements Outbound {
     const socket = this.socket;
     if (!socket) return;
     const now = this.now();
-    const timedOut = this.welcomeBy !== null ? now >= this.welcomeBy : now - this.lastHeard >= SILENT_MS;
-    if (timedOut || socket.readyState === WebSocket.CLOSING) {
-      this.socket = null;
-      socket.close(4000, "silent");
+    if (socket.readyState === WebSocket.CLOSING) {
+      // Its reason is still to come. Dialing before hearing `sleeping` leaves the Desk a link to a machine about to pause.
+      this.closingSince ??= now;
+      if (now - this.closingSince >= CLOSING_MS) this.drop();
       return;
     }
+    const timedOut = this.welcomeBy !== null ? now >= this.welcomeBy : now - this.lastHeard >= SILENT_MS;
+    if (timedOut) return this.drop();
     if (!this.open) return;
     if (now - this.lastPing >= PING_MS) {
       this.lastPing = now;
@@ -122,8 +140,39 @@ export class DeskLink implements Outbound {
     }
   }
 
+  private drop(): void {
+    const socket = this.socket;
+    this.socket = null;
+    socket?.close(4000, "silent");
+  }
+
+  /** The machine resumed, most likely for the Desk: ask it now, since the doorbell can be seconds behind. */
+  resumed(): void {
+    this.resetBackoff();
+    if (this.socket !== null || !this.deskTakesResumed) return;
+    this.unrung = true;
+    this.dial();
+  }
+
+  /** The doorbell rang, so the machine is wanted. */
+  rung(): void {
+    this.unrung = false;
+    this.dialNow();
+  }
+
+  /** Past any backoff and any socket that cannot get through. */
+  private dialNow(): void {
+    this.resetBackoff();
+    this.keepalive();
+    const state = this.socket?.readyState;
+    const outdated = state === WebSocket.CONNECTING && this.dialedWith !== this.config.botToken;
+    if (outdated || state === WebSocket.CLOSING) this.drop();
+    this.dial();
+  }
+
   renew(): void {
     if (this.open) this.send({ t: "renew", token: this.config.botToken });
+    else if (this.unrung) this.dialNow();
   }
 
   /** The Desk learns a Sprite's repositories only from its hello. */
@@ -210,7 +259,11 @@ export class DeskLink implements Outbound {
   }
 
   private apply(frame: DeskFrame): void {
-    if (frame.t === "welcome") this.welcomeBy = null;
+    if (frame.t === "welcome") {
+      this.welcomeBy = null;
+      this.unrung = false;
+      this.deskTakesResumed = frame.caps?.includes("resumed") ?? false;
+    }
     if (frame.t === "ack") {
       this.journal.record({ k: "acked", seq: frame.seq });
       this.handlers.acked?.(frame.seq);
@@ -233,6 +286,7 @@ export const HANDSHAKE_MS = 10_000;
 export const PING_MS = 30_000;
 export const DRAFT_MS = 100;
 export const SILENT_MS = 75_000;
+export const CLOSING_MS = 5_000;
 export const BACKOFF_FIRST_MS = 500;
 export const BACKOFF_MAX_MS = 30_000;
 
@@ -309,11 +363,13 @@ export function warmHint(body: string): SessionRef | null {
  *   closed and (a turn in flight, frames to deliver, or a ring since the last hang-up) -> dial
  *   open, nothing in flight or unacked, and graceS since the last activity or ring -> hang up
  *   else stay
- * A hot process alone keeps nothing open: it lives on through a warm Sprite, and the doorbell brings the link back. */
+ * A hot process alone keeps nothing open: it lives on through a warm Sprite, and the doorbell brings the link back.
+ * While the gateway's pool holds the machine the box never hangs up: the pool has the Desk close the link before a sleep. */
 export type HoldAction = "dial" | "hang-up" | "stay";
 
 export interface HoldState {
   open: boolean;
+  pooled: boolean;
   busy: boolean;
   unacked: number;
   lastActivity: number;
@@ -326,7 +382,7 @@ export function holdAction(hold: Hold, state: HoldState, now: number): HoldActio
     const rang = state.rangAt !== null && (state.hungUpAt === null || state.rangAt > state.hungUpAt);
     return state.busy || state.unacked > 0 || rang ? "dial" : "stay";
   }
-  if (state.busy || state.unacked > 0) return "stay";
+  if (state.pooled || state.busy || state.unacked > 0) return "stay";
   return now - Math.max(state.lastActivity, state.rangAt ?? 0) >= hold.graceS * 1000 ? "hang-up" : "stay";
 }
 

@@ -49,6 +49,7 @@ import type { Env } from "./env";
 import {
   type BotState,
   DOORBELL_TRIES,
+  OPEN_AGAIN_MS,
   type Project,
   RING_AGAIN_MS,
   IN_LINE_RING_MS,
@@ -108,6 +109,12 @@ interface Attachment {
   token: string;
   checkedAt: number;
   at?: number;
+}
+
+/** The session a bot's next new conversation gets, whose process is already up on its machine. */
+interface Standby {
+  id: SessionId;
+  harness: HarnessId;
 }
 
 /** A file the owner waits for, until the bot's machine uploads it or says why it cannot. Kept in memory: the request
@@ -379,16 +386,21 @@ export class Desk extends DurableObject<Env> {
         return this.catchUp(ws, frame.since);
       }
       case "focus": {
+        const left = focusOf(ws)?.bot;
         const focus = frame.bot === null ? null : { bot: frame.bot, tab: frame.tab ?? mainTab(frame.bot), pendingWarm: false };
-        if (focus) {
-          this.sql.exec("UPDATE tabs SET away = 0 WHERE id = ? AND away = 1", focus.tab);
-          this.warningsRead(focus.tab, now);
-        }
-        if (focus && frame.composing) {
+        const show = () => ws.serializeAttachment({ ...(ws.deserializeAttachment() as ClientAttachment), focus } satisfies ClientAttachment);
+        show();
+        if (left && left !== focus?.bot) this.liveness(left);
+        if (!focus) break;
+        this.sql.exec("UPDATE tabs SET away = 0 WHERE id = ? AND away = 1", focus.tab);
+        this.warningsRead(focus.tab, now);
+        if (frame.composing || (frame.opened && this.wakesOnOpening(focus.bot, now))) {
           this.touched(focus.bot, now);
           focus.pendingWarm = this.prewake(focus.bot, focus.tab, now) === "sync";
+          show();
+        } else {
+          this.liveness(focus.bot);
         }
-        ws.serializeAttachment({ ...(ws.deserializeAttachment() as ClientAttachment), focus } satisfies ClientAttachment);
         break;
       }
       case "timing":
@@ -608,7 +620,7 @@ export class Desk extends DurableObject<Env> {
     if (!tab || tab.bot !== project.name) return send(ws, { t: "refused", clientId, reason: "That tab is not this bot's." });
     if (tab.closedAt !== null) return send(ws, { t: "refused", clientId, reason: "That tab is closed; reopen it to write in it." });
     const current = tab.current === null ? null : this.session(tab.current);
-    const p = plan(tab, current, crypto.randomUUID(), now);
+    const p = plan(tab, current, () => this.nextSession(project), now);
     if (p.kind === "start") this.insertSession(p.session);
     this.sql.exec(
       "UPDATE tabs SET current = ?, last_activity_at = ?, away = 0, title = CASE WHEN title = '' THEN ? ELSE title END WHERE id = ?",
@@ -802,6 +814,17 @@ export class Desk extends DurableObject<Env> {
     for (const r of shown) this.tabChanged(String(r.id));
   }
 
+  /** Whether bringing the bot's conversation in front of a person wakes its machine now, noting that it did. */
+  private wakesOnOpening(bot: string, now: number): boolean {
+    const project = this.project(bot);
+    if (!project || project.paused || !reachable(project) || this.limitedUntil(now) !== null || this.socket(project.sprite) !== null) return false;
+    const row = this.projectRow(bot)!;
+    const openedAt = num(row.opened_at);
+    if (openedAt !== null && now - openedAt < OPEN_AGAIN_MS && (num(row.interacted_at) ?? 0) <= openedAt) return false;
+    this.sql.exec("UPDATE projects SET opened_at = ? WHERE name = ?", now, bot);
+    return true;
+  }
+
   private prewake(bot: string, tabId: TabId, now: number): "sync" | void {
     const project = this.project(bot);
     if (!project || !reachable(project) || this.limitedUntil(now) !== null) return;
@@ -818,7 +841,7 @@ export class Desk extends DurableObject<Env> {
       const rangAt = num(row.rang_at);
       if (rangAt !== null && now - rangAt < RING_AGAIN_MS) return;
     }
-    const p = plan(tab, tab.current === null ? null : this.session(tab.current), crypto.randomUUID(), now);
+    const p = plan(tab, tab.current === null ? null : this.session(tab.current), () => this.nextSession(project), now);
     if (p.session.writer !== "chat") return;
     if (p.kind === "start") {
       this.insertSession(p.session);
@@ -827,6 +850,7 @@ export class Desk extends DurableObject<Env> {
     this.warm(project, this.ref(p.session), now, "intent");
   }
 
+  /** The box is linked and current: warm the conversations someone is writing in, or else the next one. */
   private resumePrewake(project: Project, ws: WebSocket, now: number): void {
     if (this.socket(project.sprite) !== ws) return;
     const tabs = new Set<TabId>();
@@ -838,6 +862,30 @@ export class Desk extends DurableObject<Env> {
       if (now - state.checkedAt < TOKEN_RECHECK_MS) tabs.add(focus.tab);
     }
     for (const tab of tabs) this.prewake(project.name, tab, now);
+    if (tabs.size === 0) this.standBy(project.name);
+  }
+
+  /** While the bot's machine is up with nothing to do, start a process for its next new conversation, whose first turn
+   * then does not wait for one. */
+  private standBy(bot: string): void {
+    const project = this.project(bot);
+    const socket = project && this.socket(project.sprite);
+    if (!project || !socket || !attachment(socket).warm || !reachable(project) || this.inFlight(bot)) return;
+    const row = this.projectRow(bot)!;
+    if (row.rev && attachment(socket).synced !== row.rev) return;
+    let standby = json<Standby | null>(row.standby);
+    if (standby?.harness !== project.harness) {
+      standby = { id: crypto.randomUUID(), harness: project.harness };
+      this.sql.exec("UPDATE projects SET standby = ? WHERE name = ?", JSON.stringify(standby), bot);
+    }
+    this.send(socket, { t: "warm", session: this.ref({ id: standby.id, fresh: true }, standby.harness) });
+  }
+
+  /** The id of the bot's next new conversation: the one a process stands by for, if there is one. */
+  private nextSession(project: Project): SessionId {
+    const standby = json<Standby | null>(this.projectRow(project.name)!.standby);
+    this.sql.exec("UPDATE projects SET standby = NULL WHERE name = ?", project.name);
+    return standby?.harness === project.harness ? standby.id : crypto.randomUUID();
   }
 
   /** Ring the doorbell to start `session`'s process ahead of its first turn. A ring that wakes the Sprite paces the
@@ -886,7 +934,7 @@ export class Desk extends DurableObject<Env> {
         message.process === null ? null : JSON.stringify(message.process),
         now,
         inbox,
-        inbox && isWarning(inbox) && this.watched(message.bot, message.tab) ? 1 : 0,
+        inbox && isWarning(inbox) && this.inFront(message.bot, message.tab) ? 1 : 0,
         m.inboxRef ?? null,
       )
       .one().id;
@@ -2000,7 +2048,10 @@ export class Desk extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket): Promise<void> {
     hangUp(ws, 1000, "bye");
     const a = ws.deserializeAttachment() as Partial<Attachment & ClientAttachment> | null;
-    if (!a?.client && a?.sprite) {
+    if (a?.client) {
+      const left = focusOf(ws)?.bot;
+      if (left) this.liveness(left);
+    } else if (a?.sprite) {
       const project = this.projectOfSprite(a.sprite);
       if (project) {
         this.botChanged(project.name, ws);
@@ -2267,7 +2318,10 @@ export class Desk extends DurableObject<Env> {
       }
     }
     this.send(ws, { t: "ack", seq: frame.seq });
-    if (project && turn && frame.t === "finished") this.dispatchWaiting(project.name, now);
+    if (project && turn && frame.t === "finished") {
+      this.dispatchWaiting(project.name, now);
+      this.standBy(project.name);
+    }
   }
 
   /** Turns this bot's machine says it never took: it is not the machine that accepted them, so nothing will finish
@@ -2315,7 +2369,10 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE sessions SET fresh = 0 WHERE id = ?", turn.session);
       if ((turn.state === "queued" || turn.state === "sent") && next.state !== "queued" && next.state !== "sent") this.consumed(turn.id, turn.session, now);
     }
-    if (next.state === "finished") this.liveness(next.project);
+    if (next.state === "finished") {
+      if (!this.isAutomationRun(next)) this.sql.exec("UPDATE projects SET answered_at = ? WHERE name = ?", now, next.project);
+      this.liveness(next.project);
+    }
     const tab = this.publishTurn(next);
     if (next.state === "started" && turn.state !== "started") this.mirror(turn.id, "", false, now);
     if (next.state !== "finished") return;
@@ -2451,8 +2508,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** What a box is told about a session: the harness its next turn runs on. */
-  private ref(session: Session): SessionRef {
-    const harness = this.harnessOf(session.id) ?? "claude";
+  private ref(session: Pick<Session, "id" | "fresh">, harness = this.harnessOf(session.id) ?? "claude"): SessionRef {
     const timezone = this.setting("agent_timezone");
     return { id: session.id, fresh: session.fresh, ...(harness === "claude" ? {} : { harness }), ...(timezone ? { timezone } : {}) };
   }
@@ -2538,6 +2594,7 @@ export class Desk extends DurableObject<Env> {
       ws.close(1008, "that URL is not this Sprite's");
       return;
     }
+    if (frame.resumed && byName && this.projectRow(byName.name)!.fenced) return hangUp(ws, 1000, "sleeping");
     const repos = JSON.stringify(frame.repos);
     if (byName) {
       this.sql.exec("UPDATE projects SET url = ?, repos = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, repos, frame.project);
@@ -2557,14 +2614,28 @@ export class Desk extends DurableObject<Env> {
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
       .toArray()
       .map((r) => r.id);
-    this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now), ...(this.setting("pool_ok") === "1" ? { caps: ["pool"] } : {}), ...(open.length ? { open } : {}) });
+    this.send(ws, { t: "welcome", limitedUntil: this.limitedUntil(now), ...(this.setting("pool_ok") === "1" ? { caps: ["pool", "resumed"] } : {}), ...(open.length ? { open } : {}) });
+    const current = this.declaredCurrent(frame, ws, now);
     this.liveness(frame.project);
     const library = this.libraryCommit();
     if (library) this.send(ws, { t: "library", commit: library });
     this.botChanged(frame.project);
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
+    if (current) this.resumePrewake(this.project(frame.project)!, ws, now);
     if (attachment(ws).setup) this.setupOnWake(frame.project, ws, now);
     for (const [id, ask] of this.fileAsks) if (ask.bot === frame.project) this.askFile(ws, id, ask);
+  }
+
+  /** Whether the hello says the box already runs the bot's settings, which then counts as its `synced`. */
+  private declaredCurrent(frame: Extract<BoxFrame, { t: "hello" }>, ws: WebSocket, now: number): boolean {
+    const row = this.projectRow(frame.project)!;
+    if (!frame.rev || !attachment(ws).config || frame.rev !== num(row.rev)) return false;
+    ws.serializeAttachment({ ...attachment(ws), synced: frame.rev });
+    if (num(row.synced_rev) !== frame.rev) {
+      this.sql.exec("UPDATE projects SET synced_rev = ?, synced_detail = NULL WHERE name = ?", frame.rev, frame.project);
+      this.event(frame.project, { kind: "info", bot: frame.project, rev: frame.rev }, now);
+    }
+    return true;
   }
 
   /** On every link open: the setup asks that waited for this box, then a fresh look at each ability whose machine
@@ -2815,19 +2886,11 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM push_subs WHERE endpoint = ?", endpoint);
   }
 
-  /** Whether a device has the tab in front of the owner now. */
-  private watched(bot: string, tab: TabId): boolean {
-    return this.ctx.getWebSockets(CLIENT_TAG).some((ws) => {
-      const focus = (ws.deserializeAttachment() as ClientAttachment).focus;
-      return typeof focus === "string" ? focus === bot && tab === mainTab(bot) : focus?.bot === bot && focus.tab === tab;
-    });
-  }
-
   /** A push to every subscription, unless a device shows the tab it is about; `tab` defaults to the bot's main tab. */
   private notify(bot: string, line: string, tabId: TabId = mainTab(bot)): void {
     const vapid = this.vapid();
     if (!vapid) return;
-    if (this.watched(bot, tabId)) return;
+    if (this.inFront(bot, tabId)) return;
     const project = this.project(bot);
     const tab = this.tab(tabId);
     const name = project?.label ?? bot;
@@ -2976,11 +3039,13 @@ export class Desk extends DurableObject<Env> {
       console.log(JSON.stringify({ event: "chat.doorbell_refused_url", project: project.name }));
       return;
     }
+    this.fence(project.name, false);
     let answer: WakeAnswer;
     try {
       answer = await this.env.GATEWAY.wakeMachine(this.account(), project.name as BotId, ref, why, warm === null ? null : JSON.stringify(warm));
     } catch (error) {
       console.log(JSON.stringify({ event: "chat.pool_unavailable", project: project.name, message: (error as Error).message }));
+      this.fence(project.name, true);
       return;
     }
     this.woke(project.name, answer);
@@ -2999,8 +3064,15 @@ export class Desk extends DurableObject<Env> {
     return origin === null ? null : { provider: "sprites", cell: org, name: project.sprite, origin };
   }
 
+  /** Fenced: the Desk wants nothing of the machine, so one that resumes anyway, for a preview or a shell, stays off the
+   * link. The pool counts it as asleep, and would neither hold it awake for a turn nor charge for it. */
+  private fence(name: string, fenced: boolean): void {
+    this.sql.exec("UPDATE projects SET fenced = ? WHERE name = ?", Number(fenced), name);
+  }
+
   private woke(name: string, answer: WakeAnswer): void {
     const before = this.project(name)?.waitingShare ?? null;
+    this.fence(name, answer.kind !== "awake" && answer.kind !== "waking");
     if (answer.kind === "awake" || answer.kind === "waking") this.sql.exec("UPDATE projects SET generation = ?, wake = ? WHERE name = ?", answer.generation, JSON.stringify(answer), name);
     else this.sql.exec("UPDATE projects SET wake = ? WHERE name = ?", JSON.stringify(answer), name);
     if ((this.project(name)?.waitingShare ?? null) !== before) this.botChanged(name);
@@ -3013,10 +3085,18 @@ export class Desk extends DurableObject<Env> {
     const row = this.projectRow(name);
     if (!row) return;
     for (const ask of this.fileAsks.values()) if (ask.bot === name) ask.settle({ error: message });
-    this.sql.exec("UPDATE projects SET rings = ?, told = 'paused' WHERE name = ?", DOORBELL_TRIES, name);
+    this.sql.exec("UPDATE projects SET rings = ?, told = 'paused', fenced = 1 WHERE name = ?", DOORBELL_TRIES, name);
     if (row.told === "paused") return;
     this.post({ bot: name, role: "note", inbox: "notice", text: `${this.project(name)?.label ?? name} is paused. ${message}` }, Date.now());
     this.botChanged(name);
+  }
+
+  /** Whether a device has the bot, or one `tab` of it, in front of a person now. */
+  private inFront(bot: string, tab?: TabId): boolean {
+    return this.links(CLIENT_TAG).some((ws) => {
+      const focus = focusOf(ws);
+      return focus?.bot === bot && (tab === undefined || focus.tab === tab);
+    });
   }
 
   /** A person did something with the bot: it stays watched for the pool's watch window. */
@@ -3033,7 +3113,8 @@ export class Desk extends DurableObject<Env> {
     // A linked box that never said what it does (one from before the pool) counts as busy until it hangs up idle.
     const box = this.socket(project.sprite) !== null ? (json<string[] | null>(row.box_busy) ?? ["box"]) : [];
     const due = this.sql.exec("SELECT MIN(next_due) AS at FROM automations WHERE bot = ? AND enabled = 1", project.name).one();
-    return { turns, box, interactedAt: num(row.interacted_at), workDueAt: num(due.at) };
+    const answeredAt = Number(row.fenced) === 0 && this.inFront(project.name) ? num(row.answered_at) : null;
+    return { turns, box, interactedAt: num(row.interacted_at), answeredAt, workDueAt: num(due.at) };
   }
 
   /** Tells the pool what changed about the bot, if anything did. The report is recorded before the call, so a change
@@ -3269,7 +3350,7 @@ export class Desk extends DurableObject<Env> {
       tab = this.tab(id)!;
     }
     const current = tab.current === null ? null : this.session(tab.current);
-    const p = plan(tab, current, crypto.randomUUID(), now);
+    const p = plan(tab, current, () => crypto.randomUUID(), now);
     if (p.kind === "start") this.insertSession(p.session, automation ? this.routineChoice(project, automation) : this.defaultChoice(bot), automation?.harness ?? undefined);
     this.sql.exec("UPDATE tabs SET current = ?, last_activity_at = ? WHERE id = ?", p.session.id, now, tab.id);
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
@@ -3479,6 +3560,12 @@ function send(ws: WebSocket, frame: ServerFrame): void {
   } catch {
     // the device went away; it says hello again when it comes back
   }
+}
+
+/** The tab a client socket's device has in front of a person. */
+function focusOf(ws: WebSocket): { bot: string; tab: TabId } | null {
+  const { focus } = ws.deserializeAttachment() as ClientAttachment;
+  return typeof focus === "string" ? { bot: focus, tab: mainTab(focus) } : (focus ?? null);
 }
 
 function hangUp(ws: WebSocket, code: number, reason: string): void {

@@ -11,6 +11,8 @@ export interface DeskFacts {
   box: readonly string[];
   /** The last time a person interacted with the bot. */
   interactedAt: number | null;
+  /** When the bot last answered a person, while its machine is up and a device has it in front of one. */
+  answeredAt: number | null;
   /** The bot's next scheduled work; none before automations. */
   workDueAt: number | null;
 }
@@ -26,13 +28,14 @@ export function livenessReport(facts: DeskFacts, generation: Generation, last: L
     last !== null &&
     last.generation === generation &&
     last.interactedAt === facts.interactedAt &&
+    (last.answeredAt ?? null) === facts.answeredAt &&
     last.workDueAt === facts.workDueAt &&
     last.busy.length === busy.length &&
     last.busy.every((b, i) => b === busy[i])
   ) {
     return null;
   }
-  return { generation, seq: (last?.seq ?? 0) + 1, busy, interactedAt: facts.interactedAt, workDueAt: facts.workDueAt };
+  return { generation, seq: (last?.seq ?? 0) + 1, busy, interactedAt: facts.interactedAt, answeredAt: facts.answeredAt, workDueAt: facts.workDueAt };
 }
 
 /** The pool's question before it suspends the bot: still idle as last reported, for the generation it means? Fenced

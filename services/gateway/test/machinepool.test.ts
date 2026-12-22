@@ -402,6 +402,36 @@ describe("the machine pool against Sprites", () => {
     expect(await ledger(env as unknown as Env).awakeSeconds(start, now)).toEqual([{ bot: "garden", seconds: 38 }]);
   });
 
+  it("stays awake for a minute after an answer still in front, at no active time, and sleeps as soon as the person leaves", async () => {
+    const start = monthOf(Date.now()).end + 24 * 3600_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const at = async (seconds: number) => {
+      clock.mockReturnValue(start + seconds * 1000);
+      await runDurableObjectAlarm(pool());
+      return fly.status.get("bot-garden");
+    };
+    const say = (generation: Generation, seq: number, over: Partial<LivenessReport>) => pool().report(who("garden"), ref("garden"), report(generation, seq, over));
+    const used = async () => (await ledger(env as unknown as Env).meterState(FOUNDER, Date.now())).usedSeconds;
+
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await say(1, 1, { busy: ["turn"], interactedAt: start });
+    clock.mockReturnValue(start + 5_000);
+    expect(await say(1, 2, { interactedAt: start, answeredAt: start + 5_000 })).toEqual({ generation: 1, held: true });
+    expect(await at(64)).toBe("running");
+    expect(await at(65)).toBe("suspended");
+    expect(await used()).toBe(5);
+
+    clock.mockReturnValue(start + 100_000);
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await say(2, 3, { busy: ["turn"] });
+    clock.mockReturnValue(start + 104_000);
+    await say(2, 4, { answeredAt: start + 104_000 });
+    expect(await at(124)).toBe("running");
+    expect(await say(2, 5, { answeredAt: null })).toEqual({ generation: 2, held: false });
+    await vi.waitFor(() => expect(fly.status.get("bot-garden")).toBe("suspended"));
+    expect(await used()).toBe(9);
+  });
+
   it("retries a lost Ledger write after a restart with the original end time", async () => {
     const start = monthOf(Date.now()).end + 24 * 3600_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -554,6 +584,17 @@ describe("the machine pool against Sprites", () => {
     expect(fly.status.get("bot-a")).toBe("suspended");
     expect(fly.status.get("bot-c")).toBe("running");
     expect(told).toEqual([{ account: "owner", bot: "c", state: { kind: "admitted", generation: 1 } }]);
+  });
+
+  it("at a limit of 2, wakes a third bot at once on the slot of one that only lingers after its answer", async () => {
+    await pool().setSettings({ ...DEFAULT_SETTINGS, pool: { ...DEFAULT_SETTINGS.pool, freeSlotMargin: 0 } }, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 0, state: "open" } }]);
+    for (const [bot, over] of [["busy", { busy: ["turn"] }], ["answered", { answeredAt: Date.now() }]] as const) {
+      await pool().wake(who(bot), ref(bot), "message", null);
+      await pool().report(who(bot), ref(bot), report(1, 1, over));
+    }
+    expect(fly.status.get("bot-answered")).toBe("running");
+    expect(await pool().wake(who("c"), ref("c"), "message", null)).toEqual({ kind: "waking", generation: 1 });
+    expect([fly.status.get("bot-busy"), fly.status.get("bot-answered"), fly.status.get("bot-c")]).toEqual(["running", "suspended", "running"]);
   });
 
   it("counts a Sprite running that the pool thought asleep, so it never overcommits", async () => {
