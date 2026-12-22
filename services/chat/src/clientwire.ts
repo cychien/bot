@@ -350,7 +350,8 @@ export interface LibrarySync {
   bots: { bot: string; name: string; state: "synced" | "pending" | "failed"; detail: string | null }[];
 }
 
-export const MESSAGE_LIMIT = 16_000;
+/** Room for a pasted log or document, inside what one WebSocket message and one Desk row hold. */
+export const MESSAGE_LIMIT = 200_000;
 /** The page sends a 256px WebP; the limit leaves room for a PNG or JPEG of that size. */
 export const AVATAR_LIMIT = 100 * 1024;
 
@@ -384,6 +385,20 @@ function termSize(value: unknown): value is number {
 
 function text(value: unknown, max: number): string | null {
   return typeof value === "string" && value.length <= max ? value : null;
+}
+
+/** What a device hears about a frame it waits on that the Desk cannot read, or null when it waits on nothing. */
+export function unreadable(data: string): Extract<ServerFrame, { t: "refused" }> | null {
+  let f: { t?: unknown; clientId?: unknown; text?: unknown } | null;
+  try {
+    f = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  const clientId = f?.t === "send" || f?.t === "make" ? text(f.clientId, 64) : null;
+  if (!clientId) return null;
+  const long = typeof f?.text === "string" && f.text.length > MESSAGE_LIMIT;
+  return { t: "refused", clientId, reason: long ? "This message is too long. Send it as a file." : "Bucky could not read this. Reload the page and try again." };
 }
 
 export function parseClientFrame(data: string): ClientFrame | null {

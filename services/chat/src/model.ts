@@ -3,7 +3,7 @@
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
 import type { DispatchTiming } from "./latency";
 import { PROCESS_SHOWN, type Process, fold } from "./clientwire";
-import { type HarnessId, type Outcome, type TurnFrame, type SessionId, type Step, type TurnId, type TurnUsage, isClippedStep } from "./wire";
+import { type HarnessId, type Outcome, type TurnFrame, type SessionId, type Step, type TurnId, type TurnUsage, showsStep } from "./wire";
 
 /** One bot: one chat in the client, and one Sprite that holds its repositories and runs its Claude Code sessions. A
  * bot made in the client is a row from the start; a Sprite services/sprites provisioned becomes one on its box's first
@@ -252,14 +252,14 @@ export function keepSteps(had: readonly Step[], arrived: readonly Step[]): Step[
   return [...had, ...arrived].slice(-STEPS_KEPT);
 }
 
-/** How a finished turn got to `reply`: its process without the closing words the reply already shows, its last
- * PROCESS_SHOWN steps; null when the turn took no step but the reply. */
+/** How a finished turn got to `reply`: its process without the words the reply already shows, its last PROCESS_SHOWN
+ * steps; null when the turn took no step but the reply. `omitted` counts the transcript's steps before those. */
 export function processOf(steps: readonly Step[], reply: string): Process | null {
   const all = fold([], steps);
-  const last = all.at(-1);
-  if (last?.kind === "text" && (last.text.trim() === reply.trim() || isClippedStep(last.text, reply))) all.pop();
-  if (all.length === 0) return null;
-  const omitted = Math.max(0, all.length - PROCESS_SHOWN);
+  const shown = [...all.entries()].filter(([, step]) => step.kind !== "text" || !showsStep(reply, step.text));
+  if (shown.length === 0) return null;
+  const last = shown.slice(-PROCESS_SHOWN);
+  const omitted = shown.length > PROCESS_SHOWN ? last[0]![0] : 0;
   const omittedFailures = all.slice(0, omitted).filter((s) => s.kind === "tool" && s.failed).length;
-  return { steps: all.slice(omitted), omitted, ...(omittedFailures && { omittedFailures }) };
+  return { steps: last.map(([, step]) => step), omitted, ...(omittedFailures && { omittedFailures }) };
 }

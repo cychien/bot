@@ -35,7 +35,7 @@ import { Terminals } from "./terminal.ts";
 import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { openReplyFile, turnContent } from "./attachments.ts";
-import { attachFile } from "./artifacts.ts";
+import { attachFile, sendFile } from "./artifacts.ts";
 import type { BuckyAnswer, BusyReason, DeskFrame, HarnessId, ModelOption, SessionRef, SetupReport } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
@@ -194,6 +194,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "land-stop") land.stop();
       else if (frame.t === "library") library.sync(frame.commit);
       else if (frame.t === "sync") settings.need(frame.rev);
+      else if (frame.t === "file") void track(sendFile(config, frame)).then((error) => error !== null && link.sendOffer({ t: "file", id: frame.id, error }));
       else if (frame.t === "setup") void checkSetup(frame.ability, { run: frame.run, target: frame.target });
       else if (frame.t === "welcome") {
         tell({ t: "online" });

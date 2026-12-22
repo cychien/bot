@@ -1,6 +1,9 @@
-import { lazy, memo, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { createContext, lazy, memo, Suspense, useLayoutEffect, useRef, useState } from "react";
 import type { Live } from "./store";
 import { FADE_MS, STAGGER_MS, TextReveal } from "./textReveal";
+
+/** The bot whose workspace the links in a message name files of. */
+export const BotFiles = createContext<string | null>(null);
 
 const PlainText = ({ children }: { children: string }) => <span className="whitespace-pre-wrap">{children}</span>;
 const loadRichText = () => import("./RichText").catch(() => ({ default: PlainText }));

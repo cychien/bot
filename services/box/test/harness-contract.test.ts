@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { CODEX_SIGN_IN } from "../../chat/src/wire.ts";
+import { CODEX_SIGN_IN, type Step } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { ClaudeHarness } from "../src/harness/claude.ts";
 import { CodexHarness, UPSTREAM_BLOCKED, catalogOf } from "../src/harness/codex.ts";
@@ -14,6 +14,7 @@ const FAKE = new URL("./fake-claude.mjs", import.meta.url).pathname;
 const FAKE_CODEX = new URL("./fake-codex.mjs", import.meta.url).pathname;
 const SESSION = "33333333-3333-4333-8333-333333333333";
 const SECRET = "oauth-secret-never-emitted";
+const ANSWER = "The checkout prices the cart, reserves stock, charges the card and writes the order. ".repeat(10).trim();
 
 let root: string;
 
@@ -47,6 +48,7 @@ function env(): NodeJS.ProcessEnv {
     FAKE_CLAUDE_LOG: join(root, "starts.jsonl"),
     FAKE_CODEX_STATE: join(root, "state"),
     FAKE_CODEX_LOG: join(root, "codex.jsonl"),
+    FAKE_ANSWER: ANSWER,
     CLAUDE_CODE_OAUTH_TOKEN: SECRET,
   };
 }
@@ -63,6 +65,10 @@ interface Case {
   names: boolean;
   /** The steps of the fake's "tool" turn. */
   toolSteps: unknown[];
+  /** The harness's own name for the fake's "new work". */
+  newWork: string;
+  /** What becomes of a message offered to a turn that has no chance to read it before it ends. */
+  late: "taken" | "left";
 }
 
 const HARNESSES: [string, Case][] = [
@@ -79,6 +85,8 @@ const HARNESSES: [string, Case][] = [
         { kind: "result", id: "t1", text: "clean", failed: false },
         { kind: "text", text: "echo: tool" },
       ],
+      newWork: "Hologram",
+      late: "taken",
     },
   ],
   [
@@ -94,6 +102,8 @@ const HARNESSES: [string, Case][] = [
         { kind: "result", id: "c1", text: "clean", failed: false },
         { kind: "text", text: "echo: tool (turn 1 of this process)" },
       ],
+      newWork: "hologram render",
+      late: "left",
     },
   ],
 ];
@@ -109,6 +119,13 @@ class Run {
   }
   finished(turn: string) {
     return this.events.filter((e): e is Extract<HarnessEvent, { t: "finished" }> => e.t === "finished" && e.turn === turn);
+  }
+  /** The message `turn` was writing, as far as it got. */
+  writing(turn: string): string {
+    return this.events.findLast((e): e is Extract<HarnessEvent, { t: "delta" }> => e.t === "delta" && e.turn === turn)?.text ?? "";
+  }
+  steps(): Step[] {
+    return this.events.flatMap((e) => (e.t === "progress" ? e.steps : []));
   }
   async until(what: string, test: () => boolean, ms = 5000): Promise<void> {
     for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 10))) if (test()) return;
@@ -204,6 +221,39 @@ for (const [name, the] of HARNESSES) {
       assert.deepEqual(stopped.finished("t2").map((e) => e.outcome), [{ kind: "stopped" }]);
     });
 
+    it("keeps what a stopped turn had written in the session, for the next message to build on", async () => {
+      const first = new Run(make());
+      first.session.send({ turn: "t1", content: "stream:200", choice: null });
+      await first.until("words", () => first.writing("t1").startsWith("1 2 3 "));
+      first.session.interrupt();
+      await first.until("exit", () => first.events.some((e) => e.t === "exited"));
+      assert.deepEqual(first.finished("t1").map((e) => e.outcome), [{ kind: "stopped" }]);
+      const resumed = new Run(make(), true, first.native());
+      resumed.session.send({ turn: "t2", content: "last words?", choice: null });
+      await resumed.until("reply", () => resumed.finished("t2").length === 1);
+      assert.ok(resumed.finished("t2")[0]!.reply.startsWith(`echo: ${first.writing("t1").trim()} `), resumed.finished("t2")[0]!.reply);
+      await resumed.session.close("now");
+    });
+
+    it("gives a command the owner stopped no output of its own", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "steps:20", choice: null });
+      await run.until("the second command", () => run.steps().some((s) => s.kind === "tool" && s.id === "s2"));
+      run.session.interrupt();
+      await run.until("exit", () => run.events.some((e) => e.t === "exited"));
+      assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "stopped" }]);
+      assert.deepEqual(run.steps().filter((s) => s.kind === "result"), [{ kind: "result", id: "s1", text: "ok", failed: false }]);
+    });
+
+    it("stops a turn whose harness does not answer the stop", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "deaf", choice: null });
+      await run.until("started", () => run.events.some((e) => e.t === "started"));
+      run.session.interrupt();
+      await run.until("exit", () => run.events.some((e) => e.t === "exited"));
+      assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "stopped" }]);
+    });
+
     it("finishes a turn in flight interrupted when the session is closed now", async () => {
       const run = new Run(make());
       run.session.send({ turn: "t1", content: "slow:5000", choice: null });
@@ -269,6 +319,78 @@ for (const [name, the] of HARNESSES) {
         run.events.filter((e) => e.t === "progress").flatMap((e) => (e as { steps: unknown[] }).steps),
         the.toolSteps,
       );
+    });
+
+    it("reads a message offered to a working turn inside that turn, and says so once", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "steps:4", choice: null });
+      await run.until("work", () => run.steps().some((s) => s.kind === "tool"));
+      run.session.steer!({ turn: "t2", content: "in English", choice: null });
+      run.session.steer!({ turn: "t2", content: "in English", choice: null });
+      await run.until("t1", () => run.finished("t1").length === 1);
+      assert.match(run.finished("t1")[0]!.reply, /^echo: in English \(turn 1 /);
+      assert.deepEqual(run.events.filter((e) => e.t === "steered" || e.t === "taken").map((e) => ({ ...e, at: 0 })), [{ t: "steered", turn: "t2", target: "t1", at: 0 }]);
+      assert.equal(run.session.background(60_000).working, false);
+      await run.session.close("wait");
+    });
+
+    it("answers a message offered too late exactly once, as the turn after", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "steps:2", choice: null });
+      await run.until("work", () => run.steps().some((s) => s.kind === "tool"));
+      run.session.steer!({ turn: "t2", content: the.late === "taken" ? "/compact" : "reject", choice: null });
+      await run.until("t1", () => run.finished("t1").length === 1);
+      if (the.late === "left") {
+        assert.deepEqual(run.events.filter((e) => e.t === "steered" || e.t === "taken"), []);
+        run.session.send({ turn: "t2", content: "reject", choice: null });
+      }
+      await run.until("t2", () => run.finished("t2").length === 1);
+      await run.session.close("wait");
+      assert.match(run.finished("t1")[0]!.reply, /^echo: steps:2 \(turn 1 /);
+      assert.match(run.finished("t2")[0]!.reply, /^echo: (\/compact|reject) \(turn 2 /);
+      assert.deepEqual(run.events.filter((e) => e.t === "own" || e.t === "finished").map((e) => (e as { turn: string }).turn), ["t1", "t2"]);
+    });
+
+    it("keeps an offered message to the choice it was written for", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "steps:2", choice: null });
+      await run.until("work", () => run.steps().some((s) => s.kind === "tool"));
+      run.session.steer!({ turn: "t2", content: "hello", choice: { model: "another", effort: null } });
+      await run.until("t1", () => run.finished("t1").length === 1);
+      await run.session.close("wait");
+      assert.match(run.finished("t1")[0]!.reply, /^echo: steps:2 /);
+      assert.deepEqual(run.events.filter((e) => e.t === "steered" || e.t === "taken"), []);
+    });
+
+    it("shows the work of an agent it started, never its words, and stays working until that agent is done", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "team", choice: null });
+      await run.until("t1", () => run.finished("t1").length === 1);
+      const words = (text: string) => run.events.some((e) => (e.t === "delta" && e.text.includes(text)) || (e.t === "finished" && e.reply.includes(text)) || (e.t === "progress" && e.steps.some((s) => s.kind === "text" && s.text.includes(text))));
+      await run.until("the agent's end", () => !run.session.background(60_000).working);
+      assert.equal(words("subagent words"), false);
+      assert.deepEqual(run.steps().filter((s) => s.kind === "tool").map((s) => [s.name, s.summary]), [["Agent", "check it"], ["Bash", "npm test"]]);
+      assert.deepEqual(run.events.filter((e) => e.t === "own"), []);
+      await run.session.close("wait");
+    });
+
+    it("shows work of a kind it does not know", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "new work", choice: null });
+      await run.until("t1", () => run.finished("t1").length === 1);
+      await run.session.close("wait");
+      assert.deepEqual(run.steps().filter((s) => s.kind !== "text").map((s) => (s.kind === "tool" ? s.name : s.kind === "result" && s.failed)), [the.newWork, false]);
+    });
+
+    it("shows that it compacted the conversation, and says something back", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "compact now", choice: null });
+      await run.until("t1", () => run.finished("t1").length === 1);
+      await run.session.close("wait");
+      assert.deepEqual(run.steps().filter((s) => s.kind !== "text").map((s) => (s.kind === "tool" ? s.name : s.kind === "result" && s.failed)), ["context compaction", false]);
+      assert.deepEqual(run.events.flatMap((e) => (e.t === "started" || e.t === "progress" || e.t === "finished" ? [e.t] : [])).filter((t, i, all) => t !== all[i - 1]), ["started", "progress", "finished"]);
+      assert.deepEqual(run.finished("t1")[0]!.outcome, { kind: "done" });
+      assert.notEqual(run.finished("t1")[0]!.reply, "");
     });
 
     it("says its models once per machine", async () => {

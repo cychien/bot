@@ -7,6 +7,11 @@
 //   2. `background().working` stays true while work it started outlives its turn, so the session is not reaped under it.
 //   3. One writer: a session another process holds finishes its turn `in-terminal`.
 //   4. Nothing emitted carries a credential: steps are built from named fields, never a forwarded raw line.
+//   5. A text step, a delta and a reply are the agent's own words to its owner. An agent it started is work: its tool
+//      calls are steps, its words are not. A command of the harness's own replies with what it told the owner.
+//   6. Work of a kind the adapter does not know is still a step, under the harness's own name for it. So is a
+//      compaction of the conversation.
+//   7. What a stopped turn had written stays in the session: the owner still sees it, so the next message may build on it.
 import type { UserBlock } from "../attachments.ts";
 import type { Emit } from "../claude.ts";
 import type { BackfillMessage, HarnessId, ModelChoice, ModelOption, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../../chat/src/wire.ts";
@@ -39,6 +44,9 @@ export interface TurnInput {
   choice: ModelChoice | null;
 }
 
+/** How long a harness has to end a stopped turn itself before its process is ended under it. */
+export const STOP_GRACE_MS = 2_000;
+
 export const UNSUPPORTED_REQUEST = "Chat cannot handle this interaction. Continue another authorized way if possible. If user input is needed, ask in chat. Do not assume approval or repeat side effects.";
 
 export class NativeInteraction {
@@ -62,6 +70,8 @@ export type HarnessEvent =
   | { t: "native"; id: string }
   | { t: "started"; turn: TurnId; at: number }
   | { t: "steered"; turn: TurnId; target: TurnId; at: number }
+  /** A message offered to a turn that ended before it was read: the harness runs it as the next turn, by itself. */
+  | { t: "taken"; turn: TurnId; at: number }
   /** The harness began a turn by itself, after background work ended, with none of the owner's open. */
   | { t: "own"; turn: TurnId; at: number }
   | { t: "progress"; turn: TurnId; steps: Step[] }
@@ -89,6 +99,8 @@ export interface HarnessSession {
   readonly closing?: boolean;
   /** Start a turn. One at a time: the supervisor sends the next after `finished`. */
   send(turn: TurnInput): void;
+  /** Offer a message to the turn in flight. `steered` says that turn read it and `taken` that it became the next one;
+   * with neither, the harness did not take it and it is sent again as a turn. */
   steer?(turn: TurnInput): void;
   /** Stop the turn in flight (the owner's Stop); it finishes `stopped` and the session stays resumable. */
   interrupt(): void;

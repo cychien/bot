@@ -1,5 +1,5 @@
 import { type AttachmentRef, type BotView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type ProcessStep, type ServerFrame, type TabView, type TurnView, fold } from "../../src/clientwire";
-import { isClippedStep } from "../../src/wire";
+import { TEXT_LIMIT, isAnswer } from "../../src/wire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {
@@ -18,16 +18,28 @@ export interface Live {
   draft: string;
 }
 
+/** What the running turn has told the owner so far, as its reply will read once it ends, and the steps around it. */
 export function liveReply({ steps, draft }: Live) {
-  const last = steps.at(-1);
-  // A throttled delta can arrive after the matching text block and a tool call.
-  const settled = draft ? steps.findLast((s) => s.kind === "text") : undefined;
-  if (settled && isClippedStep(settled.text, draft)) {
-    return settled === last ? { steps: steps.slice(0, -1), text: draft } : { steps, text: "" };
+  const last = draft ? undefined : steps.at(-1);
+  const work: ProcessStep[] = [];
+  const words: string[] = [];
+  for (const step of steps) {
+    if (step.kind === "text" && (step === last || isAnswer(step.text))) words.push(step.text);
+    else work.push(step);
   }
-  const writing = draft && !settled?.text.startsWith(draft) ? draft : "";
-  if (!writing && last?.kind === "text") return { steps: steps.slice(0, -1), text: last.text };
-  return { steps, text: writing };
+  if (draft) words.push(draft);
+  return { steps: work, text: words.join("\n\n"), writing: !!draft || last?.kind === "text" };
+}
+
+/** A message arrives as its throttled draft and as a step the wire may clip, in either order: one of them stays, with
+ * the most words. */
+function settleDraft(live: Live): Live {
+  const at = live.steps.findLastIndex((s) => s.kind === "text");
+  const step = live.steps[at];
+  if (!live.draft || step?.kind !== "text") return live;
+  if (step.text.startsWith(live.draft)) return { ...live, draft: "" };
+  if (step.text.length < TEXT_LIMIT || !live.draft.startsWith(step.text.slice(0, TEXT_LIMIT - 1))) return live;
+  return { ...live, steps: live.steps.with(at, { ...step, text: live.draft }), draft: "" };
 }
 
 interface TabLayout {
@@ -85,6 +97,7 @@ export function mergeSeen(current: State["seen"], incoming: State["seen"]): Stat
 export type Action =
   | { kind: "frame"; frame: ServerFrame }
   | { kind: "pending"; pending: Pending }
+  | { kind: "discard"; clientId: string }
   | { kind: "older"; tab: string; messages: MessageView[]; complete: boolean }
   | { kind: "seen"; seen: State["seen"] }
   | { kind: "tab"; tab: TabView }
@@ -235,6 +248,8 @@ export function reduce(state: State, action: Action): State {
       };
     case "pending":
       return { ...state, pending: [...state.pending.filter((p) => p.clientId !== action.pending.clientId), action.pending] };
+    case "discard":
+      return { ...state, pending: state.pending.filter((p) => p.clientId !== action.clientId) };
     case "older":
       if (!state.tabs.some((t) => t.id === action.tab)) return state;
       return {
@@ -296,15 +311,13 @@ function frame(state: State, f: ServerFrame): State {
     case "step": {
       const live = state.live[f.turn];
       if (!live) return state;
-      const steps = fold(live.steps, f.steps);
-      const last = steps.at(-1);
-      const clipped = last?.kind === "text" && isClippedStep(last.text, live.draft);
-      const draft = !clipped && f.steps.some((s) => s.kind === "text") ? "" : live.draft;
-      return { ...state, live: { ...state.live, [f.turn]: { ...live, steps, draft } } };
+      const next = settleDraft({ ...live, steps: fold(live.steps, f.steps) });
+      if (f.steps.some((s) => s.kind === "text")) next.draft = "";
+      return { ...state, live: { ...state.live, [f.turn]: next } };
     }
     case "delta": {
       const live = state.live[f.turn];
-      return live ? { ...state, live: { ...state.live, [f.turn]: { ...live, draft: f.text } } } : state;
+      return live ? { ...state, live: { ...state.live, [f.turn]: settleDraft({ ...live, draft: f.text }) } } : state;
     }
     case "library":
       return { ...state, library: f.sync };

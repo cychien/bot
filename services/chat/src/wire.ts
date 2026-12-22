@@ -96,6 +96,7 @@ export interface ModelChoice {
 
 export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACHMENTS_PER_MESSAGE = 10;
+export const PATH_LIMIT = 4096;
 
 export type DeskFrame =
   /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
@@ -136,7 +137,10 @@ export type DeskFrame =
   | { t: "resend"; session: SessionId; writerEpoch: number; after: string | null }
   /** Look at an ability's setup on this machine: find its targets, judge its steps, and answer with `setup`. `run` runs
    * every step that can run now, for `target` alone when it names one. Sent only to a box with the `setup` cap. */
-  | { t: "setup"; ability: string; target: string | null; run: boolean };
+  | { t: "setup"; ability: string; target: string | null; run: boolean }
+  /** The owner opened a link to a file of the workspace: upload the file for ask `id`, or answer `file` with why not.
+   * Sent only to a box with the `files` cap. */
+  | { t: "file"; id: string; path: string };
 
 /** One message said in a terminal, as the harness's transcript has it. `id` is the harness's own. */
 export interface BackfillMessage {
@@ -287,8 +291,9 @@ export type BoxFrame =
   | { t: "models"; models: ModelOption[]; harness?: HarnessId }
   /** Not durable: whether this Sprite holds the library at `commit` now; `detail` says why not. */
   | { t: "library"; commit: string; ok: boolean; detail: string | null }
-  /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push. */
-  | { t: "ask"; seq: number; turn: TurnId; question: string; options: string[]; multi: boolean }
+  /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push.
+   * `context` is what the owner needs to know to answer, in Markdown. */
+  | { t: "ask"; seq: number; turn: TurnId; question: string; context?: string; options: string[]; multi: boolean }
   /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
   | { t: "notify"; seq: number; turn: TurnId; text: string }
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
@@ -297,6 +302,8 @@ export type BoxFrame =
   | { t: "landed"; seq: number; id: string; pr: string; text: string; session?: SessionId }
   /** What an ability's setup is on this machine now. */
   | { t: "setup"; ability: string; report: SetupReport }
+  /** Not durable: why this machine cannot send the file ask `id` wants. */
+  | { t: "file"; id: string; error: string }
   /** A setup step only the bot can do: open a tab titled `title` and run `text` there as a turn. */
   | { t: "setup-turn"; ability: string; step: string; target: string | null; title: string; text: string };
 
@@ -390,6 +397,7 @@ export type DurableBoxFrame = Extract<BoxFrame, { seq: number }>;
 export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "finished" }>;
 
 export const QUESTION_LIMIT = 2000;
+export const CONTEXT_LIMIT = 8000;
 export const OPTIONS_LIMIT = 8;
 
 export const BUCKY_TOOLS = ["read_conversation", "search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "finish_silently"] as const;
@@ -506,8 +514,19 @@ export function cut(text: string, limit: number): string {
   return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
 }
 
-export function isClippedStep(text: string, reply: string): boolean {
-  return text.length === TEXT_LIMIT && reply.length > TEXT_LIMIT && text === cut(reply, TEXT_LIMIT);
+/** Whether `reply` shows a text step's words as a passage of its own, whole or as far as the wire clipped them. */
+export function showsStep(reply: string, text: string): boolean {
+  const clipped = text.length === TEXT_LIMIT && text.endsWith("…");
+  const passage = clipped ? text.slice(0, -1).trimStart() : `${text.trim()}\n\n`;
+  return `\n\n${reply.trim()}\n\n`.includes(`\n\n${passage}`);
+}
+
+/** A message heavier than this answers something; a lighter one says what comes next, and stays with the steps. In
+ * bytes, so a language that says more per character weighs the same. */
+export const ANSWER_BYTES = 600;
+
+export function isAnswer(text: string): boolean {
+  return new TextEncoder().encode(text.trim()).length > ANSWER_BYTES;
 }
 
 export function harnessId(value: unknown): value is HarnessId {
@@ -672,6 +691,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return { t: "land-stop" };
     case "library":
       return commitId(f.commit) ? { t: "library", commit: f.commit } : null;
+    case "file":
+      return id(f.id) && typeof f.path === "string" && f.path !== "" && f.path.length <= PATH_LIMIT ? { t: "file", id: f.id, path: f.path } : null;
     case "setup":
       return abilityId(f.ability) && (f.target === null || target(f.target)) && typeof f.run === "boolean" ? { t: "setup", ability: f.ability, target: f.target, run: f.run } : null;
     case "attach": {
@@ -707,7 +728,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files") } : {}),
         ...(harnesses ? { harnesses } : {}),
       };
     }
@@ -721,6 +742,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         ? { t: "steered", seq: f.seq, turn: f.turn, target: f.target, session: f.session, at: f.at } : null;
     case "reseed":
       return id(f.turn) ? { t: "reseed", turn: f.turn } : null;
+    case "file":
+      return id(f.id) && typeof f.error === "string" ? { t: "file", id: f.id, error: cut(f.error, TEXT_LIMIT) } : null;
     case "forgotten":
       return Array.isArray(f.turns) && f.turns.length <= OPEN_TURNS_LIMIT && f.turns.every(id) ? { t: "forgotten", turns: f.turns as TurnId[] } : null;
     case "switched":
@@ -782,7 +805,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!count(f.seq) || !id(f.turn) || typeof f.question !== "string" || f.question.trim() === "" || typeof f.multi !== "boolean") return null;
       if (!Array.isArray(f.options) || f.options.length > OPTIONS_LIMIT || !f.options.every((o) => typeof o === "string" && o.trim() !== "")) return null;
       const options = (f.options as string[]).map((o) => cut(o, OPTION_LIMIT));
-      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), options, multi: f.multi };
+      const context = typeof f.context === "string" && f.context.trim() !== "" ? { context: cut(f.context, CONTEXT_LIMIT) } : {};
+      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), ...context, options, multi: f.multi };
     }
     case "notify":
       if (!count(f.seq) || !id(f.turn) || typeof f.text !== "string" || f.text.trim() === "") return null;

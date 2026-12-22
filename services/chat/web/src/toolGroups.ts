@@ -63,6 +63,7 @@ export function activeLabel(tool: Tool): string {
     case "Bash": return "Running a command";
     case "Agent": return "Running an agent";
     case "Skill": return `Using ${tool.summary || "a skill"}`;
+    case "context compaction": return "Compacting the conversation";
     default: return `Using ${tool.name}`;
   }
 }
@@ -114,6 +115,8 @@ function say(key: string, n: number): string {
     case "TaskCreate":
     case "TaskUpdate":
       return "Updated the task list";
+    case "context compaction":
+      return `Compacted the conversation${n === 1 ? "" : ` ${n} times`}`;
     case "chat.ask_user":
       return n === 1 ? "Asked you a question" : `Asked you ${n} questions`;
     case "chat.notify_user":

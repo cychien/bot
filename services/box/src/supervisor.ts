@@ -17,6 +17,7 @@ import { route } from "./harness/route.ts";
 import { homedir } from "node:os";
 import { type BotHome, botHome } from "./home.ts";
 import { withSkillCommand } from "./manual.ts";
+import { TurnReply } from "./reply.ts";
 
 /** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
  * in the journal by its `finished` frame alone. */
@@ -40,6 +41,8 @@ interface Hot {
   used: boolean;
   timing?: BoxTiming & { receivedAt: number };
   inflight: TurnId | null;
+  /** What the turn in flight has told the owner so far. */
+  reply: TurnReply;
   waiting: TurnFrame[];
   warmAfterExit?: SessionRef;
   /** Started with --session-id and not yet given a turn: the journal learns of the session at its first turn, so a
@@ -356,6 +359,7 @@ export class Supervisor {
     this.record(hot, frame.turn, now);
     this.out.emit({ t: "accepted", turn: frame.turn });
     hot.inflight = frame.turn;
+    hot.reply = new TurnReply();
     const message = frame.content ?? frame.text;
     const content = frame.turn.startsWith("c:") ? withSkillCommand(message, this.home, hot.process.harness) : message;
     const input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
@@ -370,7 +374,7 @@ export class Supervisor {
 
   private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const hot = { session: session.id, used: false, inflight: null, waiting: [], unrecorded: !resume, ending: null, stale: false, gone: false } as Omit<Hot, "process"> as Hot;
+    const hot = { session: session.id, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, gone: false } as Omit<Hot, "process"> as Hot;
     const native = this.journal.native(session.id, harness);
     hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
     this.hot.set(session.id, hot);
@@ -384,6 +388,7 @@ export class Supervisor {
       if (event.t === "delta" && event.text) timing.firstTextMs ??= this.now() - timing.receivedAt;
       if (event.t === "progress" && timing.firstToolMs === null && event.steps.some((s) => s.kind === "tool")) timing.firstToolMs = this.now() - timing.receivedAt;
     }
+    if ("turn" in event && event.turn === hot.inflight) hot.reply.hear(event);
     switch (event.t) {
       case "native":
         this.journal.record({ k: "native", session: hot.session, harness: hot.process.harness, native: event.id, at: this.now() });
@@ -396,6 +401,14 @@ export class Supervisor {
         this.record(hot, event.turn, event.at);
         this.out.emit({ t: "started", turn: event.turn, session: hot.session, at: event.at, own: true });
         hot.inflight = event.turn;
+        hot.reply = new TurnReply();
+        return;
+      case "taken":
+        this.record(hot, event.turn, event.at);
+        this.out.emit({ t: "accepted", turn: event.turn });
+        this.out.emit({ t: "started", turn: event.turn, session: hot.session, at: event.at });
+        hot.inflight = event.turn;
+        hot.reply = new TurnReply();
         return;
       case "progress":
       case "ask":
@@ -415,7 +428,8 @@ export class Supervisor {
 
   /** A turn's result: send it (its durable frame is the journal's record of the finish), and give the process the next
    * waiting turn. */
-  private settle(hot: Hot, finished: Extract<HarnessEvent, { t: "finished" }>): void {
+  private settle(hot: Hot, event: Extract<HarnessEvent, { t: "finished" }>): void {
+    const finished = { ...event, reply: hot.reply.whole(event.reply, event.outcome.kind !== "done") };
     if (hot.process.closing) hot.ending ??= "reap";
     if (hot.timing && hot.inflight === finished.turn) {
       const { receivedAt, ...timing } = hot.timing;

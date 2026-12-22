@@ -1308,7 +1308,7 @@ describe("a conversation across harnesses", () => {
     await phone.send({ t: "send", bot: "brew-site", clientId: "files", text: "", attachments: refs });
     const first = box.turns()[0]!;
     await box.durable({ t: "accepted", turn: first.turn });
-    const question = { question: "Which?", options: ["North", "South"], multi: false };
+    const question = { question: "Which?", context: "**North** is nearer; South is cheaper.", options: ["North", "South"], multi: false };
     await box.durable({ t: "ask", turn: first.turn, ...question });
     await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "", usage: null, at: now() });
     await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });

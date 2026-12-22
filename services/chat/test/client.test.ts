@@ -5,7 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, desk } from "../src/desk";
 import type { Env } from "../src/env";
-import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, inbox, now, reset, rows, socket, tick, withCoding } from "./harness";
+import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, inbox, now, reset, rows, socket, tick, wakes, withCoding } from "./harness";
 import { subscriber } from "./push";
 
 const json = (text: string): unknown => JSON.parse(text);
@@ -995,6 +995,19 @@ describe("attachments", () => {
     expect(history.messages.at(-1)!.attachments).toEqual([ref]);
   });
 
+  it("takes a pasted log whole, and says so when a message is too long instead of leaving it sending", async () => {
+    const brew = await Box.connect();
+    const phone = await device();
+    const log = "2026-12-22 21:04:11 build failed: 磁碟空間不足\n".repeat(2000);
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: log });
+    expect(brew.turns().map((t) => t.text)).toEqual([log]);
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m2", text: "x".repeat(200_001) });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "m2", reason: "This message is too long. Send it as a file." }));
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m3", text: 7 });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "m3", reason: "Bucky could not read this. Reload the page and try again." }));
+    expect(await rows("SELECT client_id FROM chat_messages WHERE role = 'owner'")).toEqual([{ client_id: "m1" }]);
+  });
+
   it("refuses a message that carries another bot's attachment", async () => {
     await Box.connect();
     const phone = await device();
@@ -1062,6 +1075,58 @@ describe("attachments", () => {
     expect(await (await put("bot-brew")).json()).toEqual(ref);
     expect((await put("bot-brew", path.replace("report.html", "late.html"))).status).toBe(409);
     expect((await env.FILES!.list()).objects).toHaveLength(1);
+  });
+});
+
+describe("a link to a file of the workspace", () => {
+  const open = (path: string, session = "cs_phone") => call(`/v1/client/bots/brew-site/file?path=${encodeURIComponent(path)}`, { session, redirect: "manual" });
+  const asks = (box: Box) => box.received.flatMap((f) => (f.t === "file" ? [f] : []));
+  const put = (ask: string, name: string, body: string, { token = "bot-brew", type = "text/plain" } = {}) =>
+    call(`/v1/box/artifacts?ask=${ask}&id=0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10&name=${encodeURIComponent(name)}`, { method: "PUT", body, headers: { authorization: `Bearer ${token}`, "content-type": type } });
+
+  it("opens the file as the bot's machine has it now, text to read and anything else to download", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["files"] });
+    for (const [name, type, shown] of [["筆記.md", "text/plain", ["text/plain; charset=utf-8", "inline"]], ["sales.xlsx", "application/octet-stream", ["application/octet-stream", "attachment"]]] as const) {
+      const opened = open(`notes/${name}`);
+      await vi.waitFor(() => expect(asks(box).at(-1)).toMatchObject({ path: `notes/${name}` }));
+      const { id } = asks(box).at(-1)!;
+      expect((await put(id, name, "內容", { token: "bot-seo", type })).status).toBeGreaterThanOrEqual(400);
+      expect((await put(id, name, "內容", { type })).status).toBe(200);
+      const found = await opened;
+      expect(found.status).toBe(302);
+      const file = await call(found.headers.get("location")!, { session: "cs_phone" });
+      expect([file.headers.get("content-type"), file.headers.get("content-disposition")!.split(";")[0]]).toEqual(shown);
+      expect(new TextDecoder().decode(await file.arrayBuffer())).toBe("內容");
+      expect((await put(id, name, "內容", { type })).status).toBe(409);
+    }
+  });
+
+  it("wakes a sleeping machine for it", async () => {
+    await (await Box.connect("bot-brew", { caps: ["files"] })).leave(1000, "sleeping");
+    const opened = open("notes.md");
+    await vi.waitFor(async () => expect(await wakes()).toHaveLength(1));
+    const box = await Box.connect("bot-brew", { caps: ["files"] });
+    expect((await put(asks(box)[0]!.id, "notes.md", "awake")).status).toBe(200);
+    expect((await opened).status).toBe(302);
+  });
+
+  it("says why a file does not open, and no name or reason becomes markup", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["files"] });
+    const opened = open("notes/<img src=x>.md");
+    await vi.waitFor(() => expect(asks(box)).toHaveLength(1));
+    await box.send({ t: "file", id: asks(box)[0]!.id, error: "There is no such file <b>now</b>." });
+    const page = await opened;
+    expect([page.status, page.headers.get("content-security-policy")]).toEqual([404, "default-src 'none'; style-src 'unsafe-inline'"]);
+    const html = await page.text();
+    expect(html).toContain("There is no such file &lt;b&gt;now&lt;/b&gt;.");
+    expect(html).not.toContain("<img");
+    expect((await open("notes.md", "")).status).toBe(401);
+  });
+
+  it("asks for an update when the machine is too old to send files", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["terminal"] });
+    expect(await (await open("notes.md")).text()).toContain("Update this bot&#39;s machine");
+    expect(asks(box)).toEqual([]);
   });
 });
 
@@ -1261,7 +1326,7 @@ describe("push", () => {
     const t = box.turns()[0]!;
     await box.durable({ t: "accepted", turn: t.turn });
     await box.durable({ t: "started", turn: t.turn, session: t.session.id, at: now() });
-    const ask = { t: "ask" as const, turn: t.turn, question: "Which market should I research?\nThe site sells in both.", options: ["Taiwan", "Japan"], multi: false };
+    const ask = { t: "ask" as const, turn: t.turn, question: "Which market should I research?\nThe site sells in both.", context: "Taiwan has **3x** the searches.", options: ["Taiwan", "Japan"], multi: false };
     const seq = await box.durable(ask);
     await box.send({ ...ask, seq });
     await box.durable({ t: "notify", turn: t.turn, text: "PR #12 is ready for your review." });
@@ -1276,7 +1341,7 @@ describe("push", () => {
     ]);
     const cards = () => phone.frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card);
     expect(cards()).toEqual([
-      { id: `q:${t.turn}:${seq}`, ability: "bucky", card: "question", data: { question: "Which market should I research?\nThe site sells in both.", options: ["Taiwan", "Japan"], multi: false }, state: "open", outcome: null },
+      { id: `q:${t.turn}:${seq}`, ability: "bucky", card: "question", data: { question: "Which market should I research?\nThe site sells in both.", context: "Taiwan has **3x** the searches.", options: ["Taiwan", "Japan"], multi: false }, state: "open", outcome: null },
     ]);
     expect(phone.frames.some((f) => f.t === "event" && f.kind === "message" && f.message.role === "note" && f.message.text === "PR #12 is ready for your review.")).toBe(true);
 

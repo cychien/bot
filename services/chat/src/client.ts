@@ -6,6 +6,7 @@ import { githubLabel } from "../../gateway/src/connector";
 import { clientDevice } from "../../gateway/src/principal";
 import type { ClientSite } from "../../gateway/src/contract";
 import { FOUNDER, type SignedIn } from "../../gateway/src/identity";
+import { escapeHtml } from "../../gateway/src/util";
 import { attachmentKey, attachmentName, isAccountAttachment } from "./attachments";
 import { deskOf } from "./desk";
 import type { Env } from "./env";
@@ -141,25 +142,50 @@ async function upload(request: Request, env: Env, session: SignedIn): Promise<Re
   return json(ref);
 }
 
-const INLINE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+const INLINE = new Map([
+  ...["image/png", "image/jpeg", "image/gif", "image/webp"].map((type) => [type, type] as const),
+  ["text/plain", "text/plain; charset=utf-8"],
+]);
 
-/** An attachment for the owner's devices. Only a plain image shows inline; anything else downloads, sandboxed, so a
- * file the owner attached never runs as the app's own page. */
+/** An attachment for the owner's devices. Only a plain image or plain text shows inline; anything else downloads,
+ * sandboxed, so a file never runs as the app's own page. */
 async function attachment(env: Env, key: string, session: SignedIn): Promise<Response> {
   const object = isAccountAttachment(key, session.account) ? await env.FILES?.get(key) : null;
   if (!object) return json({ error: "not_found" }, 404);
-  const type = object.httpMetadata?.contentType ?? "";
+  const type = INLINE.get(object.httpMetadata?.contentType ?? "");
   const name = key.slice(key.lastIndexOf("/") + 1);
   return new Response(object.body, {
     headers: {
-      "content-type": INLINE.has(type) ? type : "application/octet-stream",
-      "content-disposition": `${INLINE.has(type) ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "content-type": type ?? "application/octet-stream",
+      "content-disposition": `${type ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
       "content-length": String(object.size),
       "cache-control": "private, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
       "content-security-policy": "sandbox; default-src 'none'",
     },
   });
+}
+
+/** The file a link in a bot's words names, as it is in the bot's workspace now, opened in a tab of its own. */
+async function workspaceFile(env: Env, session: SignedIn, bot: string, path: string): Promise<Response> {
+  const file = await deskOf(env, session.account).workspaceFile(bot, path);
+  if ("key" in file) return redirect(`/v1/client/attachments/${encodeURIComponent(file.key)}`, []);
+  const name = escapeHtml(path.slice(path.lastIndexOf("/") + 1) || path);
+  return new Response(
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${name}</title><style>
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#fff;color:#1d1d1f;font:15px/1.5 system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:380px;padding:24px;text-align:center;overflow-wrap:anywhere}h1{margin:0;font-size:18px;font-weight:600}p{margin:6px 0 0;color:#58585c}
+</style></head><body><main><h1>Could not open ${name}</h1><p>${escapeHtml(file.error)}</p></main></body></html>`,
+    {
+      status: 404,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'",
+      },
+    },
+  );
 }
 
 /** A bot's picture. Its URL names the picture's hash, so it is cached for good and a replaced one 404s. */
@@ -510,6 +536,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
   if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env, session);
   if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)), session);
+  const file = /^\/v1\/client\/bots\/([^/]+)\/file$/.exec(path);
+  if (file && method === "GET") return workspaceFile(env, session, decodeURIComponent(file[1]!), new URL(request.url).searchParams.get("path") ?? "");
   const avatar = /^\/v1\/client\/bots\/([^/]+)\/avatar\/([0-9a-f]{24})$/.exec(path);
   if (avatar && method === "GET") return botAvatar(env, session, decodeURIComponent(avatar[1]!), avatar[2]!);
   const ticket = /^\/v1\/client\/terminal\/(tt_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];

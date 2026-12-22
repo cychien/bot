@@ -20,7 +20,8 @@ import { type ComposerCommand, commandSummary, composerCommands, groupedSuggesti
 import { ConversationScroll, atBottom } from "./conversationScroll";
 import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
-import { type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
+import { pastedFile, preview } from "./longText";
+import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
 import { modelCommand } from "./models";
 import { chatHistory, composerOffers } from "./api";
@@ -78,6 +79,7 @@ interface Props extends SessionProps {
   onWake: () => void;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onResend: (pending: Pending) => void;
+  onDiscard: (pending: Pending) => void;
   onStop: () => void;
   onFresh: () => void;
   onRetry: () => void;
@@ -447,7 +449,7 @@ function Conversation(props: Props) {
   }, [props, loadingOlder]);
 
   return (
-    <>
+    <BotFiles value={bot.id}>
       <div
         hidden={terminal}
         ref={scroller}
@@ -483,14 +485,15 @@ function Conversation(props: Props) {
           {pending.map((p) => (
             <div key={p.clientId} className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
               <Attachments items={p.attachments} />
-              {p.text && <div className={cx(OWNER_BUBBLE, p.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : "opacity-70")}><OwnerText text={p.text} skills={skills} /></div>}
+              {p.text && <OwnerBubble text={p.text} skills={skills} className={p.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : "opacity-70"} />}
               <p className="m-0 text-12 text-ink-3">
                 {p.failed ? (
                   <>
                     <span className="text-bad">{p.failed}</span>{" "}
-                    <button type="button" className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink underline underline-offset-3" onClick={() => props.onResend(p)}>
-                      Retry
-                    </button>
+                    <span className="inline-flex gap-2.5">
+                      <UnsentAction label="Retry" onClick={() => props.onResend(p)} />
+                      <UnsentAction label="Delete" onClick={() => props.onDiscard(p)} />
+                    </span>
                   </>
                 ) : (
                   "Sending…"
@@ -558,11 +561,37 @@ function Conversation(props: Props) {
           onStop={props.onStop}
         />
       )}
-    </>
+    </BotFiles>
   );
 }
 
-const OWNER_BUBBLE = "max-w-full rounded-[19px] bg-subtle px-4 py-2 text-15 leading-[1.5] whitespace-pre-wrap [overflow-wrap:anywhere]";
+function UnsentAction({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button type="button" className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink underline underline-offset-3" onClick={onClick}>
+      {label}
+    </button>
+  );
+}
+
+function OwnerBubble({ text, skills, className }: { text: string; skills: ReadonlySet<string>; className?: string }) {
+  const start = useMemo(() => preview(text), [text]);
+  const [whole, setWhole] = useState(false);
+  return (
+    <div className={cx("max-w-full rounded-[19px] bg-subtle px-4 py-2 text-15 leading-[1.5] whitespace-pre-wrap [overflow-wrap:anywhere]", className)}>
+      <OwnerText text={whole ? text : start ?? text} skills={skills} />
+      {start !== null && (
+        <button
+          type="button"
+          aria-expanded={whole}
+          onClick={() => setWhole(!whole)}
+          className="m-0 mt-1 block cursor-pointer border-0 bg-transparent p-0 font-sans text-13 font-medium text-ink-2 outline-none hover:text-ink focus-visible:underline max-md:min-h-9"
+        >
+          {whole ? "Show less" : "Show more"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 /** What an empty tab shows: the computer being set up, a new bot ready for its first message, or a new line of work. */
 function Empty({ bot, main }: { bot: BotView; main: boolean }) {
@@ -630,11 +659,7 @@ const Message = memo(function Message({ message, skills, reveal, onAnswer, offli
     return (
       <div className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
         <Attachments items={message.attachments} />
-        {message.text && (
-          <div className={OWNER_BUBBLE}>
-            <OwnerText text={message.text} skills={skills} />
-          </div>
-        )}
+        {message.text && <OwnerBubble text={message.text} skills={skills} />}
       </div>
     );
   return (
@@ -713,14 +738,14 @@ function progressLabel(bot: BotView, live: Live, running: number, writing: boole
 }
 
 function LiveTurn({ bot, live, running, reveal }: { bot: BotView; live: Live; running: number; reveal?: ReplyMotion }) {
-  const { steps, text } = liveReply(live);
+  const { steps, text, writing } = liveReply(live);
   return (
     <BotReply
       turn={live.turn.id}
       reveal={reveal}
       process={steps.length ? { steps, omitted: 0 } : null}
       text={text}
-      status={progressLabel(bot, live, running, !!text)}
+      status={progressLabel(bot, live, running, writing)}
       startedAt={live.turn.startedAt}
     />
   );
@@ -816,7 +841,8 @@ function Composer(props: {
   const picker = useRef<HTMLInputElement>(null);
   const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
-  const ready = !offline && !uploading && uploads.every((u) => u.ref) && (text.trim() !== "" || uploads.length > 0);
+  const written = text.trim() !== "" || uploads.length > 0;
+  const ready = !offline && !uploading && uploads.every((u) => u.ref) && written;
 
   useLayoutEffect(() => {
     selectedOption.current?.scrollIntoView({ block: "nearest" });
@@ -1002,9 +1028,10 @@ function Composer(props: {
         }}
         onPaste={(e) => {
           const files = [...e.clipboardData.files];
-          if (files.length) {
+          const long = files.length ? null : pastedFile(text, e.clipboardData.getData("text/plain"));
+          if (files.length || long) {
             e.preventDefault();
-            add(files);
+            add(long ? [long] : files);
           }
         }}
         onKeyDown={(e) => {
@@ -1058,11 +1085,21 @@ function Composer(props: {
         />
         <span className="flex-1" />
         {props.model}
-        {busy ? (
-          <button type="button" onClick={props.onStop} aria-label="Stop" title="Stop" className="m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus">
-            <span className="block size-2.5 rounded-[2px] bg-white" />
+        {busy && (
+          <button
+            type="button"
+            onClick={props.onStop}
+            aria-label="Stop"
+            title="Stop"
+            className={cx(
+              "m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 p-0 outline-none focus-visible:shadow-focus",
+              written ? "bg-subtle text-ink hover:bg-line" : "bg-ink text-white hover:bg-ink/90",
+            )}
+          >
+            <span className="block size-2.5 rounded-[2px] bg-current" />
           </button>
-        ) : (
+        )}
+        {(!busy || written) && (
           <button aria-label="Send" title="Send" disabled={!ready} className="m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus disabled:cursor-default disabled:bg-ink/65 disabled:opacity-100">
             <Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} />
           </button>

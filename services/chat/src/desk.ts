@@ -42,7 +42,7 @@ import { inlineSkills, skillInput } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript } from "./clientwire";
+import { type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, type LibrarySync, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -76,7 +76,7 @@ import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSION, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
 import { newTicket, terminal } from "./terminal";
-import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
 import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
@@ -98,12 +98,24 @@ interface Attachment {
   setup?: boolean;
   warm?: boolean;
   steer?: boolean;
+  files?: boolean;
   synced?: number;
   sprite: string;
   token: string;
   checkedAt: number;
   at?: number;
 }
+
+/** A file the owner waits for, until the bot's machine uploads it or says why it cannot. Kept in memory: the request
+ * that waits keeps the Desk there with it. */
+interface FileAsk {
+  bot: string;
+  path: string;
+  settle: (answer: AttachmentRef | { error: string }) => void;
+}
+
+/** Longer than a machine takes to wake, dial in and upload. */
+const FILE_WAIT_MS = 60_000;
 
 /** A conversation the owner's terminal holds: its Terminal's ticket, the size it opened at, and how far the box's
  * backfill got. `attaching` until the box's TUI dialed, `attached`, then `detaching` from the end until the last page. */
@@ -246,6 +258,7 @@ export class Desk extends DurableObject<Env> {
   private readonly discovery: ContextIndex;
   /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
   private readonly rechecks = new Map<WebSocket, Promise<boolean>>();
+  private readonly fileAsks = new Map<string, FileAsk>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -338,7 +351,10 @@ export class Desk extends DurableObject<Env> {
   private async clientMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     if (!(await this.clientServed(ws, Date.now())) || typeof data !== "string") return;
     const frame = parseClientFrame(data);
-    if (!frame) return;
+    if (!frame) {
+      const refused = unreadable(data);
+      return refused ? send(ws, refused) : undefined;
+    }
     const now = Date.now();
     this.dropSilent(now);
     switch (frame.t) {
@@ -1091,6 +1107,45 @@ export class Desk extends DurableObject<Env> {
     if (files.length >= ATTACHMENTS_PER_MESSAGE) return `A reply holds at most ${ATTACHMENTS_PER_MESSAGE} files.`;
     if (!record) return "ready";
     this.sql.exec("UPDATE turns SET artifacts = ? WHERE id = ?", JSON.stringify([...files, ref]), id);
+    return "attached";
+  }
+
+  /** A file of the bot's workspace as it is now, for the owner who opened a link to it: its machine is woken for it. */
+  async workspaceFile(bot: string, path: string): Promise<AttachmentRef | { error: string }> {
+    const project = this.project(bot);
+    if (!project) return { error: "This bot is not here any more." };
+    if (!path || path.length > PATH_LIMIT) return { error: "This link does not name a file." };
+    if (!reachable(project)) return { error: `${project.label ?? project.name}'s computer is not ready yet.` };
+    const id = crypto.randomUUID();
+    const timedOut = { error: `${project.label ?? project.name}'s computer did not answer. Try again in a moment.` };
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      return await new Promise<AttachmentRef | { error: string }>((settle) => {
+        const ask = { bot: project.name, path, settle };
+        this.fileAsks.set(id, ask);
+        timer = setTimeout(() => settle(timedOut), FILE_WAIT_MS);
+        const socket = this.socket(project.sprite);
+        if (socket) this.askFile(socket, id, ask);
+        else this.warm(project, null, Date.now());
+      });
+    } finally {
+      clearTimeout(timer);
+      this.fileAsks.delete(id);
+    }
+  }
+
+  private askFile(ws: WebSocket, id: string, ask: FileAsk): void {
+    if (attachment(ws).files) this.send(ws, { t: "file", id, path: ask.path });
+    else ask.settle({ error: "Update this bot's machine to open its files from the chat." });
+  }
+
+  /** The bot's machine uploads the file ask `id` wants: "ready" while someone waits for it, "attached" once stored. */
+  boxFile(who: Identity, id: string, ref: AttachmentRef, stored: boolean): string {
+    const ask = this.fileAsks.get(id);
+    const bot = this.botForBox(who);
+    if (!ask || ask.bot !== bot || !isBotAttachment(ref.key, this.account(), bot)) return "Nobody waits for this file any more.";
+    if (!stored) return "ready";
+    ask.settle(ref);
     return "attached";
   }
 
@@ -2098,6 +2153,11 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "library") return this.libraryOf(sprite, frame);
     if (frame.t === "setup") return this.setupOf(sprite, frame, now);
     if (frame.t === "setup-turn") return this.setupTurn(sprite, frame, now);
+    if (frame.t === "file") {
+      const ask = this.fileAsks.get(frame.id);
+      if (ask && ask.bot === this.projectOfSprite(sprite)?.name) ask.settle({ error: frame.error });
+      return;
+    }
     if (frame.t === "ask" || frame.t === "notify") {
       this.needsOwner(sprite, frame, now);
       return this.send(ws, { t: "ack", seq: frame.seq });
@@ -2240,7 +2300,7 @@ export class Desk extends DurableObject<Env> {
       id: `q:${frame.turn}:${frame.seq}`,
       ability: BUILT_IN,
       card: "question",
-      data: { question: frame.question, options: frame.options, multi: frame.multi },
+      data: { question: frame.question, ...(frame.context ? { context: frame.context } : {}), options: frame.options, multi: frame.multi },
       state: "open",
       outcome: null,
     };
@@ -2416,7 +2476,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer") });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), files: !!frame.caps?.includes("files") });
     this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -2429,6 +2489,7 @@ export class Desk extends DurableObject<Env> {
     this.botChanged(frame.project);
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
     if (attachment(ws).setup) this.setupOnWake(frame.project, ws, now);
+    for (const [id, ask] of this.fileAsks) if (ask.bot === frame.project) this.askFile(ws, id, ask);
   }
 
   /** On every link open: the setup asks that waited for this box, then a fresh look at each ability whose machine
@@ -2870,6 +2931,7 @@ export class Desk extends DurableObject<Env> {
   private paused(name: string, message: string): void {
     const row = this.projectRow(name);
     if (!row) return;
+    for (const ask of this.fileAsks.values()) if (ask.bot === name) ask.settle({ error: message });
     this.sql.exec("UPDATE projects SET rings = ?, told = 'paused' WHERE name = ?", DOORBELL_TRIES, name);
     if (row.told === "paused") return;
     this.post({ bot: name, role: "note", text: `${this.project(name)?.label ?? name} is paused. ${message}` }, Date.now());

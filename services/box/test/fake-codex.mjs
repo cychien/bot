@@ -6,7 +6,11 @@
 //
 // Messages: "slow:<ms>" waits before answering, "die" exits mid-turn, "limit" fails the turn on the usage limit,
 // "tool" runs a command first, "bg:<ms>" starts a command that outlives its turn by <ms>, "blocked" fails with an
-// HTML 403, "model?" says the model and effort of the turn; anything else is echoed.
+// HTML 403, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes meanwhile, "answer first" says a
+// long answer before it works, "team" starts an agent that talks, runs a command and outlives the turn, "new work"
+// reports an item nobody has heard of, "stream:<n>" streams n words 30 ms apart, "model?" says the model and effort of
+// the turn, "last words?" says the last message put into the thread's history, "deaf" never ends and ignores an
+// interrupt; anything else is echoed. Like the real one, it forgets a message an interrupt cut off.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -29,7 +33,9 @@ const notify = (method, params) => write({ method, params });
 const answer = (id, result) => write({ id, result });
 const refuse = (id, code, message) => write({ id, error: { code, message } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const item = (threadId, it, state = "completed") => notify(`item/${state}`, { threadId, turnId: "t", item: it });
 const threadFile = (id) => join(state, `${id}.thread`);
+const wordsFile = (id) => join(state, `${id}.words`);
 
 let thread = null;
 let current = null;
@@ -41,7 +47,20 @@ let responded;
 async function run(turnId, text, model, effort) {
   notify("turn/started", { threadId: thread, turn: { id: turnId, status: "inProgress", items: [], error: null } });
   if (text === "die") return process.stdout.write("", () => process.exit(137));
+  if (text === "deaf") {
+    current.deaf = true;
+    return;
+  }
+  if (text === "last words?") text = existsSync(wordsFile(thread)) ? readFileSync(wordsFile(thread), "utf8") : "none";
   if (text.startsWith("slow:")) await sleep(Number(text.slice(5)));
+  if (current?.id !== turnId) return;
+  if (text.startsWith("steps:")) {
+    for (let i = 1, last = Number(text.slice(6)); i <= last; i++) {
+      item(thread, { type: "commandExecution", id: `s${i}`, command: `step ${i}`, exitCode: null }, "started");
+      await sleep(100);
+      item(thread, { type: "commandExecution", id: `s${i}`, command: `step ${i}`, aggregatedOutput: "ok", exitCode: 0 });
+    }
+  }
   if (current?.id !== turnId) return;
   if (current.steers.length) text = current.steers.join(" ");
   const done = (status, error = null) => {
@@ -56,6 +75,32 @@ async function run(turnId, text, model, effort) {
   if (text === "blocked") {
     notify("error", { threadId: thread, turnId, willRetry: true, error: { message: "unexpected status 403 Forbidden: <html><head><title>Unable to load site</title></head></html>", codexErrorInfo: null, additionalDetails: null } });
     return;
+  }
+  if (text === "answer first") {
+    item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_ANSWER, phase: "commentary" });
+    item(thread, { type: "fileChange", id: "w1", changes: [{ path: "notes.md" }], status: "completed" });
+  }
+  if (text === "team") {
+    item(thread, { type: "subAgentActivity", id: "a1", kind: "started", agentThreadId: "helper", agentPath: "/root/check it" });
+    notify("turn/started", { threadId: "helper", turn: { id: "helper-turn", status: "inProgress", items: [], error: null } });
+    item("helper", { type: "agentMessage", id: "h1", text: "" }, "started");
+    notify("item/agentMessage/delta", { threadId: "helper", turnId: "helper-turn", itemId: "h1", delta: "subagent words" });
+    item("helper", { type: "commandExecution", id: "a2", command: "npm test", exitCode: null }, "started");
+    item("helper", { type: "commandExecution", id: "a2", command: "npm test", aggregatedOutput: "ok", exitCode: 0 });
+    setTimeout(() => {
+      item("helper", { type: "agentMessage", id: "h1", text: "subagent words" });
+      notify("turn/completed", { threadId: "helper", turn: { id: "helper-turn", status: "completed", items: [], error: null } });
+    }, 300);
+  }
+  if (text === "compact now") for (const state of ["started", "completed"]) item(thread, { type: "contextCompaction", id: "c1" }, state);
+  if (text === "new work") item(thread, { type: "hologramRender", id: "n1", status: "completed" });
+  if (text.startsWith("stream:")) {
+    item(thread, { type: "agentMessage", id: "stream", text: "" }, "started");
+    for (let i = 1; i <= Number(text.slice(7)); i++) {
+      notify("item/agentMessage/delta", { threadId: thread, turnId, itemId: "stream", delta: `${i} ` });
+      await sleep(30);
+      if (current?.id !== turnId) return;
+    }
   }
   if (text === "native tools") {
     notify("item/completed", { threadId: thread, turnId, item: { type: "webSearch", id: "search", query: "Python release notes" } });
@@ -140,7 +185,12 @@ async function handle(m) {
       current.steers.push(text);
       return answer(m.id, { turnId: current.id });
     }
+    case "thread/inject_items":
+      if (p.threadId !== thread) return refuse(m.id, -32600, `no thread ${p.threadId}`);
+      for (const it of p.items) if (it.type === "message" && it.role === "assistant") writeFileSync(wordsFile(thread), it.content.map((c) => c.text).join(""));
+      return answer(m.id, {});
     case "turn/interrupt":
+      if (current?.deaf) return;
       answer(m.id, {});
       if (current?.id === p.turnId) {
         current = null;

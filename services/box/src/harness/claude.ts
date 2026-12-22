@@ -7,14 +7,14 @@ import type { ModelChoice, Outcome, TurnId } from "../../../chat/src/wire.ts";
 import { Background as Tasks } from "../background.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { FRESH_READING, INITIALIZE_LINE, LIMIT, type Reading, childEnv, choiceArgs, choiceLines, inTerminal, limitResetsAt, mcpConfig, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
+import { FRESH_READING, INITIALIZE_LINE, INTERRUPT_LINE, LIMIT, type Reading, childEnv, choiceArgs, choiceLines, inTerminal, limitResetsAt, mcpConfig, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
 import { SECRET_ENV } from "../owner.ts";
 import { botHome, claudeArgs } from "../home.ts";
 import { claudeMessages, claudeModel, claudeProjectDir, readText } from "./transcripts.ts";
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
-import { NativeInteraction, UNSUPPORTED_REQUEST, sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
+import { NativeInteraction, STOP_GRACE_MS, UNSUPPORTED_REQUEST, sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
 
 export const END_GRACE_MS = 10_000;
 const TAIL_LIMIT = 4000;
@@ -97,6 +97,8 @@ class ClaudeSession implements HarnessSession {
   private readonly child: ChildProcess;
   private readonly tasks: Tasks;
   private inflight: TurnId | null = null;
+  /** A message offered to a running turn, until Claude Code reads it. */
+  private offered: { turn: TurnId; uuid: string } | null = null;
   private readonly interaction = new NativeInteraction();
   private reading: Reading = FRESH_READING;
   private choice: ModelChoice;
@@ -148,18 +150,36 @@ class ClaudeSession implements HarnessSession {
     this.reading = { ...this.reading, turn: input.turn, started: false };
     this.active = this.now();
     const choice = input.choice ?? this.choice;
-    this.child.stdin?.write(choiceLines(this.choice, choice) + userLine(input.content));
+    // A message offered to the last turn is already in Claude Code's own queue: written again, it would run twice.
+    const queued = this.offered?.turn === input.turn;
+    this.child.stdin?.write(choiceLines(this.choice, choice) + (queued ? "" : userLine(input.content)));
+    if (queued) this.offered = null;
     this.choice = choice;
   }
 
+  /** Claude Code reads a message written during a turn between two of its tool calls, as its own prompt box does, and
+   * runs one it had no chance to read, or a slash command, as the next turn. */
+  steer({ turn, content, choice }: TurnInput): void {
+    if (this.inflight === null || this.ending !== null || this.offered) return;
+    if (choice && (choice.model !== this.choice.model || choice.effort !== this.choice.effort)) return;
+    const uuid = randomUUID();
+    this.offered = { turn, uuid };
+    this.child.stdin?.write(userLine(content, uuid));
+  }
+
+  /** Claude Code writes a turn it ends itself to the session; one killed under it is lost from there. */
   interrupt(): void {
     if (this.ending !== null) return;
     this.ending = "stop";
-    this.signal("SIGTERM");
+    if (this.inflight === null || !this.reading.started) return this.signal("SIGTERM");
+    this.child.stdin?.write(INTERRUPT_LINE);
+    const timer = setTimeout(() => this.signal("SIGTERM"), STOP_GRACE_MS);
+    this.child.once("exit", () => clearTimeout(timer));
   }
 
   background(stuckMs: number): Background {
-    return { working: this.tasks.pending(), holds: this.tasks.holds(this.child.pid, stuckMs) };
+    const offered = this.offered !== null;
+    return { working: offered || this.tasks.pending(), holds: offered || this.tasks.holds(this.child.pid, stuckMs) };
   }
 
   lastActivity(): number {
@@ -197,7 +217,10 @@ class ClaudeSession implements HarnessSession {
       }) + "\n");
       return;
     }
-    if (this.inflight === null && this.ending === null && ((message.type === "system" && this.initialized) || (message.type === "assistant" && !message.subagent))) this.own();
+    // Told to the model about the tools a Stop cut off, not said by them.
+    if (message.type === "results" && this.ending === "stop") return;
+    if (message.type === "user" && this.offered && message.uuid === this.offered.uuid) return this.heeded(this.offered.turn);
+    if (this.inflight === null && this.ending === null && ((message.type === "system" && this.initialized && !this.offered) || (message.type === "assistant" && !message.subagent))) this.own();
     if (message.type === "system") {
       this.initialized = true;
       this.on({ t: "offers", commands: message.commands, skills: message.skills });
@@ -210,11 +233,23 @@ class ClaudeSession implements HarnessSession {
       else if (emit.t === "progress" || emit.t === "delta") this.on(emit);
       else if (emit.t === "finished") {
         this.inflight = null;
-        const outcome = this.interaction.outcome(emit.turn, emit.outcome, emit.reply);
+        const stopped = this.ending === "stop" && emit.outcome.kind !== "done";
+        const outcome = this.interaction.outcome(emit.turn, stopped ? { kind: "stopped" } : emit.outcome, emit.reply);
         const reply = outcome.kind === "native-required" || (outcome.nativeUnavailable && outcome.kind === "error") ? draft : emit.reply;
         this.on({ t: "finished", turn: emit.turn, outcome, reply, usage: emit.usage, at: emit.at });
+        if (this.ending === "stop") this.signal("SIGTERM");
       }
     }
+  }
+
+  /** Claude Code read the message offered to it. A turn it started itself gives way: the message is the owner's. */
+  private heeded(turn: TurnId): void {
+    this.offered = null;
+    if (this.inflight !== null && !this.inflight.startsWith("own:")) return this.on({ t: "steered", turn, target: this.inflight, at: this.now() });
+    if (this.inflight !== null) this.finish(this.inflight, { kind: "done" });
+    this.inflight = turn;
+    this.reading = { ...this.reading, turn, started: true };
+    this.on({ t: "taken", turn, at: this.now() });
   }
 
   /** A turn Claude Code started itself, when a background task it ran ended. */

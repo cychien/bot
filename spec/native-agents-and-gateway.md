@@ -7,6 +7,9 @@ Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責
 - 既有對話從 Chat 開啟時，Terminal 接管同一個 native session。Desk 以 writer epoch 約束並行寫入，Box 關閉 Chat 程序後才啟動 TUI。回 Chat 時，Box 在終止 TUI 後匯回該 session 可讀的訊息。
 - Chat 遇到尚未支援的 host request 時會回覆協定錯誤，讓 agent 自行決定能否換方法。若 harness 完成並給出答覆，保留答覆和狀態，在 Chat 標示曾有互動無法處理。發生錯誤或中斷時也保留原始狀態。若 harness 回報完成卻沒有答覆，Chat 和 Inbox 會提供原生接續入口。Bucky 不代替使用者批准，也不自動重送可能已生效的操作。
 - 使用者在執行中補充指令時，Desk 僅向支援 steering 的 Box 提議合併佇列首筆。Box 檢查目前 session 的能力。只有收到對應的確認，Desk 才會把該訊息記到執行中的 harness。未確認的訊息仍在佇列，稍後照常送出。
+- 回覆以 owner 在原生 CLI 會看到的內容為準。Harness 結束回合時只交出最後一則訊息。若它在繼續工作前已給出完整回答，Box 會把那段回答一併放進回覆。
+- 按 Stop 時，Box 先請 harness 自行中斷，2 秒內沒有回應才結束程序。已寫出的內容留在回覆，也留在該 session 的原生紀錄，下一則訊息可以接著做。
+- Subagent 的工具操作列為過程，它說的話不算 bot 的回覆。Adapter 不認得的工作類型以 harness 自己的名稱顯示。這些規則寫在 [harness 合約](../services/box/src/harness/harness.ts)，每個 harness 都要通過 `services/box/test/harness-contract.test.ts`。
 - 空白對話可直接開原生 TUI。既有對話也可從 Session actions 開一個 separate native session。它們使用相同 bot 的工作目錄與 harness。獨立 session 的檔案留在 workspace，對話由 harness 管理。目前原生啟動缺少跨 harness 的 session identity 回傳協定，因此不從多份 native transcript 猜測要接哪一條。
 - 可自行配置的 Box 可在本機 `config.json` 設定 `modelAuth: { "kind": "native" }`。CLI 使用該執行環境的原生 provider 設定與憑證，Codex Chat 也沿用原生的 sandbox 與 approval 設定。此方式適用於已能註冊的隔離 Box。使用短效 machine session 的代管環境仍走 Gateway。
 

@@ -438,6 +438,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, composing: true })}
                 onSend={sendHere}
                 onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
+                onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}
                 onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
                 onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
                 onFresh={() => {

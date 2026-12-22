@@ -180,6 +180,20 @@ describe("routing and delivery", () => {
     expect(processOf([step], "Other " + reply)?.steps).toEqual([step]);
   });
 
+  it("leaves out every answer the reply shows, and counts what it omits in the transcript", () => {
+    const answer = "The checkout prices the cart, reserves stock and charges the card. ".repeat(12).trim();
+    const long = "長".repeat(TEXT_LIMIT + 50);
+    const reads = Array.from({ length: 101 }, (_, i) => ({ kind: "tool" as const, name: "Read", summary: `${i}.ts` }));
+    const steps: Step[] = [{ kind: "text", text: "Reading." }, { kind: "text", text: answer }, { kind: "text", text: cut(long, TEXT_LIMIT) }, reads[0]!, { kind: "text", text: "Saved." }];
+    const reply = `${answer}\n\n${long}\n\nSaved.`;
+    expect(processOf(steps, reply)!.steps.map((s) => (s.kind === "text" ? s.text : s.name))).toEqual(["Reading.", "Read"]);
+    expect(processOf(steps, "Reading.")!.steps).toHaveLength(4);
+    const many = [...steps.slice(0, 3), ...reads, { kind: "text" as const, text: "Saved." }];
+    const process = processOf(many, reply)!;
+    expect([process.omitted, process.steps.length]).toEqual([4, 100]);
+    expect(activitySteps(process, transcript(many)).filter((s) => s.kind === "tool")).toHaveLength(101);
+  });
+
   it("folds each result into its tool call, and drops the closing words the reply shows", () => {
     const steps: Step[] = [
       { kind: "text", text: "Checking the build." },
@@ -253,6 +267,8 @@ describe("a process as the client reads it", () => {
       "Ran 2 shell commands · Read 1 file · Edited 2 files · Searched for 2 patterns",
     );
     expect(phrase([tool("Skill", "seo-data"), tool("tools.run"), tool("tools.run"), tool("WebSearch")])).toBe("Used seo-data · Used tools.run 2 times · Searched the web");
+    expect(phrase([tool("context compaction")])).toBe("Compacted the conversation");
+    expect(activeLabel(tool("context compaction"))).toBe("Compacting the conversation");
     expect(phrase([tool("Write"), tool("Task"), tool("TodoWrite")])).toBe("Wrote 1 file · Ran 1 agent · Updated the task list");
     expect(phrase([tool("chat.ask_user"), tool("chat.notify_user"), tool("chat.notify_user")])).toBe("Asked you a question · Notified you 2 times");
   });

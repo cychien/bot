@@ -13,6 +13,7 @@
       "title": "Question",
       "data": {
         "question": { "type": "longtext" },
+        "context": { "type": "longtext", "required": false },
         "options": { "type": "list", "required": false },
         "multi": { "type": "toggle", "required": false }
       },
@@ -20,7 +21,9 @@
       "view": {
         "root": "card",
         "elements": {
-          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["question", "choices", "hint"] },
+          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["context", "divider", "question", "choices", "hint"] },
+          "context": { "type": "Markdown", "props": { "text": { "$state": "/data/context" } }, "visible": { "$state": "/data/context" } },
+          "divider": { "type": "Divider", "props": {}, "visible": { "$state": "/data/context" } },
           "question": { "type": "Markdown", "props": { "text": { "$state": "/data/question" } } },
           "choices": {
             "type": "Choices",

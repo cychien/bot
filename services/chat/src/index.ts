@@ -3,6 +3,7 @@
 //
 //   GET  /v1/box/connect      a bot Sprite's box WebSocket, under its bot token -> its account's Desk
 //   GET  /v1/box/attachments/<key>  a file the owner attached for this Sprite's bot, under its bot token
+//   PUT  /v1/box/artifacts    a file of this Sprite's workspace: for a turn's reply, or for the owner who opened a link
 //   GET  /v1/box/terminal/<ticket>  a box's PTY socket for an open terminal, under its bot token -> the Terminal
 //   /v1/client/*              the chat client: sign-in, its session cookie, its WebSocket to its account's Desk (client.ts)
 //   anything else             the client's static files (web/dist)
@@ -76,10 +77,12 @@ async function boxArtifact(request: Request, env: Env, url: URL): Promise<Respon
   if (!box) return new Response(null, { status: 401 });
   const bot = await box.desk.botForBox(box.who);
   if (!bot) return new Response(null, { status: 403 });
+  const ask = url.searchParams.get("ask");
   const turn = url.searchParams.get("turn") ?? "";
+  const wanted = ask ?? turn;
   const id = url.searchParams.get("id") ?? "";
   const name = attachmentName(url.searchParams.get("name") ?? "");
-  if (!turn || turn.length > 250 || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id) || !name) {
+  if (!wanted || wanted.length > 250 || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/.test(id) || !name) {
     return Response.json({ error: "The attachment needs a turn, file id and filename." }, { status: 400 });
   }
   const length = request.headers.get("content-length");
@@ -89,10 +92,11 @@ async function boxArtifact(request: Request, env: Env, url: URL): Promise<Respon
   if (!env.FILES) return Response.json({ error: "Attachments are not set up." }, { status: 503 });
   if (!request.body && size > 0) return Response.json({ error: "The upload has no file body." }, { status: 400 });
   const extension = /\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? "";
-  const mime = ARTIFACT_MIME.get(extension) ?? "application/octet-stream";
+  const mime = ARTIFACT_MIME.get(extension) ?? (request.headers.get("content-type") === "text/plain" ? "text/plain" : "application/octet-stream");
   const ref: AttachmentRef = { key: attachmentKey(box.who.account, bot, name, id), name, mime, size };
   const denied = (error: string) => Response.json({ error }, { status: 409 });
-  const before = await box.desk.boxArtifact(box.who, turn, ref, false);
+  const admit = (stored: boolean) => (ask === null ? box.desk.boxArtifact(box.who, turn, ref, stored) : box.desk.boxFile(box.who, ask, ref, stored));
+  const before = await admit(false);
   if (before === "attached") return Response.json(ref);
   if (before !== "ready") return denied(before);
   const stored = await env.FILES.put(ref.key, request.body?.pipeThrough(new FixedLengthStream(size)) ?? new Uint8Array(), {
@@ -104,9 +108,9 @@ async function boxArtifact(request: Request, env: Env, url: URL): Promise<Respon
     const previous = await env.FILES.head(ref.key);
     if (!previous || previous.customMetadata?.turn !== turn || previous.size !== size) return denied("The file id is already in use.");
   }
-  const after = await box.desk.boxArtifact(box.who, turn, ref, true);
+  const after = await admit(true);
   if (after === "attached") return Response.json(ref);
-  if (stored) await env.FILES.delete(ref.key);
+  if (stored && ask === null) await env.FILES.delete(ref.key);
   return denied(after);
 }
 

@@ -4,7 +4,7 @@
 // so this is how a bot asks.
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, createServer } from "node:http";
-import { type BuckyAnswer, type BuckyCall, OPTIONS_LIMIT, type TurnId } from "../../chat/src/wire.ts";
+import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, type TurnId } from "../../chat/src/wire.ts";
 import { unreachable } from "./bucky.ts";
 import type { Emit } from "./claude.ts";
 import { type Rpc, buckyAnswer, rpc, text } from "./mcp.ts";
@@ -21,11 +21,12 @@ export const TOOLS = [
   {
     name: "ask_user",
     description:
-      "Ask the owner a question in their chat app, and notify their phone. Use this card when a decision or missing information blocks the task. When the answer is a choice, give 2 to 8 short options; the owner can also type an answer of their own. After calling it, end your turn without more words about it: the owner's answer arrives as their next message.",
+      "Ask the owner a question in their chat app, and notify their phone. Use this card when a decision or missing information blocks the task. When the answer is a choice, give 2 to 8 short options; the owner can also type an answer of their own. The owner decides from this card, often on a phone, so put what you found and what each option means in `context`. Then end your turn: the owner's answer arrives as their next message.",
     inputSchema: {
       type: "object",
       properties: {
         question: { type: "string", description: "The question, complete enough to answer from a phone." },
+        context: { type: "string", description: "Markdown shown above the question: the findings, risks and trade-offs the owner needs to answer well. Leave it out when the question says it all." },
         options: { type: "array", items: { type: "string" }, maxItems: OPTIONS_LIMIT, description: "Short answers to tap." },
         multiSelect: { type: "boolean", description: "Whether the owner may pick several options." },
       },
@@ -77,10 +78,13 @@ function call(name: string, args: Record<string, unknown>, turn: TurnId, emit: (
   if (name === "ask_user") {
     const question = typeof args.question === "string" ? args.question.trim() : "";
     if (!question) return text("ask_user needs a question.", true);
+    if (question.length > QUESTION_LIMIT) return text(`A question takes at most ${QUESTION_LIMIT} characters. Put the rest in context.`, true);
+    const context = typeof args.context === "string" ? args.context.trim() : "";
+    if (context.length > CONTEXT_LIMIT) return text(`context takes at most ${CONTEXT_LIMIT} characters. Keep what the owner needs to answer.`, true);
     const options = Array.isArray(args.options) ? args.options.filter((o): o is string => typeof o === "string" && o.trim() !== "").map((o) => o.trim()) : [];
     if (options.length > OPTIONS_LIMIT) return text(`ask_user takes at most ${OPTIONS_LIMIT} options.`, true);
-    emit({ t: "ask", turn, question, options, multi: args.multiSelect === true && options.length > 1 });
-    return text("The question is on the owner's screen, and their phone was notified. End your turn now; their answer arrives as their next message.");
+    emit({ t: "ask", turn, question, ...(context ? { context } : {}), options, multi: args.multiSelect === true && options.length > 1 });
+    return text("The question is on the owner's screen, and their phone was notified. Their answer arrives as their next message, so end your turn now. Close with what they should know that the card does not say, if anything; do not repeat the card.");
   }
   if (name === "notify_user") {
     const message = typeof args.message === "string" ? args.message.trim() : "";

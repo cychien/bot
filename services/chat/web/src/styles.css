@@ -181,7 +181,8 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .file-name { font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-size { font-size: 0.75rem; color: var(--muted); }
 .chip.failed .file-size { color: var(--danger); }
-.attachments { max-width: 100%; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-end; gap: 6px; margin-bottom: 4px; }
+.attachments { max-width: 100%; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; margin-bottom: 4px; }
+.owner .attachments { justify-content: flex-end; }
 .thumb { display: block; border-radius: 14px; overflow: hidden; border: 1px solid var(--line); background: var(--hover); }
 .thumb img { display: block; max-width: min(240px, 60vw); max-height: 240px; object-fit: cover; }
 .file { display: flex; align-items: center; gap: 8px; max-width: min(100%, 260px); padding: 8px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--fg); text-decoration: none; }
@@ -395,7 +396,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .reply li::marker { color: var(--muted); }
 .reply blockquote { margin: 0.75em 0; border-left: 3px solid var(--color-line-2); padding-left: 1em; color: var(--color-ink-2); }
 .reply pre { background: var(--hover); padding: 12px 14px; border-radius: 10px; overflow-x: auto; font-size: 13px; }
-.reply code { font-size: 13px; background: var(--hover); padding: 1px 5px; border-radius: 5px; }
+.reply code { font-size: 13px; background: var(--hover); padding: 1px 5px; border-radius: 5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .reply pre code { background: none; padding: 0; }
 .reply a { color: var(--fg); text-decoration-color: var(--color-ink-3); text-underline-offset: 3px; }
 .reply img { max-width: 100%; height: auto; border-radius: 10px; }
