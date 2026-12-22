@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { MAIN, REGISTRY, tarball } from "../src/runtime/artifacts.ts";
 import type { Answer } from "../src/runtime/control.ts";
@@ -102,11 +103,12 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   const target: Release = { revision: 1, box: pin, claude: null, codex: null };
   const reports: Report[] = [];
   const locator = "bkl1.test.locator";
-  let expiresAt = Date.now() + 110_000;
+  let expiresAt = Date.now() + 150_000;
   let token = mode === "session" ? `bks1.k.account.bot.1.machine.${expiresAt}.signature` : "test";
   let sessionsIssued = 0;
   let refusedAtStartup = false;
   const desk = await FakeDesk.start(token);
+  if (mode === "session") desk.caps = ["pool", "resumed"];
   const gateway = createServer(async (req, res) => {
     const path = "/v1/machine/runtime";
     if (req.url === "/v1/machine/session" && req.headers.authorization === "Bearer " + locator) {
@@ -116,7 +118,7 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
       }
       if (sessionsIssued++) {
         expiresAt = Date.now() + 900_000;
-        token = `bks1.k.account.bot.1.machine.${expiresAt}.renewed`;
+        token = desk.token = `bks1.k.account.bot.1.machine.${expiresAt}.renewed`;
       }
       const deliver = (challenge: string) => fetch("http://127.0.0.1:" + doorbellPort + "/doorbell", {
         method: "POST", body: JSON.stringify({ session: { challenge, token, expiresAt } }),
@@ -153,7 +155,15 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   const config = { sprite: "test", url, project: { name: "test", dir: project }, desk: desk.url, tools: url, telemetry: url,
     gateway: url, claude, codex, modelAuth: { kind: mode === "session" ? "gateway" : "subscription" }, hold: { doorbellPort } };
   writeFileSync(join(box, "config.json"), JSON.stringify(config));
+  const slept = join(home, "slept");
+  writeFileSync(join(home, "clock.mjs"), `import { existsSync } from "node:fs";
+const clock = Date.now;
+Date.now = () => clock() + (existsSync(${JSON.stringify(slept)}) ? 60_000 : 0);
+`);
+  /** What a minute's sleep looks like from inside: every process carries on, and the clock has jumped. */
+  const resume = () => writeFileSync(slept, "");
   const env = {
+    NODE_OPTIONS: "--import=" + pathToFileURL(join(home, "clock.mjs")).href,
     PATH: process.env.PATH, HOME: home, BOT_TOKEN: mode === "session" ? locator : token, CLAUDE_CODE_OAUTH_TOKEN: "fake",
     FAKE_CLAUDE_LOG: join(home, "claude.log"), FAKE_CLAUDE_STATE: home,
     FAKE_CODEX_LOG: join(home, "codex.log"), FAKE_CODEX_STATE: home,
@@ -185,21 +195,35 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   });
   const until = (phase: Report["phase"]) => desk.until(phase, () => reports.some((r) => r.phase === phase));
   await desk.until("started", () => desk.of("one").some((f) => f.t === "started"));
-  return { desk, reports, until, turn, home, child, codex, claude, box, target, doorbellPort };
+  return { desk, reports, until, turn, home, child, codex, claude, box, target, doorbellPort, resume, issued: () => sessionsIssued };
 }
 
 test("a managed launcher retries a failed startup lease and keeps its session out of the CLI", async t => {
-  const { desk, home, until, doorbellPort } = await machine(t, "session");
+  const { desk, home, until, doorbellPort, resume, issued } = await machine(t, "session");
   await until("current");
+  resume();
   const ring = await fetch("http://127.0.0.1:" + doorbellPort + "/doorbell", { method: "POST", body: "{}" });
   assert.equal(ring.status, 202);
   await desk.until("renewal", () => desk.frames.some(frame => frame.t === "renew" && frame.token.endsWith(".renewed")));
   await desk.until("session reply", () => !!desk.finished("one"));
   assert.equal(desk.connections, 1);
+  assert.equal(issued(), 2);
   assert.equal(desk.finished("one")!.outcome.kind, "done");
   const logged = readFileSync(join(home, "claude.log"), "utf8");
   assert.match(logged, /local-[a-f0-9]{64}/);
   assert.doesNotMatch(logged, /bkl1\.|bks1\.|test-claude|test-tools/);
+});
+
+test("a machine whose session ran out in its sleep is back on the link with a new one before any doorbell", async t => {
+  const { desk, resume } = await machine(t, "session");
+  await desk.until("the first turn", () => !!desk.finished("one"));
+  desk.sleep();
+  await desk.until("the end of the link", () => !desk.connected);
+  desk.token = "the next session";
+  resume();
+  await desk.until("the link", () => desk.connections === 2, 700);
+  await desk.until("its hello", () => desk.frames.filter(frame => frame.t === "hello").length === 2);
+  assert.equal(desk.frames.findLast(frame => frame.t === "hello")!.resumed, true);
 });
 
 test("box downloads during work and switches only after the autonomous result and journal acks", async (t) => {

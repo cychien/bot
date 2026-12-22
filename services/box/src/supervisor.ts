@@ -37,6 +37,7 @@ export type TurnFrame = Extract<DeskFrame, { t: "turn" }> & { content?: UserBloc
 /** One session's live process. `inflight` is the turn it runs now; turns that arrive meanwhile wait in order. */
 interface Hot {
   session: SessionId;
+  ref: SessionRef;
   process: HarnessSession;
   used: boolean;
   timing?: BoxTiming & { receivedAt: number };
@@ -51,6 +52,8 @@ interface Hot {
   /** Why the box is ending it. `switch`: the conversation moves to another harness, whose process opens once this one
    * is gone. */
   ending: "stop" | "reap" | "shutdown" | "switch" | null;
+  /** How long the machine slept since the process was last active. */
+  slept?: { since: number; ms: number };
   /** Started before the skills or the global AGENTS.md changed, which a harness reads only at start: it ends once idle. */
   stale: boolean;
   gone: boolean;
@@ -59,6 +62,10 @@ interface Hot {
 
 /** At most this many harness processes live at once: a bot's tabs each keep one, and each takes about 250 MB. */
 export const HOT_LIMIT = 6;
+/** Conversations whose process outlasts the idle seconds before a sleep. Each one more makes every wake slower: a
+ * machine takes a second or two longer to resume for each GB its processes hold. */
+const RESTING = 2;
+const SURPLUS_IDLE_MS = 5_000;
 
 export class Supervisor {
   private readonly hot = new Map<SessionId, Hot>();
@@ -200,7 +207,8 @@ export class Supervisor {
     this.held.delete(session);
   }
 
-  /** The owner's Stop: its in-flight turn finishes `stopped`; the session stays for the next resume. */
+  /** The owner's Stop: its in-flight turn finishes `stopped`, and a new process takes the session up again at once, so
+   * what the owner writes next does not wait for one to start. */
   stop(session: SessionId): void {
     const hot = this.hot.get(session);
     if (!hot || hot.ending !== null) return;
@@ -285,22 +293,34 @@ export class Supervisor {
     return Math.max(this.quietSince, ...[...this.hot.values()].map((h) => h.process.lastActivity()));
   }
 
-  /** End processes idle for `hold.processGraceS`. */
+  /** The machine slept `ms`: its processes were kept and used nothing, so that time does not count as idle. */
+  slept(ms: number): void {
+    for (const hot of this.hot.values()) hot.slept = { since: hot.process.lastActivity(), ms: ms + this.sleptOf(hot) };
+  }
+
+  private sleptOf(hot: Hot): number {
+    return hot.slept?.since === hot.process.lastActivity() ? hot.slept.ms : 0;
+  }
+
+  /** End processes idle for `hold.processGraceS` of the machine's waking time, and within seconds all but those of the
+   * conversations last spoken in and of one warmed for its first turn. */
   reap(): void {
-    const now = this.now();
-    const stuckMs = this.config.hold.stuckS * 1000;
-    for (const hot of this.hot.values()) {
-      if (hot.ending !== null || hot.inflight !== null || hot.waiting.length > 0 || hot.process.background(stuckMs).working) continue;
-      if (now - hot.process.lastActivity() < this.config.hold.processGraceS * 1000) continue;
-      this.retire(hot);
+    const idle = [...this.hot.values()].filter((h) => this.idle(h)).sort((a, b) => b.process.lastActivity() - a.process.lastActivity());
+    const resting = new Set([...idle.filter((h) => h.used).slice(0, RESTING), ...idle.filter((h) => !h.used).slice(0, 1)]);
+    for (const hot of idle) {
+      const graceMs = resting.has(hot) ? this.config.hold.processGraceS * 1000 : SURPLUS_IDLE_MS;
+      if (this.now() - hot.process.lastActivity() - this.sleptOf(hot) >= graceMs) this.retire(hot);
     }
   }
 
   /** The library changed on disk: end every idle process now and each busy one once its turns are done, so each session
-   * resumes on a process that reads the new skills and AGENTS.md. */
+   * resumes on a process that reads the new skills and AGENTS.md. Where a message is likeliest next, in the conversation
+   * last spoken in and in one warmed for its first turn, another starts at once. */
   refresh(): void {
-    for (const hot of this.hot.values()) {
-      if (hot.ending !== null) continue;
+    const live = [...this.hot.values()].filter((h) => h.ending === null);
+    const last = Math.max(...live.filter((h) => h.used).map((h) => h.process.lastActivity()));
+    for (const hot of live) {
+      if (!hot.used || hot.process.lastActivity() === last) hot.warmAfterExit ??= hot.ref;
       if (this.idle(hot)) this.retire(hot);
       else hot.stale = true;
     }
@@ -374,7 +394,7 @@ export class Supervisor {
 
   private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const hot = { session: session.id, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, gone: false } as Omit<Hot, "process"> as Hot;
+    const hot = { session: session.id, ref: session, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, gone: false } as Omit<Hot, "process"> as Hot;
     const native = this.journal.native(session.id, harness);
     hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
     this.hot.set(session.id, hot);
@@ -453,7 +473,9 @@ export class Supervisor {
     const waiting = hot.waiting;
     hot.waiting = [];
     for (const frame of waiting) this.turn(frame);
-    if (!waiting.length && hot.warmAfterExit && hot.ending !== "shutdown") this.warm(hot.warmAfterExit);
+    if (waiting.length || hot.ending === "shutdown") return;
+    const next = hot.warmAfterExit ?? (hot.ending === "stop" ? hot.ref : null);
+    if (next) this.warm(next);
   }
 
   private finish(turn: TurnId, outcome: Outcome): void {

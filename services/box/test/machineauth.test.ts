@@ -52,3 +52,18 @@ test("only a fresh sign-in for the requested harness avoids a lookup", async () 
   await auth.ready("codex");
   assert.equal(calls, 3);
 });
+
+test("asks again at once when the token was replaced while the gateway refused the old one", async () => {
+  let token = "expired";
+  const asked: string[] = [];
+  const auth = new GatewayAuth(new URL("https://gw.example.com/"), () => token, async (_url, init) => {
+    const authorization = new Headers(init.headers).get("authorization")!;
+    asked.push(authorization);
+    if (authorization === "Bearer fresh") return Response.json(AUTH);
+    token = "fresh";
+    return new Response("no", { status: 401 });
+  });
+  await auth.ready();
+  assert.deepEqual(asked, ["Bearer expired", "Bearer fresh"]);
+  assert.deepEqual(auth.current(), AUTH);
+});

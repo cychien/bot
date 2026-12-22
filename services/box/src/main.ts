@@ -41,8 +41,9 @@ import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/co
 import { busyWhy, sameWhy } from "./sleep.ts";
 
 export const TICK_MS = 1000;
-/** A tick this late means the Sprite was paused: whatever backoff was running is stale. */
+/** Nothing heard for this long, though it ticks, means the Sprite was paused: backoff and connections are stale. */
 const WOKE_AFTER_MS = 5 * TICK_MS;
+const WAKE_LOOK_MS = 50;
 
 export interface Daemon {
   link: DeskLink;
@@ -153,7 +154,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     supervisor.turn(ready ? { ...frame, content: ready } : frame);
   };
   const prewarm = (session: SessionRef) => {
-    if (supervisor.canReuse(session)) return;
+    if (supervisor.canReuse(session)) return gatewayAuth?.reopen();
     void track(prepare(session).then(() => supervisor.warm(session))).catch((error) => console.error("box: warm:", error));
   };
   let ownerChannel: OwnerChannel | null = null;
@@ -179,9 +180,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         link.resetBackoff();
       }
     },
+    settingsRev: () => settings.rev,
     harnesses: () => supervisor.harnessIds(),
     acked: (seq) => terminals.acked(seq),
     frame: (frame) => {
+      noticeWake();
       if (frame.t === "turn" || frame.t === "steer") {
         const turn = { ...frame, receivedAt: Date.now() };
         intake = track(intake.then(() => take(turn))).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
@@ -197,6 +200,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "file") void track(sendFile(config, frame)).then((error) => error !== null && link.sendOffer({ t: "file", id: frame.id, error }));
       else if (frame.t === "setup") void checkSetup(frame.ability, { run: frame.run, target: frame.target });
       else if (frame.t === "welcome") {
+        rangAt = Date.now();
         tell({ t: "online" });
         const forgotten = (frame.open ?? []).filter((turn) => journal.turn(turn) === null);
         if (forgotten.length) link.sendOffer({ t: "forgotten", turns: forgotten });
@@ -243,12 +247,26 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const catalogs = () => track((gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.catalogs()));
   if (!trial) void catalogs();
   commands.rescan();
+  const reopenModels = () => {
+    if (supervisor.sessions().length) gatewayAuth?.reopen();
+  };
+  let lastLook = Date.now();
+  const noticeWake = () => {
+    const now = Date.now();
+    const slept = now - lastLook;
+    lastLook = now;
+    if (slept <= WOKE_AFTER_MS) return;
+    link.resumed();
+    supervisor.slept(slept);
+    if (supervisor.busy() || terminals.busy()) return;
+    gatewayAuth?.awoke(slept);
+    reopenModels();
+  };
   const ring = (warm: SessionRef | null) => {
+    noticeWake();
     if (retiring) return;
     rangAt = Date.now();
-    link.resetBackoff();
-    link.keepalive();
-    link.dial();
+    link.rung();
     if (warm) prewarm(warm);
   };
   const doorbell = new Doorbell(config.hold.doorbellPort, ring);
@@ -298,7 +316,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   }
   function command(msg: Command) {
     if (retiring) return;
-    if (msg.t === "identity") return link.renew();
+    if (msg.t === "identity") {
+      if (!link.open) reopenModels();
+      return link.renew();
+    }
     if (msg.t === "ring") ring(msg.warm);
     if (msg.t === "serve") {
       trial = false;
@@ -323,11 +344,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
 
   let cleaning = false;
   let nextCleanup = 0;
-  let lastTick = Date.now();
   const tick = () => {
+    noticeWake();
     const now = Date.now();
-    if (now - lastTick > WOKE_AFTER_MS) link.resetBackoff();
-    lastTick = now;
     if (retiring) return;
     if (!trial && !cleaning && now >= nextCleanup) {
       cleaning = true;
@@ -345,6 +364,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       config.hold,
       {
         open: link.open,
+        pooled: awake.pooled,
         busy,
         unacked: journal.unacked().length,
         lastActivity: Math.max(supervisor.lastActivity(), land.lastActivity()),
@@ -357,6 +377,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (action === "hang-up") link.hangUp();
   };
   const timer = setInterval(tick, TICK_MS);
+  const wakeWatch = setInterval(noticeWake, WAKE_LOOK_MS);
   tick();
   return {
     link,
@@ -366,6 +387,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     port,
     async stop() {
       clearInterval(timer);
+      clearInterval(wakeWatch);
       if (retire) process.off("message", command);
       watch.close();
       runners.close();

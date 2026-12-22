@@ -27,6 +27,10 @@ const session = config.botToken.startsWith("bkl1.") ? new MachineSession(config.
   if (child?.connected) send({ t: "identity", token });
 }) : null;
 const interval = 600_000;
+/** How soon a machine that slept past its session's end asks for the next one: the doorbell can be seconds behind. */
+const SESSION_LOOK_MS = 50;
+const SESSION_RETRY_MS = 5_000;
+const SESSION_RETRY_MAX_MS = 30_000;
 let state: State;
 let child: ChildProcess;
 let trial = false;
@@ -224,6 +228,24 @@ function launch(candidate?: Installed) {
   });
 }
 
+const sessionFailed = () => console.error("runtime: waiting for a fresh machine session");
+
+async function keepSession(session: MachineSession, started: () => void) {
+  let retryMs = SESSION_RETRY_MS;
+  for (;;) {
+    try {
+      await session.ready();
+      started();
+      retryMs = SESSION_RETRY_MS;
+      await delay(SESSION_LOOK_MS);
+    } catch {
+      sessionFailed();
+      await delay(retryMs);
+      retryMs = Math.min(retryMs * 2, SESSION_RETRY_MAX_MS);
+    }
+  }
+}
+
 async function run() {
   mkdirSync(slots, { recursive: true, mode: 0o700 });
   if (existsSync(record)) state = JSON.parse(readFileSync(record, "utf8"));
@@ -240,24 +262,12 @@ async function run() {
     else if (hint) warm = hint;
     void check();
   };
-  const failed = () => console.error("runtime: waiting for a fresh machine session");
   const bell = new Doorbell(config.hold.doorbellPort, hint => {
-    if (session) void session.ready().then(() => ring(hint), failed);
+    if (session) void session.ready().then(() => ring(hint), sessionFailed);
     else ring(hint);
   }, session ? delivery => session.accept(delivery) : undefined);
   await bell.listen();
-  if (session) {
-    for (;;) {
-      try {
-        await session.ready();
-        break;
-      } catch {
-        failed();
-        await delay(5_000);
-      }
-    }
-    setInterval(() => void session.ready().catch(failed), 30_000).unref();
-  }
+  if (session) await new Promise<void>((started) => void keepSession(session, started));
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {
     stopping = true;
     child.kill(signal);

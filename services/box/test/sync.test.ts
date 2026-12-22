@@ -162,7 +162,9 @@ describe("ConfigSync", () => {
     const sync = new ConfigSync(paths, { url: configUrl(new URL("wss://app.example.com/v1/box/connect")), token: "bot-brew" }, (r) => reports.push(r), () => applied++, fetcher);
     sync.need(5);
     sync.need(7);
+    assert.equal(sync.rev, 0);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
+    assert.equal(sync.rev, 7);
     assert.deepEqual(asked, ["https://app.example.com/v1/box/config Bearer bot-brew"]);
     assert.deepEqual(reports, [{ t: "synced", rev: 7, ok: true, detail: null }]);
     assert.equal(applied, 1);

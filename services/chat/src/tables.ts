@@ -57,6 +57,7 @@ const COLUMNS = [
   ["projects", "reported", "TEXT"],
   ["projects", "report_retry_at", "INTEGER"],
   ["projects", "fenced", "INTEGER NOT NULL DEFAULT 0"],
+  ["projects", "standby", "TEXT"],
   ["projects", "wake", "TEXT"],
   ["projects", "interacted_at", "INTEGER"],
   ["projects", "limited_until", "INTEGER"],

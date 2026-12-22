@@ -47,6 +47,10 @@ export class AwakeLease {
     this.holder = pool ? "pool" : "box";
   }
 
+  get pooled(): boolean {
+    return this.holder === "pool";
+  }
+
   update(busy: boolean): void {
     if (this.spriteEnv === null) return;
     if (this.call !== null) {

@@ -171,13 +171,19 @@ describe("journal", () => {
 
 describe("hold policy", () => {
   const hold = { graceS: 60, processGraceS: 3600, doorbellPort: 8080, stuckS: 1800 };
-  const idle = { open: true, busy: false, unacked: 0, lastActivity: 0, rangAt: null, hungUpAt: null };
+  const idle = { open: true, pooled: false, busy: false, unacked: 0, lastActivity: 0, rangAt: null, hungUpAt: null };
 
   test("an open, idle link hangs up exactly graceS after the last activity or ring, not a millisecond before", () => {
     assert.equal(holdAction(hold, idle, 59_999), "stay");
     assert.equal(holdAction(hold, idle, 60_000), "hang-up");
     assert.equal(holdAction(hold, { ...idle, rangAt: 30_000 }, 60_000), "stay");
     assert.equal(holdAction(hold, { ...idle, rangAt: 30_000 }, 90_000), "hang-up");
+  });
+
+  test("the box leaves its link alone while the pool decides when the machine sleeps", () => {
+    assert.equal(holdAction(hold, { ...idle, pooled: true }, 1e9), "stay");
+    assert.equal(holdAction(hold, { ...idle, pooled: true, open: false }, 1e9), "stay");
+    assert.equal(holdAction(hold, { ...idle, pooled: true, open: false, rangAt: 5 }, 1e9), "dial");
   });
 
   test("a turn in flight or frames not yet acked keep it open, and dial it when closed", () => {

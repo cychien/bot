@@ -1,27 +1,18 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { createServer as httpServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createServer as httpsServer, request as httpsRequest } from "node:https";
+import { createServer as httpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as httpsServer } from "node:https";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Duplex } from "node:stream";
 import { promisify } from "node:util";
-import type { MachineAuth, RuntimeScope } from "../../gateway/src/modelauth.ts";
+import type { MachineAuth } from "../../gateway/src/modelauth.ts";
 import type { BoxConfig } from "./config.ts";
-
-type Scope = RuntimeScope | "legacy";
-type Credential = (scope: Scope) => Promise<string | null>;
-type Target = { url: URL; scope: Scope };
+import { ModelSockets } from "./modelsockets.ts";
+import { type Credential, type Scope, type Target, Upstream, endToEnd } from "./upstream.ts";
 
 const LEGACY_PATH = /^\/v1\/(?:status|operations|(?:tickets|grants)\/[tg]_[A-Za-z0-9_-]+|grants(?:\/current(?:\/end)?)?|github\/(?:installation-token|setup-token|deploy-secrets|preview-boot))$/;
-
-function endToEnd(headers: IncomingHttpHeaders): IncomingHttpHeaders {
-  const out = { ...headers };
-  for (const name of ["host", "connection", "keep-alive", "proxy-connection", "proxy-authorization", "transfer-encoding", "te", "trailer", "upgrade", "cookie", "set-cookie", "authorization", "x-api-key", "forwarded", "x-forwarded-host", "x-forwarded-proto", "x-bucky-credentials"]) delete out[name];
-  return out;
-}
 
 // Codex requires HTTPS even on loopback.
 async function loopbackCertificate(path: string) {
@@ -43,10 +34,6 @@ async function listen(server: Server): Promise<string> {
     server.listen(0, "127.0.0.1", resolve);
   });
   return "127.0.0.1:" + (server.address() as AddressInfo).port;
-}
-
-function send(url: URL) {
-  return url.protocol === "https:" ? httpsRequest : httpRequest;
 }
 
 // Codex replaces the configured host with this discovery value, keeping the original path.
@@ -72,7 +59,7 @@ async function workspace(incoming: IncomingMessage, res: ServerResponse, origin:
   }
 }
 
-async function forward(req: IncomingMessage, res: ServerResponse, target: Target, credential: Credential) {
+async function forward(req: IncomingMessage, res: ServerResponse, target: Target, credential: Credential, gateway: Upstream) {
   const token = await credential(target.scope).catch(() => null);
   if (res.destroyed) return;
   if (!token) return res.writeHead(503).end();
@@ -80,7 +67,7 @@ async function forward(req: IncomingMessage, res: ServerResponse, target: Target
   const headers = endToEnd(req.headers);
   if (discovery) headers["accept-encoding"] = "identity";
   headers.authorization = "Bearer " + token;
-  const upstream = send(target.url)(target.url, { method: req.method, headers }, incoming => {
+  const upstream = gateway.request(target.url, { method: req.method, headers }, incoming => {
     const status = incoming.statusCode ?? 502;
     if (discovery && status === 200) return void workspace(incoming, res, "https://" + req.headers.host);
     if (status >= 300 && status < 400 && status !== 304) {
@@ -99,40 +86,6 @@ async function forward(req: IncomingMessage, res: ServerResponse, target: Target
   req.pipe(upstream);
 }
 
-async function upgrade(req: IncomingMessage, downstream: Duplex, head: Buffer, target: Target, credential: Credential) {
-  const fail = (status: number) => downstream.end("HTTP/1.1 " + status + " Request failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-  const token = await credential(target.scope).catch(() => null);
-  if (downstream.destroyed) return;
-  if (!token) return fail(503);
-  const request = send(target.url)(target.url, {
-    headers: { ...endToEnd(req.headers), authorization: "Bearer " + token, connection: "Upgrade", upgrade: "websocket" },
-  });
-  request.on("response", res => {
-    res.resume();
-    fail(res.statusCode && res.statusCode >= 400 ? res.statusCode : 502);
-  });
-  request.on("error", () => fail(502));
-  downstream.once("close", () => request.destroy());
-  request.on("upgrade", (res, socket, pending) => {
-    if (downstream.destroyed || res.statusCode !== 101 || res.headers.upgrade?.toLowerCase() !== "websocket") {
-      socket.destroy();
-      return fail(502);
-    }
-    downstream.on("close", () => socket.destroy());
-    socket.on("error", () => downstream.destroy());
-    socket.on("close", () => downstream.destroy());
-    const headers = ["HTTP/1.1 101 Switching Protocols", "Connection: Upgrade", "Upgrade: websocket"];
-    for (const [name, value] of Object.entries(endToEnd(res.headers))) {
-      if (value !== undefined) headers.push(name + ": " + value);
-    }
-    downstream.write(headers.join("\r\n") + "\r\n\r\n");
-    if (pending.length) downstream.write(pending);
-    if (head.length) socket.write(head);
-    downstream.pipe(socket).pipe(downstream);
-  });
-  request.end();
-}
-
 function codexAccountPlaceholderJwt(login: NonNullable<NonNullable<MachineAuth["codex"]>["chatgpt"]>) {
   const at = Math.floor(Date.now() / 1000);
   const claims = { iss: "https://auth.openai.com", aud: ["https://api.openai.com/v1"], sub: "bucky", iat: at, nbf: at, exp: at + 365 * 86400,
@@ -146,14 +99,20 @@ export async function modelBridge(gateway: URL, credential: Credential, services
   const cert = join(dir, "localhost.pem");
   const mount = "/" + randomBytes(24).toString("hex");
   const token = "local-" + randomBytes(32).toString("hex");
-  const sockets = new Set<Duplex>();
+  const upstream = new Upstream();
+  const sockets = new ModelSockets(upstream, credential);
   let models: Server | undefined;
+  const awoke = (slept: number) => {
+    upstream.disconnect();
+    sockets.awoke(slept);
+  };
   const close = () => {
     models?.close();
     models?.closeAllConnections();
     local.close();
     local.closeAllConnections();
-    for (const socket of sockets) socket.destroy();
+    upstream.disconnect();
+    sockets.end();
     rmSync(dir, { recursive: true, force: true });
   };
   let localHost = "";
@@ -168,7 +127,7 @@ export async function modelBridge(gateway: URL, credential: Credential, services
     const path = req.url ?? "";
     if (req.headers.host !== localHost || req.headers.origin !== undefined || req.headers.authorization !== "Bearer " + token) return res.writeHead(403).end();
     if (!validPath(path)) return res.writeHead(404).end();
-    const handle = (url: URL, scope: Scope) => forward(req, res, { url, scope }, credential).catch(() => res.destroy());
+    const handle = (url: URL, scope: Scope) => forward(req, res, { url, scope }, credential, upstream).catch(() => res.destroy());
     if (path === "/mcp" && services) return void handle(services.tools, "tools");
     if (path === "/otlp/v1/logs" && services && req.method === "POST") return void handle(services.telemetry, "logs");
     if (path === "/v1/sprites/url-auth" && req.method === "POST") return void handle(new URL(path, gateway), "preview");
@@ -180,15 +139,12 @@ export async function modelBridge(gateway: URL, credential: Credential, services
     models = httpsServer(await loopbackCertificate(cert), (req, res) => {
       const target = modelTarget(req);
       if (!target) return res.writeHead(req.url?.startsWith(mount + "/") && req.headers.host === modelHost && !req.headers.origin ? 404 : 403).end();
-      void forward(req, res, target, credential).catch(() => res.destroy());
+      void forward(req, res, target, credential, upstream).catch(() => res.destroy());
     });
     models.on("upgrade", (req, socket, head) => {
       const target = modelTarget(req);
       if (!target || req.method !== "GET" || req.headers.upgrade?.toLowerCase() !== "websocket") return socket.destroy();
-      sockets.add(socket);
-      socket.on("error", () => socket.destroy());
-      socket.on("close", () => sockets.delete(socket));
-      void upgrade(req, socket, head, target, credential).catch(() => socket.destroy());
+      void sockets.upgrade(req, socket, head, target);
     });
     modelHost = await listen(models);
     localHost = await listen(local);
@@ -202,7 +158,8 @@ export async function modelBridge(gateway: URL, credential: Credential, services
     botToken: token, gateway: new URL(origin), tools: new URL("/mcp", origin), telemetry: new URL("/otlp/v1/logs", origin),
   };
   return {
-    client, close,
+    client, close, awoke,
+    reopen: () => sockets.reopen(),
     forMachine(machine: MachineAuth): MachineAuth {
       const { claude, codex } = machine;
       if (claude) {

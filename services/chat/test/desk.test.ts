@@ -476,7 +476,7 @@ describe("turns", () => {
     await box.leave(1000, "gone");
     await tick(0);
     const fresh = await Box.connect();
-    expect(fresh.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", caps: ["pool"], limitedUntil: null, open: [a.turn] });
+    expect(fresh.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", caps: ["pool", "resumed"], limitedUntil: null, open: [a.turn] });
     expect(fresh.turns()).toEqual([]);
     await fresh.send({ t: "forgotten", turns: [a.turn, "c:unknown"] });
     expect(await rows("SELECT id, state, outcome FROM turns ORDER BY queued_at")).toEqual([
@@ -499,7 +499,7 @@ describe("turns", () => {
     await back.send({ t: "finished", seq: 9, turn: t.turn, outcome: { kind: "done" }, reply: "done offline", usage: null, at: now() });
     expect(await rows("SELECT state, reply FROM turns")).toEqual([{ state: "finished", reply: "done offline" }]);
     const again = await Box.connect();
-    expect(again.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", caps: ["pool"], limitedUntil: null });
+    expect(again.received.find((f) => f.t === "welcome")).toEqual({ t: "welcome", caps: ["pool", "resumed"], limitedUntil: null });
   });
 
   it("a limited turn replayed after its limit reset pauses nothing", async () => {
@@ -524,7 +524,7 @@ describe("turns", () => {
     await box.leave(1000, "gone");
     await tick(0);
     const next = await Box.connect();
-    expect(next.received[0]).toEqual({ t: "welcome", caps: ["pool"], limitedUntil: until });
+    expect(next.received[0]).toEqual({ t: "welcome", caps: ["pool", "resumed"], limitedUntil: until });
     expect(next.turns()).toEqual([]);
     expect(await rows("SELECT id, state FROM turns ORDER BY queued_at, rowid")).toEqual([
       { id: a.turn, state: "sent" },
@@ -604,6 +604,34 @@ describe("waking a Sprite", () => {
     expect(connecting.turns()).toEqual([]);
     await connecting.send({ t: "synced", rev: 1, ok: true, detail: null });
     expect(connecting.turns().map((f) => f.turn)).toEqual([t.turn]);
+  });
+
+  it("sends the waiting turn on the hello of a box that says it runs the bot's settings, with no sync round trip", async () => {
+    const first = await project();
+    await first.leave(1000, "asleep");
+    await rows("UPDATE projects SET rev = 7 WHERE name = 'brew-site'");
+    const t = await ask(first, "hello");
+    const back = await Box.connect("bot-brew", { caps: ["config", "warm"], rev: 7 });
+    expect(back.turns().map((f) => f.turn)).toEqual([t.turn]);
+    expect(back.received.filter((f) => f.t === "sync")).toEqual([]);
+    expect(await rows("SELECT synced_rev, synced_detail FROM projects WHERE name = 'brew-site'")).toEqual([{ synced_rev: 7, synced_detail: null }]);
+  });
+
+  it("still syncs a box whose hello names other settings than the bot's, older or newer", async () => {
+    const first = await project();
+    await first.leave(1000, "asleep");
+    await rows("UPDATE projects SET rev = 7 WHERE name = 'brew-site'");
+    const t = await ask(first, "hello");
+    for (const rev of [6, 8]) {
+      const back = await Box.connect("bot-brew", { caps: ["config", "warm"], rev });
+      expect(back.received).toContainEqual({ t: "sync", rev: 7 });
+      expect(back.turns()).toEqual([]);
+      if (rev === 6) await back.leave(1000, "asleep");
+      else {
+        await back.send({ t: "synced", rev: 7, ok: true, detail: null });
+        expect(back.turns().map((f) => f.turn)).toEqual([t.turn]);
+      }
+    }
   });
 
   it("streams text and steps without rewriting the watchdog, which still detects a silent box", async () => {
@@ -701,8 +729,72 @@ describe("waking a Sprite", () => {
       else await ask(box, "hello");
       await box.send({ t: "synced", rev, ok: true, detail: null });
     }
-    expect(box.received.filter((f) => f.t === "warm")).toEqual([]);
     expect(box.turns()).toHaveLength(1);
+    const standby = box.turns()[0]!.session.id;
+    expect(box.received.flatMap((f) => (f.t === "warm" ? [f.session.id] : []))).toEqual([standby]);
+  });
+
+  describe("the process that stands by for the next new conversation", () => {
+    const hints = (box: Box) => box.received.flatMap((f) => (f.t === "warm" ? [f.session] : []));
+    const finish = (box: Box, turn: string) => box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
+    const askIn = async (box: Box, tab: string, text: string) => {
+      const clientId = `n${++sent}`;
+      await phone.send({ t: "send", bot: "brew-site", tab, clientId, text });
+      return box.turns().find((f) => f.turn === `c:${clientId}`)!;
+    };
+    const openTab = async () => {
+      const tab = crypto.randomUUID();
+      await phone.send({ t: "tab", op: "open", bot: "brew-site", tab });
+      return tab;
+    };
+    let box: Box;
+
+    beforeEach(async () => {
+      box = await Box.connect("bot-brew", { caps: ["config", "warm"] });
+      phone = await device();
+    });
+
+    it("starts once a reply is done, takes that conversation's first turn, and is followed by another", async () => {
+      const first = await ask(box, "hi");
+      const early = hints(box).length;
+      await finish(box, first.turn);
+      const [standby, ...more] = hints(box).slice(early);
+      expect(more).toEqual([]);
+      expect(standby).toEqual({ id: expect.any(String), fresh: true });
+      expect(standby!.id).not.toBe(first.session);
+
+      const again = await ask(box, "more");
+      expect(again.session).toBe(first.session);
+      await finish(box, again.turn);
+      expect(hints(box).at(-1)).toEqual(standby);
+
+      const next = await askIn(box, await openTab(), "something else");
+      expect(next.session).toEqual(standby);
+      await finish(box, next.turn);
+      expect(hints(box).at(-1)!.id).not.toBe(standby!.id);
+    });
+
+    it("waits while another conversation still runs", async () => {
+      const first = await ask(box, "hi");
+      const other = await askIn(box, await openTab(), "hi");
+      const before = hints(box).length;
+      await finish(box, first.turn);
+      expect(hints(box)).toHaveLength(before);
+      await finish(box, other.turn);
+      expect(hints(box)).toHaveLength(before + 1);
+    });
+
+    it("is not used on another agent than the one it runs", async () => {
+      await rows("UPDATE projects SET box_harnesses = '[\"claude\",\"codex\"]'");
+      await finish(box, (await ask(box, "hi")).turn);
+      const standby = hints(box).at(-1)!;
+      await phone.send({ t: "harness", bot: "brew-site", harness: "codex" });
+      const next = await askIn(box, await openTab(), "hi");
+      expect(next.session).toMatchObject({ harness: "codex", fresh: true });
+      expect(next.session.id).not.toBe(standby.id);
+      await finish(box, next.turn);
+      expect(hints(box).at(-1)).toMatchObject({ harness: "codex", fresh: true });
+    });
   });
 
   it("sends the first session with the wake and reuses it for the first message", async () => {
@@ -1048,6 +1140,20 @@ describe("the machine pool", () => {
     ]);
   });
 
+  it("lets a bot sleep while a process stands by for its next conversation, which is no work", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await Box.connect("bot-brew", { caps: ["config", "warm"] });
+    phone = await device();
+    await box.send({ t: "busy", why: [] });
+    const t = await ask(box, "hi");
+    const standbys = () => box.received.filter((f) => f.t === "warm" && f.session.id !== t.session).length;
+    expect(standbys()).toBe(0);
+    await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    expect(standbys()).toBe(1);
+    expect((await reports()).map((r) => r.busy)).toEqual([["box"], [], ["turn"], []]);
+    expect(await idle(box)).toBe("fenced");
+  });
+
   it("counts a linked box that never says what it does as busy, until it hangs up", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 1 } });
     const box = await project();
@@ -1094,7 +1200,7 @@ describe("the machine pool", () => {
     await first.leave(1000, "leaving");
     await tick(1000);
     const second = await Box.connect();
-    expect(welcome(second)).toEqual([{ t: "welcome", limitedUntil: null, caps: ["pool"] }]);
+    expect(welcome(second)).toEqual([{ t: "welcome", limitedUntil: null, caps: ["pool", "resumed"] }]);
   });
 
   it("keeps a bot with a turn in flight, and fences an idle one by closing its link", async () => {
@@ -1107,6 +1213,49 @@ describe("the machine pool", () => {
     expect(await idle(box)).toBe("fenced");
     await settle();
     expect(box.closed).toEqual({ code: 1000, reason: "sleeping" });
+  });
+
+  async function asleep(): Promise<Box> {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await current();
+    await rows("UPDATE projects SET generation = 1");
+    expect(await idle(box)).toBe("fenced");
+    await settle();
+    return box;
+  }
+
+  it("takes a machine that resumed ahead of its doorbell only when it asked for the machine", async () => {
+    const box = await asleep();
+    const uninvited = await Box.connect("bot-brew", { resumed: true });
+    expect(uninvited.closed).toEqual({ code: 1000, reason: "sleeping" });
+    expect(uninvited.received).toEqual([]);
+    expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot.online).toBe(false);
+    const t = await ask(box, "hi");
+    const back = await Box.connect("bot-brew", { resumed: true });
+    expect(welcome(back)).toEqual([{ t: "welcome", limitedUntil: null, caps: ["pool", "resumed"] }]);
+    expect(back.turns().map((frame) => frame.turn)).toEqual([t.turn]);
+  });
+
+  it.each([
+    ["waits in line", { wake: { kind: "queued", ahead: 0, behind: "cell" } }],
+    ["was refused more time", { wake: { kind: "paused", reason: "balance", message: "Out of credit." } }],
+    ["did not answer", { wake: { kind: "failed", message: "No answer." } }],
+    ["never reached the pool", { unavailable: true }],
+  ])("takes no machine that resumed while its wake %s, until the pool lets it run", async (_why, answers) => {
+    const box = await asleep();
+    await pool().usePool(answers);
+    const t = await ask(box, "hi");
+    expect((await Box.connect("bot-brew", { resumed: true })).closed).toEqual({ code: 1000, reason: "sleeping" });
+    await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "admitted", generation: 2, why: "message" }));
+    expect((await Box.connect("bot-brew", { resumed: true })).turns().map((frame) => frame.turn)).toEqual([t.turn]);
+  });
+
+  it("takes no machine that resumed after the pool paused it", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await current();
+    await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "paused", message: "Out of credit." }));
+    await box.leave(1000, "gone");
+    expect((await Box.connect("bot-brew", { resumed: true })).closed).toEqual({ code: 1000, reason: "sleeping" });
   });
 
   it("answers busy when a person interacted after the last report", async () => {

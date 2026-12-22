@@ -49,6 +49,16 @@ export class GatewayAuth {
     return this.leases && this.leases.expiresAt > this.now() ? this.leases[scope] : null;
   }
 
+  /** The machine slept, and a connection that died meanwhile still looks open: ends those that cannot be trusted. */
+  awoke(slept: number): void {
+    this.bridge?.awoke(slept);
+  }
+
+  /** A turn is expected on a live process: have its model socket open before it asks. */
+  reopen(): void {
+    this.bridge?.reopen();
+  }
+
   close(): void {
     this.bridge?.close();
     this.leases = undefined;
@@ -72,14 +82,16 @@ export class GatewayAuth {
   }
 
   private async ask(): Promise<void> {
+    const token = this.readToken();
     try {
       const response = await this.fetcher(new URL("/v1/machine/auth", this.gateway).href, {
-        headers: { authorization: `Bearer ${this.readToken()}`, "x-bucky-credentials": "scoped" },
+        headers: { authorization: `Bearer ${token}`, "x-bucky-credentials": "scoped" },
         redirect: "error",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
       if (!response.ok) {
         if (response.status === 401 || response.status === 403) {
+          if (token !== this.readToken()) return this.ask();
           this.leases = undefined;
           this.held = null;
         }
