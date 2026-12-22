@@ -87,7 +87,7 @@ describe("settings", () => {
     };
     expect(storedSettings(old)).toEqual({
       pool: { freeSlotMargin: 2, alertAt: 0.8 },
-      sleep: { idleTimeoutMs: 20_000, watchWindowMs: 10_000, prewakeMs: 15_000 },
+      sleep: { idleTimeoutMs: 20_000, watchWindowMs: 10_000, lingerMs: 60_000, prewakeMs: 15_000 },
       providers: { sprites: { perAccount: 10 } },
       cellDefaults: { reserve: 2, spares: 1, state: "open" },
     });
@@ -154,7 +154,17 @@ describe("standing", () => {
     expect(standing({ ...idleReport(1), workDueAt: T + 15_001 }, SLEEP, T)).toBe("idle");
   });
 
+  it("lingers after an answer still in front, below a person's own activity and work", () => {
+    expect(standing({ ...idleReport(1), answeredAt: T - 59_999 }, SLEEP, T)).toBe("lingering");
+    expect(standing({ ...idleReport(1), answeredAt: T - 60_000 }, SLEEP, T)).toBe("idle");
+    expect(standing({ ...idleReport(1), answeredAt: null }, SLEEP, T)).toBe("idle");
+    expect(standing({ ...idleReport(1), answeredAt: T, interactedAt: T }, SLEEP, T)).toBe("watched");
+    expect(standing({ ...busyReport(1), answeredAt: T }, SLEEP, T)).toBe("busy");
+  });
+
   it("names when time alone changes the standing", () => {
+    expect(standingChangesAt({ ...idleReport(1), interactedAt: T - 5_000, answeredAt: T - 1_000 }, SLEEP, T)).toBe(T + 5_000);
+    expect(standingChangesAt({ ...idleReport(1), interactedAt: T - 5_000, answeredAt: T - 1_000 }, SLEEP, T + 5_000)).toBe(T + 59_000);
     expect(standingChangesAt({ ...idleReport(1), interactedAt: T - 5_000, workDueAt: T + 600_000 }, SLEEP, T)).toBe(T + 5_000);
     expect(standingChangesAt({ ...idleReport(1), workDueAt: T + 60_000 }, SLEEP, T)).toBe(T + 45_000);
     expect(standingChangesAt({ ...idleReport(1), busy: ["turn"] }, SLEEP, T)).toBe(null);
@@ -261,6 +271,33 @@ describe("reports and sleep", () => {
     expect(toSuspend(done, SLEEP, 0, T + 12_000)).toEqual(["m1"]);
     const more = reported(done, "m1", { ...busyReport(1), seq: 3 }, SLEEP, T + 9_000).state;
     expect(toSuspend(more, SLEEP, 0, T + 60_000)).toEqual([]);
+  });
+
+  it("holds a lingering bot's lease, and lets it sleep as its linger time or the person's stay ends", () => {
+    const start = cell([resident("m1", { phase: "running", generation: 1, report: busyReport(1), since: T - 9_000 })]);
+    const answered = reported(start, "m1", { ...idleReport(1, 2), answeredAt: T }, SLEEP, T);
+    expect(answered.hold).toBe(T + HOLD_MS);
+    expect(toSuspend(answered.state, SLEEP, 0, T + 59_999)).toEqual([]);
+    expect(toSuspend(answered.state, SLEEP, 0, T + 60_000)).toEqual(["m1"]);
+    const left = reported(answered.state, "m1", { ...idleReport(1, 3), answeredAt: null }, SLEEP, T + 20_000);
+    expect(left.hold).toBe(null);
+    expect(toSuspend(left.state, SLEEP, 0, T + 20_000)).toEqual(["m1"]);
+  });
+
+  it("gives up a lingering bot's slot to a need, after every idle one's", () => {
+    const lingering = { ...idleReport(1), answeredAt: T - 20_000 };
+    const s = cell([
+      resident("m1", { phase: "running", generation: 1, report: lingering, idleSince: T - 20_000 }),
+      resident("m2", { phase: "running", generation: 1, report: idleReport(1), idleSince: T - 1_000 }),
+      resident("m3", {}, "other"),
+      resident("m4", {}, "other"),
+    ]);
+    expect(toSuspend(s, SLEEP, 1, T)).toEqual(["m2"]);
+    expect(toSuspend(s, SLEEP, 2, T)).toEqual(["m2", "m1"]);
+    const first = admit(s, "m3", "intent", null, SLEEP, SHARE, T);
+    expect(first.admission).toMatchObject({ kind: "go", evict: "m2" });
+    const second = admit(suspended(first.state, "m2", SHARE, T).state, "m4", "message", null, SLEEP, SHARE, T);
+    expect(second.admission).toMatchObject({ kind: "go", evict: "m1" });
   });
 
   it("suspends each bot idle past the timeout, and the idlest others while the margin is short", () => {

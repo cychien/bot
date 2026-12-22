@@ -147,7 +147,10 @@ export type WakeAnswer =
  *
  *   busy          turn, session (including background tasks and terminals) and land count as work. Startup and
  *                 maintenance can also keep a machine awake.
- *   interactedAt  last send or composer activity. A tab merely open or focused is not an interaction.
+ *   interactedAt  last send, composer activity, or opening that woke the machine. A conversation left open or scrolled
+ *                 is not an interaction.
+ *   answeredAt    when the bot last answered a person, while a device has one of its conversations in front of one; null
+ *                 when none has, and absent from an older Desk. A routine's or rule's run does not count.
  *   workDueAt     the next time the Desk knows work will start (a routine's due time); the pool wakes the machine its
  *                 prewake ahead of it. Null for none. */
 export interface LivenessReport {
@@ -158,6 +161,7 @@ export interface LivenessReport {
   seq: number;
   busy: readonly string[];
   interactedAt: number | null;
+  answeredAt?: number | null;
   workDueAt: number | null;
 }
 

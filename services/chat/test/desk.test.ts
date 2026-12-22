@@ -1133,10 +1133,10 @@ describe("the machine pool", () => {
     const t = await ask(box, "hi");
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
     expect(await reports()).toEqual([
-      { generation: 0, seq: 1, busy: ["box"], interactedAt: null, workDueAt: null },
-      { generation: 0, seq: 2, busy: [], interactedAt: null, workDueAt: null },
-      { generation: 0, seq: 3, busy: ["turn"], interactedAt: T0, workDueAt: null },
-      { generation: 0, seq: 4, busy: [], interactedAt: T0, workDueAt: null },
+      { generation: 0, seq: 1, busy: ["box"], interactedAt: null, answeredAt: null, workDueAt: null },
+      { generation: 0, seq: 2, busy: [], interactedAt: null, answeredAt: null, workDueAt: null },
+      { generation: 0, seq: 3, busy: ["turn"], interactedAt: T0, answeredAt: null, workDueAt: null },
+      { generation: 0, seq: 4, busy: [], interactedAt: T0, answeredAt: null, workDueAt: null },
     ]);
   });
 
@@ -1270,7 +1270,107 @@ describe("the machine pool", () => {
     await current();
     setNow(T0 + 7000);
     await phone.send({ t: "active", bot: "brew-site" });
-    expect((await reports()).at(-1)).toEqual({ generation: 0, seq: 3, busy: [], interactedAt: T0 + 7000, workDueAt: null });
+    expect((await reports()).at(-1)).toEqual({ generation: 0, seq: 3, busy: [], interactedAt: T0 + 7000, answeredAt: null, workDueAt: null });
+  });
+
+  describe("a conversation in front of a person", () => {
+    const opened = { t: "focus", bot: "brew-site", opened: true };
+    const asked = async () => (await pool().poolSeen()).filter((c) => c.op === "wake").map(({ why, warm }) => ({ why, warm: JSON.parse(String(warm)) }));
+    const answer = async (box: Box, text = "hi") => {
+      const t = await ask(box, text);
+      await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+      return t;
+    };
+
+    it("wakes its sleeping bot as they open it, with the conversation's process, and starts no work", async () => {
+      await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+      const box = await current();
+      const t = await answer(box);
+      await rows("UPDATE projects SET generation = 1");
+      expect(await idle(box)).toBe("fenced");
+      await tick(60_000);
+      await phone.send(opened);
+      expect(await asked()).toEqual([{ why: "intent", warm: { id: t.session, fresh: false } }]);
+      const back = await Box.connect("bot-brew", { resumed: true });
+      await back.send({ t: "busy", why: [] });
+      expect(back.turns()).toEqual([]);
+      expect((await reports()).at(-1)).toMatchObject({ busy: [], interactedAt: now() });
+    });
+
+    it("wakes it once in ten minutes, however often they come back, until they write", async () => {
+      await asleep();
+      for (const _ of [1, 2, 3]) {
+        await phone.send(opened);
+        await phone.send({ t: "focus", bot: null });
+        await tick(3 * 60_000);
+      }
+      expect(await asked()).toHaveLength(1);
+      await tick(60_000);
+      await phone.send(opened);
+      expect(await asked()).toHaveLength(2);
+
+      await tick(60_000);
+      await phone.send({ t: "focus", bot: "brew-site", composing: true });
+      expect(await asked()).toHaveLength(3);
+      await tick(60_000);
+      await phone.send(opened);
+      expect(await asked()).toHaveLength(4);
+    });
+
+    it("leaves it asleep when a device only reconnects, or has another bot in front", async () => {
+      await asleep();
+      await phone.send({ t: "focus", bot: "brew-site" });
+      await phone.send({ t: "focus", bot: "elsewhere", opened: true });
+      expect(await asked()).toEqual([]);
+    });
+
+    it.each([
+      ["its account has no active time left", "UPDATE projects SET told = 'paused'"],
+      ["its machine is still being made", "UPDATE projects SET state = 'making'"],
+      ["the model's usage limit holds", `INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', '${T0 + 3_600_000}')`],
+    ])("leaves it asleep while %s", async (_why, sql) => {
+      await asleep();
+      await rows(sql);
+      await phone.send(opened);
+      expect(await asked()).toEqual([]);
+      expect(await rows("SELECT opened_at FROM projects")).toEqual([{ opened_at: null }]);
+    });
+
+    it("tells the pool when it last answered for as long as any device has it in front", async () => {
+      await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+      const box = await current();
+      const answeredAt = async () => (await reports()).at(-1)!.answeredAt;
+      await phone.send(opened);
+      await tick(1000);
+      await answer(box);
+      expect(await answeredAt()).toBe(T0 + 1000);
+
+      const laptop = await device();
+      await laptop.send(opened);
+      await phone.send({ t: "focus", bot: null });
+      expect(await answeredAt()).toBe(T0 + 1000);
+      laptop.close();
+      await vi.waitFor(async () => expect(await answeredAt()).toBe(null));
+
+      await phone.send({ t: "focus", bot: "brew-site" });
+      expect(await answeredAt()).toBe(T0 + 1000);
+      await phone.send({ t: "focus", bot: "elsewhere" });
+      expect(await answeredAt()).toBe(null);
+      expect(await asked()).toEqual([]);
+    });
+
+    it("tells the pool nothing about a bot that sleeps as they look at it and leave", async () => {
+      await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+      const box = await current();
+      await rows("UPDATE projects SET generation = 1");
+      await answer(box);
+      expect(await idle(box)).toBe("fenced");
+      await settle();
+      const before = (await reports()).length;
+      await phone.send({ t: "focus", bot: "brew-site" });
+      await phone.send({ t: "focus", bot: null });
+      expect(await reports()).toHaveLength(before);
+    });
   });
 
   it("makes a new bot through the pool: placed on Fly Sprites, as an app from before the choice asks, under the name the Desk proposes, then started", async () => {

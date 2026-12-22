@@ -286,6 +286,23 @@ describe("routines", () => {
     expect(reports.at(-1)).toBe(DUE);
   });
 
+  it("tells the pool of no answer to wait on after a run, even with the bot in front of a person", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await linked();
+    await box.send({ t: "busy", why: [] });
+    await holds(box, (await change("brew-site", morning())).body);
+    const phone = await device();
+    await phone.send({ t: "focus", bot: "brew-site" });
+    await tick(DUE - T0);
+    const { turn, session } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: DUE });
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Done.", usage: null, at: DUE });
+    const reports = (await pool().poolSeen()).filter((c) => c.op === "report").map((c) => c.report as { busy: string[]; answeredAt: number | null });
+    expect(reports.some((r) => r.busy.includes("turn"))).toBe(true);
+    expect(reports.at(-1)).toMatchObject({ busy: [], answeredAt: null });
+  });
+
   it("pauses, undoes, and removes a routine through its versions", async () => {
     const box = await linked();
     await change("brew-site", morning());

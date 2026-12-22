@@ -60,6 +60,8 @@ const COLUMNS = [
   ["projects", "standby", "TEXT"],
   ["projects", "wake", "TEXT"],
   ["projects", "interacted_at", "INTEGER"],
+  ["projects", "answered_at", "INTEGER"],
+  ["projects", "opened_at", "INTEGER"],
   ["projects", "limited_until", "INTEGER"],
   ["sessions", "harness", "TEXT NOT NULL DEFAULT 'claude'"],
   ["sessions", "context_seq", "INTEGER NOT NULL DEFAULT 0"],

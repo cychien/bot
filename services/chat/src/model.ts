@@ -173,6 +173,9 @@ export type Reach =
   | { kind: "limited"; until: number };
 
 export const RING_AGAIN_MS = 15_000;
+/** Opening a conversation wakes its bot once in this long, unless the person interacted since the last time: a machine
+ * awake for nothing costs its host, never the account. */
+export const OPEN_AGAIN_MS = 10 * 60_000;
 export const DOORBELL_TRIES = 3;
 /** How often a bot the pool holds in line asks again: the pool says `admitted` when its turn comes, so this only
  * covers a lost word, and is never a try that runs out. */

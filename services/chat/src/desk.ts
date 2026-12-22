@@ -47,6 +47,7 @@ import type { Env } from "./env";
 import {
   type BotState,
   DOORBELL_TRIES,
+  OPEN_AGAIN_MS,
   type Project,
   RING_AGAIN_MS,
   IN_LINE_RING_MS,
@@ -375,12 +376,19 @@ export class Desk extends DurableObject<Env> {
         return this.catchUp(ws, frame.since);
       }
       case "focus": {
+        const left = focusOf(ws)?.bot;
         const focus = frame.bot === null ? null : { bot: frame.bot, tab: frame.tab ?? mainTab(frame.bot), pendingWarm: false };
-        if (focus && frame.composing) {
+        const show = () => ws.serializeAttachment({ ...(ws.deserializeAttachment() as ClientAttachment), focus } satisfies ClientAttachment);
+        show();
+        if (left && left !== focus?.bot) this.liveness(left);
+        if (!focus) break;
+        if (frame.composing || (frame.opened && this.wakesOnOpening(focus.bot, now))) {
           this.touched(focus.bot, now);
           focus.pendingWarm = this.prewake(focus.bot, focus.tab, now) === "sync";
+          show();
+        } else {
+          this.liveness(focus.bot);
         }
-        ws.serializeAttachment({ ...(ws.deserializeAttachment() as ClientAttachment), focus } satisfies ClientAttachment);
         break;
       }
       case "timing":
@@ -754,6 +762,17 @@ export class Desk extends DurableObject<Env> {
     this.botChanged(project.name);
     const shown = this.sql.exec("SELECT id FROM tabs WHERE bot = ? AND closed_at IS NULL AND (id = ? OR current IS NULL)", project.name, tab.id).toArray();
     for (const r of shown) this.tabChanged(String(r.id));
+  }
+
+  /** Whether bringing the bot's conversation in front of a person wakes its machine now, noting that it did. */
+  private wakesOnOpening(bot: string, now: number): boolean {
+    const project = this.project(bot);
+    if (!project || project.paused || !reachable(project) || this.limitedUntil(now) !== null || this.socket(project.sprite) !== null) return false;
+    const row = this.projectRow(bot)!;
+    const openedAt = num(row.opened_at);
+    if (openedAt !== null && now - openedAt < OPEN_AGAIN_MS && (num(row.interacted_at) ?? 0) <= openedAt) return false;
+    this.sql.exec("UPDATE projects SET opened_at = ? WHERE name = ?", now, bot);
+    return true;
   }
 
   private prewake(bot: string, tabId: TabId, now: number): "sync" | void {
@@ -1957,7 +1976,10 @@ export class Desk extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket): Promise<void> {
     hangUp(ws, 1000, "bye");
     const a = ws.deserializeAttachment() as Partial<Attachment & ClientAttachment> | null;
-    if (!a?.client && a?.sprite) {
+    if (a?.client) {
+      const left = focusOf(ws)?.bot;
+      if (left) this.liveness(left);
+    } else if (a?.sprite) {
       const project = this.projectOfSprite(a.sprite);
       if (project) {
         this.botChanged(project.name, ws);
@@ -2275,7 +2297,10 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE sessions SET fresh = 0 WHERE id = ?", turn.session);
       if ((turn.state === "queued" || turn.state === "sent") && next.state !== "queued" && next.state !== "sent") this.consumed(turn.id, turn.session, now);
     }
-    if (next.state === "finished") this.liveness(next.project);
+    if (next.state === "finished") {
+      if (!this.isAutomationRun(next)) this.sql.exec("UPDATE projects SET answered_at = ? WHERE name = ?", now, next.project);
+      this.liveness(next.project);
+    }
     const tab = this.publishTurn(next);
     if (next.state === "started" && turn.state !== "started") this.mirror(turn.id, "", false, now);
     if (next.state !== "finished") return;
@@ -2793,11 +2818,7 @@ export class Desk extends DurableObject<Env> {
   private notify(bot: string, line: string, tabId: TabId = mainTab(bot)): void {
     const vapid = this.vapid();
     if (!vapid) return;
-    const watching = this.ctx.getWebSockets(CLIENT_TAG).some((ws) => {
-      const focus = (ws.deserializeAttachment() as ClientAttachment).focus;
-      return typeof focus === "string" ? focus === bot && tabId === mainTab(bot) : focus?.bot === bot && focus.tab === tabId;
-    });
-    if (watching) return;
+    if (this.inFront(bot, tabId)) return;
     const project = this.project(bot);
     const tab = this.tab(tabId);
     const name = project?.label ?? bot;
@@ -2995,6 +3016,14 @@ export class Desk extends DurableObject<Env> {
     this.botChanged(name);
   }
 
+  /** Whether a device has the bot, or one `tab` of it, in front of a person now. */
+  private inFront(bot: string, tab?: TabId): boolean {
+    return this.links(CLIENT_TAG).some((ws) => {
+      const focus = focusOf(ws);
+      return focus?.bot === bot && (tab === undefined || focus.tab === tab);
+    });
+  }
+
   /** A person did something with the bot: it stays watched for the pool's watch window. */
   private touched(bot: string, now: number): void {
     const row = this.projectRow(bot);
@@ -3009,7 +3038,8 @@ export class Desk extends DurableObject<Env> {
     // A linked box that never said what it does (one from before the pool) counts as busy until it hangs up idle.
     const box = this.socket(project.sprite) !== null ? (json<string[] | null>(row.box_busy) ?? ["box"]) : [];
     const due = this.sql.exec("SELECT MIN(next_due) AS at FROM automations WHERE bot = ? AND enabled = 1", project.name).one();
-    return { turns, box, interactedAt: num(row.interacted_at), workDueAt: num(due.at) };
+    const answeredAt = Number(row.fenced) === 0 && this.inFront(project.name) ? num(row.answered_at) : null;
+    return { turns, box, interactedAt: num(row.interacted_at), answeredAt, workDueAt: num(due.at) };
   }
 
   /** Tells the pool what changed about the bot, if anything did. The report is recorded before the call, so a change
@@ -3449,6 +3479,12 @@ function send(ws: WebSocket, frame: ServerFrame): void {
   } catch {
     // the device went away; it says hello again when it comes back
   }
+}
+
+/** The tab a client socket's device has in front of a person. */
+function focusOf(ws: WebSocket): { bot: string; tab: TabId } | null {
+  const { focus } = ws.deserializeAttachment() as ClientAttachment;
+  return typeof focus === "string" ? { bot: focus, tab: mainTab(focus) } : (focus ?? null);
 }
 
 function hangUp(ws: WebSocket, code: number, reason: string): void {
