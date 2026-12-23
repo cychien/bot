@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import type { Page, Tab } from "../src/desktop/chrome.ts";
+import type { Opened, Page, Tab } from "../src/desktop/chrome.ts";
 import { type System, VERSION } from "../src/desktop/desktop.ts";
 import type { Encoder } from "../src/desktop/video.ts";
 
@@ -65,8 +65,8 @@ export class FakeSystem implements System {
     return [];
   }
 
-  async opened(): Promise<Page | null> {
-    return this.page;
+  async opened(): Promise<Opened> {
+    return { id: this.page && "tab", page: this.page };
   }
 
   async tidy(): Promise<void> {

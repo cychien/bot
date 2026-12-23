@@ -155,7 +155,7 @@ export type DeskFrame =
    * change, only to a box with the `companion` cap. */
   | { t: "companion"; lends: Lent[]; here: Lent[] }
   /** The answer to the box's `companion`: the Companion to dial, or null when no computer that lends it is there. */
-  | { t: "companion-link"; ticket: string | null };
+  | { t: "companion-link"; wants: Lent; ticket: string | null };
 
 /** What an owner can lend their bots from the computer in front of them: its internet connection. */
 export type Lent = (typeof LENT)[number];
@@ -183,10 +183,15 @@ export const TERMINAL_WAIT = '{"ready":false}';
 export const SCREEN_PAIRED = '{"paired":true}';
 /** To the box of any pair of sockets (pairing.ts): the other side is there. */
 export const PAIRED = SCREEN_PAIRED;
+/** Between a box and its owner's computer: whether the other is still there, where a connection says nothing for long. */
+export const COMPANION_PING = "ping";
+export const COMPANION_PONG = "pong";
 export const SCREEN_INSTALLING = '{"installing":true}';
 export const SCREEN_READY = '{"ready":true}';
 /** How a box closes a Screen: nobody used it for a while, or it could not be shown and the reason says why. */
 export const SCREEN_IDLE = "idle";
+/** To the device: a page on the screen is of a site that opens only through the owner's computer, which is not there. */
+export const screenWaits = (site: string | null) => JSON.stringify({ waits: site });
 export const SCREEN_FAILED = 4000;
 
 /** Where the owner is, and what they read: `Asia/Taipei` and `zh-TW`. */
@@ -810,8 +815,10 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       const [lends, here] = [lent(f.lends), lent(f.here)];
       return lends && here ? { t: "companion", lends, here } : null;
     }
-    case "companion-link":
-      return f.ticket === null || ticket(f.ticket, "tc") ? { t: "companion-link", ticket: f.ticket } : null;
+    case "companion-link": {
+      const wants = lent([f.wants])?.[0];
+      return wants && (f.ticket === null || ticket(f.ticket, "tc")) ? { t: "companion-link", wants, ticket: f.ticket } : null;
+    }
     case "detach":
       return id(f.session) && count(f.writerEpoch) ? { t: "detach", session: f.session, writerEpoch: f.writerEpoch } : null;
     case "resend":

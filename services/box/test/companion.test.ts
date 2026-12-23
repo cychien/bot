@@ -3,8 +3,11 @@ import { once } from "node:events";
 import { type AddressInfo, type Server, type Socket, connect, createServer } from "node:net";
 import { Duplex } from "node:stream";
 import { buffer } from "node:stream/consumers";
-import { afterEach, describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { type WebSocket as ServerSocket, WebSocketServer } from "ws";
+import { COMPANION_PING, COMPANION_PONG, PAIRED } from "../../chat/src/wire.ts";
+import { AWAY, Companion, IDLE_MS, QUIET_MS } from "../src/companion/companion.ts";
 import { type Asked, Mux } from "../src/companion/mux.ts";
 import { socks } from "../src/companion/socks.ts";
 
@@ -157,5 +160,133 @@ describe("socks", () => {
     const other = connect(proxy, "127.0.0.1");
     other.write("GET / HTTP/1.1\r\n\r\n");
     assert.equal((await buffer(other)).length, 0);
+  });
+});
+
+describe("the way to the owner's computer", () => {
+  const TICKET = `tc_${"a".repeat(22)}`;
+  let now: number;
+  let relay: WebSocketServer;
+  let asks: string[];
+  let dialed: { path: string; auth: string | undefined; socket: ServerSocket; said: string[] }[];
+  let companion: Companion;
+
+  beforeEach(async () => {
+    now = 1_000_000_000;
+    asks = [];
+    dialed = [];
+    relay = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    relay.on("connection", (socket, request) => {
+      const said: string[] = [];
+      const far = new Mux((message) => socket.send(message), (target, { accept, refuse }) => {
+        if (target.startsWith("tcp:gone.example")) return refuse("ENOTFOUND");
+        const stream = accept();
+        stream.pipe(stream);
+      });
+      socket.on("message", (data, binary) => (binary ? far.receive(data as Buffer) : void said.push(data.toString())));
+      dialed.push({ path: request.url!, auth: request.headers.authorization, socket, said });
+    });
+    await once(relay, "listening");
+    const { port } = relay.address() as AddressInfo;
+    companion = new Companion({ desk: new URL(`http://127.0.0.1:${port}`), botToken: "bt_1" }, (wants) => asks.push(wants), undefined, () => now);
+    companion.told({ lends: ["network"], here: ["network"] });
+  });
+  afterEach(() => {
+    companion.close();
+    for (const client of relay.clients) client.terminate();
+    relay.close();
+  });
+
+  /** The Desk names a ticket, and the owner's computer dials it too. */
+  const pair = async () => {
+    companion.linked({ t: "companion-link", wants: "network", ticket: TICKET });
+    await ended(() => dialed.length > 0, "the box dials");
+    dialed.at(-1)!.socket.send(PAIRED);
+  };
+  const echo = async (stream: Duplex, word: string) => {
+    stream.end(word);
+    return (await buffer(stream)).toString();
+  };
+
+  test("is asked for once, and carries every connection from then on", async () => {
+    const both = Promise.all([companion.open("network", "tcp:a.example:443"), companion.open("network", "tcp:b.example:443")]);
+    assert.deepEqual(asks, ["network"]);
+    await pair();
+    const [a, b] = await both;
+    assert.deepEqual([await echo(a!, "one"), await echo(b!, "two")], ["one", "two"]);
+    await assert.rejects(companion.open("network", "tcp:gone.example:443"), /ENOTFOUND/);
+    assert.deepEqual(dialed.map(({ path, auth }) => [path, auth]), [[`/v1/box/companion/${TICKET}`, "Bearer bt_1"]]);
+    assert.deepEqual(asks, ["network"]);
+  });
+
+  test("is not there while that computer is away, and says so at once", async () => {
+    const waits = companion.open("network", "tcp:a.example:443");
+    companion.linked({ t: "companion-link", wants: "network", ticket: null });
+    await assert.rejects(waits, new RegExp(AWAY));
+
+    companion.told({ lends: ["network"], here: [] });
+    await assert.rejects(companion.open("network", "tcp:a.example:443"), new RegExp(AWAY));
+    assert.deepEqual(asks, ["network"]);
+    assert.equal(companion.has("network"), false);
+  });
+
+  test("ends for all it carries when either side does", async () => {
+    const opening = companion.open("network", "tcp:a.example:443");
+    await pair();
+    const stream = await opening;
+    const failed = once(stream, "error");
+    dialed[0]!.socket.close(4001, "lost");
+    assert.match(String(await failed), /closed/);
+
+    const again = companion.open("network", "tcp:a.example:443");
+    assert.deepEqual(asks, ["network", "network"]);
+    companion.close();
+    await assert.rejects(again, new RegExp(AWAY));
+  });
+
+  test("ends once it has carried nothing for a while", async () => {
+    const opening = companion.open("network", "tcp:a.example:443");
+    await pair();
+    const stream = await opening;
+    now += 10 * IDLE_MS;
+    dialed[0]!.socket.send(COMPANION_PONG);
+    await delay(20);
+    companion.look();
+    await echo(stream, "still here");
+    await delay(20);
+    now += IDLE_MS;
+    companion.look();
+    await once(dialed[0]!.socket, "close");
+  });
+
+  test("asks one that owes an answer whether it is still there, and gives it up when it says nothing", async () => {
+    const opening = companion.open("network", "tcp:a.example:443");
+    await pair();
+    const stream = await opening;
+    const { socket, said } = dialed[0]!;
+    socket.removeAllListeners("message");
+    socket.on("message", (data, binary) => !binary && said.push(data.toString()));
+    now += 1;
+    stream.write("anyone?");
+    companion.look();
+    assert.deepEqual(said, []);
+    now += QUIET_MS;
+    companion.look();
+    companion.look();
+    await ended(() => said.length > 0, "it is asked");
+    socket.send(COMPANION_PONG);
+    await delay(20);
+    companion.look();
+
+    now += 1;
+    stream.write("anyone now?");
+    now += QUIET_MS;
+    companion.look();
+    await ended(() => said.length > 1, "it is asked again");
+    assert.deepEqual(said, [COMPANION_PING, COMPANION_PING]);
+    const failed = once(stream, "error");
+    now += QUIET_MS;
+    companion.look();
+    assert.match(String(await failed), /closed/);
   });
 });

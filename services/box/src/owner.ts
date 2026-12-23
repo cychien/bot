@@ -7,8 +7,8 @@ import { type IncomingMessage, type Server, createServer } from "node:http";
 import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, SCREEN_SIZE, type TurnId } from "../../chat/src/wire.ts";
 import { unreachable } from "./bucky.ts";
 import type { Emit } from "./claude.ts";
-import type { Page } from "./desktop/chrome.ts";
 import { CDP_PORT, DISPLAY } from "./desktop/desktop.ts";
+import type { Visit, Way } from "./desktop/visits.ts";
 import { type Rpc, buckyAnswer, rpc, text } from "./mcp.ts";
 
 /** Where a session reaches the server, and the secret it shows, which Claude Code reads from BOX_CHAT_SECRET. */
@@ -73,7 +73,9 @@ type AttachFile = (turn: TurnId, path: string) => Promise<BuckyAnswer>;
 /** The machine's screen, for the bot. */
 export interface Screen {
   /** What `url` shows once it is open there, or null while it shows nothing. */
-  open(session: string, url: string | null): Promise<Page | null>;
+  open(session: string, url: string | null): Promise<Visit | null>;
+  /** Whether the owner lends their connection to it. */
+  lent(): boolean;
   /** The owner was asked to act on it. */
   asked(): void;
 }
@@ -84,18 +86,29 @@ const SCREEN_WAIT_MS = 45_000;
 /** What the owner taps once they did what they were asked to do on the screen. */
 const DONE = "Done";
 
+const WAYS: Record<Way, string> = {
+  direct: "",
+  owner: " The site refuses this machine's address, so Chrome reaches it through the owner's computer.",
+  away: " The site refuses this machine's address. It opens through the owner's computer, which is not connected now: the page loads by itself once Bucky is open there.",
+  refused: " The site refused the owner's connection as well.",
+};
+
 /** In the page's own words, which may be that the site turned the bot away. */
-function shows(url: string, page: Page | null): string {
-  if (!page) return `Chrome is still opening ${url}.`;
+function shows(url: string, visit: Visit | null): string {
+  if (!visit) return `Chrome is still opening ${url}.`;
+  const { page, way } = visit;
   const says = page.text && ` It says: ${JSON.stringify(page.text)}`;
-  if (page.url.startsWith("chrome-error:")) return `Chrome could not open ${url}.${says}`;
+  if (page.url.startsWith("chrome-error:")) return `Chrome could not open ${url}.${WAYS[way] || says}`;
   const state = [page.status && `HTTP ${page.status}`, !page.loaded && "still loading"].filter(Boolean).join(", ");
-  return `Chrome shows ${page.url}${state && ` (${state})`}${page.title && `, titled ${JSON.stringify(page.title)}`}.${says}`;
+  return `Chrome shows ${page.url}${state && ` (${state})`}${page.title && `, titled ${JSON.stringify(page.title)}`}.${says}${WAYS[way]}`;
 }
 
-const ON_SCREEN =
+const LENT = "A page that refuses this machine loads again through the owner's computer by itself, within a few seconds. ";
+
+const onScreen = (lent: boolean) =>
   `The screen is on: DISPLAY=${DISPLAY}, ${SCREEN_SIZE.width}x${SCREEN_SIZE.height}. The owner can watch and use it from the chat. ` +
   `Drive Chrome over CDP at http://127.0.0.1:${CDP_PORT}, for example with connectOverCDP of the npm package playwright-core, and desktop programs with xdotool and scrot. ` +
+  (lent ? LENT : "") +
   "Leave Chrome running, so its pages are there for the owner and your next turn. " +
   "For a step only the owner can take, such as a sign-in, a CAPTCHA or a payment, leave the page open on it, call ask_user with screen true and end your turn.";
 
@@ -109,9 +122,10 @@ async function openScreen(session: string, args: Record<string, unknown>, screen
   }
   try {
     const late = new Promise<"late">((tell) => setTimeout(tell, SCREEN_WAIT_MS, "late").unref());
-    const page = await Promise.race([screen.open(session, url), late]);
-    if (page === "late") return text("The screen is still being set up, which takes about a minute the first time. Call open_screen again.");
-    return text(url === null ? ON_SCREEN : `${shows(url, page)}\n\n${ON_SCREEN}`);
+    const visit = await Promise.race([screen.open(session, url), late]);
+    if (visit === "late") return text("The screen is still being set up, which takes about a minute the first time. Call open_screen again.");
+    const on = onScreen(screen.lent());
+    return text(url === null ? on : `${shows(url, visit)}\n\n${on}`);
   } catch (error) {
     return text(`The screen could not be turned on. ${(error as Error).message}`, true);
   }

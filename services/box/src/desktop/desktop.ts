@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type Locale, SCREEN_SIZE, type ScreenSize } from "../../../chat/src/wire.ts";
-import { type Page, type Tab, opened, tabs, tidy } from "./chrome.ts";
+import { type Opened, type Tab, opened, tabs, tidy } from "./chrome.ts";
 import { BACKGROUND, BROWSER, FILL, LOADS, ON_BAR, RESTORE, bus, buttons, entries, narrow, openers, programList, programs, taskBar, theme, windowManager } from "./look.ts";
 import { Messages } from "./rfb.ts";
 import type { Encoded, Encoder } from "./video.ts";
@@ -22,6 +22,8 @@ import { videoSource } from "./videoSource.ts";
 
 export const DISPLAY = ":10";
 export const CDP_PORT = 9222;
+/** Chrome's way to the sites that it reaches through the owner's computer. */
+export const PROXY_PORT = 9240;
 /** How long it stays after its last use, over as many sleeps as that takes. */
 export const KEEP_MS = 30 * 60_000;
 /** How long it waits for the owner once the bot asked them to do something on it. */
@@ -65,7 +67,7 @@ export interface System {
   /** Chrome's open pages. */
   tabs(): Promise<Tab[]>;
   /** What the page opened since `before` shows. */
-  opened(before: Tab[]): Promise<Page | null>;
+  opened(before: Tab[]): Promise<Opened>;
   /** Closes the pages not used for the longest. */
   tidy(): Promise<void>;
   /** Starts to encode the screen, or null where the encoder is not installed. */
@@ -77,7 +79,7 @@ export class Desktop {
   private readonly folder: string;
   private readonly profile: string;
   private readonly home: string;
-  private readonly system: System;
+  readonly system: System;
   private readonly now: () => number;
   private starting: Promise<void> | null = null;
   private installing: Promise<void> | null = null;
@@ -223,13 +225,13 @@ export class Desktop {
     }));
   }
 
-  /** `url` in a tab of its own, and what that shows: null while it shows nothing. */
-  async browse(url: string): Promise<Page | null> {
+  /** `url` in a tab of its own, and what that shows. */
+  async browse(url: string): Promise<Opened> {
     const before = await this.system.tabs();
     await this.openChrome(url);
-    const page = await this.system.opened(before);
+    const tab = await this.system.opened(before);
     await this.system.tidy();
-    return page;
+    return tab;
   }
 
   private async openChrome(...urls: string[]): Promise<void> {
@@ -390,29 +392,31 @@ function acceptLanguages(tag: string): string {
   return [...new Set([region ? `${language}-${region}` : language, language, "en-US", "en"])].join(",");
 }
 
-/** The kernel refuses Chrome's debugging port to every other user. Loaded again, it replaces itself. */
+/** The kernel refuses Chrome's debugging port, and its way to the owner's computer (detours.ts), to every other user.
+ * Loaded again, it replaces itself. */
 export const guard = (uid: number) => `table inet bucky_desktop
 delete table inet bucky_desktop
 table inet bucky_desktop {
   chain output {
     type filter hook output priority filter; policy accept;
-    oif "lo" tcp dport ${CDP_PORT} meta skuid != ${uid} reject with tcp reset
+    oif "lo" tcp dport { ${CDP_PORT}, ${PROXY_PORT} } meta skuid != ${uid} reject with tcp reset
   }
 }
 `;
 
-/** Whether a program is connected to Chrome's debugging port, from Linux's table of connections. */
-export function driven(connections: string): boolean {
+/** Whether a program is connected to Chrome's debugging port, from Linux's table of connections, beside `own` of the box. */
+export function driven(connections: string, own = 0): boolean {
   const port = `:${CDP_PORT.toString(16).toUpperCase().padStart(4, "0")}`;
-  return connections.split("\n").some((line) => {
+  const connected = connections.split("\n").filter((line) => {
     const [, , remote, state] = line.trim().split(/\s+/);
     return state === "01" && remote?.endsWith(port);
   });
+  return connected.length > own;
 }
 
-export function drivenNow(): boolean {
+export function drivenNow(own: number): boolean {
   try {
-    return driven(readFileSync("/proc/net/tcp", "utf8"));
+    return driven(readFileSync("/proc/net/tcp", "utf8"), own);
   } catch {
     return false;
   }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { attachFile, sendFile } from "../src/artifacts.ts";
 import type { Page } from "../src/desktop/chrome.ts";
+import type { Way } from "../src/desktop/visits.ts";
 import { OwnerTools, type Screen, answer } from "../src/owner.ts";
 
 const S = "0d7f3a52-6a8e-4c0b-9b0e-2f5d1c3e4a6b";
@@ -99,10 +100,10 @@ test("the server answers only a session path with the secret, on localhost", asy
 });
 
 describe("the screen", () => {
-  function machine(open: Screen["open"] = async () => null) {
+  function machine(open: Screen["open"] = async () => null, lent = false) {
     const frames: object[] = [];
     const did: unknown[] = [];
-    const screen: Screen = { open: (session, url) => (did.push(["open", session, url]), open(session, url)), asked: () => void did.push("asked") };
+    const screen: Screen = { open: (session, url) => (did.push(["open", session, url]), open(session, url)), lent: () => lent, asked: () => void did.push("asked") };
     const call = async (name: string, args: object) =>
       ((await answer({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, S, () => "turn-1", (f) => frames.push(f), undefined, screen)) as { result: { isError?: boolean; content: { text: string }[] } }).result;
     return { frames, did, call };
@@ -118,12 +119,21 @@ describe("the screen", () => {
   });
 
   test("open_screen says what the page shows, so the bot does not call a refusal a success", async () => {
-    const page = { url: "https://shop.example/", title: "", status: 200, text: "", loaded: true };
-    const said = async (shown: Partial<Page>) => (await machine(async () => ({ ...page, ...shown })).call("open_screen", { url: "https://shop.example/cart?id=7" })).content[0]!.text.split("\n")[0];
+    const page = { url: "https://shop.example/", title: "", status: 200, text: "", loaded: true, error: null, checking: false, since: 1 };
+    const said = async (shown: Partial<Page>, way: Way = "direct") => (await machine(async () => ({ page: { ...page, ...shown }, way })).call("open_screen", { url: "https://shop.example/cart?id=7" })).content[0]!.text.split("\n")[0];
     assert.equal(await said({ title: "Cart", text: "Your cart is empty" }), 'Chrome shows https://shop.example/ (HTTP 200), titled "Cart". It says: "Your cart is empty"');
     assert.equal(await said({ status: 403, text: "You have been blocked" }), 'Chrome shows https://shop.example/ (HTTP 403). It says: "You have been blocked"');
     assert.equal(await said({ loaded: false }), "Chrome shows https://shop.example/ (HTTP 200, still loading).");
     assert.equal(await said({ url: "chrome-error://chromewebdata/", title: "shop.example", status: null, text: "This site can’t be reached" }), 'Chrome could not open https://shop.example/cart?id=7. It says: "This site can’t be reached"');
+    assert.equal(await said({ title: "Cart" }, "owner"), `Chrome shows https://shop.example/ (HTTP 200), titled "Cart". The site refuses this machine's address, so Chrome reaches it through the owner's computer.`);
+    assert.match(await said({ url: "chrome-error://chromewebdata/", status: null, text: "ERR_SOCKS_CONNECTION_FAILED" }, "away"), /^Chrome could not open https:\/\/shop\.example\/cart\?id=7\. The site refuses this machine's address\. It opens through the owner's computer, which is not connected now/);
+    assert.equal(await said({ status: 403, text: "Blocked" }, "refused"), 'Chrome shows https://shop.example/ (HTTP 403). It says: "Blocked" The site refused the owner\'s connection as well.');
+  });
+
+  test("open_screen says that a refused page loads again only where the owner lends their connection", async () => {
+    const said = async (lent: boolean) => (await machine(async () => null, lent).call("open_screen", {})).content[0]!.text;
+    assert.match(await said(true), /loads again through the owner's computer by itself/);
+    assert.doesNotMatch(await said(false), /owner's computer/);
   });
 
   test("open_screen takes only web addresses, and says what went wrong", async () => {

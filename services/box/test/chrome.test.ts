@@ -6,8 +6,8 @@ import { WebSocketServer } from "ws";
 import { type Page, opened, tabs, tidy } from "../src/desktop/chrome.ts";
 
 describe("Chrome", () => {
-  const BLANK: Page = { url: "about:blank", title: "", status: null, text: "", loaded: false };
-  const SHOP: Page = { url: "https://shop.example/", title: "Shop", status: 200, text: "Welcome", loaded: true };
+  const BLANK: Page = { url: "about:blank", title: "", status: null, text: "", loaded: false, error: null, checking: false, since: 1 };
+  const SHOP: Page = { url: "https://shop.example/", title: "Shop", status: 200, text: "Welcome", loaded: true, error: null, checking: false, since: 2 };
   let server: Server;
   let sockets: WebSocketServer;
   let port: number;
@@ -48,7 +48,7 @@ describe("Chrome", () => {
     assert.deepEqual(before.map(({ id }) => id), ["old"]);
     shown = [BLANK, { ...SHOP, url: "https://shop.example/en", loaded: false }, null, SHOP];
     setTimeout(() => open.unshift("new"), 20);
-    assert.deepEqual(await opened(port, before), SHOP);
+    assert.deepEqual(await opened(port, before), { id: "new", page: SHOP });
   });
 
   test("tells what there is of a page that never finishes loading", async () => {
@@ -56,7 +56,7 @@ describe("Chrome", () => {
     open.unshift("new");
     shown = [{ ...SHOP, loaded: false }];
     let now = 0;
-    assert.deepEqual(await opened(port, before, () => (now += 1_500)), { ...SHOP, loaded: false });
+    assert.deepEqual(await opened(port, before, () => (now += 1_500)), { id: "new", page: { ...SHOP, loaded: false } });
   });
 
   test("keeps the eight pages used last", async () => {

@@ -1296,13 +1296,13 @@ export class Desk extends DurableObject<Env> {
   private async companionLink(sprite: string, ws: WebSocket, wants: Lent): Promise<void> {
     const lender = this.computers.lender(wants, Date.now());
     if (!lender || !(await this.clientServed(lender, Date.now()))) {
-      this.send(ws, { t: "companion-link", ticket: null });
+      this.send(ws, { t: "companion-link", wants, ticket: null });
       return this.lentChanged();
     }
     const ticket = newCompanionTicket();
     await companion(this.env, ticket).open({ account: this.account(), sprite });
     tellComputer(lender, { t: "companion", ticket });
-    this.send(ws, { t: "companion-link", ticket });
+    this.send(ws, { t: "companion-link", wants, ticket });
   }
 
   private lentChanged(): void {
