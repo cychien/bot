@@ -1,0 +1,19 @@
+{
+  "name": "bucky-mac",
+  "productName": "Bucky",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Bucky app for the Mac: the chat, and what this computer lends the owner's bots.",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/ws": "8.18.1",
+    "typescript": "7.0.2",
+    "ws": "8.23.0"
+  }
+}

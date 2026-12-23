@@ -54,7 +54,7 @@ export const SHOWN = `({
   text: (document.body?.innerText ?? "").replace(/\\s+/g, " ").trim().slice(0, ${TEXT_LIMIT}),
   loaded: document.readyState === "complete" && location.href !== "about:blank",
   error: location.protocol === "chrome-error:" ? document.querySelector(".error-code")?.textContent || null : null,
-  checking: "_cf_chl_opt" in window,
+  checking: "_cf_chl_opt" in window && !document.querySelector(".cf-error-details, #cf-error-details"),
   since: performance.timeOrigin,
 })`;
 

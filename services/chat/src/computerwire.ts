@@ -1,5 +1,5 @@
 // What the Bucky app on the owner's computer (apps/mac) and the Desk tell each other.
-import { type Lent, lent } from "./wire";
+import { type Lent, lent } from "./wire.ts";
 
 export interface ComputerFrame {
   t: "computer";

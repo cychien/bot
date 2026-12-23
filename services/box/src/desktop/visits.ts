@@ -21,12 +21,16 @@ const NO_WAY = "ERR_SOCKS_CONNECTION_FAILED";
 const LOADS = 4;
 /** One that keeps going elsewhere is not followed for longer. */
 const FOLLOWED_MS = 40_000;
+/** How long a refusal may take to say more than that. */
+const WORDS_MS = 700;
+/** How long a site may look at whether a person is there, before the owner's connection is the better way in. */
+const CHECKED_MS = 4_000;
 
 interface Tab {
   url: string;
   attached: boolean;
   visit: Promise<Visit | null> | null;
-  /** It went on while it was looked at. */
+  /** It went on to another site while it was looked at. */
   moved: boolean;
   /** The site that it cannot show until the owner's computer is there. */
   waits: string | null;
@@ -82,11 +86,13 @@ export class Visits {
   async open(browse: () => Promise<Opened>): Promise<Visit | null> {
     const { id, page } = await browse();
     await this.look();
-    return (id && (await this.visit(id))) || (page && { page, way: "direct" });
+    const visit = id && (await this.visit(id));
+    if (!visit) return page && { page, way: "direct" };
+    return { ...visit, page: (visit.page.loaded ? null : await this.loaded(id)) ?? visit.page };
   }
 
-  /** What the tab shows in the end. */
-  async visit(id: string): Promise<Visit | null> {
+  /** How the site took the tab's page in the end. */
+  private async visit(id: string): Promise<Visit | null> {
     const tab = this.tabs.get(id);
     if (!tab || !this.chrome) return null;
     return (tab.visit ??= this.settle(id, tab, this.chrome)
@@ -121,7 +127,7 @@ export class Visits {
   private went({ targetId: id, url, attached }: TargetInfo): void {
     const tab = this.tabs.get(id);
     const driven = tab && tab.attached !== attached;
-    this.tabs.set(id, Object.assign(tab ?? { visit: null, moved: false, waits: null }, { url, attached, moved: !!tab?.visit && (tab.moved || tab.url !== url) }));
+    this.tabs.set(id, Object.assign(tab ?? { visit: null, moved: false, waits: null }, { url, attached, moved: !!tab?.visit && (tab.moved || hostOf(tab.url) !== hostOf(url)) }));
     if (!driven) void this.visit(id);
   }
 
@@ -137,7 +143,7 @@ export class Visits {
       let visit: Visit | null = null;
       for (let loads = 0, last = 0; loads < LOADS && Date.now() < until; ) {
         tab.moved = false;
-        const page = await this.loaded(chrome, sessionId, last);
+        const page = await this.shown(chrome, sessionId, last, this.companion.has("network") ? CHECKED_MS : LOAD_MS);
         if (page && !tab.moved) {
           const way = await this.judge(tab.url, page, tab.waits !== null, loads > 0);
           visit = { page, way: way ?? "refused" };
@@ -157,14 +163,36 @@ export class Visits {
     }
   }
 
-  /** The page after the one that began at `last`, once it has loaded, had the time to, or was refused for good. */
-  private async loaded(chrome: Cdp, sessionId: string, last: number): Promise<Page | null> {
+  /** The tab's page once it has loaded or had the time to. */
+  private async loaded(id: string): Promise<Page | null> {
     const until = Date.now() + LOAD_MS;
     let page: Page | null = null;
-    while (Date.now() < until) {
-      const { result } = await chrome.call<{ result: { value?: Page } }>("Runtime.evaluate", { expression: SHOWN, returnByValue: true }, sessionId);
-      if (result.value && result.value.since !== last) page = result.value;
-      if (page && !page.checking && (page.loaded || (refused(page) && page.text))) break;
+    try {
+      const { sessionId } = await this.chrome!.call<{ sessionId: string }>("Target.attachToTarget", { targetId: id, flatten: true });
+      while (!page?.loaded && Date.now() < until) {
+        await delay(LOOK_MS);
+        page = (await look(this.chrome!, sessionId)) ?? page;
+      }
+      await this.chrome!.call("Target.detachFromTarget", { sessionId });
+    } catch {
+      // It was closed meanwhile.
+    }
+    return page;
+  }
+
+  /** The page after the one that began at `last`, once it is clear how the site took this visitor. */
+  private async shown(chrome: Cdp, sessionId: string, last: number, checkedMs: number): Promise<Page | null> {
+    const from = Date.now();
+    let refusedAt = 0;
+    let page: Page | null = null;
+    while (Date.now() - from < LOAD_MS) {
+      const now = await look(chrome, sessionId);
+      if (now && now.since !== last) page = now;
+      if (page && refused(page)) {
+        refusedAt ||= Date.now();
+        if (Date.now() - refusedAt >= (page.checking ? checkedMs : page.text || page.loaded ? 0 : WORDS_MS)) break;
+      } else if (page && (page.status || page.error || page.loaded)) break;
+      else refusedAt = 0;
       await delay(LOOK_MS);
     }
     return page;
@@ -193,6 +221,13 @@ export class Visits {
     return null;
   }
 }
+
+async function look(chrome: Cdp, sessionId: string): Promise<Page | null> {
+  const { result } = await chrome.call<{ result: { value?: Page } }>("Runtime.evaluate", { expression: SHOWN, returnByValue: true }, sessionId);
+  return result.value ?? null;
+}
+
+const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).hostname : "");
 
 /** Whether a form led to the page. Loading it again would send that form again, and the site may have taken it. */
 async function sent(chrome: Cdp, sessionId: string): Promise<boolean> {
