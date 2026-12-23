@@ -1,25 +1,11 @@
-import { memo, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { type CSSProperties, memo, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { stoneDesign } from "../stoneDesign";
 import type { StoneLife } from "../stoneLife";
 import { keepAwake } from "./blink";
 import { move } from "./motion";
+import { hop, SWAY } from "./stoneMoves";
 
 export type StoneVariant = "icon" | "illustration";
-
-const SWAY: Keyframe[] = [
-  { rotate: "0deg", easing: "ease-out" },
-  { rotate: "2deg", offset: 0.25, easing: "ease-in-out" },
-  { rotate: "-2deg", offset: 0.75, easing: "ease-in" },
-  { rotate: "0deg" },
-];
-
-const HOP: Keyframe[] = [
-  { translate: "0 0", scale: "1 1", easing: "ease-out" },
-  { translate: "0 0", scale: "1.05 .93", offset: 0.16, easing: "cubic-bezier(.2,.7,.4,1)" },
-  { translate: "0 -7px", scale: ".97 1.04", offset: 0.46, easing: "cubic-bezier(.6,0,.8,.4)" },
-  { translate: "0 0", scale: "1.04 .95", offset: 0.74, easing: "ease-out" },
-  { translate: "0 0", scale: "1 1" },
-];
 
 function StoneEyes({ spacing, y = 53, scale = 1 }: { spacing: number; y?: number; scale?: number }) {
   return [-spacing, spacing].map((x) => (
@@ -29,6 +15,7 @@ function StoneEyes({ spacing, y = 53, scale = 1 }: { spacing: number; y?: number
         <circle cx="-.18" cy="-1.75" r=".84" fill="white" />
       </g>
       <path className="stone-shut" d="M-3.2-.6Q0 2.4 3.2-.6" fill="none" stroke="#1c161a" strokeWidth="1.5" strokeLinecap="round" />
+      <path className="stone-glad" d="M-3.4 1.4Q0-3.6 3.4 1.4" fill="none" stroke="#1c161a" strokeWidth="1.5" strokeLinecap="round" />
     </g>
   ));
 }
@@ -67,7 +54,7 @@ export const RiverStone = memo(function RiverStone({ seed = "", variant, life }:
 
   useLayoutEffect(() => {
     const el = body.current!;
-    if (was.current === "making" && life === "awake") move(el, HOP, 520, { easing: "linear" });
+    if (was.current === "making" && life === "awake") move(el, hop(7), 520, { easing: "linear" });
     was.current = life;
     if (life !== "making") return;
     const sway = move(el, SWAY, 2400, { easing: "linear", iterations: Infinity });
@@ -83,7 +70,8 @@ export const RiverStone = memo(function RiverStone({ seed = "", variant, life }:
   return (
     <svg
       ref={svg}
-      data-asleep={life === "making" || undefined}
+      data-stone
+      data-eyes={life === "making" ? "shut" : undefined}
       viewBox={`${50 - width / 2} ${53 - height / 2} ${width} ${height}`}
       width={variant === "illustration" ? width * 0.72 : "100%"}
       height={variant === "illustration" ? height * 0.72 : "100%"}
@@ -98,7 +86,7 @@ export const RiverStone = memo(function RiverStone({ seed = "", variant, life }:
           <stop offset="1" stopColor={stone.shadow} />
         </radialGradient>
       </defs>
-      <g ref={body} style={{ transformOrigin: `50px ${53 + height / 2}px` }}>
+      <g ref={body} className="stone-body" style={{ transformOrigin: `50px ${53 + height / 2}px` }}>
         <g transform="translate(50 53)" clipPath={`url(#${id}-stone)`}>
           <rect data-face x={-width / 2} y={-height / 2} width={width} height={height} fill={`url(#${id}-shade)`} />
           <g transform={`rotate(${stone.angle})`} opacity={stone.opacity} strokeLinecap="round">
@@ -109,7 +97,7 @@ export const RiverStone = memo(function RiverStone({ seed = "", variant, life }:
           </g>
           <path d={stone.specks} stroke="white" strokeLinecap="round" opacity=".13" />
         </g>
-        <StoneEyes spacing={stone.spacing} />
+        <g className="stone-gaze" style={{ "--room-left": `${-stone.gaze.left}px`, "--room-right": `${stone.gaze.right}px` } as CSSProperties}><StoneEyes spacing={stone.spacing} /></g>
       </g>
     </svg>
   );

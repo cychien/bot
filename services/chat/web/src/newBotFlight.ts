@@ -37,10 +37,10 @@ export function landFace(from: DOMRect, bot: string): void {
   const flight = move(flying, [{ translate: `${x}px ${y}px`, scale }, { translate: "0 0", scale: 1 }], 520, { curve: "in-out" });
   if (!flight) return flying.remove();
 
-  if (copy.hasAttribute("data-asleep")) {
-    copy.removeAttribute("data-asleep");
+  if (copy.getAttribute("data-eyes") === "shut") {
+    copy.removeAttribute("data-eyes");
     copy.getBoundingClientRect();
-    copy.setAttribute("data-asleep", "");
+    copy.setAttribute("data-eyes", "shut");
   }
   move(art, [{ opacity: 0 }, { opacity: 0 }], 520);
   for (const part of [...slot.children, ...row.children]) {

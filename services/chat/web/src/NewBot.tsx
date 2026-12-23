@@ -1,5 +1,5 @@
 import { ComputerIcon } from "@hugeicons/core-free-icons";
-import { useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { type MachineOption, SPRITES } from "../../../gateway/src/machine";
 import { BOT_NAME_LIMIT } from "../../src/clientwire";
 import type { HarnessId } from "../../src/wire";
@@ -7,6 +7,7 @@ import { machineOptions } from "./api";
 import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
 import { RoleField } from "./RoleField";
 import { NEW_FACE } from "./newBotFlight";
+import { NewBotStone } from "./newBotStone";
 import { newStoneSeed } from "./stoneDesign";
 import { FlyLogo } from "./ui/logos";
 import { AvatarPicker } from "./ui/avatar";
@@ -53,6 +54,17 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
   const [computer, setComputer] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const stone = useRef<NewBotStone>(null);
+  const setFace = useCallback((face: HTMLDivElement) => {
+    const actor = new NewBotStone(face);
+    stone.current = actor;
+    return () => {
+      actor.stop();
+      stone.current = null;
+    };
+  }, []);
+  useEffect(() => stone.current?.wait(busy), [busy]);
+  useEffect(() => stone.current?.trouble(error !== null), [error]);
 
   useEffect(() => {
     if (!open) return;
@@ -109,9 +121,17 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
           event.preventDefault();
           void create();
         }}
+        onFocus={(event) => stone.current?.watch(event.target)}
+        onSelect={(event) => stone.current?.watch(event.target as Element)}
+        onInput={(event) => stone.current?.typed(event.target as Element)}
       >
         <div className="flex items-end gap-3.5">
-          <div {...{ [NEW_FACE]: "" }}>
+          <div
+            ref={setFace}
+            {...{ [NEW_FACE]: "" }}
+            onPointerEnter={(event) => event.pointerType === "mouse" && stone.current?.pet(true)}
+            onPointerLeave={() => stone.current?.pet(false)}
+          >
             <AvatarPicker seed={clientId} image={avatar} disabled={busy} onChange={setAvatar} onProblem={setError} />
           </div>
           <Field label="Name" required htmlFor={`${id}-name`} className="flex-1 gap-1!">

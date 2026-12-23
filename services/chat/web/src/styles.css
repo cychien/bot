@@ -444,9 +444,14 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .bot-list:hover .bot-row { transition-duration: 0s, 120ms; }
 
 .stone-lid { transition: scale 160ms var(--ease-out), opacity 80ms; }
-.stone-shut { opacity: 0; transition: opacity 80ms; }
-[data-asleep] .stone-lid { scale: 1 0.1; opacity: 0; }
-[data-asleep] .stone-shut { opacity: 1; }
+.stone-shut, .stone-glad { opacity: 0; transition: opacity 80ms; }
+:is([data-eyes=shut], [data-eyes=glad]) .stone-lid { scale: 1 0.1; opacity: 0; }
+[data-eyes=shut] .stone-shut, [data-eyes=glad] .stone-glad { opacity: 1; }
+[data-eyes=wide] .stone-lid { scale: 1.16 1.2; }
+[data-eyes=flat] .stone-lid { scale: 1.08 0.42; }
+@media (prefers-reduced-motion: no-preference) {
+  .stone-gaze { translate: clamp(var(--room-left), var(--look-x, 0px), var(--room-right)) var(--look-y, 0px); transition: translate 160ms var(--ease-out); }
+}
 
 .swap-fade { animation: swap-fade 180ms var(--ease-out); }
 .swap-roll, .swap-roll-back { animation: swap-roll 180ms var(--ease-out); }

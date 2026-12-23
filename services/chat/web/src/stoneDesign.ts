@@ -15,15 +15,16 @@ const radians = (degrees: number) => degrees * Math.PI / 180;
 const round = (n: number) => Math.round(n * 100) / 100;
 const point = ({ x, y }: Point) => `${round(x)} ${round(y)}`;
 
+const mid = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
 function curve(points: Point[], closed = false) {
-  const mid = (a: Point, b: Point) => point({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
   const first = points[0];
   const last = points[points.length - 1];
-  let path = "M" + (closed ? mid(last, first) : point(first));
+  let path = "M" + (closed ? point(mid(last, first)) : point(first));
   for (let i = closed ? 0 : 1; i < points.length - 1; i++) {
-    path += `Q${point(points[i])} ${mid(points[i], points[i + 1])}`;
+    path += `Q${point(points[i])} ${point(mid(points[i], points[i + 1]))}`;
   }
-  return path + (closed ? `Q${point(last)} ${mid(last, first)}Z` : `L${point(last)}`);
+  return path + (closed ? `Q${point(last)} ${point(mid(last, first))}Z` : `L${point(last)}`);
 }
 
 // Fit the quadratic curve's extrema, since its control points can sit outside the painted stone.
@@ -37,6 +38,27 @@ function fitAxis(values: number[], size: number) {
   const min = Math.min(...extrema);
   const max = Math.max(...extrema);
   return values.map((n) => ((n - min) / (max - min) - 0.5) * size);
+}
+
+const EYE_REACH = { x: 4.4, y: 8 };
+
+/** How far the eyes can look to each side before one would leave the stone. */
+function gazeRoom(outline: Point[], spacing: number) {
+  let left = Infinity;
+  let right = Infinity;
+  outline.forEach((control, i) => {
+    const start = mid(outline[(i + outline.length - 1) % outline.length], control);
+    const end = mid(control, outline[(i + 1) % outline.length]);
+    for (let t = 0; t < 1; t += 0.125) {
+      const at = (axis: "x" | "y") => (1 - t) ** 2 * start[axis] + 2 * t * (1 - t) * control[axis] + t ** 2 * end[axis];
+      const x = at("x");
+      if (Math.abs(at("y")) > EYE_REACH.y) continue;
+      if (x < 0) left = Math.min(left, -x);
+      else right = Math.min(right, x);
+    }
+  });
+  const room = (edge: number) => Math.max(0, edge - spacing - EYE_REACH.x);
+  return { left: room(left), right: room(right) };
 }
 
 function silhouette(seed: string) {
@@ -213,6 +235,7 @@ export function stoneDesign(seed: string) {
   return {
     path: curve(outline, true),
     width, height, angle, spacing,
+    gaze: gazeRoom(outline, spacing),
     highlight: paint(lightness + 4),
     body: paint(lightness),
     shadow: paint(lightness - 10, chroma, 6),
