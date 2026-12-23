@@ -9,6 +9,16 @@ describe("river stone avatars", () => {
     expect(new Set(designs.map((s) => JSON.stringify(s.markings))).size).toBeGreaterThan(480);
   });
 
+  it("leaves the eyes room to look around, less on a narrow stone", () => {
+    const stones = Array.from({ length: 512 }, (_, i) => stoneDesign(`reference-${i}`));
+    for (const { gaze, spacing, width } of stones) {
+      expect(gaze.left + gaze.right + 2 * spacing).toBeLessThan(width);
+      expect(Math.min(gaze.left, gaze.right)).toBeGreaterThanOrEqual(0);
+    }
+    const room = (some: typeof stones) => some.reduce((sum, s) => sum + s.gaze.left + s.gaze.right, 0) / some.length;
+    expect(room(stones.filter((s) => s.width > 70))).toBeGreaterThan(room(stones.filter((s) => s.width < 60)));
+  });
+
   it("prefers a distinct candidate even when the first seed repeats", () => {
     const existing = "first";
     const candidates = [existing, "second"];

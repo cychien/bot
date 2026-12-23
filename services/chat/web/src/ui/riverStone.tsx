@@ -1,17 +1,21 @@
-import { memo, useId } from "react";
+import { type CSSProperties, memo, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { stoneDesign } from "../stoneDesign";
+import type { StoneLife } from "../stoneLife";
+import { keepAwake } from "./blink";
+import { move } from "./motion";
+import { hop, SWAY } from "./stoneMoves";
 
-export type StoneVariant = "avatar" | "icon" | "illustration";
-
-function frame(backgroundColor: string) {
-  return { backgroundColor, borderRadius: "28%", boxShadow: "inset 0 0 0 1px rgb(28 25 23 / 0.08)" };
-}
+export type StoneVariant = "icon" | "illustration";
 
 function StoneEyes({ spacing, y = 53, scale = 1 }: { spacing: number; y?: number; scale?: number }) {
   return [-spacing, spacing].map((x) => (
     <g key={x} transform={`translate(${50 + x} ${y}) scale(${scale})`}>
-      <ellipse rx="2.55" ry="4" fill="#1c161a" />
-      <circle cx="-.18" cy="-1.75" r=".84" fill="white" />
+      <g className="stone-lid">
+        <ellipse rx="2.55" ry="4" fill="#1c161a" />
+        <circle cx="-.18" cy="-1.75" r=".84" fill="white" />
+      </g>
+      <path className="stone-shut" d="M-3.2-.6Q0 2.4 3.2-.6" fill="none" stroke="#1c161a" strokeWidth="1.5" strokeLinecap="round" />
+      <path className="stone-glad" d="M-3.4 1.4Q0-3.6 3.4 1.4" fill="none" stroke="#1c161a" strokeWidth="1.5" strokeLinecap="round" />
     </g>
   ));
 }
@@ -40,19 +44,38 @@ export function GhostRiverStone() {
   );
 }
 
-export const RiverStone = memo(function RiverStone({ seed = "", variant }: { readonly seed: string; readonly variant: StoneVariant }) {
+export const RiverStone = memo(function RiverStone({ seed = "", variant, life }: { readonly seed: string; readonly variant: StoneVariant; readonly life?: StoneLife | undefined }) {
   const id = useId();
+  const svg = useRef<SVGSVGElement>(null);
+  const body = useRef<SVGGElement>(null);
+  const was = useRef(life);
   const stone = stoneDesign(seed);
   const { width, height } = stone;
-  const framed = variant === "avatar";
+
+  useLayoutEffect(() => {
+    const el = body.current!;
+    if (was.current === "making" && life === "awake") move(el, hop(7), 520, { easing: "linear" });
+    was.current = life;
+    if (life !== "making") return;
+    const sway = move(el, SWAY, 2400, { easing: "linear", iterations: Infinity });
+    return () => {
+      const { rotate } = getComputedStyle(el);
+      sway?.cancel();
+      move(el, [{ rotate }, { rotate: "0deg" }], 160);
+    };
+  }, [life]);
+
+  useEffect(() => (life === "awake" ? keepAwake(svg.current!) : undefined), [life]);
 
   return (
     <svg
-      viewBox={framed ? "0 0 100 100" : `${50 - width / 2} ${53 - height / 2} ${width} ${height}`}
+      ref={svg}
+      data-stone
+      data-eyes={life === "making" ? "shut" : undefined}
+      viewBox={`${50 - width / 2} ${53 - height / 2} ${width} ${height}`}
       width={variant === "illustration" ? width * 0.72 : "100%"}
       height={variant === "illustration" ? height * 0.72 : "100%"}
-      className="block"
-      style={framed ? frame(stone.background) : undefined}
+      className="block min-h-0 min-w-0 overflow-visible"
       aria-hidden="true"
     >
       <defs>
@@ -63,17 +86,19 @@ export const RiverStone = memo(function RiverStone({ seed = "", variant }: { rea
           <stop offset="1" stopColor={stone.shadow} />
         </radialGradient>
       </defs>
-      <g transform="translate(50 53)" clipPath={`url(#${id}-stone)`}>
-        <rect x={-width / 2} y={-height / 2} width={width} height={height} fill={`url(#${id}-shade)`} />
-        <g transform={`rotate(${stone.angle})`} opacity={stone.opacity} strokeLinecap="round">
-          {stone.markings.map((band, i) => {
-            const color = band.dark ? stone.accent : stone.quartz;
-            return <path key={i} d={band.path} fill={band.width ? "none" : color} stroke={band.width ? color : "none"} strokeWidth={band.width} />;
-          })}
+      <g ref={body} className="stone-body" style={{ transformOrigin: `50px ${53 + height / 2}px` }}>
+        <g transform="translate(50 53)" clipPath={`url(#${id}-stone)`}>
+          <rect data-face x={-width / 2} y={-height / 2} width={width} height={height} fill={`url(#${id}-shade)`} />
+          <g transform={`rotate(${stone.angle})`} opacity={stone.opacity} strokeLinecap="round">
+            {stone.markings.map((band, i) => {
+              const color = band.dark ? stone.accent : stone.quartz;
+              return <path key={i} d={band.path} fill={band.width ? "none" : color} stroke={band.width ? color : "none"} strokeWidth={band.width} />;
+            })}
+          </g>
+          <path d={stone.specks} stroke="white" strokeLinecap="round" opacity=".13" />
         </g>
-        <path d={stone.specks} stroke="white" strokeLinecap="round" opacity=".13" />
+        <g className="stone-gaze" style={{ "--room-left": `${-stone.gaze.left}px`, "--room-right": `${stone.gaze.right}px` } as CSSProperties}><StoneEyes spacing={stone.spacing} /></g>
       </g>
-      <StoneEyes spacing={stone.spacing} />
     </svg>
   );
 });

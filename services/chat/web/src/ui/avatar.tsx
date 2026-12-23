@@ -1,15 +1,17 @@
 import { Camera01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { type ChangeEvent, useRef, useState } from "react";
 import { resizeImage } from "../image";
+import type { StoneLife } from "../stoneLife";
 import { cx } from "./cx";
 import { Icon } from "./icon";
 import { RiverStone, type StoneVariant } from "./riverStone";
 
-export function BotFace({ seed, image, variant = "avatar" }: { readonly seed: string; readonly image: string | null; readonly variant?: StoneVariant }) {
+export function BotFace({ seed, image, variant = "icon", life }: { readonly seed: string; readonly image: string | null; readonly variant?: StoneVariant; readonly life?: StoneLife | undefined }) {
   const [broken, setBroken] = useState<string | null>(null);
   if (image && image !== broken) {
     return (
       <img
+        data-face
         src={image}
         alt=""
         draggable={false}
@@ -18,7 +20,7 @@ export function BotFace({ seed, image, variant = "avatar" }: { readonly seed: st
       />
     );
   }
-  return <RiverStone seed={seed} variant={variant} />;
+  return <RiverStone seed={seed} variant={variant} life={life} />;
 }
 
 export function AvatarPicker({
@@ -59,14 +61,16 @@ export function AvatarPicker({
         disabled={disabled}
         onClick={() => input.current?.click()}
         className={cx(
-          "group m-0 grid size-full cursor-pointer place-items-center overflow-hidden rounded-xl border-0 p-0 font-sans text-20 font-semibold text-ink-2 outline-none focus-visible:shadow-focus disabled:cursor-default",
+          "group peer m-0 grid size-full cursor-pointer place-items-center rounded-xl border-0 p-0 font-sans text-20 font-semibold text-ink-2 outline-none focus-visible:shadow-focus disabled:cursor-default",
           image ? "bg-subtle" : "bg-transparent",
         )}
       >
         <BotFace seed={seed} image={image} />
-        <span aria-hidden="true" className="absolute inset-0 grid place-items-center rounded-[inherit] bg-ink/40 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:hidden">
-          <Icon icon={Camera01Icon} size={20} />
-        </span>
+        {image && (
+          <span aria-hidden="true" className="absolute inset-0 grid place-items-center rounded-[inherit] bg-ink/40 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:hidden">
+            <Icon icon={Camera01Icon} size={20} />
+          </span>
+        )}
       </button>
       {image ? (
         <button
@@ -80,7 +84,7 @@ export function AvatarPicker({
           <Icon icon={Cancel01Icon} size={12} strokeWidth={2} />
         </button>
       ) : (
-        <span aria-hidden="true" className="pointer-events-none absolute -right-1 -bottom-1 grid size-5.5 place-items-center rounded-full bg-white text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_25_23/0.08)]">
+        <span aria-hidden="true" className="pointer-events-none absolute -right-1 -bottom-1 grid size-5.5 place-items-center rounded-full bg-white text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_25_23/0.08)] peer-enabled:peer-hover:text-ink">
           <Icon icon={Camera01Icon} size={12} />
         </span>
       )}

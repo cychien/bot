@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import { type AttachmentRef, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { Front } from "./front";
@@ -6,12 +6,15 @@ import { TurnTimings } from "./latency";
 import { clear, load, save } from "./cache";
 import { takeOpenIntent } from "./intent";
 import type { Make } from "./NewBot";
+import { landFace, liftFace } from "./newBotFlight";
+import { PANEL_CLOSE_MS, Shell } from "./Shell";
 import { Spinner } from "./ui/spinner";
 import { INVITE, finishWindowSignIn } from "./signInWindow";
 import { Sidebar } from "./Sidebar";
 import { useNotifications } from "./notifications";
 import type { SettingsPath } from "./SharedSettings";
 import { warmHero } from "./ui/mark";
+import { useLinger } from "./ui/motion";
 import { useSetup } from "./setup";
 import { NoBots, Welcome } from "./Welcome";
 import { Link, type LinkState } from "./socket";
@@ -65,6 +68,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [loaded, setLoaded] = useState(false);
   const [link, setLink] = useState<LinkState>("connecting");
   const [place, setPlace] = useState<Place | null>(() => placeInPath());
+  const [homeId, setHomeId] = useState<string | null>(null);
   const [making, setDialog] = useState<boolean | null>(() => location.pathname === "/new" ? true : null);
   const setMaking = (open: boolean) => setDialog((previous) => previous === null && !open ? null : open);
   const [page, setPage] = useState(pageInPath);
@@ -77,6 +81,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
   const [front] = useState(() => new Front((frame) => linkRef.current?.send(frame) ?? false));
+  const [born, setBorn] = useState<{ bot: string; from: DOMRect } | null>(null);
   const [notice, setNotice] = useState<{ tab: string; text: string } | null>(null);
   const seq = useRef<number | null>(null);
   seq.current = state.seq;
@@ -149,6 +154,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     setMaking(false);
     setPage(null);
   }
+
+  useLayoutEffect(() => {
+    if (born) landFace(born.from, born.bot);
+  }, [born]);
 
   function toggleInfo(bot: string) {
     if (!wide) return open(bot, false, place?.tab ?? null, !place?.info, place?.message);
@@ -233,6 +242,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       waiting.current.set(clientId, (frame) => {
         waiting.current.delete(clientId);
         if (frame.t === "made") {
+          const from = liftFace();
+          setBorn(from && { bot: frame.bot.id, from });
           open(frame.bot.id, true);
           resolve(null);
         } else if (frame.t === "refused") resolve(frame.reason);
@@ -265,7 +276,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   const locked = setup.done === false || (setup.done === null && state.bots.length === 0);
   const elsewhere = !locked && page !== null;
-  const homeBot = narrow || locked || elsewhere ? null : state.bots[0];
+  const atHome = !place && !narrow && !locked && !elsewhere;
+  // Home opens the first bot and stays on it when the list is reordered.
+  const homeBot = atHome ? state.bots.find((b) => b.id === homeId) ?? state.bots[0] : undefined;
+  if (homeId !== (homeBot?.id ?? null)) setHomeId(homeBot?.id ?? null);
   const bot = (place ? state.bots.find((b) => b.id === place.bot) : homeBot) ?? null;
   const selected = bot?.id ?? null;
   const layout = bot ? tabLayout(state, bot.id) : null;
@@ -383,6 +397,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   const showInfo = bot !== null && (wide ? infoOpen : place?.info === true);
   const chatting = !locked && bot !== null;
+  const beside = showInfo && chatting && wide;
+  const infoStays = useLinger(beside, PANEL_CLOSE_MS);
+  const sidebar = narrow || !collapsed;
   function readInbox(id: number, through: boolean) {
     linkRef.current?.send({ t: "inbox-read", id, through });
   }
@@ -405,14 +422,19 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     onNewTab: () => void newTab(bot.id),
   };
   return (
-    <div className={`home${chatting || elsewhere ? " has-chat" : ""}${showInfo ? (wide ? " with-info" : " info-only") : ""}${collapsed && !narrow ? " sidebar-collapsed" : ""}`}>
+    <Shell
+      className={`home${chatting || elsewhere ? " has-chat" : ""}${showInfo ? (wide ? " with-info" : " info-only") : ""}${sidebar ? "" : " sidebar-collapsed"}`}
+      view={`${selected ?? page}:${wide}:${narrow}`}
+      sidebar={sidebar}
+      info={beside}
+    >
       <Sidebar
         state={state}
         loaded={loaded}
         link={link}
         narrow={narrow}
         selected={selected}
-        collapsed={collapsed && !narrow}
+        collapsed={!sidebar}
         page={locked ? null : page}
         setup={setup}
         locked={locked}
@@ -424,7 +446,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         onCollapse={() => setCollapsed(!collapsed)}
         onSignOut={() => void leave()}
       />
-      <main className={`pane${chatting || elsewhere || locked ? "" : " empty"}`}>
+      <main data-glide={chatting ? undefined : "center"} className={`pane${chatting || elsewhere || locked ? "" : " empty"}`}>
         {locked ? (
           <Welcome offline={link !== "open"} setup={setup} onMake={startMaking} />
         ) : page === "/inbox" ? (
@@ -494,8 +516,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           <NewBot open={making && !locked} offline={link !== "open"} avatarSeeds={state.bots.map((b) => b.avatarSeed)} onClose={() => setMaking(false)} onMake={make} />
         </Suspense>
       )}
-      {showInfo && chatting && bot && (
-        <aside className="info-pane">
+      {chatting && bot && (showInfo || (infoStays && wide)) && (
+        <aside className="info-pane" data-glide={wide ? "from-right" : undefined} data-leaving={!showInfo || undefined} inert={!showInfo}>
           <Suspense fallback={loading}>
             <BotPanel
               key={bot.id}
@@ -513,7 +535,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           </Suspense>
         </aside>
       )}
-    </div>
+    </Shell>
   );
 }
 

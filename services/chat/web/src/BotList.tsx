@@ -5,6 +5,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { type KeyboardEvent, useState } from "react";
 import type { BotView } from "../../src/clientwire";
 import { type BotStatus, botStatus } from "./botStatus";
+import { stoneLife } from "./stoneLife";
 import type { State } from "./store";
 import { BotFace } from "./ui/avatar";
 import { cx } from "./ui/cx";
@@ -84,34 +85,38 @@ function BotRow({ bot, status, selected, disabled, fixed, onOpen, onMove }: {
   }
 
   return (
-    <button
+    <div
       ref={setNodeRef}
-      {...listeners}
-      type="button"
-      aria-current={selected ? "page" : undefined}
-      aria-keyshortcuts={fixed ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
-      onClick={onOpen}
-      onKeyDown={onKeyDown}
-      disabled={disabled}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={cx(
-        "m-0 flex min-w-0 w-full touch-manipulation items-center gap-3 rounded-md border-0 px-2.5 py-2 text-left font-sans outline-none select-none [-webkit-touch-callout:none] focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100 motion-reduce:transition-none!",
-        isDragging ? "relative z-10 cursor-grabbing bg-white shadow-pop" : cx("cursor-pointer", selected ? "bg-ink/[0.065]" : "bg-transparent hover:bg-ink/[0.035]"),
-      )}
+      className={cx("min-w-0 motion-reduce:transition-none!", isDragging && "relative z-10")}
     >
-      <span aria-hidden="true" className="relative grid size-9 shrink-0 place-items-center rounded-md">
-        <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" />
-        {status && status.kind !== "quiet" && (
-          <span className="absolute -right-0.5 -bottom-0.5 grid rounded-full bg-surface p-0.5">
-            <StatusBadge kind={status.kind} />
-          </span>
+      <button
+        {...listeners}
+        type="button"
+        aria-current={selected ? "page" : undefined}
+        aria-keyshortcuts={fixed ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
+        onClick={onOpen}
+        onKeyDown={onKeyDown}
+        disabled={disabled}
+        className={cx(
+          "bot-row m-0 flex min-w-0 w-full touch-manipulation items-center gap-3 rounded-md border-0 px-2.5 py-2 text-left font-sans outline-none select-none [-webkit-touch-callout:none] focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100 motion-reduce:transition-none!",
+          isDragging ? "cursor-grabbing bg-white shadow-pop" : cx("cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100", selected ? "bg-ink/[0.065]" : "bg-transparent hover:bg-ink/[0.035]"),
         )}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-14 leading-5 font-medium text-ink">{bot.name}</span>
-        {status && <span className={cx("block truncate text-12 leading-4", STATUS_TEXT[status.kind])}>{status.line}</span>}
-      </span>
-    </button>
+      >
+        <span aria-hidden="true" data-bot-face={bot.id} className="relative grid size-9 shrink-0 place-items-center rounded-md">
+          <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" life={stoneLife(bot)} />
+          {status && status.kind !== "quiet" && (
+            <span className="absolute -right-0.5 -bottom-0.5 grid rounded-full bg-surface p-0.5">
+              <StatusBadge kind={status.kind} />
+            </span>
+          )}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-14 leading-5 font-medium text-ink">{bot.name}</span>
+          {status && <span className={cx("block truncate text-12 leading-4", STATUS_TEXT[status.kind])}>{status.line}</span>}
+        </span>
+      </button>
+    </div>
   );
 }
 

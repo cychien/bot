@@ -1842,8 +1842,9 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE projects SET rev = ? WHERE name = ?", Math.max(1, this.versions.sharedRev()), id);
     this.storeAvatar(id, picture);
     this.ensureMain(id, null, now);
-    send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
+    // The tab first: the device opens the bot on `made`, straight into its session.
     this.tabChanged(mainTab(id));
+    send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
     this.botChanged(id);
     await this.provision(id, token);
   }
