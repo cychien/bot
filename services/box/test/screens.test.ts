@@ -5,13 +5,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { type WebSocket as ServerSocket, WebSocketServer } from "ws";
-import { SCREEN_FAILED, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY } from "../../chat/src/wire.ts";
+import { SCREEN_FAILED, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY, SCREEN_VIDEO } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { Desktop } from "../src/desktop/desktop.ts";
 import { IDLE_MS, Screens } from "../src/desktop/screens.ts";
 import { FakeSystem } from "./desktop.ts";
 
 const TICKET = `ts_${"a".repeat(22)}`;
+/** The version, no sign-in, and others may watch. */
+const GREETING = Buffer.from("RFB 003.008\n\x01\x01");
 const POINTER = Buffer.from([5, 0, 0, 10, 0, 10]);
 const ASK_FOR_FRAME = Buffer.from([3, 1, 0, 0, 0, 0, 5, 0, 3, 32]);
 
@@ -78,10 +80,13 @@ describe("Screens", () => {
     before(dialed[0]!.socket);
     dialed[0]!.socket.send(SCREEN_PAIRED);
     await until(() => dialed[0]!.got.some((g) => typeof g !== "string"), "the display's greeting");
+    dialed[0]!.socket.send(GREETING);
+    await until(() => reached(shown[0]!).length === 0 && Buffer.concat(shown[0]!.got).equals(GREETING), "the device's greeting");
     return { device: dialed[0]!, vnc: shown[0]! };
   }
 
-  const reached = (vnc: { got: Buffer[] }) => Buffer.concat(vnc.got);
+  /** What came after the greeting. */
+  const reached = (vnc: { got: Buffer[] }) => Buffer.concat(vnc.got).subarray(GREETING.length);
 
   test("dials the ticket, waits for the device, and carries VNC both ways", async () => {
     screens.open(TICKET);
@@ -94,6 +99,7 @@ describe("Screens", () => {
     dialed[0]!.socket.send(SCREEN_PAIRED);
     await until(() => dialed[0]!.got.length === 2, "the display's greeting");
     assert.deepEqual(dialed[0]!.got.map(String), [SCREEN_READY, "RFB 003.008\n"]);
+    dialed[0]!.socket.send(GREETING);
     dialed[0]!.socket.send(POINTER);
     await until(() => reached(shown[0]!).equals(POINTER), "the pointer on the display");
     dialed[0]!.socket.close(1000, "left");

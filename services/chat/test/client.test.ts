@@ -1103,11 +1103,11 @@ describe("a look at a bot's screen", () => {
   it("pairs the owner's device with the bot's machine, and nobody else", async () => {
     const box = await Box.connect("bot-brew", { caps: ["screen"] });
     const phone = await device("cs_phone");
-    await phone.send({ t: "hello", since: null, timezone: "Asia/Taipei" });
+    await phone.send({ t: "hello", since: null, timezone: "Asia/Taipei", language: "zh-TW" });
     const opened = await open();
     expect(opened.status).toBe(200);
     const { ticket } = await opened.json<{ ticket: string }>();
-    expect(asks(box)).toEqual([{ t: "screen", ticket, timezone: "Asia/Taipei" }]);
+    expect(asks(box)).toEqual([{ t: "screen", ticket, timezone: "Asia/Taipei", language: "zh-TW" }]);
 
     const [client, machine] = [`/v1/client/screen/${ticket}`, `/v1/box/screen/${ticket}`];
     expect((await dial(client, {})).status).toBe(401);

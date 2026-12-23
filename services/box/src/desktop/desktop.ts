@@ -1,21 +1,23 @@
-// This computer's screen: an X display with a window manager, a task bar and Chrome. The bot's programs draw on it, and
-// the owner watches and uses it from the chat (screens.ts). It starts when either first needs it and outlives the box.
-// What it holds in memory slows every wake, so a rest ends it once nobody has used it for a while. Chrome opens its pages
-// again the next time.
+// This computer's screen: an X display with a window manager, a task bar, Chrome, and the few programs of a usual
+// desktop. The bot's programs draw on it, and the owner watches and uses it from the chat (screens.ts). It starts when
+// either first needs it and outlives the box. What it holds in memory slows every wake, so a rest ends it once nobody has
+// used it for a while. Chrome opens its pages again the next time.
 //
 // Only the machine's own user may use it. Other users here run code nobody vouched for, such as previews, and this
 // browser holds the owner's sign-ins: the display asks who connects, and the kernel guards Chrome's debugging port.
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { SCREEN_SIZE, type ScreenSize } from "../../../chat/src/wire.ts";
+import { type Locale, SCREEN_SIZE, type ScreenSize } from "../../../chat/src/wire.ts";
 import { type Page, type Tab, opened, tabs, tidy } from "./chrome.ts";
-import { BACKGROUND, THEME, launcher, taskBar, windowManager } from "./look.ts";
+import { BACKGROUND, BROWSER, FILL, ON_BAR, RESTORE, bus, buttons, entries, narrow, openers, programList, programs, taskBar, theme, windowManager } from "./look.ts";
+import { Messages } from "./rfb.ts";
+import type { Encoded, Encoder } from "./video.ts";
 
 export const DISPLAY = ":10";
 export const CDP_PORT = 9222;
@@ -34,15 +36,20 @@ const PASTE_MS = 1_500;
 const PASTE_AGAIN_MS = 120;
 
 const INSTALLER = fileURLToPath(new URL("./install.sh", import.meta.url));
-/** The last thing the installer writes, each time it runs. */
-const INSTALLED = "/etc/opt/chrome/policies/managed/bucky.json";
+/** What the installer puts here changes with these, and it leaves their sum behind. */
+export const VERSION = [INSTALLER, fileURLToPath(new URL("./video.c", import.meta.url))].reduce((sum, file) => sum.update(readFileSync(file)), createHash("sha256")).digest("hex");
+/** The last thing the installer writes, each time it runs, and what one from before versions wrote last. */
+const INSTALLED = "/var/lib/bucky/screen";
+const INSTALLED_BEFORE_VERSIONS = "/etc/opt/chrome/policies/managed/bucky.json";
 const OUTPUT = "VNC-0";
+/** What the installer makes of video.c. */
+const ENCODER = "/usr/local/lib/bucky/screen-video";
 
 export interface System {
   /** Where an X display leaves its lock and its socket. */
   tmp: string;
-  /** When the installer last ran to its end, or null. */
-  installed(): number | null;
+  /** When the installer last ran to its end, and which version of it, or null. */
+  installed(): { at: number; version: string } | null;
   /** Runs a program to its end, and rejects unless that is a good one. */
   run(program: string, args: string[], options?: { env?: Record<string, string>; input?: string; timeout?: number }): Promise<void>;
   /** Starts a program that outlives the box. */
@@ -57,6 +64,8 @@ export interface System {
   opened(before: Tab[]): Promise<Page | null>;
   /** Closes the pages not used for the longest. */
   tidy(): Promise<void>;
+  /** Starts to encode the screen, or null where the encoder is not installed. */
+  encode(env: Record<string, string>, on: Encoded): Encoder | null;
   end(pid: number): Promise<void>;
 }
 
@@ -76,8 +85,8 @@ export class Desktop {
   private size: ScreenSize | null = null;
   /** Nothing was opened on it since it started. */
   private bare = false;
-  /** The owner's, for the times that pages and the task bar show. */
-  timezone: string | null = null;
+  /** The owner's, for what pages and programs show. */
+  locale: Locale = {};
 
   constructor(home: string, system: System = LINUX, now: () => number = Date.now) {
     this.home = home;
@@ -97,6 +106,18 @@ export class Desktop {
     return this.system.installed() !== null;
   }
 
+  private upToDate(): boolean {
+    return this.system.installed()?.version === VERSION;
+  }
+
+  private at(name: string): string {
+    return join(this.folder, name);
+  }
+
+  private entry(id: string): string {
+    return this.at(`share/applications/${id}.desktop`);
+  }
+
   start(): Promise<void> {
     this.used();
     return (this.starting ??= this.begin().finally(() => {
@@ -107,19 +128,20 @@ export class Desktop {
   private async begin(): Promise<void> {
     if (await this.stands()) return;
     if (!this.installed()) await this.install();
-    mkdirSync(this.folder, { recursive: true, mode: 0o700 });
-    const at = (name: string) => join(this.folder, name);
-    const theme = at("theme");
-    mkdirSync(join(theme, "openbox-3"), { recursive: true });
-    writeFileSync(join(theme, "openbox-3", "themerc"), THEME);
-    writeFileSync(at("openbox.xml"), windowManager(theme));
-    writeFileSync(at("browser.desktop"), launcher(["google-chrome-stable", ...this.browserArgs()].join(" ")));
-    writeFileSync(at("tint2rc"), taskBar(at("browser.desktop")));
+    const whole = this.upToDate();
+    rmSync(this.at("share"), { recursive: true, force: true });
+    for (const folder of ["", "theme/openbox-3", "xdg", "share/applications"]) mkdirSync(this.at(folder), { recursive: true, mode: 0o700 });
+    writeFileSync(this.at("whole"), whole ? VERSION : "");
+    writeFileSync(this.at("bus.xml"), bus(this.at("bus")));
+    const browser = ["google-chrome-stable", ...this.browserArgs()].join(" ");
+    for (const [id, entry] of Object.entries(entries(browser, this.at("programs.rasi")))) writeFileSync(this.entry(id), entry);
+    writeFileSync(this.at("xdg/mimeapps.list"), openers());
+    this.dress(SCREEN_SIZE);
     reopenPages(this.profile);
 
-    const authority = at("authority");
+    const authority = this.at("authority");
     const sockets = join(this.system.tmp, ".X11-unix");
-    for (const left of [authority, this.socket, this.displayLock, join(sockets, `X${DISPLAY.slice(1)}`)]) rmSync(left, { force: true });
+    for (const left of [authority, this.socket, this.at("bus"), this.displayLock, join(sockets, `X${DISPLAY.slice(1)}`)]) rmSync(left, { force: true });
     const { uid, username } = userInfo();
     await Promise.all([
       this.system.run("xauth", ["-q", "-f", authority, "add", DISPLAY, ".", randomBytes(16).toString("hex")]),
@@ -132,17 +154,38 @@ export class Desktop {
     await this.until(this.socket, "The display did not start.");
     await this.system.run("xhost", [`+si:localuser:${username}`], { env: { ...this.env(), XAUTHORITY: authority } });
     await this.system.run("xsetroot", ["-solid", BACKGROUND], { env: this.env() });
-    this.launch("openbox", ["--config-file", at("openbox.xml")]);
-    this.launch("tint2", ["-c", at("tint2rc")]);
+    const manager = ["openbox", "--config-file", this.at("openbox.xml")];
+    if (whole) {
+      this.launch("xsettingsd", ["-c", this.at("xsettings")]);
+      this.launch("dbus-run-session", ["--config-file", this.at("bus.xml"), "--", ...manager]);
+    } else {
+      this.launch(manager[0]!, manager.slice(1));
+    }
+    this.launch("tint2", ["-c", this.at("tint2rc")]);
     this.bare = true;
-    if (this.now() - this.system.installed()! > UPGRADE_EVERY_MS) {
+    if (!whole || this.now() - this.system.installed()!.at > UPGRADE_EVERY_MS) {
       void this.install().catch((error) => console.error("box: desktop upgrade:", error));
     }
   }
 
+  /** The settings that go with a size. */
+  private dress(size: ScreenSize): void {
+    writeFileSync(this.at("theme/openbox-3/themerc"), theme(size.scale));
+    for (const { name, picture } of buttons(size.scale)) writeFileSync(this.at(`theme/openbox-3/${name}`), picture);
+    writeFileSync(this.at("openbox.xml"), windowManager(this.at("theme"), size));
+    writeFileSync(this.at("xsettings"), programs(size.scale));
+    writeFileSync(this.at("programs.rasi"), programList(size));
+    writeFileSync(this.at("tint2rc"), taskBar([BROWSER, ...(this.whole() ? ON_BAR : [])].map((id) => this.entry(id)), size));
+  }
+
+  /** Whether the display was started with all that this version puts here. An older one keeps to what it knows. */
+  private whole(): boolean {
+    return existsSync(this.at("whole")) && readFileSync(this.at("whole"), "utf8") === VERSION;
+  }
+
   /** Installs what is missing before anyone waits for it, behind the work that keeps the machine awake. */
   prepare(): void {
-    if (this.installing || this.now() < this.installAfter || this.installed()) return;
+    if (this.installing || this.now() < this.installAfter || this.upToDate()) return;
     void this.install("nice", ["-n", "19", "sh"]).catch((error) => {
       this.installAfter = this.now() + INSTALL_AGAIN_MS;
       console.error("box: desktop install:", error);
@@ -200,20 +243,41 @@ export class Desktop {
     return (this.sizing = this.sizing.catch(() => {}).then(() => this.fit(size)));
   }
 
-  private async fit(size: ScreenSize): Promise<void> {
+  private async fit(asked: ScreenSize): Promise<void> {
+    const size: ScreenSize = this.whole() ? asked : { ...asked, scale: 1 };
     const before = this.size;
-    if (before && nameOf(before) === nameOf(size)) return;
+    if (before && nameOf(before) === nameOf(size) && before.scale === size.scale) return;
+    await this.setMode(size, before);
+    if (this.whole()) await this.redress(size, before);
+    this.size = size;
+  }
+
+  private async setMode(size: ScreenSize, before: ScreenSize | null): Promise<void> {
     const xrandr = (...args: string[]) => this.system.run("xrandr", args, { env: this.env() });
-    const { width, height } = size;
-    const mode = nameOf(size);
+    const [mode, old] = [nameOf(size), before && nameOf(before)];
+    if (mode === old) return;
+    const [width, height] = [size.width * size.scale, size.height * size.scale];
     const known = () => {};
     await xrandr("--newmode", mode, "0", ...[width, 0, 0, width, height, 0, 0, height].map(String)).catch(known);
     await xrandr("--addmode", OUTPUT, mode).catch(known);
     await xrandr("--output", OUTPUT, "--mode", mode);
-    this.size = size;
-    if (!before || nameOf(before) === nameOf(SCREEN_SIZE)) return;
-    await xrandr("--delmode", OUTPUT, nameOf(before)).catch(known);
-    await xrandr("--rmmode", nameOf(before)).catch(known);
+    if (!old || old === nameOf(SCREEN_SIZE)) return;
+    await xrandr("--delmode", OUTPUT, old).catch(known);
+    await xrandr("--rmmode", old).catch(known);
+  }
+
+  /** Has what runs take the settings of another size. */
+  private async redress(size: ScreenSize, before: ScreenSize | null): Promise<void> {
+    this.dress(size);
+    const windows = narrow(size) ? FILL : before && narrow(before) ? RESTORE : null;
+    if (windows) await this.system.run("xdotool", ["key", windows], { env: this.env() });
+    const signal = (name: string, program: string) => this.system.run("pkill", [`-${name}`, "-x", "-u", String(userInfo().uid), program]);
+    await Promise.all([signal("HUP", "xsettingsd"), signal("USR1", "tint2"), this.system.run("openbox", ["--reconfigure"], { env: this.env() })]);
+  }
+
+  /** The screen as H.264, where this machine can make it. */
+  encode(on: Encoded): Encoder | null {
+    return this.system.encode(this.env(), on);
   }
 
   /** Types what no key stands for, and long pastes. */
@@ -248,12 +312,32 @@ export class Desktop {
   }
 
   private browserArgs(): string[] {
-    return [`--user-data-dir=${this.profile}`, `--remote-debugging-port=${CDP_PORT}`, "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--hide-crash-restore-bubble"];
+    return [`--user-data-dir=${this.profile}`, `--remote-debugging-port=${CDP_PORT}`, "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--hide-crash-restore-bubble",
+      // WebGL without a graphics card, which maps and 3D pages need.
+      "--enable-unsafe-swiftshader"];
+  }
+
+  /** Where a program finds the display, the other programs on it, and which of them opens what. */
+  surroundings(): Record<string, string> {
+    return {
+      DISPLAY,
+      DBUS_SESSION_BUS_ADDRESS: `unix:path=${this.at("bus")}`,
+      XDG_DATA_DIRS: `${this.at("share")}:/usr/local/share:/usr/share`,
+      XDG_CONFIG_DIRS: `${this.at("xdg")}:/etc/xdg`,
+    };
   }
 
   /** Nothing of the box's own environment, which holds its secrets. */
   private env(): Record<string, string> {
-    return { HOME: this.home, PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", DISPLAY, ...(this.timezone ? { TZ: this.timezone } : {}) };
+    const { timezone, language } = this.locale;
+    return {
+      HOME: this.home,
+      PATH: "/usr/local/bin:/usr/bin:/bin",
+      LANG: "C.UTF-8",
+      ...this.surroundings(),
+      ...(timezone ? { TZ: timezone } : {}),
+      ...(language ? { LANGUAGE: localeName(language) } : {}),
+    };
   }
 
   private launch(program: string, args: string[]): void {
@@ -269,7 +353,14 @@ export class Desktop {
   }
 }
 
-const nameOf = ({ width, height }: ScreenSize) => `${width}x${height}`;
+/** A mode is named by its pixels. */
+const nameOf = ({ width, height, scale }: ScreenSize) => `${width * scale}x${height * scale}`;
+
+/** `zh-TW` as programs here say it: `zh_TW`. */
+function localeName(tag: string): string {
+  const { language, region } = new Intl.Locale(tag).maximize();
+  return region ? `${language}_${region}` : language;
+}
 
 /** The kernel refuses Chrome's debugging port to every other user. Loaded again, it replaces itself. */
 export const guard = (uid: number) => `table inet bucky_desktop
@@ -339,7 +430,12 @@ function pidOf(text: string | undefined): number | null {
 
 const LINUX: System = {
   tmp: "/tmp",
-  installed: () => statSync(INSTALLED, { throwIfNoEntry: false })?.mtimeMs ?? null,
+  installed() {
+    const at = statSync(INSTALLED, { throwIfNoEntry: false })?.mtimeMs;
+    if (at !== undefined) return { at, version: readFileSync(INSTALLED, "utf8").trim() };
+    const before = statSync(INSTALLED_BEFORE_VERSIONS, { throwIfNoEntry: false })?.mtimeMs;
+    return before === undefined ? null : { at: before, version: "" };
+  },
   run: (program, args, { env, input, timeout = START_MS } = {}) =>
     new Promise((done, fail) => {
       const child = execFile(program, args, { timeout, maxBuffer: 16 << 20, ...(env ? { env } : {}) }, (error, _out, err) =>
@@ -387,6 +483,25 @@ const LINUX: System = {
   tabs: () => tabs(CDP_PORT),
   opened: (before) => opened(CDP_PORT, before),
   tidy: () => tidy(CDP_PORT),
+  encode(env, { picture, ended }) {
+    if (!existsSync(ENCODER)) return null;
+    // Its threads sleep between pictures instead of spinning.
+    const child = spawn(ENCODER, { env: { ...env, GOMP_SPINCOUNT: "0" }, stdio: ["pipe", "pipe", "pipe"] });
+    const pictures = new Messages((bytes) => (bytes.length < 4 ? null : 4 + bytes.readUInt32BE(0)));
+    const tell = (number: number) => {
+      const word = Buffer.alloc(4);
+      word.writeUInt32LE(number);
+      child.stdin.write(word);
+    };
+    child.stdout.on("data", (bytes: Buffer) => {
+      for (const message of pictures.from(bytes)) picture(message.subarray(4));
+    });
+    child.stderr.on("data", (text) => console.error("box: screen video:", String(text).trim()));
+    child.stdin.on("error", () => {});
+    child.once("error", (error) => console.error("box: screen video:", error));
+    child.once("close", ended);
+    return { next: () => tell(0), limit: tell, end: () => child.kill() };
+  },
   async end(pid) {
     const signal = (name: NodeJS.Signals | 0) => {
       try {

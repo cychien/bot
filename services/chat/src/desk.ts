@@ -81,7 +81,7 @@ import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSION, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
 import { newScreenTicket, screen } from "./screen";
 import { newTicket, terminal } from "./terminal";
-import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, locale, parseBoxFrame } from "./wire";
 import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
@@ -388,8 +388,8 @@ export class Desk extends DurableObject<Env> {
     switch (frame.t) {
       case "hello": {
         const { initialSince, ...client } = ws.deserializeAttachment() as ClientAttachment;
-        if (frame.timezone && frame.timezone !== this.setting("agent_timezone")) {
-          this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('agent_timezone', ?)", frame.timezone);
+        for (const [key, value] of [["agent_timezone", frame.timezone], ["agent_language", frame.language]] as const) {
+          if (value && value !== this.setting(key)) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, value);
         }
         const info = !!frame.caps?.includes("info");
         ws.serializeAttachment({ ...client, info });
@@ -1263,9 +1263,8 @@ export class Desk extends DurableObject<Env> {
       const { sprite, screen: able } = attachment(ws);
       if (!able) return settle({ error: "This bot's computer cannot show its screen yet. It can once its software is updated." });
       const ticket = newScreenTicket();
-      const timezone = this.setting("agent_timezone");
       await screen(this.env, ticket).open({ account: this.account(), sprite });
-      this.send(ws, { t: "screen", ticket, ...(timezone === null ? {} : { timezone }) });
+      this.send(ws, { t: "screen", ticket, ...this.locale() });
       settle({ ticket });
     });
   }
@@ -2570,8 +2569,12 @@ export class Desk extends DurableObject<Env> {
 
   /** What a box is told about a session: the harness its next turn runs on. */
   private ref(session: Pick<Session, "id" | "fresh">, harness = this.harnessOf(session.id) ?? "claude"): SessionRef {
-    const timezone = this.setting("agent_timezone");
-    return { id: session.id, fresh: session.fresh, ...(harness === "claude" ? {} : { harness }), ...(timezone ? { timezone } : {}) };
+    return { id: session.id, fresh: session.fresh, ...(harness === "claude" ? {} : { harness }), ...this.locale() };
+  }
+
+  /** As the owner's devices told it. */
+  private locale(): Locale {
+    return locale({ timezone: this.setting("agent_timezone"), language: this.setting("agent_language") });
   }
 
   /** The box has no native session for a sent turn's harness here (a machine that lost it): seed it again from the

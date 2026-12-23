@@ -1,4 +1,4 @@
-import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY, type ScreenSize } from "../../src/wire";
+import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY, SCREEN_VIDEO, type ScreenSize } from "../../src/wire";
 
 export type ScreenState = { at: "opening" | "installing" | "live" | "paused" } | { at: "failed"; why: string };
 
@@ -13,6 +13,8 @@ interface Means {
   /** Has the machine woken and a look opened, or learns why there is none. Rejects when the request got no answer. */
   open: () => Promise<{ ticket: string } | { why: string }>;
   dial: (ticket: string) => WebSocket;
+  /** Whether this browser can show the screen as video. */
+  decodes: () => boolean;
   /** Draws what comes over the socket from now on, and resolves once it does. */
   draw: (socket: WebSocket) => Promise<void>;
   report: (state: ScreenState) => void;
@@ -53,6 +55,11 @@ export class ScreenLink {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(text);
   }
 
+  /** Opens the screen anew, for a browser that could not go on with what it was sent. */
+  restart(): void {
+    if (this.going) this.start();
+  }
+
   type(text: string): void {
     this.socket?.send(JSON.stringify({ text }));
   }
@@ -76,6 +83,7 @@ export class ScreenLink {
     this.socket = socket;
     let drawnAt: number | null = null;
     socket.addEventListener("open", () => {
+      if (means.decodes()) socket.send(SCREEN_VIDEO);
       if (this.size !== null) socket.send(this.size);
     });
     socket.addEventListener("message", ({ data }) => {

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { ASKED_MS, CDP_PORT, Desktop, KEEP_MS, driven, guard } from "../src/desktop/desktop.ts";
+import { FILL, RESTORE } from "../src/desktop/look.ts";
 import { FakeSystem } from "./desktop.ts";
 
 describe("Desktop", () => {
@@ -84,15 +85,23 @@ describe("Desktop", () => {
     assert.deepEqual(older.did.map((d) => d[0]).slice(-2), ["tint2", "sh"]);
   });
 
-  test("gives programs none of the box's environment, and the owner's timezone", async () => {
+  test("gives programs none of the box's environment, and the owner's timezone and language", async () => {
     process.env.BOX_TEST_SECRET = "secret";
-    desktop.timezone = "Asia/Taipei";
+    desktop.locale = { timezone: "Asia/Taipei", language: "zh-TW" };
     await desktop.browse("https://example.com/");
     delete process.env.BOX_TEST_SECRET;
     const chrome = system.did.find(([p]) => p === "google-chrome-stable")!;
     assert.equal(chrome.at(-1), "https://example.com/");
-    assert.deepEqual(Object.keys(system.environment).sort(), ["DISPLAY", "HOME", "LANG", "PATH", "TZ"]);
-    assert.equal(system.environment.TZ, "Asia/Taipei");
+    assert.deepEqual(Object.keys(system.environment).sort(), ["DBUS_SESSION_BUS_ADDRESS", "DISPLAY", "HOME", "LANG", "LANGUAGE", "PATH", "TZ", "XDG_CONFIG_DIRS", "XDG_DATA_DIRS"]);
+    assert.deepEqual([system.environment.TZ, system.environment.LANGUAGE], ["Asia/Taipei", "zh_TW"]);
+  });
+
+  test("names the owner's language as programs here do", async () => {
+    for (const [language, name] of [["zh-Hant", "zh_TW"], ["en", "en_US"], ["ja-JP", "ja_JP"], ["zh-Hans-CN", "zh_CN"]] as const) {
+      desktop.locale = { language };
+      await desktop.browse("https://example.com/");
+      assert.equal(system.environment.LANGUAGE, name);
+    }
   });
 
   test("has Chrome open its last pages again, and keeps what else its profile says", async () => {
@@ -136,13 +145,78 @@ describe("Desktop", () => {
     await desktop.start();
     system.did = [];
     system.fails = (args) => args.includes("--mode");
-    await assert.rejects(desktop.resize({ width: 500, height: 900 }));
+    await assert.rejects(desktop.resize({ width: 500, height: 900, scale: 1 }));
     system.fails = () => false;
-    await desktop.resize({ width: 500, height: 900 });
-    await desktop.resize({ width: 500, height: 900 });
-    await desktop.resize({ width: 1280, height: 800 });
+    await desktop.resize({ width: 500, height: 900, scale: 1 });
+    await desktop.resize({ width: 500, height: 900, scale: 1 });
+    await desktop.resize({ width: 1280, height: 800, scale: 1 });
     const modes = system.did.filter(([p, ...args]) => p === "xrandr" && (args.includes("--mode") || args.includes("--rmmode"))).map((d) => d.slice(-1)[0]);
     assert.deepEqual(modes, ["500x900", "500x900", "1280x800", "500x900"]);
+  });
+
+  const settings = (name: string) => readFileSync(join(home, ".agents", "box", "desktop", name), "utf8");
+  const modes = () => system.did.filter(([p, ...args]) => p === "xrandr" && args.includes("--mode")).map((d) => d.at(-1));
+
+  test("gives a dense device twice the pixels, and has what runs draw at twice the size", async () => {
+    await desktop.start();
+    assert.match(settings("xsettings"), /^Gdk\/WindowScalingFactor 1$/m);
+    await desktop.resize({ width: 1000, height: 700, scale: 2 });
+    assert.deepEqual(modes(), ["2000x1400"]);
+    assert.match(settings("xsettings"), /^Gdk\/WindowScalingFactor 2$/m);
+    assert.match(settings("tint2rc"), /^panel_size = 100% 80$/m);
+    assert.deepEqual(system.did.filter(([p]) => p === "pkill").map((d) => d.at(-1)).sort(), ["tint2", "xsettingsd"]);
+    await desktop.resize({ width: 2000, height: 1400, scale: 1 });
+    assert.deepEqual(modes(), ["2000x1400"]);
+    assert.match(settings("xsettings"), /^Gdk\/WindowScalingFactor 1$/m);
+  });
+
+  test("fills a phone with every window, and gives them their sizes back on a computer", async () => {
+    const pressed = () => system.did.filter(([p]) => p === "xdotool").map((d) => d.at(-1));
+    await desktop.start();
+    assert.match(settings("openbox.xml"), /<application class="Google-chrome" type="normal"><maximized>yes/);
+    await desktop.resize({ width: 1440, height: 900, scale: 2 });
+    assert.deepEqual(pressed(), []);
+    await desktop.resize({ width: 500, height: 900, scale: 2 });
+    assert.match(settings("openbox.xml"), /<application type="normal"><maximized>yes/);
+    await desktop.resize({ width: 1440, height: 900, scale: 2 });
+    assert.deepEqual(pressed(), [FILL, RESTORE]);
+  });
+
+  test("draws the windows' buttons as the window manager reads them, with their bits on lines of their own", async () => {
+    await desktop.start();
+    assert.equal(settings("theme/openbox-3/iconify.xbm"),
+      `#define iconify_width 10\n#define iconify_height 10\nstatic unsigned char iconify_bits[] = {\n${[...Array(8).fill("0x00, 0x00"), "0xff, 0x03", "0x00, 0x00"].join(", ")} };\n`);
+    await desktop.resize({ width: 1000, height: 700, scale: 2 });
+    assert.match(settings("theme/openbox-3/iconify.xbm"), /^#define iconify_width 20$/m);
+  });
+
+  test("opens links and files with the bot's own browser and programs, in place of what the machine brought", async () => {
+    await desktop.start();
+    const chrome = settings("share/applications/google-chrome.desktop");
+    assert.match(chrome, new RegExp(`^Exec=google-chrome-stable --user-data-dir=${join(home, ".config", "bucky-browser")} .*%U$`, "m"));
+    assert.match(settings("xdg/mimeapps.list"), /^x-scheme-handler\/https=google-chrome.desktop$/m);
+    assert.match(settings("xdg/mimeapps.list"), /^inode\/directory=thunar.desktop$/m);
+    const { XDG_DATA_DIRS, XDG_CONFIG_DIRS } = desktop.surroundings();
+    assert.deepEqual([XDG_DATA_DIRS!.split(":")[0], XDG_CONFIG_DIRS!.split(":")[0]], ["share", "xdg"].map((name) => join(home, ".agents", "box", "desktop", name)));
+  });
+
+  test("starts what an older installer left, as it was then, and brings it up to date behind it", async () => {
+    system.version = "";
+    await desktop.start();
+    assert.deepEqual(system.launched(), ["Xvnc", "openbox", "tint2"]);
+    assert.ok(!system.did.some(([p]) => p === "xsettingsd" || p === "dbus-run-session"));
+    assert.equal(system.did.filter(([p]) => p === "sh").length, 1);
+    assert.equal(settings("tint2rc").match(/launcher_item_app/g)!.length, 1);
+    await desktop.resize({ width: 500, height: 900, scale: 2 });
+    assert.deepEqual(modes(), ["500x900"]);
+  });
+
+  test("brings an older install up to date ahead of its next use", async () => {
+    system.version = "";
+    desktop.prepare();
+    await new Promise(setImmediate);
+    desktop.prepare();
+    assert.equal(system.did.filter(([p]) => p === "sh").length, 1);
   });
 
   test("types through the clipboard", async () => {

@@ -3,15 +3,22 @@ import { Finger, type Move, fitting, typing } from "../web/src/screenMoves";
 
 describe("the size of the bot's screen", () => {
   it("fills the space, no narrower than its pages can be read at", () => {
-    expect(fitting({ width: 390, height: 702 }, true)).toEqual({ width: 500, height: 900 });
-    expect(fitting({ width: 700, height: 800 }, false)).toEqual({ width: 1024, height: 1170 });
-    expect(fitting({ width: 1400, height: 900 }, false)).toEqual({ width: 1400, height: 900 });
+    expect(fitting({ width: 390, height: 702 }, true, 1)).toEqual({ width: 500, height: 900, scale: 1 });
+    expect(fitting({ width: 700, height: 800 }, false, 1)).toEqual({ width: 1024, height: 1170, scale: 1 });
+    expect(fitting({ width: 1400, height: 900 }, false, 1.25)).toEqual({ width: 1400, height: 900, scale: 1 });
+  });
+
+  it("gives a dense device twice the pixels, up to what the machine can draw", () => {
+    expect(fitting({ width: 390, height: 702 }, true, 3)).toEqual({ width: 500, height: 900, scale: 2 });
+    expect(fitting({ width: 1200, height: 750 }, false, 2)).toEqual({ width: 1200, height: 750, scale: 2 });
+    expect(fitting({ width: 2000, height: 1250 }, false, 2)).toEqual({ width: 1440, height: 900, scale: 2 });
   });
 
   it("stays within what the machine takes, and waits for a space that has a size", () => {
-    expect(fitting({ width: 1200, height: 90 }, false)).toEqual({ width: 1200, height: 320 });
-    expect(fitting({ width: 200, height: 1900 }, true)).toEqual({ width: 500, height: 3840 });
-    expect(fitting({ width: 0, height: 0 }, false)).toBeNull();
+    expect(fitting({ width: 1200, height: 90 }, false, 1)).toEqual({ width: 1200, height: 320, scale: 1 });
+    expect(fitting({ width: 200, height: 1900 }, true, 1)).toEqual({ width: 500, height: 3840, scale: 1 });
+    expect(fitting({ width: 200, height: 1900 }, true, 2)).toEqual({ width: 369, height: 1920, scale: 2 });
+    expect(fitting({ width: 0, height: 0 }, false, 1)).toBeNull();
   });
 });
 
