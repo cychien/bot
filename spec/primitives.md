@@ -136,7 +136,19 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 - 開著的畫面讓機器保持清醒，計入 active time。三分鐘沒有操作且 bot 沒在工作就暫停，切到背景一段時間也會中斷，回來時自動接續。桌面閒置三十分鐘後關閉，等 owner 完成步驟時最多保留一天。下次開啟時 Chrome 還原原本的分頁，只留最近用過的 8 個。
 - 新 bot 的 template 已裝好所需程式。較早建立的 bot 在下次工作或開啟畫面時於背景安裝和更新，不另外喚醒或延長機器的使用時間。更新前沿用舊版桌面。裝好前就開啟畫面時要等安裝完成，最久約一分鐘。
 
-從 datacenter 連線時，有視窗的 Chrome 仍會被部分網站擋下，也可能更常遇到 CAPTCHA。Bot 不代解 CAPTCHA。
+從 datacenter 連線時，有視窗的 Chrome 仍會被部分網站擋下，也可能更常遇到 CAPTCHA。Bot 不代解 CAPTCHA。Owner 出借自己電腦的網路時，擋下機器的網站改從那裡連線，見下一節。
+
+## Owner 的電腦
+
+[Mac App](../apps/mac/src/main.ts) 顯示同一個 web client，送出系統通知，並把 owner 同意的部分借給自己的 bot。畫面和功能都來自網站，發布 web 就更新，只有外殼改變時才要重新安裝。第一次登入後，App 用一個對話框詢問要不要出借網路，沒有回答就不出借。設定頁和選單列都看得到狀態和當天的用量，隨時可以關閉。
+
+- [Visits](../services/box/src/desktop/visits.ts) 看著 Chrome 開啟的每一頁，不分是 bot、它的程式還是 owner 開的。網站回應拒絕時，[Detours](../services/box/src/desktop/detours.ts) 才把這個網站加入名單，寫成 Chrome 的 policy，再重新載入那一頁。其他網站照常直接連線，因為繞回家裡會讓載入時間加倍。
+- 網站從家裡開過一次後就固定走家裡，登入狀態不會忽然換地方。家裡的電腦不在時，頁面停在 Chrome 的錯誤畫面，畫面上方說明要打開哪一台電腦的 Bucky，那台回來後自動重新載入。連家裡也拒絕的網站，一天內不再嘗試。
+- 名單以外的網站不能走這條路，本機的防火牆也只讓 bot 自己的使用者使用。[Lender](../apps/mac/src/lender.ts) 在家裡那端再檢查一次：先查出 DNS，只連公開位址的 80 和 443，區域網路、這台 Mac 本身和 VPN 內部的位址一律拒絕。
+- [Mac 回報](../apps/mac/native/connection.swift)手機熱點或低資料用量模式時暫停。說不出網路狀態時也不出借。
+- 電腦主動連到 [Desk](../services/chat/src/computers.ts)，家裡不對外開放 port。Box 需要時才要一張一次性的 ticket，由 [Companion](../services/chat/src/companion.ts) 配對兩端的 WebSocket，內容仍是瀏覽器和網站之間的 TLS。沒有流量一分鐘就掛斷，機器照常休眠。
+- App 用 owner 自己的瀏覽器登入，因為 Google 不接受嵌在 App 裡的登入頁。App 送出一個 secret 的雜湊，瀏覽器登入後拿到五分鐘內有效、只能用一次的 code，再由 `bucky://` 交回 App，和 secret 一起換成 session。
+- 換一個帳號登入時，前一個帳號同意的出借不沿用。
 
 ## 誰知道什麼
 
@@ -340,6 +352,6 @@ place 優先用頻道 ID。僅知道名稱時，使用 `place: null` 和 `filter
 - 主路徑是 browser、Desk、box 既有 WebSocket 和原生 CLI。已連線的 box 宣告 warm capability 後，focus 可預先啟動該 session 的 process。未連線的 Sprite 沿用按頻率限制的 doorbell。Machine 閒著時，Desk 另請 box 為下一個新對話待命一個 process，新對話沿用它的 session id。預熱不發送模型訊息，仍佔用 CLI process 資源。
 - 首個 delta 直接送出，後續快照沿用 100 ms 合併。附件讀取和模型認證可並行。只調整排程或事件時，Desk 更新版本並通知 UI，無需重載 CLI。更動實際 instructions 和 skills 時，Desk 等待 box 回報同步，再派送新 turn。忙碌的 process 完成當前 turn 後，下一個 turn 以原生 session resume。
 - Composer 只取啟用中的 ability id、actions 和 manual skill metadata。設定頁需要時才載入完整資料。Vite 的入口 JavaScript 約 496 kB，打開已有 card 的聊天仍會下載相關 chunk。
-- 可在 services/gateway、services/chat、services/box、services/tools 和 services/telemetry 各跑 `npm run typecheck` 與 `npm test`，在 services/chat 加跑 `npm run build`。本機 Chrome 搭配 Miniflare、模擬 box 和 provider，另由 box 整合測試跑真 daemon 與測試 CLI。這些檢查不會呼叫正式模型或廣告帳戶。
+- 可在 services/gateway、services/chat、services/box、services/tools、services/telemetry 和 apps/mac 各跑 `npm run typecheck` 與 `npm test`，在 services/chat 加跑 `npm run build`。本機 Chrome 搭配 Miniflare、模擬 box 和 provider，另由 box 整合測試跑真 daemon 與測試 CLI。這些檢查不會呼叫正式模型或廣告帳戶。
 - 正式環境比較要固定模型、effort、prompt、輸出長度、region 和網路，分開測 cold Sprite、warm Sprite、hot CLI 與本機 CLI。每組記錄送出至第一個可見字、完成時間、首次 tool call、重連次數與記憶體，分開報告 p50 和 p95。先在 staging 測試再判定是否達到本機體感。
 - 發布順序建議為 Gateway、chat Worker 與 web，最後更新 box 與重連現有 bot。Box 尚未更新時，Open screen 會說明要先更新這台機器的軟體。舊 box 可以忽略新增的 turn metadata，無法提供新增的 MCP tools 或 WebSocket 預熱。首次部署後以測試帳戶確認 connector 的授權、暫停、移除及跨 bot 拒絕，再擴大發布。
