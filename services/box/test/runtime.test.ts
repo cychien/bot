@@ -21,6 +21,13 @@ const base = "a".repeat(40);
 const version = "b".repeat(40);
 const packed = packBox(version);
 
+test("a release holds the source of the screen's encoder as a module, the only form that machines take", async () => {
+  const files = JSON.parse(gunzipSync(packed.bytes).toString());
+  assert.deepEqual(Object.keys(files).filter((name) => !/\.(ts|py|sh|json)$/.test(name)), []);
+  const { videoSource } = await import("data:text/javascript," + encodeURIComponent(files["services/box/src/desktop/videoSource.ts"]));
+  assert.equal(videoSource, readFileSync(new URL("../src/desktop/video.c", import.meta.url), "utf8"));
+});
+
 test("publish validates the bundle, signs the target and moves current last", async () => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const env = { RUNTIME_SIGNING_KEY: privateKey.export({ format: "pem", type: "pkcs8" }), INCLUDE_BOX: "true", GITHUB_SHA: version };

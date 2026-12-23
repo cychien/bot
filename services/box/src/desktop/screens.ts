@@ -5,7 +5,7 @@
 // A view keeps the machine awake, which the owner pays for. So one that nobody touches ends, unless the bot is at work,
 // which keeps the machine awake anyway.
 import { type Socket, connect } from "node:net";
-import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY, SCREEN_SIZE, SCREEN_VIDEO, type ScreenSize, screenSize, screenText } from "../../../chat/src/wire.ts";
+import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY, SCREEN_SIZE, type ScreenDevice, screenDevice, screenText } from "../../../chat/src/wire.ts";
 import type { BoxConfig } from "../config.ts";
 import { type Dial, dialWebSocket } from "../terminal.ts";
 import type { Desktop } from "./desktop.ts";
@@ -21,10 +21,8 @@ interface View {
   vnc: Socket | null;
   video: Video | null;
   touchedAt: number;
-  /** What fits the device, once it said. */
-  size: ScreenSize | null;
-  /** It said that it decodes H.264. */
-  decodes: boolean;
+  /** What the device said of itself. */
+  device: ScreenDevice | null;
   /** What the device sent is taken in its order, though some of it takes a moment. */
   taken: Promise<void>;
 }
@@ -47,7 +45,7 @@ export class Screens {
     if (this.views.has(ticket)) return;
     const socket = this.dial(new URL(`/v1/box/screen/${ticket}`, this.config.desk).href, { Authorization: `Bearer ${this.config.botToken}` });
     socket.binaryType = "arraybuffer";
-    const view: View = { socket, vnc: null, video: null, touchedAt: this.now(), size: null, decodes: false, taken: Promise.resolve() };
+    const view: View = { socket, vnc: null, video: null, touchedAt: this.now(), device: null, taken: Promise.resolve() };
     this.views.set(ticket, view);
     // The display gets going while the device is still on its way.
     void this.desktop.welcome().catch(() => {});
@@ -72,7 +70,7 @@ export class Screens {
     try {
       if (!this.desktop.installed()) socket.send(SCREEN_INSTALLING);
       await this.desktop.welcome();
-      if (view.size) await this.desktop.resize(view.size);
+      if (view.device) await this.desktop.resize(view.device);
     } catch (error) {
       return socket.close(SCREEN_FAILED, (error as Error).message.slice(0, 100));
     }
@@ -83,7 +81,7 @@ export class Screens {
       toDevice: (bytes) => socket.readyState === WebSocket.OPEN && socket.send(bytes),
       toDisplay: (bytes) => vnc.write(bytes),
       touched: () => (view.touchedAt = this.now()),
-      decodes: () => view.decodes,
+      decodes: () => view.device?.video === true,
       encode: (on) => this.desktop.encode(on),
       now: this.now,
     });
@@ -100,11 +98,10 @@ export class Screens {
 
   private async take(view: View, data: string | ArrayBuffer): Promise<void> {
     if (typeof data !== "string") return view.video?.fromDevice(Buffer.from(data));
-    if (data === SCREEN_VIDEO) view.decodes = true;
-    const size = screenSize(data);
-    if (size) view.size = size;
+    const device = screenDevice(data);
+    if (device) view.device = device;
     if (!view.vnc) return;
-    if (size) return this.desktop.resize(size);
+    if (device) return this.desktop.resize(device);
     const text = screenText(data);
     if (text === null) return;
     view.touchedAt = this.now();

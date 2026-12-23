@@ -211,6 +211,22 @@ describe("Desktop", () => {
     assert.deepEqual(modes(), ["500x900"]);
   });
 
+  test("starts all of what another version left, and brings that up to date too", async () => {
+    system.version = "another";
+    await desktop.start();
+    assert.ok(system.did.some(([p]) => p === "xsettingsd"));
+    assert.equal(system.did.filter(([p]) => p === "sh").length, 1);
+    await desktop.resize({ width: 500, height: 900, scale: 2 });
+    assert.deepEqual(modes(), ["1000x1800"]);
+  });
+
+  test("shows no video from another version's encoder", () => {
+    system.encoder = { next: () => {}, limit: () => {}, held: () => {}, end: () => {} };
+    assert.ok(desktop.encode({ picture: () => {}, ended: () => {} }));
+    system.version = "another";
+    assert.equal(desktop.encode({ picture: () => {}, ended: () => {} }), null);
+  });
+
   test("brings an older install up to date ahead of its next use", async () => {
     system.version = "";
     desktop.prepare();

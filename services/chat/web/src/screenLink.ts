@@ -1,4 +1,4 @@
-import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY, SCREEN_VIDEO, type ScreenSize } from "../../src/wire";
+import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY, type ScreenDevice, type ScreenSize } from "../../src/wire";
 
 export type ScreenState = { at: "opening" | "installing" | "live" | "paused" } | { at: "failed"; why: string };
 
@@ -28,7 +28,7 @@ export class ScreenLink {
   private socket: WebSocket | null = null;
   private again: ReturnType<typeof setTimeout> | null = null;
   private tries = 0;
-  private size: string | null = null;
+  private size: ScreenSize | null = null;
 
   constructor(private readonly means: Means) {}
 
@@ -49,10 +49,14 @@ export class ScreenLink {
 
   /** The size the machine's screen should have. */
   fit(size: ScreenSize): void {
-    const text = JSON.stringify(size);
-    if (text === this.size) return;
-    this.size = text;
-    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(text);
+    if (JSON.stringify(size) === JSON.stringify(this.size)) return;
+    this.size = size;
+    this.tell();
+  }
+
+  private tell(): void {
+    if (this.size === null || this.socket?.readyState !== WebSocket.OPEN) return;
+    this.socket.send(JSON.stringify({ ...this.size, video: this.means.decodes() } satisfies ScreenDevice));
   }
 
   /** Opens the screen anew, for a browser that could not go on with what it was sent. */
@@ -82,10 +86,7 @@ export class ScreenLink {
     if (look !== this.look) return void socket.addEventListener("open", () => socket.close(1000, "left"));
     this.socket = socket;
     let drawnAt: number | null = null;
-    socket.addEventListener("open", () => {
-      if (means.decodes()) socket.send(SCREEN_VIDEO);
-      if (this.size !== null) socket.send(this.size);
-    });
+    socket.addEventListener("open", () => this.tell());
     socket.addEventListener("message", ({ data }) => {
       if (look !== this.look) return;
       if (data === SCREEN_INSTALLING) means.report({ at: "installing" });
@@ -96,8 +97,9 @@ export class ScreenLink {
           drawnAt = Date.now();
           means.report({ at: "live" });
         },
-        () => {
+        (error) => {
           if (look !== this.look) return;
+          console.error("screen:", error);
           this.stop();
           means.report({ at: "failed", why: UNDRAWN });
         },

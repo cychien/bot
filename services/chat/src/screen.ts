@@ -1,11 +1,11 @@
 // Screen: one per ticket, for one look of the owner at a bot's screen. It pairs the owner's device with the bot's box and
 // relays VNC between them, so none of it passes through the Desk. The box hears when both are there. Text frames pass
-// too: how far the machine is, to the device, and the size that fits the device, to the box. VNC starts over with every
+// too: how far the machine is, to the device, and what fits the device, to the box. VNC starts over with every
 // connection, so when a side leaves, the other goes too, with its reason, and whoever comes back asks for a new ticket.
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
-import { TICKET_TTL_MS, type TerminalSide, hangUp, newTicket, other, sideOf } from "./terminal";
-import { SCREEN_PAIRED, screenSize } from "./wire";
+import { type TerminalSide, hangUp, newTicket, other, sideOf } from "./terminal";
+import { SCREEN_PAIRED, screenDevice } from "./wire";
 
 export interface ScreenClaims {
   /** Only this account's devices may dial the ticket. */
@@ -17,6 +17,8 @@ export interface ScreenClaims {
 /** Codes a side may close with. Any other says that the connection was lost. */
 const passes = (code: number) => code === 1000 || (code >= 4000 && code < 5000);
 const LOST = 4001;
+/** Both sides are awake once there is a ticket, so one that is not there by now lost its way. The device asks again. */
+export const PAIRED_WITHIN_MS = 20_000;
 
 export function screen(env: Env, ticket: string): DurableObjectStub<Screen> {
   return env.SCREENS.get(env.SCREENS.idFromName(ticket), { locationHint: "enam" });
@@ -27,7 +29,7 @@ export const newScreenTicket = () => newTicket("ts");
 export class Screen extends DurableObject<Env> {
   async open(claims: ScreenClaims, now = Date.now()): Promise<void> {
     await this.ctx.storage.put("claims", claims);
-    await this.ctx.storage.setAlarm(now + TICKET_TTL_MS);
+    await this.ctx.storage.setAlarm(now + PAIRED_WITHIN_MS);
   }
 
   /** A side's socket, after the Worker checked who is dialing: `x-side`, the box's `x-sprite`, the device's `x-account`. */
@@ -55,8 +57,7 @@ export class Screen extends DurableObject<Env> {
     if (!side) return;
     const peer = this.live(other(side));
     if (!peer) {
-      // The size that fits the device, said while the machine still wakes.
-      if (side === "device" && typeof data === "string" && screenSize(data)) ws.serializeAttachment(data);
+      if (side === "device" && typeof data === "string" && screenDevice(data)) ws.serializeAttachment(data);
       return;
     }
     try {

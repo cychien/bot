@@ -4,6 +4,7 @@
 # script and emoji. Run again, it brings them up to date.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+video=${1:-$here/video.c}
 
 # The bot may use apt while this runs. Lists and downloads of its own keep the two apart, and each waits while the other
 # installs.
@@ -47,7 +48,7 @@ sudo -n tee /etc/fonts/conf.d/45-bucky.conf >/dev/null <<'FONTS'
 FONTS
 
 encoder=$(mktemp)
-cc -O2 -fopenmp -o "$encoder" "$here/video.c" -lx264 -lyuv -lX11 -lXext -lXdamage -lXfixes
+cc -O2 -fopenmp -o "$encoder" "$video" -lx264 -lyuv -lX11 -lXext -lXdamage -lXfixes
 sudo -n install -D -m 755 "$encoder" /usr/local/lib/bucky/screen-video
 rm -f "$encoder"
 
@@ -70,4 +71,4 @@ sudo -n tee /etc/opt/chrome/policies/managed/bucky.json >/dev/null <<'POLICY'
 POLICY
 
 sudo -n install -d -m 755 /var/lib/bucky
-cat "$here/install.sh" "$here/video.c" | sha256sum | cut -d ' ' -f 1 | sudo -n tee /var/lib/bucky/screen >/dev/null
+cat "$here/install.sh" "$video" | sha256sum | cut -d ' ' -f 1 | sudo -n tee /var/lib/bucky/screen >/dev/null

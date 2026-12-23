@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { type WebSocket as ServerSocket, WebSocketServer } from "ws";
-import { SCREEN_FAILED, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY, SCREEN_VIDEO } from "../../chat/src/wire.ts";
+import { SCREEN_FAILED, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { Desktop } from "../src/desktop/desktop.ts";
 import { IDLE_MS, Screens } from "../src/desktop/screens.ts";
+import { ENCODING, setEncodings } from "../src/desktop/rfb.ts";
 import { FakeSystem } from "./desktop.ts";
 
 const TICKET = `ts_${"a".repeat(22)}`;
@@ -148,6 +149,17 @@ describe("Screens", () => {
     await until(() => modes().length === 2, "the size to be restored");
     assert.deepEqual(modes(), ["500x900", "1280x800"]);
   });
+
+  for (const video of [true, false]) {
+    test(`sends ${video ? "video to a device that shows it" : "no video to one that does not"}, though it said so before the display was there`, async () => {
+      let granted = 0;
+      system.encoder = { next: () => granted++, held() {}, limit() {}, end() {} };
+      const { device, vnc } = await open((socket) => socket.send(JSON.stringify({ width: 1280, height: 800, scale: 1, video })));
+      device.socket.send(setEncodings([ENCODING.h264, ENCODING.fence]));
+      await until(() => reached(vnc).length > 0, "the encodings");
+      assert.equal(granted, video ? 1 : 0);
+    });
+  }
 
   test("ends a view nobody touches, though it keeps asking for frames, but not while the bot works", async () => {
     const { device, vnc } = await open();

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY, SCREEN_VIDEO } from "../src/wire";
+import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY } from "../src/wire";
 import { ScreenLink, type ScreenState } from "../web/src/screenLink";
 
 class FakeSocket extends EventTarget {
@@ -77,18 +77,19 @@ describe("a look at the bot's screen", () => {
     link.fit({ width: 500, height: 900, scale: 2 });
     link.fit({ width: 1280, height: 800, scale: 1 });
     link.type("你好");
-    expect(sockets[0]!.sent).toEqual(['{"width":500,"height":900,"scale":2}', '{"width":1280,"height":800,"scale":1}', '{"text":"你好"}']);
+    expect(sockets[0]!.sent).toEqual(['{"width":500,"height":900,"scale":2,"video":false}', '{"width":1280,"height":800,"scale":1,"video":false}', '{"text":"你好"}']);
   });
 
   it("asks for video where the browser shows it, and starts over where it cannot go on", async () => {
     decodes = true;
+    link.fit({ width: 1280, height: 800, scale: 1 });
     const socket = await live();
-    expect(socket.sent).toEqual([SCREEN_VIDEO]);
+    expect(socket.sent).toEqual(['{"width":1280,"height":800,"scale":1,"video":true}']);
     decodes = false;
     link.restart();
     await settle();
     sockets.at(-1)!.opens();
-    expect([sockets.length, sockets.at(-1)!.sent]).toEqual([2, []]);
+    expect([sockets.length, sockets.at(-1)!.sent]).toEqual([2, ['{"width":1280,"height":800,"scale":1,"video":false}']]);
     link.stop();
     link.restart();
     await settle();

@@ -2,7 +2,8 @@
 // VNC's "Open H.264" encoding. The box (video.ts) says when the next picture may go and how large it may be, so nothing
 // piles up on the way and a still screen costs nothing.
 //
-//   in:  32-bit numbers in the machine's byte order: 0 lets one more picture go, any other is the most kbit one may take
+//   in:  32-bit numbers in the machine's byte order: 0 lets one more picture go, 1 says that the device moves the
+//        pointer, any other is the most kbit a picture may take
 //   out: a 32-bit length in the network's byte order, then a FramebufferUpdate that long
 //
 // A moving picture is coarse. Once it rests, it follows again a few rows at a time, sharp.
@@ -32,6 +33,8 @@ enum {
   CONVERTING_THREADS = 4,
   FRAMES_PER_SECOND = 60,
   RESTS_AFTER_MS = 120,
+  POINTER_EVERY_MS = 33,
+  HELD_MS = 1000,
   FIRST_KBITS = 800,
   NO_KBITS_LIMIT = 200000,
   // What sharp text comes to at most.
@@ -58,6 +61,11 @@ static float *raised;
 static bool *coarse;
 static int width, height, across, down, sharp_rows, kbits = FIRST_KBITS;
 static bool resized = true, fresh;
+// The device draws the pointer it moves itself. Once anyone else moves it, it is part of the picture.
+static XFixesCursorImage *pointer;
+static XRectangle drawn;
+static bool pointing;
+static int64_t held;
 
 static int64_t now(void) {
   struct timespec t;
@@ -149,6 +157,10 @@ static void fit_screen(void) {
   coarse = calloc(down, sizeof *coarse);
   open_encoder();
   fresh = true;
+  if (pointer) XFree(pointer);
+  pointer = NULL;
+  pointing = false;
+  drawn.width = 0;
 }
 
 static int least(int a, int b) { return a < b ? a : b; }
@@ -180,6 +192,49 @@ static int mark_coarse(void) {
   return rows;
 }
 
+// Where the pointer is on the screen, or nowhere.
+static XRectangle spot(void) {
+  XRectangle at = {0};
+  if (!pointing) return at;
+  int x = pointer->x - pointer->xhot, y = pointer->y - pointer->yhot;
+  int left = most(0, x), top = most(0, y), right = least(width, x + pointer->width), bottom = least(height, y + pointer->height);
+  if (left < right && top < bottom) at = (XRectangle){left, top, right - left, bottom - top};
+  return at;
+}
+
+// Whether the pointer in the picture is another by now.
+static bool look_at_pointer(void) {
+  XFixesCursorImage *was = pointer, *is = XFixesGetCursorImage(display);
+  if (!is) return false;
+  pointer = is;
+  bool moved = was && (is->x != was->x || is->y != was->y), other = was && is->cursor_serial != was->cursor_serial, before = pointing;
+  pointing = now() - held >= HELD_MS && (pointing || moved);
+  if (was) XFree(was);
+  return pointing != before || (pointing && (moved || other));
+}
+
+static void draw_pointer(int top, int bottom) {
+  XRectangle at = spot();
+  for (int y = most(top, at.y); y < least(bottom, at.y + at.height); y++) {
+    uint8_t *to = (uint8_t *)memory.shmaddr + (size_t)y * image->bytes_per_line + at.x * 4;
+    unsigned long *from = pointer->pixels + (y - pointer->y + pointer->yhot) * pointer->width + at.x - pointer->x + pointer->xhot;
+    for (int x = 0; x < at.width; x++, to += 4) {
+      int through = 255 - (from[x] >> 24 & 255);
+      for (int color = 0; color < 3; color++) to[color] = (from[x] >> color * 8 & 255) + to[color] * through / 255;
+    }
+  }
+}
+
+// Marks the blocks that a part of the screen reaches into, and widens the rows to read.
+static void mark_part(XRectangle part, int *first, int *last) {
+  int left = part.x / BLOCK, right = least(across, (part.x + part.width + BLOCK - 1) / BLOCK);
+  int top = part.y / BLOCK, bottom = least(down, (part.y + part.height + BLOCK - 1) / BLOCK);
+  if (!part.width || left >= right || top >= bottom) return;
+  mark(top, bottom, left, right, true);
+  *first = least(*first, top);
+  *last = most(*last, bottom);
+}
+
 // Reads what changed into the picture, by whole rows of blocks. False when the screen has another size by now.
 static bool read_changes(void) {
   leave_all();
@@ -187,21 +242,18 @@ static bool read_changes(void) {
   int first = fresh ? 0 : down, last = fresh ? down : 0, n = 0;
   XDamageSubtract(display, damage, None, region);
   XRectangle *parts = XFixesFetchRegion(display, region, &n);
-  for (int i = 0; i < n; i++) {
-    int left = parts[i].x / BLOCK, right = least(across, (parts[i].x + parts[i].width + BLOCK - 1) / BLOCK);
-    int top = parts[i].y / BLOCK, bottom = least(down, (parts[i].y + parts[i].height + BLOCK - 1) / BLOCK);
-    if (left >= right || top >= bottom) continue;
-    mark(top, bottom, left, right, true);
-    first = least(first, top);
-    last = most(last, bottom);
-  }
+  for (int i = 0; i < n; i++) mark_part(parts[i], &first, &last);
   if (parts) XFree(parts);
+  mark_part(drawn, &first, &last);
+  drawn = spot();
+  mark_part(drawn, &first, &last);
   if (first >= last) return true;
 
   int y = first * BLOCK, stride = image->bytes_per_line;
   image->height = least(height, last * BLOCK) - y;
   image->data = memory.shmaddr + (size_t)y * stride;
   if (!XShmGetImage(display, root, image, 0, y, AllPlanes)) return false;
+  draw_pointer(y, y + image->height);
   uint8_t **to = picture.img.plane;
   int *step = picture.img.i_stride;
 #pragma omp parallel for num_threads(CONVERTING_THREADS)
@@ -273,7 +325,7 @@ int main(void) {
 
   int allowed = 0;
   bool moved = true, rough = false;
-  int64_t shown = 0, changed = 0;
+  int64_t shown = 0, changed = 0, looked = 0;
   for (;;) {
     while (XPending(display)) {
       XEvent event;
@@ -283,12 +335,16 @@ int main(void) {
       moved = true;
       changed = now();
     }
-    int wait = -1;
-    if (allowed > 0 && (moved || rough)) {
-      int64_t due = moved ? shown + 1000 / FRAMES_PER_SECOND : changed + RESTS_AFTER_MS;
-      wait = due > now() ? (int)(due - now()) : 0;
+    int64_t at = now(), due = INT64_MAX;
+    if (encoder && at >= looked + POINTER_EVERY_MS) {
+      looked = at;
+      if (look_at_pointer()) {
+        moved = true;
+        changed = at;
+      }
     }
-    if (wait == 0) {
+    if (moved || rough) due = moved ? shown + 1000 / FRAMES_PER_SECOND : changed + RESTS_AFTER_MS;
+    if (allowed > 0 && due <= at) {
       shown = now();
       if (resized) fit_screen();
       resized = false;
@@ -310,17 +366,17 @@ int main(void) {
       continue;
     }
     struct pollfd on[2] = {{STDIN_FILENO, POLLIN, 0}, {ConnectionNumber(display), POLLIN, 0}};
-    if (poll(on, 2, wait) < 0 && errno != EINTR) fail("poll");
+    int64_t next = encoder && looked + POINTER_EVERY_MS < due ? looked + POINTER_EVERY_MS : due;
+    if (poll(on, 2, allowed > 0 && next < INT64_MAX ? (int)most(0, next - at) : -1) < 0 && errno != EINTR) fail("poll");
     if (on[1].revents & (POLLHUP | POLLERR)) return 0;
     if (!on[0].revents) continue;
     uint32_t words[256];
     ssize_t got = read(STDIN_FILENO, words, sizeof words);
     if (got <= 0) return 0;
     for (ssize_t i = 0; i < got / 4; i++) {
-      if (words[i] == 0) {
-        allowed++;
-        continue;
-      }
+      if (words[i] == 0) allowed++;
+      if (words[i] == 1) held = now();
+      if (words[i] <= 1) continue;
       kbits = words[i];
       limit(kbits);
       if (encoder) x264_encoder_reconfig(encoder, &param);

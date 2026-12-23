@@ -18,6 +18,7 @@ import { type Page, type Tab, opened, tabs, tidy } from "./chrome.ts";
 import { BACKGROUND, BROWSER, FILL, ON_BAR, RESTORE, bus, buttons, entries, narrow, openers, programList, programs, taskBar, theme, windowManager } from "./look.ts";
 import { Messages } from "./rfb.ts";
 import type { Encoded, Encoder } from "./video.ts";
+import { videoSource } from "./videoSource.ts";
 
 export const DISPLAY = ":10";
 export const CDP_PORT = 9222;
@@ -37,7 +38,7 @@ const PASTE_AGAIN_MS = 120;
 
 const INSTALLER = fileURLToPath(new URL("./install.sh", import.meta.url));
 /** What the installer puts here changes with these, and it leaves their sum behind. */
-export const VERSION = [INSTALLER, fileURLToPath(new URL("./video.c", import.meta.url))].reduce((sum, file) => sum.update(readFileSync(file)), createHash("sha256")).digest("hex");
+export const VERSION = createHash("sha256").update(readFileSync(INSTALLER)).update(videoSource).digest("hex");
 /** The last thing the installer writes, each time it runs, and what one from before versions wrote last. */
 const INSTALLED = "/var/lib/bucky/screen";
 const INSTALLED_BEFORE_VERSIONS = "/etc/opt/chrome/policies/managed/bucky.json";
@@ -48,7 +49,8 @@ const ENCODER = "/usr/local/lib/bucky/screen-video";
 export interface System {
   /** Where an X display leaves its lock and its socket. */
   tmp: string;
-  /** When the installer last ran to its end, and which version of it, or null. */
+  /** When the installer last ran to its end, and which version of it, or null. Before versions it brought no more than a
+   * browser, and says "". */
   installed(): { at: number; version: string } | null;
   /** Runs a program to its end, and rejects unless that is a good one. */
   run(program: string, args: string[], options?: { env?: Record<string, string>; input?: string; timeout?: number }): Promise<void>;
@@ -128,10 +130,11 @@ export class Desktop {
   private async begin(): Promise<void> {
     if (await this.stands()) return;
     if (!this.installed()) await this.install();
-    const whole = this.upToDate();
+    const whole = this.system.installed()!.version !== "";
     rmSync(this.at("share"), { recursive: true, force: true });
     for (const folder of ["", "theme/openbox-3", "xdg", "share/applications"]) mkdirSync(this.at(folder), { recursive: true, mode: 0o700 });
-    writeFileSync(this.at("whole"), whole ? VERSION : "");
+    if (whole) writeFileSync(this.at("whole"), "");
+    else rmSync(this.at("whole"), { force: true });
     writeFileSync(this.at("bus.xml"), bus(this.at("bus")));
     const browser = ["google-chrome-stable", ...this.browserArgs()].join(" ");
     for (const [id, entry] of Object.entries(entries(browser, this.at("programs.rasi")))) writeFileSync(this.entry(id), entry);
@@ -163,7 +166,7 @@ export class Desktop {
     }
     this.launch("tint2", ["-c", this.at("tint2rc")]);
     this.bare = true;
-    if (!whole || this.now() - this.system.installed()!.at > UPGRADE_EVERY_MS) {
+    if (!this.upToDate() || this.now() - this.system.installed()!.at > UPGRADE_EVERY_MS) {
       void this.install().catch((error) => console.error("box: desktop upgrade:", error));
     }
   }
@@ -178,9 +181,9 @@ export class Desktop {
     writeFileSync(this.at("tint2rc"), taskBar([BROWSER, ...(this.whole() ? ON_BAR : [])].map((id) => this.entry(id)), size));
   }
 
-  /** Whether the display was started with all that this version puts here. An older one keeps to what it knows. */
+  /** Whether the display was started with more than a browser, all of which can change its scale while it runs. */
   private whole(): boolean {
-    return existsSync(this.at("whole")) && readFileSync(this.at("whole"), "utf8") === VERSION;
+    return existsSync(this.at("whole"));
   }
 
   /** Installs what is missing before anyone waits for it, behind the work that keeps the machine awake. */
@@ -206,7 +209,11 @@ export class Desktop {
   }
 
   private install(program = "sh", args: string[] = []): Promise<void> {
-    return (this.installing ??= this.system.run(program, [...args, INSTALLER], { timeout: INSTALL_MS }).finally(() => {
+    if (this.installing) return this.installing;
+    const video = this.at("video.c");
+    mkdirSync(this.folder, { recursive: true, mode: 0o700 });
+    writeFileSync(video, videoSource);
+    return (this.installing = this.system.run(program, [...args, INSTALLER, video], { timeout: INSTALL_MS }).finally(() => {
       this.installing = null;
     }));
   }
@@ -276,8 +283,9 @@ export class Desktop {
   }
 
   /** The screen as H.264, where this machine can make it. */
+  /** The encoder of another version may not understand this one. The display then sends its own pictures. */
   encode(on: Encoded): Encoder | null {
-    return this.system.encode(this.env(), on);
+    return this.upToDate() ? this.system.encode(this.env(), on) : null;
   }
 
   /** Types what no key stands for, and long pastes. */
@@ -500,7 +508,7 @@ const LINUX: System = {
     child.stdin.on("error", () => {});
     child.once("error", (error) => console.error("box: screen video:", error));
     child.once("close", ended);
-    return { next: () => tell(0), limit: tell, end: () => child.kill() };
+    return { next: () => tell(0), held: () => tell(1), limit: tell, end: () => child.kill() };
   },
   async end(pid) {
     const signal = (name: NodeJS.Signals | 0) => {

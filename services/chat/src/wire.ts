@@ -169,10 +169,9 @@ export const TERMINAL_REDRAW = '{"redraw":true}';
 export const TERMINAL_READY = '{"ready":true}';
 export const TERMINAL_WAIT = '{"ready":false}';
 
-/** The text frames beside a Screen's VNC. To the box: the owner's device is there, it can show H.264, and the size that
- * fits it. To the device: this machine still gets its desktop, which takes about a minute once, and VNC comes next. */
+/** The text frames beside a Screen's VNC. To the box: the owner's device is there, and what fits it (`ScreenDevice`). To
+ * the device: this machine still gets its desktop, which takes about a minute once, and VNC comes next. */
 export const SCREEN_PAIRED = '{"paired":true}';
-export const SCREEN_VIDEO = '{"video":true}';
 export const SCREEN_INSTALLING = '{"installing":true}';
 export const SCREEN_READY = '{"ready":true}';
 /** How a box closes a Screen: nobody used it for a while, or it could not be shown and the reason says why. */
@@ -208,11 +207,17 @@ export function screenText(frame: string): string | null {
   return typeof text === "string" && text !== "" && text.length <= SCREEN_TEXT_LIMIT ? text : null;
 }
 
-export function screenSize(text: string): ScreenSize | null {
+/** What a device says of itself, in one frame, since a Screen keeps the last one for a machine that still wakes. */
+export interface ScreenDevice extends ScreenSize {
+  /** It shows H.264. */
+  video: boolean;
+}
+
+export function screenDevice(text: string): ScreenDevice | null {
   const f = record(text);
   const scale = f?.scale === 2 ? 2 : 1;
   const side = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 320 && n * scale <= SCREEN_SIDE;
-  return side(f?.width) && side(f.height) ? { width: f.width, height: f.height, scale } : null;
+  return side(f?.width) && side(f.height) ? { width: f.width, height: f.height, scale, video: f.video === true } : null;
 }
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a

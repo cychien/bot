@@ -52,15 +52,16 @@ describe("a look at a bot's screen", () => {
     expect((await left(ticket)).alarm).toBeNull();
   });
 
-  it("keeps the size of a device that came first, and tells it before the box shows anything", async () => {
+  it("keeps what a device that came first says of itself, and tells it before the box shows anything", async () => {
     const ticket = await opened();
     const device = await dial(ticket, "device");
-    device.ws.send('{"width":500,"height":900}');
+    device.ws.send('{"width":1024,"height":768,"scale":1,"video":true}');
+    device.ws.send('{"width":500,"height":900,"scale":2,"video":true}');
     device.ws.send('{"text":"too early"}');
     await new Promise((ok) => setTimeout(ok, 20));
     const box = await dial(ticket, "box");
     await until(() => box.got.length === 2);
-    expect(box.got).toEqual(['{"width":500,"height":900}', SCREEN_PAIRED]);
+    expect(box.got).toEqual(['{"width":500,"height":900,"scale":2,"video":true}', SCREEN_PAIRED]);
   });
 
   it("lets in only the account's devices and the bot's own machine, one of each", async () => {

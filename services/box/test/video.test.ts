@@ -25,7 +25,7 @@ const SCREENS = update({ width: 1280, height: 800, encoding: ENCODING.screens, b
 
 describe("Video", () => {
   let now: number;
-  let encoder: (Encoded & { granted: number; limits: number[]; ended_: boolean }) | null;
+  let encoder: (Encoded & { granted: number; held: number; limits: number[]; ended_: boolean }) | null;
   let has: boolean;
   let decodes: boolean;
   let toDevice: Buffer[];
@@ -52,9 +52,9 @@ describe("Video", () => {
       decodes: () => decodes,
       encode: (on) => {
         if (!has) return null;
-        const made = { ...on, granted: 0, limits: [] as number[], ended_: false };
+        const made = { ...on, granted: 0, held: 0, limits: [] as number[], ended_: false };
         encoder = made;
-        return { next: () => made.granted++, limit: (kbits) => made.limits.push(kbits), end: () => (made.ended_ = true) };
+        return { next: () => made.granted++, held: () => made.held++, limit: (kbits) => made.limits.push(kbits), end: () => (made.ended_ = true) };
       },
       now: () => now,
     });
@@ -81,6 +81,16 @@ describe("Video", () => {
     video.fromDevice(ANSWER);
     video.fromDevice(ANSWER);
     assert.deepEqual(toDisplay, []);
+  });
+
+  test("tells the encoder that the device moves the pointer, now and then", () => {
+    start();
+    const pointer = Buffer.from([5, 0, 0, 10, 0, 10]);
+    for (let i = 0; i < 100; i++) {
+      now += 10;
+      video.fromDevice(pointer);
+    }
+    assert.equal(encoder!.held, 2);
   });
 
   test("leaves everything as it was for a device that cannot decode, and on a machine without the encoder", () => {

@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { Page, Tab } from "../src/desktop/chrome.ts";
 import { type System, VERSION } from "../src/desktop/desktop.ts";
+import type { Encoder } from "../src/desktop/video.ts";
 
 /** A machine whose programs only say that they ran. */
 export class FakeSystem implements System {
@@ -44,8 +45,9 @@ export class FakeSystem implements System {
     await this.typing;
   }
 
-  encode(): null {
-    return null;
+  encoder: Encoder | null = null;
+  encode(): Encoder | null {
+    return this.encoder;
   }
 
   launch(program: string, args: string[], { env }: { env: Record<string, string> }): void {

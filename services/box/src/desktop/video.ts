@@ -12,6 +12,8 @@ export interface Encoder {
   next(): void;
   /** The most kbit a picture may take from now on. */
   limit(kbits: number): void;
+  /** The device moves the pointer, and so draws it itself. */
+  held(): void;
   end(): void;
 }
 
@@ -40,6 +42,8 @@ const TOUCHES = new Set<number>([FROM_DEVICE.key, FROM_DEVICE.pointer, FROM_DEVI
 /** The version of VNC, the kind of sign-in, and whether others may watch: what a device sends before its first message. */
 const GREETING = [12, 1, 1];
 
+/** The encoder takes the pointer for the device's for longer than this after it heard so. */
+const HOLD_MS = 500;
 /** How much longer than the way a picture may take before less goes over the line. */
 const LATE_MS = 50;
 /** How much of what the line carries in a second one picture may take. */
@@ -77,6 +81,7 @@ export class Video {
   private growth = 1;
   private full = false;
   private kbits = KBITS.first;
+  private heldAt = -Infinity;
 
   constructor(means: Means) {
     this.means = means;
@@ -105,6 +110,10 @@ export class Video {
 
   private hear(message: Buffer): void {
     if (TOUCHES.has(message[0]!)) this.means.touched();
+    if (message[0] === FROM_DEVICE.pointer && this.means.now() - this.heldAt >= HOLD_MS) {
+      this.heldAt = this.means.now();
+      this.encoder?.held();
+    }
     if (message[0] === FROM_DEVICE.encodings) return this.begin(message);
     if (this.encoder && message[0] === FROM_DEVICE.fence) return this.arrived();
     if (message[0] === FROM_DEVICE.ask) this.asked = Buffer.from(message);
