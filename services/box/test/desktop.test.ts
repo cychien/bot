@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
@@ -53,6 +53,23 @@ describe("Desktop", () => {
     assert.equal(chrome.at(-1), "https://example.com/");
     assert.deepEqual(Object.keys(system.environment).sort(), ["DISPLAY", "HOME", "LANG", "PATH", "TZ"]);
     assert.equal(system.environment.TZ, "Asia/Taipei");
+  });
+
+  test("has Chrome open its last pages again, and keeps what else its profile says", async () => {
+    const folder = join(home, ".config", "bucky-browser", "Default");
+    const file = join(folder, "Preferences");
+    const saved = () => JSON.parse(readFileSync(file, "utf8"));
+    await desktop.start();
+    assert.deepEqual(saved(), { session: { restore_on_startup: 1 } });
+
+    const again = () => new Desktop(home, new FakeSystem(join(home, "tmp")), () => now).start();
+    writeFileSync(file, JSON.stringify({ zoom: 2, session: { urls: ["a"] } }));
+    await again();
+    assert.deepEqual(saved(), { zoom: 2, session: { urls: ["a"], restore_on_startup: 1 } });
+
+    writeFileSync(file, JSON.stringify({ session: { restore_on_startup: 5 } }));
+    await again();
+    assert.deepEqual(saved(), { session: { restore_on_startup: 5 } });
   });
 
   test("opens a page and tells what it shows", async () => {
