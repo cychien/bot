@@ -38,6 +38,8 @@ import { openReplyFile, turnContent } from "./attachments.ts";
 import { attachFile, sendFile } from "./artifacts.ts";
 import type { BuckyAnswer, BusyReason, DeskFrame, HarnessId, ModelOption, SessionRef, SetupReport } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
+import { mayRestart } from "./processes.ts";
+import { getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 
 export const TICK_MS = 1000;
@@ -154,7 +156,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     supervisor.turn(ready ? { ...frame, content: ready } : frame);
   };
   const prewarm = (session: SessionRef) => {
-    if (supervisor.canReuse(session)) return gatewayAuth?.reopen();
+    const native = journal.native(session.id, session.harness ?? "claude");
+    if (native) gatewayAuth?.reopen([native]);
+    if (supervisor.canReuse(session)) return;
     void track(prepare(session).then(() => supervisor.warm(session))).catch((error) => console.error("box: warm:", error));
   };
   let ownerChannel: OwnerChannel | null = null;
@@ -168,6 +172,16 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   });
   const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>
     void track(terminals.attach(frame, () => prepare(frame.session))).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
+  let resting: AbortController | null = null;
+  const rest = async () => {
+    if (resting) return;
+    resting = new AbortController();
+    const { signal } = resting;
+    await getReady(supervisor, signal);
+    if (!signal.aborted) await gatewayAuth?.leave();
+    resting = null;
+    link.sendOffer({ t: "rested", ...((await mayRestart(supervisor.pids())) ? { restartable: true } : {}) });
+  };
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     trialReady: trial ? () => tell({ t: "ready" }) : undefined,
     retired: () => {
@@ -185,6 +199,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     acked: (seq) => terminals.acked(seq),
     frame: (frame) => {
       noticeWake();
+      if (frame.t === "rest") return void rest();
+      resting?.abort();
       if (frame.t === "turn" || frame.t === "steer") {
         const turn = { ...frame, receivedAt: Date.now() };
         intake = track(intake.then(() => take(turn))).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
@@ -215,6 +231,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       terminals.opened();
       for (const [harness, list] of models) link.sendOffer({ t: "models", models: list, harness });
     },
+    closed: () => resting?.abort(),
   });
   const setup = new Setup({
     run: runCommand,
@@ -248,9 +265,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const catalogs = () => track((gatewayAuth?.ready() ?? Promise.resolve()).then(() => supervisor.catalogs()));
   if (!trial) void catalogs();
   commands.rescan();
-  const reopenModels = () => {
-    if (supervisor.sessions().length) gatewayAuth?.reopen();
-  };
+  const reopenModels = () => gatewayAuth?.reopen(supervisor.natives());
   let lastLook = Date.now();
   const noticeWake = () => {
     const now = Date.now();
@@ -261,11 +276,13 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     supervisor.slept(slept);
     if (supervisor.busy() || terminals.busy()) return;
     gatewayAuth?.awoke(slept);
+    void gatewayAuth?.ready();
     reopenModels();
   };
   const ring = (warm: SessionRef | null) => {
     noticeWake();
     if (retiring) return;
+    resting?.abort();
     rangAt = Date.now();
     link.rung();
     if (warm) prewarm(warm);

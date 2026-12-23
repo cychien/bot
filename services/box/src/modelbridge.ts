@@ -9,8 +9,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { MachineAuth } from "../../gateway/src/modelauth.ts";
 import type { BoxConfig } from "./config.ts";
+import { type Answer, Lookups } from "./lookups.ts";
 import { ModelSockets } from "./modelsockets.ts";
-import { type Credential, type Scope, type Target, Upstream, endToEnd } from "./upstream.ts";
+import { type Credential, type Scope, type Target, Upstream, endToEnd, identity } from "./upstream.ts";
 
 const LEGACY_PATH = /^\/v1\/(?:status|operations|(?:tickets|grants)\/[tg]_[A-Za-z0-9_-]+|grants(?:\/current(?:\/end)?)?|github\/(?:installation-token|setup-token|deploy-secrets|preview-boot))$/;
 
@@ -36,40 +37,85 @@ async function listen(server: Server): Promise<string> {
   return "127.0.0.1:" + (server.address() as AddressInfo).port;
 }
 
-// Codex replaces the configured host with this discovery value, keeping the original path.
-async function workspace(incoming: IncomingMessage, res: ServerResponse, origin: string) {
+const ACCOUNTS = "/model/chatgpt/backend-api/wham/accounts/check";
+const LOOKUPS = new Set([ACCOUNTS, "/model/chatgpt/backend-api/codex/models", "/model/chatgpt/backend-api/ps/plugins/suggested/codex"]);
+const LOOKUP_LIMIT = 2 * 1024 * 1024;
+const LOOKUP_WAIT_MS = 15_000;
+/** What the tools say of themselves to every session alike. Their service keeps no connection. */
+const INTRODUCTIONS = new Set(["initialize", "tools/list"]);
+/** Longer than any request for an introduction. */
+const CONNECT_LIMIT = 16 * 1024;
+
+async function whole(incoming: IncomingMessage): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of incoming) {
+    size += chunk.length;
+    if (size > LOOKUP_LIMIT) throw new Error("The answer is too long");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** Codex replaces the configured host with this discovery value, keeping the original path. */
+function rehosted(accounts: Buffer, origin: string): Answer {
   try {
-    if (incoming.headers["content-encoding"] && incoming.headers["content-encoding"] !== "identity") throw new Error();
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of incoming) {
-      size += chunk.length;
-      if (size > 2 * 1024 * 1024) throw new Error();
-      chunks.push(chunk);
-    }
-    const data = JSON.parse(Buffer.concat(chunks).toString(), (name, value) => {
+    const data = JSON.parse(accounts.toString(), (name, value) => {
       if (name !== "workspace_backend_origin" || value == null) return value;
       if (value !== "NO_CONSTRAINT" && value !== "https://chatgpt.com" && value !== "https://chatgpt.com/") throw new Error();
       return origin;
     });
-    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(data));
+    return { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" }, body: Buffer.from(JSON.stringify(data)) };
   } catch {
-    incoming.destroy();
-    res.writeHead(502, { "x-bucky-error": "unsupported_workspace_routing" }).end();
+    return { status: 502, headers: { "x-bucky-error": "unsupported_workspace_routing" }, body: Buffer.alloc(0) };
   }
 }
 
-async function forward(req: IncomingMessage, res: ServerResponse, target: Target, credential: Credential, gateway: Upstream) {
+async function lookUp(req: IncomingMessage, target: Target, credential: Credential, gateway: Upstream, sent?: Buffer): Promise<Answer> {
+  const token = await credential(target.scope).catch(() => null);
+  if (!token) return { status: 503, headers: {}, body: Buffer.alloc(0) };
+  const accounts = target.url.pathname === ACCOUNTS;
+  const headers = { ...endToEnd(req.headers), ...(accounts || sent ? { "accept-encoding": "identity" } : {}), authorization: "Bearer " + token };
+  const incoming = await new Promise<IncomingMessage>((resolve, reject) => {
+    gateway.request(target.url, { method: req.method, headers, signal: AbortSignal.timeout(LOOKUP_WAIT_MS) }, resolve).on("error", reject).end(sent);
+  });
+  const status = incoming.statusCode ?? 502;
+  const body = await whole(incoming);
+  if (accounts && status === 200) return rehosted(body, "https://" + req.headers.host);
+  if (status >= 300 && status < 400 && status !== 304) return { status: 502, headers: {}, body: Buffer.alloc(0) };
+  return { status, headers: endToEnd(incoming.headers), body };
+}
+
+/** A JSON-RPC message, or nothing of one. */
+function rpc(body: Buffer): { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown; result?: unknown } {
+  try {
+    return Object(JSON.parse(body.toString()));
+  } catch {
+    return {};
+  }
+}
+
+/** A harness connects to the tools in three round trips before its first turn, so the box answers those it can. */
+async function toTools(req: IncomingMessage, res: ServerResponse, target: Target, credential: Credential, gateway: Upstream, introductions: Lookups) {
+  if (req.method !== "POST" || !(Number(req.headers["content-length"]) <= CONNECT_LIMIT)) return forward(req, res, target, credential, gateway);
+  const sent = await whole(req);
+  const { id, method, params } = rpc(sent);
+  if (method === "notifications/initialized") return res.writeHead(202).end();
+  if (id === undefined || !INTRODUCTIONS.has(String(method))) return forward(req, res, target, credential, gateway, sent);
+  const { status, headers, body } = await introductions.get(JSON.stringify([method, params]), req.socket, () => lookUp(req, target, credential, gateway, sent));
+  const answer = rpc(body);
+  if (!answer.jsonrpc) return res.writeHead(status, headers).end(body);
+  res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ ...answer, id }));
+}
+
+async function forward(req: IncomingMessage, res: ServerResponse, target: Target, credential: Credential, gateway: Upstream, sent?: Buffer) {
   const token = await credential(target.scope).catch(() => null);
   if (res.destroyed) return;
   if (!token) return res.writeHead(503).end();
-  const discovery = req.method === "GET" && target.url.pathname === "/model/chatgpt/backend-api/wham/accounts/check";
   const headers = endToEnd(req.headers);
-  if (discovery) headers["accept-encoding"] = "identity";
   headers.authorization = "Bearer " + token;
   const upstream = gateway.request(target.url, { method: req.method, headers }, incoming => {
     const status = incoming.statusCode ?? 502;
-    if (discovery && status === 200) return void workspace(incoming, res, "https://" + req.headers.host);
     if (status >= 300 && status < 400 && status !== 304) {
       incoming.resume();
       return res.writeHead(502).end();
@@ -83,7 +129,8 @@ async function forward(req: IncomingMessage, res: ServerResponse, target: Target
     else res.destroy();
   });
   res.on("close", () => upstream.destroy());
-  req.pipe(upstream);
+  if (sent) upstream.end(sent);
+  else req.pipe(upstream);
 }
 
 function codexAccountPlaceholderJwt(login: NonNullable<NonNullable<MachineAuth["codex"]>["chatgpt"]>) {
@@ -101,6 +148,8 @@ export async function modelBridge(gateway: URL, credential: Credential, services
   const token = "local-" + randomBytes(32).toString("hex");
   const upstream = new Upstream();
   const sockets = new ModelSockets(upstream, credential);
+  const lookups = new Lookups();
+  const introductions = new Lookups(Date.now, ({ status, body }) => status === 200 && rpc(body).result !== undefined);
   let models: Server | undefined;
   const awoke = (slept: number) => {
     upstream.disconnect();
@@ -128,7 +177,7 @@ export async function modelBridge(gateway: URL, credential: Credential, services
     if (req.headers.host !== localHost || req.headers.origin !== undefined || req.headers.authorization !== "Bearer " + token) return res.writeHead(403).end();
     if (!validPath(path)) return res.writeHead(404).end();
     const handle = (url: URL, scope: Scope) => forward(req, res, { url, scope }, credential, upstream).catch(() => res.destroy());
-    if (path === "/mcp" && services) return void handle(services.tools, "tools");
+    if (path === "/mcp" && services) return void toTools(req, res, { url: services.tools, scope: "tools" }, credential, upstream, introductions).catch(() => res.destroy());
     if (path === "/otlp/v1/logs" && services && req.method === "POST") return void handle(services.telemetry, "logs");
     if (path === "/v1/sprites/url-auth" && req.method === "POST") return void handle(new URL(path, gateway), "preview");
     if (/^\/(?:git\/|github\/api\/repos\/|github\/auto-merge$)/.test(path)) return void handle(new URL(path, gateway), "git");
@@ -139,6 +188,10 @@ export async function modelBridge(gateway: URL, credential: Credential, services
     models = httpsServer(await loopbackCertificate(cert), (req, res) => {
       const target = modelTarget(req);
       if (!target) return res.writeHead(req.url?.startsWith(mount + "/") && req.headers.host === modelHost && !req.headers.origin ? 404 : 403).end();
+      if (req.method === "GET" && LOOKUPS.has(target.url.pathname)) {
+        return void lookups.get(identity(target, req.headers), req.socket, () => lookUp(req, target, credential, upstream))
+          .then(({ status, headers, body }) => res.writeHead(status, headers).end(body), () => res.writeHead(502).end());
+      }
       void forward(req, res, target, credential, upstream).catch(() => res.destroy());
     });
     models.on("upgrade", (req, socket, head) => {
@@ -159,7 +212,8 @@ export async function modelBridge(gateway: URL, credential: Credential, services
   };
   return {
     client, close, awoke,
-    reopen: () => sockets.reopen(),
+    leave: () => sockets.leave(),
+    reopen: (conversations: readonly string[]) => sockets.reopen(conversations),
     forMachine(machine: MachineAuth): MachineAuth {
       const { claude, codex } = machine;
       if (claude) {

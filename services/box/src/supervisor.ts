@@ -17,6 +17,7 @@ import { route } from "./harness/route.ts";
 import { homedir } from "node:os";
 import { type BotHome, botHome } from "./home.ts";
 import { withSkillCommand } from "./manual.ts";
+import { largeOf, readAhead } from "./readahead.ts";
 import { TurnReply } from "./reply.ts";
 
 /** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
@@ -39,6 +40,7 @@ interface Hot {
   session: SessionId;
   ref: SessionRef;
   process: HarnessSession;
+  ready: boolean;
   used: boolean;
   timing?: BoxTiming & { receivedAt: number };
   inflight: TurnId | null;
@@ -80,6 +82,7 @@ export class Supervisor {
   private readonly now: () => number;
   private readonly harnesses: Map<HarnessId, Harness>;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly ahead: (harness: Harness, runs: boolean) => void;
   private quietSince: number;
   private owner: OwnerChannel | null = null;
   private machine: () => MachineAuth | null = () => null;
@@ -92,7 +95,9 @@ export class Supervisor {
     spawner: typeof spawn = spawn,
     now: () => number = Date.now,
     env: NodeJS.ProcessEnv = process.env,
+    ahead: (harness: Harness, runs: boolean) => void = (harness, runs) => void readAhead(harness.reads(), runs),
   ) {
+    this.ahead = ahead;
     this.config = config;
     this.env = env;
     this.journal = journal;
@@ -257,6 +262,7 @@ export class Supervisor {
    * before its first conversation on that harness. */
   async catalogs(): Promise<void> {
     await Promise.all([...this.harnesses.values()].map(async (harness) => {
+      this.ahead(harness, false);
       const catalog = await harness.catalog(this.machine()).catch(() => null);
       if (catalog) this.out.models?.(catalog.models, harness.id);
     }));
@@ -292,11 +298,35 @@ export class Supervisor {
     return [...this.hot.keys()];
   }
 
+  /** The ids the harnesses gave the conversations with a live process. */
+  natives(): string[] {
+    return [...this.hot.values()].flatMap((hot) => hot.process.native ?? []);
+  }
+
   /** Whether the Sprite must stay awake: a turn is in flight, the Desk's or one the harness started itself, or a
    * background task still makes progress. */
   busy(): boolean {
     const stuckMs = this.config.hold.stuckS * 1000;
     return [...this.hot.values()].some((h) => h.inflight !== null || h.waiting.length > 0 || h.process.background(stuckMs).holds);
+  }
+
+  /** Whether a process still starts: a turn sent to it now waits for that. */
+  starting(): boolean {
+    return [...this.hot.values()].some((h) => h.ending === null && !h.ready);
+  }
+
+  pids(): number[] {
+    return [...this.hot.values()].flatMap((h) => h.process.pid ?? []);
+  }
+
+  /** The files that the harnesses go through a piece at a time. */
+  async reads(): Promise<string[]> {
+    return (await Promise.all([...this.harnesses.values()].map((harness) => harness.reads()))).flat();
+  }
+
+  /** The large ones among them, which only a harness that starts goes through. */
+  bulky(): Promise<string[]> {
+    return largeOf(this.reads());
   }
 
   /** The newest activity on any process (a line read, a turn sent), or when the last process ended, for the hold
@@ -305,9 +335,11 @@ export class Supervisor {
     return Math.max(this.quietSince, ...[...this.hot.values()].map((h) => h.process.lastActivity()));
   }
 
-  /** The machine slept `ms`: its processes were kept and used nothing, so that time does not count as idle. */
+  /** The machine slept `ms`: its processes were kept and used nothing, so that time does not count as idle. The files
+   * they work with were not kept. */
   slept(ms: number): void {
     for (const hot of this.hot.values()) hot.slept = { since: hot.process.lastActivity(), ms: ms + this.sleptOf(hot) };
+    for (const id of new Set([...this.hot.values()].map((h) => h.process.harness))) this.ahead(this.harnesses.get(id)!, true);
   }
 
   private sleptOf(hot: Hot): number {
@@ -319,7 +351,7 @@ export class Supervisor {
   reap(): void {
     const idle = [...this.hot.values()].filter((h) => this.idle(h)).sort((a, b) => b.process.lastActivity() - a.process.lastActivity());
     const open = idle.filter((h) => !h.released);
-    const resting = new Set([...open.filter((h) => h.used).slice(0, RESTING), ...open.filter((h) => !h.used).slice(0, 1)]);
+    const resting = new Set([...open.filter((h) => !h.unrecorded).slice(0, RESTING), ...open.filter((h) => h.unrecorded).slice(0, 1)]);
     for (const hot of idle) {
       const graceMs = resting.has(hot) ? this.config.hold.processGraceS * 1000 : SURPLUS_IDLE_MS;
       if (hot.released || this.now() - hot.process.lastActivity() - this.sleptOf(hot) >= graceMs) this.retire(hot);
@@ -407,8 +439,9 @@ export class Supervisor {
 
   private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const hot = { session: session.id, ref: session, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, released: false, gone: false } as Omit<Hot, "process"> as Hot;
+    const hot = { session: session.id, ref: session, ready: false, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, released: false, gone: false } as Omit<Hot, "process"> as Hot;
     const native = this.journal.native(session.id, harness);
+    this.ahead(this.harnesses.get(harness)!, false);
     hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
     this.hot.set(session.id, hot);
     return hot;
@@ -423,6 +456,9 @@ export class Supervisor {
     }
     if ("turn" in event && event.turn === hot.inflight) hot.reply.hear(event);
     switch (event.t) {
+      case "ready":
+        hot.ready = true;
+        return;
       case "native":
         this.journal.record({ k: "native", session: hot.session, harness: hot.process.harness, native: event.id, at: this.now() });
         return;

@@ -79,10 +79,13 @@ export class ClaudeHarness implements Harness {
     return claudeModel(text);
   }
 
+  async reads(): Promise<string[]> {
+    return [];
+  }
+
   open(spec: OpenSpec, on: (event: HarnessEvent) => void): HarnessSession {
     const argv = spawnSpec(this.config, spec.session, spec.resume, sessionEnv(this.env, spec.session), spec.owner, spec.choice, spec.machine);
-    const askCatalog = !this.catalogKnown;
-    return new ClaudeSession(argv, spec.choice, this.spawner, this.now, askCatalog, (event) => {
+    return new ClaudeSession(spec.session.id, argv, spec.choice, this.spawner, this.now, (event) => {
       if (event.t === "catalog") {
         if (this.catalogKnown) return;
         this.catalogKnown = true;
@@ -94,6 +97,8 @@ export class ClaudeHarness implements Harness {
 
 class ClaudeSession implements HarnessSession {
   readonly harness = "claude" as const;
+  readonly native: string;
+  private ready = false;
   private readonly child: ChildProcess;
   private readonly tasks: Tasks;
   private inflight: TurnId | null = null;
@@ -114,7 +119,8 @@ class ClaudeSession implements HarnessSession {
   private readonly now: () => number;
   private readonly on: (event: HarnessEvent) => void;
 
-  constructor(spec: ReturnType<typeof spawnSpec>, choice: ModelChoice, spawner: typeof spawn, now: () => number, askCatalog: boolean, on: (event: HarnessEvent) => void) {
+  constructor(native: string, spec: ReturnType<typeof spawnSpec>, choice: ModelChoice, spawner: typeof spawn, now: () => number, on: (event: HarnessEvent) => void) {
+    this.native = native;
     this.now = now;
     this.on = on;
     this.choice = choice;
@@ -124,7 +130,7 @@ class ClaudeSession implements HarnessSession {
     this.child = spawner(spec.argv[0]!, spec.argv.slice(1), { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     const child = this.child;
     child.stdin?.on("error", () => {});
-    if (askCatalog) child.stdin?.write(INITIALIZE_LINE);
+    child.stdin?.write(INITIALIZE_LINE);
     child.stderr?.setEncoding("utf8").on("data", (text: string) => this.keep(text));
     createInterface({ input: child.stdout! }).on("line", (line) => this.read(line));
     this.closed = new Promise((resolve) => {
@@ -177,6 +183,10 @@ class ClaudeSession implements HarnessSession {
     this.child.once("exit", () => clearTimeout(timer));
   }
 
+  get pid(): number | undefined {
+    return this.child.pid;
+  }
+
   background(stuckMs: number): Background {
     const offered = this.offered !== null;
     return { working: offered || this.tasks.pending(), holds: offered || this.tasks.holds(this.child.pid, stuckMs) };
@@ -203,6 +213,10 @@ class ClaudeSession implements HarnessSession {
   private read(line: string): void {
     this.active = this.now();
     const message = parseLine(line);
+    if (message && !this.ready) {
+      this.ready = true;
+      this.on({ t: "ready" });
+    }
     this.tasks.see(message);
     if (!message) {
       if (line.trim() !== "") this.keep(line + "\n");

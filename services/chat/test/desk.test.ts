@@ -5,6 +5,7 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
+import type { IdleAnswer } from "../../gateway/src/machine";
 import { mainTab } from "../src/model";
 import type { DeskFrame } from "../src/wire";
 import { APP, Box, type Device, T0, type World, call, device, fakeWorld, fallSilent, gateway, inbox, now, reset, rows, setNow, settle, tick, wakes, withCoding } from "./harness";
@@ -790,6 +791,21 @@ describe("waking a Sprite", () => {
       expect(hints(box).at(-1)!.id).not.toBe(standby!.id);
     });
 
+    it("follows the conversation last spoken in, on a box that started anew", async () => {
+      const [one, other] = [await openTab(), await openTab()];
+      for (const tab of [one, other, one]) {
+        setNow(now() + 1_000);
+        await finish(box, (await askIn(box, tab, "hi")).turn);
+      }
+      const spoken = box.turns().at(-1)!.session.id;
+      const standby = hints(box).at(-1)!;
+      await rows("UPDATE projects SET rev = 1");
+      const anew = await Box.connect("bot-brew", { caps: ["config", "warm"], rev: 1 });
+      expect(hints(anew)).toEqual([{ id: spoken, fresh: false }, standby]);
+      const kept = await Box.connect("bot-brew", { caps: ["config", "warm"], rev: 1, hot: [spoken] });
+      expect(hints(kept)).toEqual([standby]);
+    });
+
     it("waits while another conversation still runs", async () => {
       const first = await ask(box, "hi");
       const other = await askIn(box, await openTab(), "hi");
@@ -1216,6 +1232,56 @@ describe("the machine pool", () => {
     expect(box.closed).toEqual({ code: 1000, reason: "sleeping" });
   });
 
+  /** An idle box the pool is about to put to sleep, asked to get its machine ready first. */
+  async function resting(): Promise<{ box: Box; answer: Promise<IdleAnswer> }> {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await Box.connect("bot-brew", { caps: ["rest", "warm"] });
+    phone = await device();
+    await box.send({ t: "busy", why: [] });
+    await rows("UPDATE projects SET generation = 1");
+    const answer = runInDurableObject(desk(env), (instance: Desk) => instance.confirmIdle("brew-site", 1));
+    await vi.waitFor(() => expect(box.received.filter((f) => f.t === "rest")).toEqual([{ t: "rest" }]));
+    return { box, answer };
+  }
+
+  it("lets a box get its machine ready before a sleep, on an open link", async () => {
+    const { box, answer } = await resting();
+    expect(box.closed).toBe(null);
+    await box.send({ t: "rested" });
+    expect(await answer).toBe("fenced");
+    await settle();
+    expect(box.closed).toEqual({ code: 1000, reason: "sleeping" });
+  });
+
+  it("tells the pool of a machine whose restart would end nothing the bot left running", async () => {
+    const { box, answer } = await resting();
+    await box.send({ t: "rested", restartable: true });
+    expect(await answer).toBe("restartable");
+  });
+
+  it("answers a message sent while the machine gets ready to sleep at once, and lets it sleep no more", async () => {
+    const { box, answer } = await resting();
+    const t = await ask(box, "hi");
+    expect(box.turns().map((f) => f.turn)).toEqual([t.turn]);
+    await box.send({ t: "rested" });
+    expect(await answer).toBe("busy");
+    expect(box.closed).toBe(null);
+  });
+
+  it("keeps a machine awake whose conversation a person opens while it gets ready to sleep", async () => {
+    const { box, answer } = await resting();
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
+    await box.send({ t: "rested" });
+    expect(await answer).toBe("busy");
+    expect(box.closed).toBe(null);
+  });
+
+  it("waits no longer for a box whose link closes while it gets ready", async () => {
+    const { box, answer } = await resting();
+    await box.leave(1001, "restarting");
+    expect(await answer).toBe("fenced");
+  });
+
   async function asleep(): Promise<Box> {
     await pool().usePool({ wake: { kind: "waking", generation: 1 } });
     const box = await current();
@@ -1296,6 +1362,39 @@ describe("the machine pool", () => {
       await back.send({ t: "busy", why: [] });
       expect(back.turns()).toEqual([]);
       expect((await reports()).at(-1)).toMatchObject({ busy: [], interactedAt: now() });
+    });
+
+    it("leaves a new conversation they opened its process until they write in it, whatever else the bot does", async () => {
+      await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+      const hello = { caps: ["config", "warm"], rev: 1 };
+      const hints = (box: Box) => box.received.flatMap((f) => (f.t === "warm" ? [f.session] : []));
+      await Box.connect("bot-brew");
+      await rows("UPDATE projects SET rev = 1");
+      const box = await Box.connect("bot-brew", hello);
+      phone = await device();
+      await box.send({ t: "busy", why: [] });
+      await answer(box);
+      const standby = hints(box).at(-1)!;
+      await rows("UPDATE projects SET generation = 1");
+      expect(await idle(box)).toBe("fenced");
+      await tick(60_000);
+
+      const tab = crypto.randomUUID();
+      await phone.send({ t: "tab", op: "open", bot: "brew-site", tab });
+      await phone.send({ ...opened, tab });
+      expect(await asked()).toEqual([{ why: "intent", warm: standby }]);
+      const back = await Box.connect("bot-brew", { ...hello, resumed: true });
+      await back.send({ t: "busy", why: [] });
+      expect(hints(back)).toEqual([standby]);
+
+      await answer(back, "in the other conversation");
+      expect(hints(back).at(-1)).toEqual(standby);
+
+      await phone.send({ t: "send", bot: "brew-site", tab, clientId: "first", text: "hi" });
+      const first = back.turns().find((f) => f.turn === "c:first")!;
+      expect(first.session).toEqual(standby);
+      await back.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+      expect(hints(back).at(-1)!.id).not.toBe(standby.id);
     });
 
     it("wakes it once in ten minutes, however often they come back, until they write", async () => {

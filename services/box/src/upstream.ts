@@ -15,6 +15,16 @@ export function endToEnd(headers: IncomingHttpHeaders): IncomingHttpHeaders {
   return out;
 }
 
+/** What tells one turn or one dial from another, and the placeholder the box puts its own credential in place of. Every
+ * other header says who asks, and for which conversation. */
+const PASSING = new Set(["authorization", "sec-websocket-key", "traceparent", "tracestate", "x-codex-turn-metadata"]);
+
+/** The same for two requests that ask for the same thing. */
+export function identity(target: Target, headers: IncomingHttpHeaders): string {
+  const lasting = Object.entries(headers).filter(([name]) => !PASSING.has(name)).sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([target.url.href, lasting]);
+}
+
 /** The bridge's own connections to the gateway, so a sleep can end them and nothing else in this process. */
 export class Upstream {
   private readonly http = new HttpAgent(KEEP_ALIVE);

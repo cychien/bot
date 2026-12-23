@@ -3,10 +3,11 @@ import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { request } from "node:https";
+import { Agent, request } from "node:https";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import { WebSocket, WebSocketServer } from "ws";
 import type { BoxConfig } from "../src/config.ts";
 import { GatewayAuth } from "../src/machineauth.ts";
@@ -147,4 +148,126 @@ test("an open CLI renews its credentials once for concurrent Git, MCP, logs and 
   assert.deepEqual(JSON.parse(data.body).account, { workspace_backend_origin: base.origin, account_routing_override: "us" });
   assert.equal((await discovery("?bad")).status, 502);
   assert.equal(count, 2);
+});
+
+test("a harness connects to the tools without waiting for them once they introduced themselves, and calls them as ever", async t => {
+  const asked: { method: string; code?: string; session?: string | string[]; auth?: string }[] = [];
+  let version = 1;
+  let gate = Promise.resolve();
+  const gateway = createServer(async (req, res) => {
+    if (req.url === "/v1/machine/auth") return res.end(JSON.stringify({ git: {}, leases: { tools: "tools-1", expiresAt: Date.now() + 300_000 } }));
+    if (req.method !== "POST") return res.writeHead(405).end();
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const { id, method, params } = JSON.parse(body);
+    asked.push({ method, code: params?.code, session: req.headers["x-session"], auth: req.headers.authorization });
+    const said = version;
+    await gate;
+    if (said === 0) return res.writeHead(401, { "content-type": "application/json" }).end('{"error":"unauthorized"}');
+    const reply = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, ...(said < 0 ? { error: { code: -32003, message: "no" } } : { result: { method, version: said } }) }));
+    const packed = /gzip/.test(String(req.headers["accept-encoding"]));
+    res.writeHead(200, { "content-type": "application/json", ...(packed ? { "content-encoding": "gzip" } : {}) }).end(packed ? gzipSync(reply) : reply);
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  const origin = new URL("http://127.0.0.1:" + (gateway.address() as AddressInfo).port);
+  const auth = await GatewayAuth.start(origin, "bk1.test", { tools: new URL("/mcp", origin), telemetry: new URL("/logs", origin) });
+  t.after(() => auth.close());
+  const client = auth.client({} as BoxConfig);
+  const say = async (session: string, message: object) => {
+    const res = await fetch(client.tools, { method: "POST", headers: { authorization: "Bearer " + client.botToken, "x-session": session }, body: JSON.stringify({ jsonrpc: "2.0", ...message }) });
+    return { status: res.status, ...(res.status === 200 ? await res.json() as { id: number; result?: { version: number }; error?: object } : {}) };
+  };
+  const connect = async (session: string, id: number) => {
+    const hello = await say(session, { id, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+    assert.equal((await say(session, { method: "notifications/initialized" })).status, 202);
+    const list = await say(session, { id: id + 1, method: "tools/list" });
+    assert.deepEqual([hello.id, list.id], [id, id + 1]);
+    return [hello.result?.version, list.result?.version];
+  };
+  const reached = (count: number) => { const until = Date.now() + 5_000; return (async () => { while (asked.length < count && Date.now() < until) await new Promise(resolve => setTimeout(resolve, 5)); assert.equal(asked.length, count); })(); };
+
+  version = 0;
+  assert.equal((await say("one", { id: 1, method: "initialize" })).status, 401);
+  version = -1;
+  assert.deepEqual(await connect("one", 1), [undefined, undefined]);
+  version = 1;
+  assert.deepEqual(await connect("one", 1), [1, 1]);
+  assert.deepEqual(asked.slice(3), ["initialize", "tools/list"].map(method => ({ method, code: undefined, session: "one", auth: "Bearer tools-1" })));
+
+  let release!: () => void;
+  gate = new Promise(resolve => (release = resolve));
+  version = 2;
+  assert.deepEqual(await connect("two", 7), [1, 1]);
+  await reached(7);
+  const code = "x".repeat(300_000);
+  const call = say("two", { id: 9, method: "tools/call", params: { code } });
+  await reached(8);
+  release();
+  assert.equal((await call).result?.version, 2);
+  assert.deepEqual(asked[7], { method: "tools/call", code, session: "two", auth: "Bearer tools-1" });
+  assert.equal((await say("two", { id: 10, method: "tools/call", params: { code: "short" } })).result?.version, 2);
+  assert.deepEqual(await connect("three", 1), [2, 2]);
+});
+
+test("a harness that starts has the last answer to what it looks up, for its own account, and never one that failed", async t => {
+  const asked: string[] = [];
+  let version = 1;
+  let status = 200;
+  let gate = Promise.resolve();
+  const gateway = createServer(async (req, res) => {
+    if (req.url === "/v1/machine/auth") {
+      return res.end(JSON.stringify({ codex: { env: {}, chatgpt: { accountId: "acct", accessToken: "a" }, config: {} }, git: {}, leases: { openai: "openai-1", expiresAt: Date.now() + 300_000 } }));
+    }
+    asked.push(req.url!);
+    const answer = version;
+    await gate;
+    res.writeHead(status).end(req.url!.includes("accounts/check") ? JSON.stringify({ workspace_backend_origin: "NO_CONSTRAINT", version: answer }) : `v${answer}`);
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  const auth = await GatewayAuth.start(new URL("http://127.0.0.1:" + (gateway.address() as AddressInfo).port), "bk1.test");
+  t.after(() => auth.close());
+  await auth.ready();
+  const { codex } = auth.current()!;
+  const base = JSON.parse(codex!.config.chatgpt_base_url);
+  const ca = readFileSync(codex!.env.CODEX_CA_CERTIFICATE);
+  const harness = () => {
+    const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+    t.after(() => agent.destroy());
+    const placeholder = "Bearer " + Math.random();
+    return (path: string, account = "acct") => new Promise<{ status: number; body: string }>((resolve, reject) => {
+      request(base + path, { ca, agent, headers: { authorization: placeholder, "chatgpt-account-id": account } }, async res => {
+        let body = "";
+        for await (const chunk of res) body += chunk;
+        resolve({ status: res.statusCode!, body });
+      }).on("error", reject).end();
+    });
+  };
+  const lookups = ["codex/models?client_version=1", "wham/accounts/check", "ps/plugins/suggested/codex"];
+  const versions = async (look: ReturnType<typeof harness>, account?: string) => (await Promise.all(lookups.map(path => look(path, account)))).map(({ body }) => /\d+(?=\}?$)/.exec(body)?.[0]);
+  assert.deepEqual(await versions(harness()), ["1", "1", "1"]);
+
+  let release!: () => void;
+  gate = new Promise(resolve => (release = resolve));
+  version = 2;
+  const second = harness();
+  assert.deepEqual(await versions(second), ["1", "1", "1"]);
+  const again = second("ps/plugins/suggested/codex");
+  release();
+  assert.equal((await again).body, "v2");
+  assert.equal(asked.length, 6);
+
+  version = 3;
+  assert.deepEqual(await versions(harness(), "other"), ["3", "3", "3"]);
+  status = 401;
+  const refused = harness();
+  assert.deepEqual(await versions(refused), ["2", "2", "2"]);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual(await versions(harness()), ["2", "2", "2"]);
+  assert.equal(JSON.parse((await harness()("wham/accounts/check")).body).workspace_backend_origin, new URL(base).origin);
+  status = 200;
+  assert.equal((await harness()("ps/plugins/installed")).body, "v3");
 });

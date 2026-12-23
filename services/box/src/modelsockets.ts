@@ -1,15 +1,16 @@
-// The WebSockets a harness opens to its model, each piped to one the box opens to the gateway. One that died while the
-// machine slept still looks open, and the harness would wait minutes on it, so the box ends them after a sleep. Only a
-// nap leaves them a chance to carry the next turn, if they answer a ping. A new handshake would cost the turn time, so
-// when one is expected the box opens the upstream half again first, and the harness's own dial finds it waiting.
+// The WebSockets a harness opens to its model, each piped to one the box opens to the gateway. Before a sleep the box
+// leaves the upstream half with the relay, if that can hold it, and takes it up again after: the harness never notices,
+// and the model still has the conversation. Any other died while the machine slept, and the harness would wait minutes on
+// it, so the box ends it. Only a nap leaves it a chance to carry the next turn, if it answers a ping. A new handshake
+// would cost the turn time, so when one is expected the box opens the upstream half again first, and the harness's own
+// dial finds it waiting.
 import { createHash, randomBytes } from "node:crypto";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
-import { type Credential, type Target, type Upstream, endToEnd } from "./upstream.ts";
+import { type Credential, type Target, type Upstream, endToEnd, identity } from "./upstream.ts";
 
-const SPARES = 2;
-const REMEMBERED = 8;
+const REMEMBERED = 32;
 /** Nobody answers a spare's pings, which the provider sends every 20 s. */
 const SPARE_MS = 30_000;
 const SPARE_WAIT_MS = 3_000;
@@ -18,30 +19,50 @@ const NAP_MS = 15_000;
 /** Several round trips to the model. */
 export const ANSWER_MS = 1_000;
 const ACCEPT_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+const CLOSE = 0x08;
 const PING = 0x09;
-const PONG = 0x0a;
-/** What tells one turn or one dial from another. Every other header says who asks, and for which conversation, and must
- * match. A harness, too, keeps a socket for the turns after the one it was opened in. */
-const PER_TURN = new Set(["sec-websocket-key", "traceparent", "tracestate", "x-codex-turn-metadata"]);
+/** How the relay hands sockets over (services/egress/src/lines.ts). */
+const TICKET = "x-bucky-line";
+const LEAVE = Buffer.from([0x10, 0x04]);
+const GOODBYE = Buffer.concat([Buffer.from([0x80 | CLOSE, LEAVE.length]), LEAVE]);
+const LEAVE_WAIT_MS = 2_000;
+const TAKE_UP_WAIT_MS = 5_000;
+/** The relay holds one until 55 minutes after its opening. */
+const HELD_MS = 50 * 60_000;
+/** It holds only one whose messages stand alone, each compressed without a look at those before it. */
+const STANDING_ALONE = "permessage-deflate; client_no_context_takeover; server_no_context_takeover";
 
 interface Ask {
   target: Target;
   headers: IncomingHttpHeaders;
-  /** Its place in the order the harness last spoke on each. */
-  used: number;
 }
 
 /** A socket the harness holds. */
 interface Line {
   key: string;
-  /** Null while it is being opened. */
-  upstream: Duplex | null;
+  ask: Ask;
+  /** Null while it is being opened, or left with the relay. */
+  upstream: Opened | null;
   /** The machine has slept since it last answered. */
   doubted: boolean;
+  left: Left | null;
+}
+
+/** An upstream half that the relay holds. */
+interface Left {
+  opened: Opened;
+  /** Whether the relay took it. */
+  taken: Promise<boolean>;
+  /** What the harness said since. */
+  unsaid: Buffer[];
+  hear: (chunk: Buffer) => void;
+  coming: boolean;
 }
 
 interface Opened {
   headers: IncomingHttpHeaders;
+  at: number;
+  ticket: string | null;
   socket: Duplex;
   /** What the model said before anyone listened. */
   early: Buffer;
@@ -109,9 +130,9 @@ class Spare {
 
 export class ModelSockets {
   private readonly open = new Map<Duplex, Line>();
+  /** What the harness asked for, the newest last. */
   private readonly asks = new Map<string, Ask>();
   private readonly spares = new Map<string, Spare>();
-  private uses = 0;
   private readonly gateway: Upstream;
   private readonly credential: Credential;
 
@@ -121,37 +142,107 @@ export class ModelSockets {
   }
 
   async upgrade(req: IncomingMessage, downstream: Duplex, head: Buffer, target: Target): Promise<void> {
-    const ask: Ask = { target, headers: req.headers, used: ++this.uses };
-    const key = identity(ask);
-    const line: Line = { key, upstream: null, doubted: false };
-    const left = new AbortController();
+    const ask: Ask = { target, headers: req.headers };
+    const key = identity(target, req.headers);
+    const line: Line = { key, ask, upstream: null, doubted: false, left: null };
+    const gone = new AbortController();
     this.open.set(downstream, line);
     downstream.on("error", () => downstream.destroy());
     downstream.on("close", () => {
       this.open.delete(downstream);
-      left.abort();
+      gone.abort();
+      line.upstream?.socket.destroy();
     });
     try {
-      const opened = (await this.takeSpare(key, req)) ?? (await this.dial(ask, left.signal));
+      const opened = (await this.takeSpare(key, req)) ?? (await this.dial(ask, gone.signal));
       if (downstream.destroyed) return void opened.socket.destroy();
       this.remember(key, ask);
-      line.upstream = opened.socket;
-      join(downstream, head, opened, () => {
-        ask.used = ++this.uses;
-      });
+      downstream.write(greeting(opened.headers));
+      if (head.length) opened.socket.write(head);
+      this.join(downstream, line, opened);
     } catch (error) {
       const status = error instanceof Refused ? error.status : 502;
       downstream.end(`HTTP/1.1 ${status} Request failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     }
   }
 
-  /** The machine slept: ends the sockets, save those that answer after a nap. */
+  /** The machine is about to sleep: leaves with the relay what it can hold. */
+  async leave(): Promise<void> {
+    await Promise.all([...this.open].map(([downstream, line]) => {
+      if (!line.upstream?.ticket || line.doubted) return;
+      return this.leaveOne(downstream, line, line.upstream);
+    }));
+  }
+
+  /** The machine slept: ends the sockets, save those the relay holds, or that answer after a nap. */
   awoke(slept: number): void {
     for (const spare of [...this.spares.values()]) spare.end();
     for (const [downstream, line] of [...this.open]) {
-      if (line.upstream && slept < NAP_MS) this.challenge(downstream, line, line.upstream);
+      if (line.left && !line.left.coming && Date.now() - line.left.opened.at < HELD_MS) continue;
+      if (line.upstream && slept < NAP_MS) this.challenge(downstream, line, line.upstream.socket);
       else this.hangUp(downstream);
     }
+  }
+
+  private async leaveOne(downstream: Duplex, line: Line, opened: Opened): Promise<void> {
+    const { socket } = opened;
+    const unsaid: Buffer[] = [];
+    const hear = (chunk: Buffer) => {
+      unsaid.push(chunk);
+      void this.takeUp(downstream, line);
+    };
+    line.upstream = null;
+    downstream.unpipe(socket);
+    socket.unpipe(downstream);
+    const taken = untilEnd(socket).then((heard) => {
+      const held = heard.subarray(-GOODBYE.length).equals(GOODBYE);
+      if (held) downstream.write(heard.subarray(0, -GOODBYE.length));
+      return held;
+    });
+    line.left = { opened, taken, unsaid, hear, coming: false };
+    downstream.on("data", hear).resume();
+    socket.write(frame(CLOSE, LEAVE));
+    if (!(await taken)) this.hangUp(downstream);
+  }
+
+  /** Takes the upstream half of `line` up again, or leaves the harness to dial, which finds the new one waiting. */
+  private async takeUp(downstream: Duplex, line: Line): Promise<void> {
+    const { left } = line;
+    if (!left || left.coming) return;
+    left.coming = true;
+    if (!(await left.taken)) return;
+    const dialing = new AbortController();
+    const giveUp = () => dialing.abort();
+    const late = setTimeout(giveUp, TAKE_UP_WAIT_MS);
+    downstream.on("close", giveUp);
+    try {
+      const opened = await this.dial(anew(line.ask, { [TICKET]: left.opened.ticket! }), dialing.signal);
+      if (downstream.destroyed) return void opened.socket.destroy();
+      if (opened.ticket !== left.opened.ticket) {
+        this.hangUp(downstream);
+        return this.spare(line.key, () => Promise.resolve(opened));
+      }
+      downstream.off("data", left.hear);
+      for (const bytes of left.unsaid) opened.socket.write(bytes);
+      line.left = null;
+      this.join(downstream, line, { ...opened, at: left.opened.at });
+    } catch {
+      this.hangUp(downstream);
+    } finally {
+      clearTimeout(late);
+      downstream.off("close", giveUp);
+    }
+  }
+
+  private join(downstream: Duplex, line: Line, opened: Opened): void {
+    const { socket, early } = opened;
+    const lost = () => {
+      if (line.upstream === opened) downstream.destroy();
+    };
+    line.upstream = opened;
+    socket.on("error", lost).on("close", lost);
+    if (early.length) downstream.write(early);
+    downstream.pipe(socket).pipe(downstream);
   }
 
   /** Forgotten at once, not when the close is reported: the next one may be opened right away. */
@@ -172,27 +263,40 @@ export class ModelSockets {
     };
     line.doubted = true;
     upstream.on("data", hear).on("close", () => clearTimeout(silent));
-    upstream.write(ping(word));
+    upstream.write(frame(PING, word));
   }
 
-  /** A turn is expected: open again the sockets last spoken on that the harness no longer has, or may have lost. */
-  reopen(): void {
+  /** A turn is expected in one of `conversations`, by the ids their harness gave them: open again the sockets of theirs
+   * that it no longer has, or may have lost. */
+  reopen(conversations: readonly string[]): void {
     for (const spare of [...this.spares.values()]) if (spare.expired) spare.end();
     const held = new Set([...this.open.values()].filter((line) => !line.doubted).map((line) => line.key));
-    const last = [...this.asks].sort(([, a], [, b]) => b.used - a.used).slice(0, SPARES);
-    for (const [key, ask] of last) {
-      if (held.has(key) || this.spares.has(key)) continue;
-      const headers = { ...ask.headers, "sec-websocket-key": randomBytes(16).toString("base64") };
-      const spare: Spare = new Spare((signal) => this.dial({ ...ask, headers }, signal), () => {
-        if (this.spares.get(key) === spare) this.spares.delete(key);
-      });
-      this.spares.set(key, spare);
+    for (const conversation of conversations) {
+      const last = this.lastAsk(conversation);
+      if (!last) continue;
+      const [key, ask] = last;
+      for (const [downstream, line] of this.open) if (line.key === key) void this.takeUp(downstream, line);
+      if (!held.has(key) && !this.spares.has(key)) this.spare(key, (signal) => this.dial(anew(ask), signal));
     }
+  }
+
+  private spare(key: string, dial: (signal: AbortSignal) => Promise<Opened>): void {
+    const spare: Spare = new Spare(dial, () => {
+      if (this.spares.get(key) === spare) this.spares.delete(key);
+    });
+    this.spares.set(key, spare);
   }
 
   end(): void {
     for (const spare of [...this.spares.values()]) spare.end();
     for (const downstream of [...this.open.keys()]) this.hangUp(downstream);
+  }
+
+  /** The newest of those that name it most often. A subagent's names the conversation it works for too, but less often. */
+  private lastAsk(conversation: string): [string, Ask] | null {
+    const names = ([, { headers }]: [string, Ask]) => Object.values(headers).filter((value) => value === conversation).length;
+    const [last] = [...this.asks].reverse().sort((a, b) => names(b) - names(a));
+    return last && names(last) > 0 ? last : null;
   }
 
   private async takeSpare(key: string, req: IncomingMessage): Promise<Opened | null> {
@@ -203,18 +307,18 @@ export class ModelSockets {
   }
 
   private remember(key: string, ask: Ask): void {
+    this.asks.delete(key);
     this.asks.set(key, ask);
-    if (this.asks.size <= REMEMBERED) return;
-    const [oldest] = [...this.asks].reduce((a, b) => (b[1].used < a[1].used ? b : a));
-    this.asks.delete(oldest);
+    if (this.asks.size > REMEMBERED) this.asks.delete(this.asks.keys().next().value!);
   }
 
   private async dial({ target, headers }: Ask, signal: AbortSignal): Promise<Opened> {
     const token = await this.credential(target.scope).catch(() => null);
     if (!token) throw new Refused(503);
     return new Promise((resolve, reject) => {
+      const offered = headers["sec-websocket-extensions"]?.includes("permessage-deflate") ? { "sec-websocket-extensions": STANDING_ALONE } : {};
       const request = this.gateway.request(target.url, {
-        signal, headers: { ...endToEnd(headers), authorization: `Bearer ${token}`, connection: "Upgrade", upgrade: "websocket" },
+        signal, headers: { ...endToEnd(headers), ...offered, authorization: `Bearer ${token}`, connection: "Upgrade", upgrade: "websocket" },
       });
       request.on("response", (response) => {
         response.resume();
@@ -224,7 +328,8 @@ export class ModelSockets {
       request.on("upgrade", (response, socket, early) => {
         const accepted = response.statusCode === 101 && response.headers.upgrade?.toLowerCase() === "websocket" &&
           response.headers["sec-websocket-accept"] === acceptOf(String(headers["sec-websocket-key"]));
-        if (accepted) return resolve({ headers: response.headers, socket, early });
+        const { [TICKET]: ticket, ...rest } = response.headers;
+        if (accepted) return resolve({ headers: rest, at: Date.now(), ticket: typeof ticket === "string" ? ticket : null, socket, early });
         socket.destroy();
         reject(new Refused(502));
       });
@@ -233,31 +338,36 @@ export class ModelSockets {
   }
 }
 
-function identity({ target, headers }: Ask): string {
-  const lasting = Object.entries(headers).filter(([name]) => !PER_TURN.has(name)).sort(([a], [b]) => (a < b ? -1 : 1));
-  return JSON.stringify([target.url.href, lasting]);
-}
-
 function acceptOf(key: string): string {
   return createHash("sha1").update(key + ACCEPT_GUID).digest("base64");
 }
 
-function ping(payload: Buffer): Buffer {
-  const mask = Buffer.alloc(4);
-  return Buffer.concat([Buffer.from([0x80 | PING, 0x80 | payload.length]), mask, payload]);
+/** The same ask, for another socket. */
+function anew(ask: Ask, extra: IncomingHttpHeaders = {}): Ask {
+  return { ...ask, headers: { ...ask.headers, ...extra, "sec-websocket-key": randomBytes(16).toString("base64") } };
 }
 
-function join(downstream: Duplex, head: Buffer, { headers, socket, early }: Opened, spoke: () => void): void {
-  downstream.on("close", () => socket.destroy());
-  socket.on("error", () => downstream.destroy());
-  socket.on("close", () => downstream.destroy());
+function frame(opcode: number, payload: Buffer): Buffer {
+  const mask = Buffer.alloc(4);
+  return Buffer.concat([Buffer.from([0x80 | opcode, 0x80 | payload.length]), mask, payload]);
+}
+
+function greeting(headers: IncomingHttpHeaders): string {
   const lines = ["HTTP/1.1 101 Switching Protocols", "Connection: Upgrade", "Upgrade: websocket"];
   for (const [name, value] of Object.entries(endToEnd(headers))) if (value !== undefined) lines.push(`${name}: ${value}`);
-  downstream.write(lines.join("\r\n") + "\r\n\r\n");
-  if (early.length) downstream.write(early);
-  if (head.length) socket.write(head);
-  downstream.pipe(socket).pipe(downstream);
-  downstream.on("data", (chunk: Buffer) => {
-    if ((chunk[0]! & 0x0f) !== PONG) spoke();
+  return lines.join("\r\n") + "\r\n\r\n";
+}
+
+/** What `socket` says until it ends, which it is made to soon. */
+function untilEnd(socket: Duplex): Promise<Buffer> {
+  return new Promise((resolve) => {
+    const heard: Buffer[] = [];
+    const end = () => {
+      clearTimeout(late);
+      socket.destroy();
+      resolve(Buffer.concat(heard));
+    };
+    const late = setTimeout(end, LEAVE_WAIT_MS);
+    socket.on("data", (chunk: Buffer) => heard.push(chunk)).on("end", end).on("error", end).on("close", end).resume();
   });
 }
