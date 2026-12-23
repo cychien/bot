@@ -19,7 +19,6 @@ export function isTemplateSprite(env: Env, name: string): boolean {
 /** The minimum idle timeout: the backstop under the pool's own, so a released Sprite sleeps even if a suspend never comes. */
 export const SPRITE_IDLE_TIMEOUT_S = 10;
 const CALL_TIMEOUT_MS = 30_000;
-const DOORBELL_TIMEOUT_MS = 10_000;
 /** The control plane caps one keep-awake lease at an hour; the pool renews well inside it. */
 const LEASE_CAP_MS = 60 * 60_000;
 const LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
@@ -121,7 +120,7 @@ export class SpriteProvider implements MachineProvider {
       redirect: "manual",
       headers: { authorization: `Bearer ${await this.token(machine.cell)}`, "content-type": "application/json" },
       body,
-      signal: AbortSignal.timeout(DOORBELL_TIMEOUT_MS),
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
     }).catch((error: unknown) => {
       throw new SpritesError(`The doorbell of ${machine.name} did not answer: ${String(error)}`);
     });
@@ -146,6 +145,14 @@ export class SpriteProvider implements MachineProvider {
     const response = await this.call(machine.cell, "POST", `/sprites/${machine.name}/suspend`, {});
     await response.body?.cancel();
     if (!response.ok && response.status !== 409) throw new SpritesError(`Suspending ${machine.name} answered ${response.status}`);
+  }
+
+  async stop(machine: MachineRef, asleepSince: number): Promise<boolean> {
+    const { status, last_start } = await this.json(machine.cell, "GET", `/sprites/${machine.name}`);
+    const startedAt = Number((last_start as { at_ms?: unknown } | null | undefined)?.at_ms ?? 0);
+    if (status === "running" || startedAt > asleepSince) return false;
+    await this.json(machine.cell, "POST", `/sprites/${machine.name}/stop`, { cold: true });
+    return true;
   }
 
   async destroy(machine: MachineRef): Promise<void> {

@@ -161,6 +161,7 @@ async function handle(m) {
       appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ pid: process.pid, login: p }) + "\n");
       return answer(m.id, { type: p.type });
     case "thread/start":
+      if (process.env.FAKE_CODEX_START_MS) await sleep(Number(process.env.FAKE_CODEX_START_MS));
       thread = `0199${randomUUID().slice(4)}`;
       answer(m.id, { thread: { id: thread }, model: p.model ?? "gpt-6.3-astra", cwd: p.cwd });
       return notify("thread/started", { thread: { id: thread } });

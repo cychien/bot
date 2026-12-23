@@ -15,6 +15,7 @@ export interface LinkHandlers {
   frame(frame: DeskFrame): void;
   /** The link opened and hello went out; the Desk is about to resend what it holds. */
   opened(): void;
+  closed?(): void;
   /** The harnesses this machine runs, declared in hello. */
   harnesses?(): HarnessId[];
   /** The settings revision this machine runs, declared in hello; 0 for none. */
@@ -90,7 +91,7 @@ export class DeskLink implements Outbound {
         url: this.config.url.href,
         hot: this.hot(),
         repos: landRepos(this.config.land.runnerJson),
-        caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files", "release"],
+        caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files", "release", "rest"],
         harnesses: this.handlers.harnesses?.() ?? ["claude"],
         ...(rev ? { rev } : {}),
         ...(helloUnrung ? { resumed: true } : {}),
@@ -107,6 +108,7 @@ export class DeskLink implements Outbound {
     socket.onclose = (event) => {
       if (this.socket !== socket) return;
       this.socket = null;
+      this.handlers.closed?.();
       if (event.code === UPDATE_CLOSE) this.handlers.retired?.();
       if (event.code === 1000 && event.reason === "sleeping") {
         const rungSince = helloUnrung && this.welcomeBy !== null && !this.unrung;
@@ -272,7 +274,7 @@ export class DeskLink implements Outbound {
 
   /** A frame that is not durable, if the link is open: what the bot offers (its slash commands, its models), which the
    * next open sends again, or a request the Desk repeats until it is answered. Says whether it went. */
-  sendOffer(frame: Extract<BoxFrame, { t: "retire" | "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "switched" | "forgotten" | "setup" | "setup-turn" | "file" }>): boolean {
+  sendOffer(frame: Extract<BoxFrame, { t: "retire" | "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "switched" | "forgotten" | "setup" | "setup-turn" | "file" | "rested" }>): boolean {
     if (this.open) this.send(frame);
     return this.open;
   }

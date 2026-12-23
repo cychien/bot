@@ -91,7 +91,7 @@ describe("the model sockets of a machine that slept", () => {
     const ws = await dial("t1");
     assert.equal(await say(ws, "one"), "model: one");
     auth.awoke(8_000);
-    auth.reopen();
+    auth.reopen(["s1"]);
     assert.equal(await say(ws, "two"), "model: two");
     await new Promise((r) => setTimeout(r, ANSWER_MS + 200));
     assert.equal(await say(ws, "three"), "model: three");
@@ -103,7 +103,7 @@ describe("the model sockets of a machine that slept", () => {
     assert.equal(await say(ws, "one"), "model: one");
     const closed = once(ws, "close", { signal: AbortSignal.timeout(ANSWER_MS / 2) });
     auth.awoke(20_000);
-    auth.reopen();
+    auth.reopen(["s1"]);
     await closed;
     await until("the next one", () => asked.length === 2);
   });
@@ -114,7 +114,7 @@ describe("the model sockets of a machine that slept", () => {
     silence();
     const closed = once(ws, "close", { signal: AbortSignal.timeout(ANSWER_MS + 500) });
     auth.awoke(8_000);
-    auth.reopen();
+    auth.reopen(["s1"]);
     ws.send("into the void");
     await closed;
     answer = (_accept, socket) => socket.destroy();
@@ -124,7 +124,7 @@ describe("the model sockets of a machine that slept", () => {
 
   test("are open again before the harness asks, which finds its own waiting", async () => {
     await sleepAfter("t1");
-    auth.reopen();
+    auth.reopen(["s1"]);
     await until("the spare", () => models.clients.size === 1);
     answer = (_accept, socket) => socket.destroy();
     const ws = await dial("t2");
@@ -137,8 +137,8 @@ describe("the model sockets of a machine that slept", () => {
   test("are waited for while they open, not opened twice", async () => {
     await sleepAfter("t1");
     answer = (accept) => setTimeout(accept, 300);
-    auth.reopen();
-    auth.reopen();
+    auth.reopen(["s1"]);
+    auth.reopen(["s1"]);
     await until("the spare's handshake", () => asked.length === 2);
     assert.equal(await say(await dial("t2"), "two"), "model: two");
     assert.equal(asked.length, 2);
@@ -146,7 +146,7 @@ describe("the model sockets of a machine that slept", () => {
 
   test("go only to the conversation, account and protocol they were opened for", async () => {
     await sleepAfter("t1");
-    auth.reopen();
+    auth.reopen(["s1"]);
     await until("the spare", () => models.clients.size === 1);
     const others: Record<string, Record<string, string>> = {
       other: { "session-id": "s2" }, account: { "chatgpt-account-id": "b" }, beta: { "openai-beta": "v3" }, retry: { "x-codex-turn-state": "sticky" },
@@ -158,7 +158,7 @@ describe("the model sockets of a machine that slept", () => {
   test("hand over what the model said first", async () => {
     await sleepAfter("t1");
     greeting = "ready";
-    auth.reopen();
+    auth.reopen(["s1"]);
     await until("the spare", () => models.clients.size === 1);
     await new Promise((r) => setTimeout(r, 50));
     const { codex } = auth.current()!;
@@ -177,7 +177,7 @@ describe("the model sockets of a machine that slept", () => {
       answer = (accept) => accept();
       await sleepAfter("t1");
       answer = failure;
-      auth.reopen();
+      auth.reopen(["s1"]);
       await until("the spare's handshake", () => asked.length === 2);
       await new Promise((r) => setTimeout(r, 60));
       answer = (accept) => accept();
@@ -194,7 +194,7 @@ describe("the model sockets of a machine that slept", () => {
   test("end with the next sleep when nobody took them, and open again at the hint after it", async () => {
     await sleepAfter("t1");
     for (let wake = 2; wake <= 3; wake++) {
-      auth.reopen();
+      auth.reopen(["s1"]);
       await until("the spare", () => models.clients.size === 1);
       auth.awoke(8_000);
       await until("no socket upstream", () => models.clients.size === 0);
@@ -204,26 +204,43 @@ describe("the model sockets of a machine that slept", () => {
 
   test("are opened anew once the clock says the provider has given up on them, however little of it the machine was awake for", async (t) => {
     await sleepAfter("t1");
-    auth.reopen();
+    auth.reopen(["s1"]);
     await until("the spare", () => models.clients.size === 1);
     const clock = Date.now;
     t.mock.method(Date, "now", () => clock() + 31_000);
-    auth.reopen();
+    auth.reopen(["s1"]);
     await until("the next spare", () => asked.length === 3);
     await until("the end of the first", () => models.clients.size === 1);
     assert.equal(await say(await dial("t2"), "two"), "model: two");
     assert.equal(asked.length, 3);
   });
 
-  test("open for the two conversations last spoken in, never for one still open", async () => {
-    const [a, b, c] = [await dial("a", { "session-id": "a" }), await dial("b", { "session-id": "b" }), await dial("c", { "session-id": "c" })];
-    for (const ws of [b, c, a]) await say(ws, "hi");
-    auth.reopen();
+  test("open for the conversations named, however their harness signs in by now, and never for one still open", async () => {
+    const lines = new Map<string, WebSocket>();
+    for (const id of ["a", "b", "c", "d"]) lines.set(id, await dial(id, { "session-id": id, authorization: "Bearer placeholder-1" }));
+    auth.reopen(["a", "d"]);
     await new Promise((r) => setTimeout(r, 50));
-    assert.deepEqual(asked, ["a", "b", "c"]);
+    assert.deepEqual(asked, ["a", "b", "c", "d"]);
     await lose();
-    auth.reopen();
+    asked = [];
+    auth.reopen(["a", "d", "of another harness"]);
     await until("the spares", () => models.clients.size === 2);
-    assert.deepEqual(asked.slice(3).sort(), ["a", "c"]);
+    assert.deepEqual(asked.toSorted(), ["a", "d"]);
+    assert.equal(await say(await dial("a2", { "session-id": "a", authorization: "Bearer placeholder-2" }), "two"), "model: two");
+    assert.equal(asked.length, 2);
+  });
+
+  test("open as the conversation itself last asked, not as a subagent of it did", async () => {
+    const asks: Record<string, Record<string, string>> = {
+      before: { "thread-id": "s1", "x-client-request-id": "s1", "openai-beta": "v2" },
+      own: { "thread-id": "s1", "x-client-request-id": "s1", "openai-beta": "v3" },
+      subagent: { "thread-id": "s2", "x-client-request-id": "s2", "x-codex-parent-thread-id": "s1" },
+    };
+    for (const turn in asks) await dial(turn, asks[turn]);
+    await lose();
+    asked = [];
+    auth.reopen(["s1"]);
+    await until("the spare", () => models.clients.size === 1);
+    assert.deepEqual(asked, ["own"]);
   });
 });

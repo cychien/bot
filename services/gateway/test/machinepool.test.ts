@@ -3,7 +3,7 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import { type BotId, FOUNDER, type Identity, accountId } from "../src/identity";
-import type { Generation, LivenessReport, MachineRef } from "../src/machine";
+import type { Generation, IdleAnswer, LivenessReport, MachineRef } from "../src/machine";
 import { machinePool, type MachinePool } from "../src/machinepool";
 import { Ledger, ledger } from "../src/ledger";
 import { spriteUrl } from "../src/machines/sprites";
@@ -20,18 +20,48 @@ const API = "https://api.sprites.dev/v1";
 class FakeSprites {
   readonly deliveries: { name: string; challenge: string; token: string; expiresAt: number }[] = [];
   limit = 2;
-  readonly status = new Map<string, "running" | "suspended">();
+  /** A suspend takes until the test ends it. */
+  slow = false;
+  /** What the answer to a lease waits for. */
+  leasing: Promise<void> = Promise.resolve();
+  /** Keeps back the answer to a list, which says what ran as it was asked for. */
+  listing = false;
+  readonly status = new Map<string, "running" | "suspended" | "stopping">();
   readonly leases = new Map<string, number | null>();
   readonly log: string[] = [];
   readonly execs: { name: string; argv: string[]; env: Record<string, string> }[] = [];
   /** Running but not yet in the listing, as Fly's count lags a start under races. */
   readonly unlisted = new Set<string>();
+  /** Machines falling asleep, which takes Fly seconds: meanwhile a lease is refused, and a doorbell waits to wake it. */
+  readonly stopping = new Set<string>();
+  readonly startedAt = new Map<string, number>();
+  /** What the answer to a stop waits for. */
+  stops: Promise<void> = Promise.resolve();
+
+  asleep(name: string): void {
+    this.status.set(name, "suspended");
+    this.stopping.delete(name);
+  }
+
+  private async stopped(name: string): Promise<void> {
+    while (this.stopping.has(name)) await new Promise((later) => setTimeout(later, 5));
+  }
+
+  private async listed(): Promise<void> {
+    while (this.listing) await new Promise((later) => setTimeout(later, 5));
+  }
+
+  private start(name: string): Response {
+    if (this.status.get(name) !== "running" && this.running().length >= this.limit) return Response.json({ error: "sprite is unavailable" }, { status: 502 });
+    this.status.set(name, "running");
+    return new Response(null, { status: 202 });
+  }
 
   running(): string[] {
     return [...this.status].filter(([, s]) => s === "running").map(([n]) => n);
   }
 
-  handle(url: string, init?: RequestInit): Response {
+  handle(url: string, init?: RequestInit): Response | Promise<Response> {
     const method = init?.method ?? "GET";
     const bell = /^https:\/\/http--([a-z0-9-]+)--default--([a-z0-9-]+)\.sprites\.app\/doorbell$/.exec(url);
     if (bell) {
@@ -39,24 +69,24 @@ class FakeSprites {
       const { session } = JSON.parse(String(init?.body ?? "{}"));
       if (session) this.deliveries.push({ name, ...session });
       this.log.push(`doorbell ${name}`);
-      if (this.status.get(name) !== "running" && this.running().length >= this.limit) return Response.json({ error: "sprite is unavailable" }, { status: 502 });
-      this.status.set(name, "running");
-      return new Response(null, { status: 202 });
+      return this.stopping.has(name) ? this.stopped(name).then(() => this.start(name)) : this.start(name);
     }
     const path = url.slice(API.length);
     if (path.startsWith("/sprites?")) {
-      return Response.json({
+      const list = Response.json({
         sprites: [...this.status].filter(([name]) => !this.unlisted.has(name)).map(([name, status]) => ({ name, status, organization: ORG })),
         org: { name: ORG, running: this.running().filter((n) => !this.unlisted.has(n)).length, running_limit: this.limit },
         pagination: { next_page_token: null },
       });
+      return this.listed().then(() => list);
     }
     const lease = /^\/sprites\/([a-z0-9-]+)\/keep-awake$/.exec(path);
     if (lease) {
+      if (this.stopping.has(lease[1]!)) return Response.json({ error: { code: "sprite_stopping" } }, { status: 409 });
       const body = init?.body ? (JSON.parse(String(init.body)) as { duration_ms: number }) : null;
       this.leases.set(lease[1]!, method === "DELETE" ? null : body!.duration_ms);
       this.log.push(`${method === "DELETE" ? "release" : "hold"} ${lease[1]}`);
-      return Response.json({});
+      return this.leasing.then(() => Response.json({}));
     }
     const fork = /^\/sprites\/bot-template\/fork$/.exec(path);
     if (fork && method === "POST") {
@@ -89,20 +119,30 @@ class FakeSprites {
     }
     if (one && method === "GET") {
       const status = this.status.get(one[1]!);
-      return status ? Response.json({ name: one[1], status, organization: ORG }) : Response.json({ error: "not found" }, { status: 404 });
+      return status ? Response.json({ name: one[1], status, organization: ORG, last_start: { at_ms: this.startedAt.get(one[1]!) ?? 0 } }) : Response.json({ error: "not found" }, { status: 404 });
+    }
+    const stop = /^\/sprites\/([a-z0-9-]+)\/stop$/.exec(path);
+    if (stop) {
+      this.log.push(`stop ${stop[1]}${(JSON.parse(String(init!.body)) as { cold?: boolean }).cold ? " cold" : ""}`);
+      return this.stops.then(() => Response.json({}));
     }
     const suspend = /^\/sprites\/([a-z0-9-]+)\/suspend$/.exec(path);
     if (suspend) {
-      this.status.set(suspend[1]!, "suspended");
-      this.log.push(`suspend ${suspend[1]}`);
-      return Response.json({});
+      const name = suspend[1]!;
+      this.log.push(`suspend ${name}`);
+      if (this.stopping.has(name)) return Response.json({ error: { code: "sprite_stopping" } }, { status: 409 });
+      this.status.set(name, this.slow ? "stopping" : "suspended");
+      if (!this.slow) return Response.json({});
+      this.stopping.add(name);
+      return this.stopped(name).then(() => Response.json({}));
     }
     throw new Error(`unmocked Sprites request ${method} ${url}`);
   }
 }
 
 let fly: FakeSprites;
-let idleAnswer: "fenced" | "busy";
+let idleAnswer: IdleAnswer | (() => boolean);
+let confirms: string[];
 let told: { account: string; bot: string; state: unknown }[];
 
 const pool = () => machinePool(env as unknown as Env);
@@ -125,6 +165,7 @@ beforeEach(async () => {
   await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   fly = new FakeSprites();
   idleAnswer = "fenced";
+  confirms = [];
   told = [];
   const realFetch = globalThis.fetch;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -142,7 +183,11 @@ beforeEach(async () => {
     e.SPRITES_TOKEN = "org-token";
     e.NOTICES = {
       notice: async () => {},
-      confirmIdle: async () => idleAnswer,
+      confirmIdle: async (_account: string, bot: string) => {
+        confirms.push(bot);
+        while (typeof idleAnswer === "function" && !idleAnswer()) await new Promise((resolve) => setTimeout(resolve, 1));
+        return typeof idleAnswer === "function" ? "fenced" : idleAnswer;
+      },
       machineState: async (account: string, bot: string, state: unknown) => void told.push({ account, bot, state }),
     };
   });
@@ -334,9 +379,13 @@ describe("machine RPC authorization", () => {
 });
 
 describe("the machine pool against Sprites", () => {
-  it("wakes a sleeping bot by taking a slot, holding its lease, and ringing its doorbell", async () => {
-    expect(await pool().wake(who("garden"), ref("garden"), "message", "s1")).toEqual({ kind: "waking", generation: 1 });
-    expect(fly.log).toEqual(["hold bot-garden", "doorbell bot-garden"]);
+  it("wakes a sleeping bot by taking a slot, holding its lease, and ringing its doorbell without waiting for the lease", async () => {
+    let leased!: () => void;
+    fly.leasing = new Promise((resolve) => (leased = resolve));
+    const woken = pool().wake(who("garden"), ref("garden"), "message", "s1");
+    await vi.waitFor(() => expect(fly.log).toEqual(["hold bot-garden", "doorbell bot-garden"]));
+    leased();
+    expect(await woken).toEqual({ kind: "waking", generation: 1 });
     expect(fly.leases.get("bot-garden")).toBeGreaterThan(9 * 60_000);
     expect(fly.status.get("bot-garden")).toBe("running");
   });
@@ -496,7 +545,7 @@ describe("the machine pool against Sprites", () => {
     await runDurableObjectAlarm(pool());
     expect(fly.status.get("bot-garden")).toBe("suspended");
     const view = await pool().view();
-    expect(view.cells[0]!.residents).toEqual([{ machine: "bot-garden", bot: "garden", phase: "asleep", standing: null }]);
+    expect(view.cells[0]!.residents).toEqual([{ machine: "bot-garden", bot: "garden", phase: "asleep", standing: null, wakeMs: null }]);
     const seconds = await ledger(env as unknown as Env).awakeSeconds(0, Date.now() + 1);
     expect(seconds.map((s) => s.bot)).toEqual(["garden"]);
     expect(seconds[0]!.seconds).toBeGreaterThanOrEqual(120);
@@ -559,6 +608,173 @@ describe("the machine pool against Sprites", () => {
     expect(fly.log).not.toContain("suspend bot-garden");
   });
 
+  it("wakes a bot wanted again while it falls asleep, even once the provider no longer lists it as running", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await pool().report(who("garden"), ref("garden"), report(1, 1));
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET idle_since = idle_since - 60000"));
+    await reload();
+    fly.slow = true;
+    const slept = runDurableObjectAlarm(pool());
+    await vi.waitFor(() => expect(fly.stopping.has("bot-garden")).toBe(true));
+    await pool().report(who("fern"), ref("fern"), report(0, 1));
+    expect(await pool().wake(who("garden"), ref("garden"), "message", "s1")).toEqual({ kind: "queued", ahead: 0, behind: "cell" });
+    fly.asleep("bot-garden");
+    await slept;
+    expect(fly.status.get("bot-garden")).toBe("running");
+    expect(told).toEqual([{ account: "owner", bot: "garden", state: { kind: "admitted", generation: 2 } }]);
+  });
+
+  it("rings a machine something else is putting to sleep, and holds it once it runs", async () => {
+    fly.stopping.add("bot-garden");
+    const woken = pool().wake(who("garden"), ref("garden"), "message", "s1");
+    await vi.waitFor(() => expect(fly.log).toEqual(["doorbell bot-garden"]));
+    fly.asleep("bot-garden");
+    expect(await woken).toEqual({ kind: "waking", generation: 1 });
+    expect(fly.log).toEqual(["doorbell bot-garden", "hold bot-garden"]);
+  });
+
+  it("puts bots to sleep side by side, asking each Desk once however long its machine takes to get ready", async () => {
+    let ready = false;
+    idleAnswer = () => ready;
+    for (const bot of ["garden", "fern"]) {
+      await pool().wake(who(bot), ref(bot), "message", null);
+      await pool().report(who(bot), ref(bot), report(1, 1));
+    }
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET idle_since = idle_since - 60000"));
+    await reload();
+    const slept = runDurableObjectAlarm(pool());
+    await vi.waitFor(() => expect(confirms.toSorted()).toEqual(["fern", "garden"]));
+    await pool().report(who("moss"), ref("moss"), report(0, 1));
+    expect(confirms.toSorted()).toEqual(["fern", "garden"]);
+    ready = true;
+    await slept;
+    await vi.waitFor(() => expect([fly.status.get("bot-garden"), fly.status.get("bot-fern")]).toEqual(["suspended", "suspended"]));
+  });
+
+  describe("a bot on a slow host", () => {
+    const HALF_AN_HOUR = 30 * 60_000;
+    const start = monthOf(Date.now()).end + 5 * 24 * 3600_000;
+    let clock: { mockReturnValue(at: number): unknown };
+    let time: number;
+    const passes = (ms: number) => void clock.mockReturnValue((time += ms));
+    const machine = async () => (await pool().view()).cells[0]!.residents.find((r) => r.machine === "bot-garden")!;
+    const alarm = async () => {
+      await runDurableObjectAlarm(pool());
+      await vi.waitFor(() => withPool((instance) => expect((instance as unknown as { moving: boolean }).moving).toBe(false)));
+    };
+
+    beforeEach(() => {
+      time = start;
+      clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      idleAnswer = "restartable";
+    });
+
+    /** Wakes the bot as often as given, each time a minute into its sleep and with the wake taking `ms`. */
+    async function sleeper(ms: number, times = 3, by = who("garden")): Promise<void> {
+      const handle = fly.handle.bind(fly);
+      fly.handle = (url, init) => {
+        if (url.endsWith("/doorbell")) passes(ms);
+        return handle(url, init);
+      };
+      for (let generation = 1; generation <= times; generation++) {
+        passes(60_000);
+        await pool().wake(by, ref("garden"), "message", null);
+        fly.startedAt.set("bot-garden", time);
+        await pool().report(by, ref("garden"), report(generation, 1));
+        passes(11_000);
+        await alarm();
+        expect(await machine()).toMatchObject({ phase: "asleep" });
+      }
+      fly.handle = handle;
+      fly.log.length = 0;
+    }
+
+    it("starts anew on another once asleep for half an hour, sleeps again, and costs its account nothing", async () => {
+      await sleeper(4_000);
+      expect(await machine()).toMatchObject({ wakeMs: 4_000 });
+      passes(HALF_AN_HOUR - 1_000);
+      await alarm();
+      expect(fly.log).toEqual([]);
+      passes(1_000);
+      await alarm();
+      expect(fly.log.filter((l) => !l.startsWith("hold"))).toEqual(["stop bot-garden cold", "doorbell bot-garden"]);
+      expect(await machine()).toMatchObject({ phase: "waking", wakeMs: null });
+      expect(told).toEqual([{ account: "owner", bot: "garden", state: { kind: "admitted", generation: 4 } }]);
+
+      await pool().report(who("garden"), ref("garden"), report(4, 1));
+      passes(11_000);
+      await alarm();
+      expect(fly.status.get("bot-garden")).toBe("suspended");
+      passes(HALF_AN_HOUR);
+      await alarm();
+      expect(fly.log.filter((l) => l.startsWith("stop"))).toHaveLength(1);
+      expect(await ledger(env as unknown as Env).meterState(FOUNDER, time)).toMatchObject({ usedSeconds: 0, runningSeconds: 0, byBot: [] });
+    });
+
+    it.each([
+      ["wakes quickly", async () => sleeper(2_000)],
+      ["left something running", async () => {
+        idleAnswer = "fenced";
+        await sleeper(4_000);
+      }],
+      ["was woken since by something else", async () => {
+        await sleeper(4_000);
+        fly.startedAt.set("bot-garden", time + 60_000);
+      }],
+      ["runs again by something else", async () => {
+        await sleeper(4_000);
+        fly.status.set("bot-garden", "running");
+        fly.unlisted.add("bot-garden");
+      }],
+      ["has the switch turned off", async () => {
+        await pool().setSettings({ ...DEFAULT_SETTINGS, sleep: { ...DEFAULT_SETTINGS.sleep, slowWakeMs: 0 } }, []);
+        await sleeper(4_000);
+      }],
+    ])("stays where it is when it %s", async (_why, given) => {
+      await given();
+      for (const _ of [1, 2, 3]) {
+        passes(HALF_AN_HOUR);
+        await alarm();
+      }
+      expect(fly.log).toEqual([]);
+      expect(told).toEqual([]);
+    });
+
+    it("stays where it is, unmentioned, while its account has no time left", async () => {
+      await danaOn("free", null, 0);
+      await sleeper(4_000, 3, dana("garden"));
+      await ledger(env as unknown as Env, DANA).recordWork({ bot: "earlier", generation: 1, seq: 2, fromMs: start, toMs: start + 15 * 3600_000 });
+      passes(HALF_AN_HOUR);
+      await alarm();
+      expect(fly.log).toEqual([]);
+      expect(told).toEqual([]);
+    });
+
+    it("answers a message sent while it moves with its new machine", async () => {
+      await sleeper(4_000);
+      let stopped = () => {};
+      fly.stops = new Promise((done) => (stopped = done));
+      passes(HALF_AN_HOUR);
+      const moves = alarm();
+      await vi.waitFor(() => expect(fly.log).toEqual(["stop bot-garden cold"]));
+      expect(await pool().wake(who("garden"), ref("garden"), "message", "s1")).toEqual({ kind: "queued", ahead: 0, behind: "cell" });
+      stopped();
+      await moves;
+      expect(fly.log.filter((l) => l.startsWith("doorbell"))).toEqual(["doorbell bot-garden"]);
+      expect(told).toEqual([{ account: "owner", bot: "garden", state: { kind: "admitted", generation: 4 } }]);
+    });
+
+    it("stays asleep where it is after a stop the provider refused", async () => {
+      await sleeper(4_000);
+      const handle = fly.handle.bind(fly);
+      fly.handle = (url, init) => (url.endsWith("/stop") ? new Response(null, { status: 503 }) : handle(url, init));
+      passes(HALF_AN_HOUR);
+      await alarm();
+      expect(await machine()).toMatchObject({ phase: "asleep", wakeMs: 4_000 });
+      expect(fly.log).toEqual([]);
+    });
+  });
+
   it("at a limit of 2, keeps a free slot by suspending the idle bot, never a busy or watched one (A26)", async () => {
     await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 0, state: "open" } }]);
     await pool().wake(who("busy"), ref("busy"), "message", null);
@@ -583,6 +799,7 @@ describe("the machine pool against Sprites", () => {
     await runDurableObjectAlarm(pool());
     expect(fly.status.get("bot-a")).toBe("suspended");
     expect(fly.status.get("bot-c")).toBe("running");
+    expect(confirms).toEqual(["a"]);
     expect(told).toEqual([{ account: "owner", bot: "c", state: { kind: "admitted", generation: 1 } }]);
   });
 
@@ -595,6 +812,7 @@ describe("the machine pool against Sprites", () => {
     expect(fly.status.get("bot-answered")).toBe("running");
     expect(await pool().wake(who("c"), ref("c"), "message", null)).toEqual({ kind: "waking", generation: 1 });
     expect([fly.status.get("bot-busy"), fly.status.get("bot-answered"), fly.status.get("bot-c")]).toEqual(["running", "suspended", "running"]);
+    expect(confirms).toEqual(["answered"]);
   });
 
   it("counts a Sprite running that the pool thought asleep, so it never overcommits", async () => {
@@ -623,6 +841,51 @@ describe("the machine pool against Sprites", () => {
     expect(await pool().wake(who("b"), ref("b"), "message", "s2")).toEqual({ kind: "queued", ahead: 0, behind: "cell" });
     expect(fly.status.has("bot-b")).toBe(false);
     expect(fly.log.slice(2)).toEqual(["hold bot-b", "doorbell bot-b", "release bot-b", "hold bot-b", "doorbell bot-b", "release bot-b"]);
+  });
+
+  it("keeps a bot that woke while the provider's list was on its way, so its idle reports still put its machine to sleep", async () => {
+    await pool().report(who("b"), ref("b"), report(0, 1));
+    await pool().wake(who("a"), ref("a"), "message", null);
+    await withPool((instance) => {
+      for (const cell of (instance as unknown as { cells: Map<string, { reconciledAt: number }> }).cells.values()) cell.reconciledAt -= 60_000;
+    });
+    fly.listing = true;
+    const reconciled = runDurableObjectAlarm(pool());
+    await new Promise((later) => setTimeout(later, 20));
+    await pool().wake(who("b"), ref("b"), "message", null);
+    expect(await pool().report(who("b"), ref("b"), report(1, 1, { busy: ["turn"] }))).toEqual({ generation: 1, held: true });
+    fly.listing = false;
+    await reconciled;
+    await pool().report(who("b"), ref("b"), report(1, 2));
+    await vi.waitFor(() => expect(fly.status.get("bot-b")).toBe("suspended"));
+  });
+
+  it("wakes a sleeping bot at once though the pool, just back in memory, has yet to read what runs at the provider", async () => {
+    await pool().report(who("a"), ref("a"), report(0, 1));
+    await reload();
+    fly.listing = true;
+    expect(await pool().wake(who("a"), ref("a"), "message", null)).toEqual({ kind: "waking", generation: 1 });
+    expect(fly.status.get("bot-a")).toBe("running");
+    fly.listing = false;
+    await vi.waitFor(async () => expect((await pool().view()).cells[0]!.residents).toMatchObject([{ machine: "bot-a", phase: "waking" }]));
+  });
+
+  it("reads what runs first when no slot looks free, and takes one that turns out to be", async () => {
+    await pool().setSettings(DEFAULT_SETTINGS, [{ provider: "sprites", cell: ORG, settings: { reserve: 0, spares: 0, state: "open" } }]);
+    for (const bot of ["a", "b"]) {
+      await pool().wake(who(bot), ref(bot), "message", null);
+      await pool().report(who(bot), ref(bot), report(1, 1, { busy: ["turn"] }));
+    }
+    fly.asleep("bot-a");
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET since = since - 60000"));
+    await reload();
+    fly.listing = true;
+    fly.log.length = 0;
+    const woken = pool().wake(who("c"), ref("c"), "message", null);
+    await new Promise((later) => setTimeout(later, 20));
+    expect(fly.log).toEqual([]);
+    fly.listing = false;
+    expect(await woken).toEqual({ kind: "waking", generation: 1 });
   });
 
   it("registers a cell its token reads, at Fly's own limit, keeping the token only sealed", async () => {

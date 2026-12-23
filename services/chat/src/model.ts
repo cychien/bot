@@ -174,6 +174,8 @@ export type Reach =
   | { kind: "limited"; until: number };
 
 export const RING_AGAIN_MS = 15_000;
+/** A box that has not said `rested` by now is put to sleep as it is. */
+export const REST_MS = 15_000;
 /** Opening a conversation wakes its bot once in this long, unless the person interacted since the last time: a machine
  * awake for nothing costs its host, never the account. */
 export const OPEN_AGAIN_MS = 10 * 60_000;

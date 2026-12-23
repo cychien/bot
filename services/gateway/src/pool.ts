@@ -49,6 +49,8 @@ export interface SleepSettings {
   lingerMs: number;
   /** How far ahead of a routine's due time its machine is woken, so the run starts on time (A6). */
   prewakeMs: number;
+  /** A bot whose wakes usually take longer than this moves to another host while nobody needs it. 0: none ever moves. */
+  slowWakeMs: number;
 }
 
 export interface Settings {
@@ -61,7 +63,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   pool: { freeSlotMargin: 1, alertAt: 0.7 },
-  sleep: { idleTimeoutMs: 10_000, watchWindowMs: 10_000, lingerMs: 60_000, prewakeMs: 15_000 },
+  sleep: { idleTimeoutMs: 10_000, watchWindowMs: 10_000, lingerMs: 60_000, prewakeMs: 15_000, slowWakeMs: 3_500 },
   providers: { sprites: { perAccount: 10 } },
   cellDefaults: { reserve: 2, spares: 1, state: "open" },
 };
@@ -148,6 +150,8 @@ export interface CellLoad {
   /** Highest running count over the last 7 days, and the running limit it is measured against. */
   peakRunning: number;
   runningLimit: number;
+  /** Bots that every move left on a slow host. */
+  stillSlow: number;
 }
 
 /** Whether the account can put one more bot in the cell: it needs no new slot once it holds its whole share there,
@@ -180,6 +184,7 @@ export function alerts(cells: readonly CellLoad[], settings: PoolSettings): stri
     else if (sellable > 0 && reserved / sellable >= settings.alertAt) out.push(`${c.cell} has ${reserved} of ${sellable} slots reserved (${Math.round((reserved / sellable) * 100)}%), at or above the ${Math.round(settings.alertAt * 100)}% alert line.`);
     else if (sellable === 0 && c.runningLimit > 0) out.push(`${c.cell} keeps all ${c.runningLimit} of its slots in reserve, so it sells none.`);
     if (c.runningLimit > 0 && c.peakRunning / c.runningLimit >= settings.alertAt) out.push(`${c.cell} ran ${c.peakRunning} of ${c.runningLimit} at peak (${Math.round((c.peakRunning / c.runningLimit) * 100)}%).`);
+    if (c.stillSlow > 0) out.push(`${c.cell} has ${c.stillSlow} ${c.stillSlow === 1 ? "bot that still wakes" : "bots that still wake"} slowly after ${MOST_MOVES} moves to other hosts. Runtime updates shows how long each takes.`);
   }
   return out;
 }
@@ -215,6 +220,16 @@ export function standingChangesAt(report: LivenessReport | null, sleep: SleepSet
   return times.length ? Math.min(...times) : null;
 }
 
+/** What its wakes say of the host a machine sleeps on. Each host loads a machine's memory at its own speed, some at half
+ * that of others. Started anew from its disk, the machine goes to whichever has room. */
+export interface Host {
+  /** How long the last wakes there took, newest first, in ms. */
+  wakes: readonly number[];
+  /** The moves that led here, none long after the one before, and when the last was. */
+  moves: number;
+  movedAt: number;
+}
+
 /** A machine of a cell and what the pool knows of it. */
 export interface Resident {
   machine: MachineName;
@@ -229,6 +244,13 @@ export interface Resident {
   /** Time without work includes the watch window, so the two grace periods overlap. */
   idleSince: number | null;
   since: number;
+  host: Host;
+  /** Asleep, and a restart would end nothing its bot left running. */
+  restartable: boolean;
+}
+
+export function newResident(machine: MachineName, owner: Resident["owner"], since: number): Resident {
+  return { machine, owner, phase: "asleep", generation: 0, report: null, idleSince: null, since, host: { wakes: [], moves: 0, movedAt: 0 }, restartable: false };
 }
 
 export interface CellState {
@@ -306,7 +328,7 @@ export function admit(state: CellState, machine: MachineName, why: WakeReason, w
   }
   const generation = resident.generation + 1;
   const fenced = evict === null ? state : withResident(state, { ...state.residents.get(evict)!, phase: "suspending", since: now });
-  const next = withResident(fenced, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now });
+  const next = withResident(fenced, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false });
   return { state: next, admission: { kind: "go", generation, evict } };
 }
 
@@ -314,6 +336,12 @@ export function admit(state: CellState, machine: MachineName, why: WakeReason, w
 function waitsForCell(state: CellState, waiter: { machine: MachineName }, perAccountLimit: number): boolean {
   const owner = state.residents.get(waiter.machine)?.owner ?? null;
   return owner === null || accountAwake(state, owner.account) < perAccountLimit;
+}
+
+/** Whether a wake of the machine can go ahead before the pool, just back in memory, has read what runs at the provider:
+ * it is asleep and a slot is free, and the provider still refuses what does not fit. */
+export function sleepsWithRoom(state: CellState, machine: MachineName): boolean {
+  return state.residents.get(machine)?.phase === "asleep" && occupied(state) < runningLimit(state);
 }
 
 /** The bot that matters least right now: idle, the longest so, then lingering. Never busy, watched, waking, suspending,
@@ -347,7 +375,7 @@ export function reported(state: CellState, machine: MachineName, report: Livenes
   const idle = standingNow === "idle";
   const next: Resident = {
     ...resident,
-    phase: resident.phase === "waking" ? "running" : resident.phase,
+    ...(resident.phase === "waking" ? { phase: "running", since: now } : {}),
     report,
     idleSince: report.busy.length ? null : (resident.idleSince ?? now),
   };
@@ -392,6 +420,56 @@ export function suspended(state: CellState, machine: MachineName, perAccountLimi
   return { state: next, admitted };
 }
 
+/** A wake of the machine took `ms`, from its doorbell to the answer, after `asleepMs` asleep. Tells of its host only
+ * when that is what it waited for: not for the end of its falling asleep, nor when something else had woken it. */
+export function woken(state: CellState, machine: MachineName, ms: number, asleepMs: number): CellState {
+  const r = state.residents.get(machine);
+  if (!r || asleepMs < SOUND_ASLEEP_MS || ms < AWAKE_MS) return state;
+  return withResident(state, { ...r, host: { ...r.host, wakes: [ms, ...r.host.wakes].slice(0, WAKES_KEPT) } });
+}
+
+/** How long a wake takes on the host, once a few tell. */
+export function usualWake({ wakes }: Host): number | null {
+  return wakes.length < WAKES_NEEDED ? null : [...wakes].sort((a, b) => a - b)[wakes.length >> 1]!;
+}
+
+function slow(r: Resident, sleep: SleepSettings): boolean {
+  return sleep.slowWakeMs > 0 && (usualWake(r.host) ?? 0) > sleep.slowWakeMs;
+}
+
+const movesLately = ({ moves, movedAt }: Host, now: number) => (now - movedAt < MOVES_COUNT_MS ? moves : 0);
+
+/** Whether the bot wakes slowly wherever it moved, so its host is not why. */
+export function stillSlow(r: Resident, sleep: SleepSettings, now: number): boolean {
+  return slow(r, sleep) && movesLately(r.host, now) >= MOST_MOVES;
+}
+
+/** When a sleeping bot on a slow host moves to another; null for one with no reason to, or that a restart would harm. */
+export function movesAt(r: Resident, sleep: SleepSettings, now: number): number | null {
+  if (r.phase !== "asleep" || !r.owner || !r.restartable || !slow(r, sleep) || stillSlow(r, sleep, now)) return null;
+  return r.since + MOVE_AFTER_MS;
+}
+
+/** The bot to move now, the one asleep the longest. None while a wake waits or only the free slots a wake may need are
+ * left. */
+export function toMove(state: CellState, sleep: SleepSettings, margin: number, now: number): MachineName | null {
+  if (state.waiting.length || runningLimit(state) - occupied(state) <= margin) return null;
+  const due = [...state.residents.values()].filter((r) => (movesAt(r, sleep, now) ?? Infinity) <= now);
+  return due.sort((a, b) => a.since - b.since || a.machine.localeCompare(b.machine))[0]?.machine ?? null;
+}
+
+/** The bot's machine is about to be stopped, to start on another host: a wake asked meanwhile waits behind that, as
+ * behind a suspend. Should it stay after all, its next sleep decides again. */
+export function startMove(state: CellState, machine: MachineName, now: number): CellState {
+  const r = state.residents.get(machine);
+  return r ? withResident(state, { ...r, phase: "suspending", since: now, restartable: false }) : state;
+}
+
+export function moved(state: CellState, machine: MachineName, now: number): CellState {
+  const r = state.residents.get(machine);
+  return r ? withResident(state, { ...r, host: { wakes: [], moves: movesLately(r.host, now) + 1, movedAt: now } }) : state;
+}
+
 /** A machine gone from the cell for good (its bot deleted): its slot and its place in line free, and the line moves up. */
 export function left(state: CellState, machine: MachineName, perAccountLimit: number, now: number): { state: CellState; admitted: Admitted[] } {
   if (!state.residents.has(machine)) return { state, admitted: [] };
@@ -405,7 +483,7 @@ export function left(state: CellState, machine: MachineName, perAccountLimit: nu
 /** Bring the pool's belief to what the provider reports running (`Occupancy`: its names, and its own count, which wins
  * for `occupied` when higher, since Fly's limit is soft under races): machines it thought running that are not become
  * asleep (freeing slots, admitting waiters in order); machines running that it thought asleep become running with
- * no report (counted busy until their Desk reports). A `waking` resident younger than WAKE_SETTLE_MS is left alone.
+ * no report (counted busy until their Desk reports). A resident whose phase began within `SETTLE_MS` is left alone.
  * `observed` is what the meter records: each machine seen running, and each awake stretch that ended. */
 export function reconcile(state: CellState, occupancy: Occupancy, perAccountLimit: number, now: number): {
   state: CellState;
@@ -417,10 +495,11 @@ export function reconcile(state: CellState, occupancy: Occupancy, perAccountLimi
   const ended: { machine: MachineName; generation: Generation; at: number }[] = [];
   let next = state;
   for (const r of state.residents.values()) {
+    if (now - r.since < SETTLE_MS[r.phase]) continue;
     const seen = running.has(r.machine);
-    if (seen && r.phase === "asleep") {
-      next = withResident(next, { ...r, phase: "running", generation: r.generation + 1, report: null, idleSince: null, since: now });
-    } else if (!seen && (r.phase === "running" || r.phase === "suspending" || (r.phase === "waking" && now - r.since >= WAKE_SETTLE_MS))) {
+    if (seen && (r.phase === "asleep" || r.phase === "suspending")) {
+      next = withResident(next, { ...r, phase: "running", generation: r.generation + 1, report: null, idleSince: null, since: now, restartable: false });
+    } else if (!seen && r.phase !== "asleep") {
       ended.push({ machine: r.machine, generation: r.generation, at: now });
       next = withResident(next, { ...r, phase: "asleep", report: null, idleSince: null, since: now });
     }
@@ -440,7 +519,8 @@ export function refused(state: CellState, machine: MachineName, why: WakeReason,
   return { ...next, waiting: [{ machine, why, warm, at: now }, ...next.waiting.filter((w) => w.machine !== machine)] };
 }
 
-export const WAKE_SETTLE_MS = 15_000;
+/** Past any suspend still under way, or any wake that waits for one, and for the rest past the list's own delay. */
+export const SETTLE_MS: Record<Resident["phase"], number> = { asleep: 15_000, waking: 60_000, running: 15_000, suspending: 60_000 };
 
 /** How often the pool reads a cell's provider: often while any machine there is awake (its truth decides who waits,
  * and it bounds how late an awake stretch's end is recorded), rarely otherwise. */
@@ -455,6 +535,18 @@ export function sparesToMake(cell: CellLoad): number {
   if (cell.settings.state !== "open") return 0;
   return Math.max(0, Math.min(cell.settings.spares - cell.spares, cell.stock.free - cell.spares));
 }
+
+const WAKES_KEPT = 5;
+const WAKES_NEEDED = 3;
+/** A provider can take this long to put a machine to sleep, though it answers at once. */
+export const SOUND_ASLEEP_MS = 30_000;
+/** No machine that slept answers its doorbell sooner. */
+const AWAKE_MS = 1_000;
+/** Nobody is likely to write to a bot asleep this long in the seconds its move takes. */
+export const MOVE_AFTER_MS = 30 * 60_000;
+const MOST_MOVES = 3;
+/** Moves further apart than this do not add up. */
+const MOVES_COUNT_MS = 7 * 24 * 60 * 60_000;
 
 /** How far ahead the keep-awake lease is set for a busy or watched bot; the pool renews it before it lapses. */
 export const HOLD_MS = 10 * 60_000;
@@ -520,7 +612,7 @@ function admitWaiters(state: CellState, perAccountLimit: number, now: number): [
       continue;
     }
     const generation = r.generation + 1;
-    next = withResident(next, { ...r, phase: "waking", generation, report: null, idleSince: null, since: now });
+    next = withResident(next, { ...r, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false });
     admitted.push({ machine: r.machine, generation, why: w.why, warm: w.warm });
   }
   return [{ ...next, waiting: kept }, admitted];

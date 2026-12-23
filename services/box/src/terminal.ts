@@ -18,6 +18,7 @@ import type { Journal, TerminalEntry } from "./journal.ts";
 import type { Backfill } from "./link.ts";
 import type { MachineAuth } from "./machineauth.ts";
 import type { OwnerChannel } from "./owner.ts";
+import { readAhead } from "./readahead.ts";
 
 export const PTY_HELPER = fileURLToPath(new URL("./pty.py", import.meta.url));
 /** How long a TUI gets after its hang-up to save and exit before it is killed. */
@@ -127,6 +128,7 @@ export class Terminals {
     const again = held?.ticket === frame.ticket ? held : null;
     const start = again ? again.start : native === null ? null : (harness.transcript(native).at(-1)?.id ?? null);
     this.journal.record({ k: "terminal", session, harness: id, native, writerEpoch: frame.writerEpoch, ticket: frame.ticket, start, since: again?.since ?? this.now(), state: "attached", cursor: null });
+    void readAhead(harness.reads());
     const child = this.spawner("python3", ["-I", PTY_HELPER, String(frame.cols), String(frame.rows), "--", ...spec.argv], {
       cwd: spec.cwd,
       env: { ...spec.env, TERM: "xterm-256color", COLORTERM: "truecolor" },

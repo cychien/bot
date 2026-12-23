@@ -240,7 +240,7 @@ async function keepSession(session: MachineSession, started: () => void) {
       await delay(SESSION_LOOK_MS);
     } catch {
       sessionFailed();
-      await delay(retryMs);
+      await session.arrival(retryMs);
       retryMs = Math.min(retryMs * 2, SESSION_RETRY_MAX_MS);
     }
   }

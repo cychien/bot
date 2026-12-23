@@ -113,6 +113,7 @@ describe("Terminals", () => {
     transcript: () => said,
     transcriptFile: () => join(root, "transcript.jsonl"),
     modelIn: claudeModel,
+    reads: async () => [],
   });
 
   function terminals(emit: (frame: Backfill) => number | null = (f) => (emitted.push(f), emitted.length), tui?: string[]): Terminals {
