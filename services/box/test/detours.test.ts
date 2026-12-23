@@ -10,8 +10,9 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { type WebSocket as ServerSocket, WebSocketServer } from "ws";
 import type { Companion } from "../src/companion/companion.ts";
+import { siteOf } from "../src/companion/site.ts";
 import type { Page } from "../src/desktop/chrome.ts";
-import { Detours, script, siteOf } from "../src/desktop/detours.ts";
+import { Detours, script } from "../src/desktop/detours.ts";
 import { Visits } from "../src/desktop/visits.ts";
 
 test("a site is what its owner has under a shared domain", () => {

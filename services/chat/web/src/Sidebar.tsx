@@ -45,7 +45,7 @@ export function Sidebar({ state, loaded, link, narrow, selected, collapsed, page
       label={collapsed ? "Show sidebar" : "Hide sidebar"}
       iconSize={15}
       onClick={onCollapse}
-      className={cx(SIDE_ICON, collapsed && "fixed left-4 z-20 animate-fade-in", collapsed && (selected ? "top-2" : "top-3.5"))}
+      className={cx(SIDE_ICON, collapsed && "fixed left-[max(--spacing(4),var(--lights))] z-20 animate-fade-in", collapsed && (selected ? "top-2" : "top-[max(--spacing(2),calc(--spacing(3.5)-var(--title-bar)))]"))}
     />
   );
 
@@ -54,7 +54,7 @@ export function Sidebar({ state, loaded, link, narrow, selected, collapsed, page
       {collapsed && toggle}
       {shown && (
         <aside data-glide="from-left" data-leaving={collapsed || undefined} inert={collapsed} className="sidebar flex min-h-0 min-w-0 flex-col border-0 border-r border-solid border-line bg-surface font-sans text-15 text-ink antialiased max-md:border-r-0">
-          <header className="flex h-[calc(--spacing(10)+env(safe-area-inset-top))] shrink-0 items-center justify-between pr-2.5 pl-4 pt-[env(safe-area-inset-top)]">
+          <header className="flex h-[calc(--spacing(10)+var(--inset-top))] shrink-0 items-center justify-between pr-2.5 pl-[max(--spacing(4),var(--lights))] pt-[var(--inset-top)]">
             <button type="button" aria-label="Bucky home" onClick={onHome} className="rounded-md border-0 bg-transparent p-0.5 outline-none focus-visible:shadow-focus">
               <Lockup />
             </button>

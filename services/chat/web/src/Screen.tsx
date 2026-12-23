@@ -25,6 +25,8 @@ interface Props {
   offline: boolean;
   /** The open question of this conversation, where the chat that shows it is out of view. */
   question: CardView | null;
+  /** The owner's computer whose internet connection the bot may use, by name. */
+  lender: string | null;
   /** The chat is beside it, or could be. */
   beside: boolean;
   full: boolean;
@@ -35,7 +37,7 @@ interface Props {
 }
 
 /** The bot's screen, for the owner to watch, and to use while the bot does not. */
-export function Screen({ bot, working, offline, question, beside, full, onFull, onStop, onAnswer, onClose }: Props) {
+export function Screen({ bot, working, offline, question, lender, beside, full, onFull, onStop, onAnswer, onClose }: Props) {
   const frame = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const keys = useRef<HTMLTextAreaElement>(null);
@@ -47,6 +49,7 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
   const [composing, setComposing] = useState<string | null>(null);
   const [typing, setTyping] = useState(false);
   const [taking, setTaking] = useState(false);
+  const [waits, setWaits] = useState<string | null>(null);
   const [touch] = useState(() => window.matchMedia("(pointer: coarse)").matches);
   const live = state.at === "live";
   const control = live && !working;
@@ -80,6 +83,7 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
             });
           }),
         report: setState,
+        waits: setWaits,
       }),
     [bot.id],
   );
@@ -158,7 +162,7 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
 
   return (
     <section aria-label={`${bot.name}'s screen`} className="flex h-full min-h-0 flex-col bg-white font-sans text-14 text-ink antialiased" style={{ paddingBottom: covered }}>
-      <header className="flex shrink-0 items-center gap-1 pt-[env(safe-area-inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:px-1">
+      <header className="flex shrink-0 items-center gap-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:px-1">
         {!beside && <IconButton icon={ArrowLeft01Icon} label="Back to chat" onClick={onClose} />}
         <div className={cx("flex h-10 min-w-0 flex-1 items-center gap-2", beside && "pl-1.5")}>
           <h2 className="m-0 text-14 font-medium">Screen</h2>
@@ -187,6 +191,7 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
           </>
         )}
       </header>
+      {live && waits && <Waits site={waits} lender={lender} onDismiss={() => setWaits(null)} />}
       {question && <Question card={question} onAnswer={onAnswer} onChat={beside ? onFull : onClose} />}
       <div ref={frame} className={cx("relative min-h-0 flex-1 touch-pinch-zoom overflow-hidden bg-[#ecece8] select-none [-webkit-touch-callout:none]", live && !control && "cursor-default")}>
         <div ref={host} className={cx("absolute inset-x-0 top-0 transition-[translate] duration-200", !live && "opacity-0")} style={{ height: box?.height ?? "100%", translate: `0 ${-lift}px` }} />
@@ -264,6 +269,15 @@ function useCovered(on: boolean): number {
     };
   }, [on]);
   return covered;
+}
+
+function Waits({ site, lender, onDismiss }: { site: string; lender: string | null; onDismiss: () => void }) {
+  return (
+    <div role="status" className="flex shrink-0 items-center gap-2 bg-wash py-1.5 pr-2.5 pl-4 text-13 text-wash-ink">
+      <p className="m-0 min-w-0 flex-1">To load {site}, open the Bucky app on {lender ?? "your computer"}.</p>
+      <IconButton icon={Cancel01Icon} iconSize={13} label="Dismiss" onClick={onDismiss} />
+    </div>
+  );
 }
 
 function Question({ card, onAnswer, onChat }: { card: CardView; onAnswer: (text: string) => void; onChat: () => void }) {

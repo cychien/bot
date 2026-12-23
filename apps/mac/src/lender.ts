@@ -10,6 +10,7 @@ const PORTS = new Set([80, 443]);
 const REACHED_WITHIN_MS = 15_000;
 const ONE_ADDRESS_MS = 3_000;
 const KEEP_ALIVE_MS = 60_000;
+const COUNT_MS = 1_000;
 
 /** Every range that is not the internet's: https://www.iana.org/assignments/iana-ipv4-special-registry */
 const NOT_PUBLIC = [
@@ -60,7 +61,7 @@ function dial(host: string, addresses: string[], port: number): Promise<Socket> 
 }
 
 export class Lender {
-  /** Hears of what each site took, in bytes both ways. */
+  /** Hears of what each site takes, in bytes both ways, about once a second. */
   private readonly used: (host: string, bytes: number) => void;
   private readonly lookUp: (host: string) => Promise<string[]>;
   private readonly dial: typeof dial;
@@ -85,7 +86,15 @@ export class Lender {
       return refuse((error as NodeJS.ErrnoException).code ?? "failed");
     }
     const near = accept();
+    let counted = 0;
+    const count = () => {
+      const bytes = far.bytesRead + far.bytesWritten - counted;
+      counted += bytes;
+      if (bytes > 0) this.used(host, bytes);
+    };
+    const counting = setInterval(count, COUNT_MS);
     await pipeline(near, far, near).catch(() => {});
-    this.used(host, far.bytesRead + far.bytesWritten);
+    clearInterval(counting);
+    count();
   };
 }

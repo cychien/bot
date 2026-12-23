@@ -67,6 +67,15 @@ export function deviceName(): string {
   return browser ? `${kind} ${browser}` : kind;
 }
 
+/** A code that gives the Mac app a session of its own. It opens for the app's secret alone, whose hash is `challenge`. */
+export function appCode(challenge: string): Promise<{ code: string }> {
+  return call("POST", "/v1/client/app/code", { challenge });
+}
+
+export async function appSession(code: string, verifier: string): Promise<void> {
+  await call("POST", "/v1/client/app/session", { code, verifier, device: "Mac app" });
+}
+
 type Ceremony = { challengeId: string; options: never };
 
 export function signInMethods(): Promise<{ google: boolean }> {

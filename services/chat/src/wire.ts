@@ -192,6 +192,11 @@ export const SCREEN_READY = '{"ready":true}';
 export const SCREEN_IDLE = "idle";
 /** To the device: a page on the screen is of a site that opens only through the owner's computer, which is not there. */
 export const screenWaits = (site: string | null) => JSON.stringify({ waits: site });
+export function screenWaiting(data: unknown): string | null | undefined {
+  if (typeof data !== "string" || !data.startsWith('{"waits":')) return undefined;
+  const { waits } = JSON.parse(data) as { waits: unknown };
+  return typeof waits === "string" ? waits : null;
+}
 export const SCREEN_FAILED = 4000;
 
 /** Where the owner is, and what they read: `Asia/Taipei` and `zh-TW`. */

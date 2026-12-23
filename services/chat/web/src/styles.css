@@ -10,8 +10,18 @@
   --accent-fg: var(--color-white);
   --danger: var(--color-bad);
   --radius: 12px;
+  /* The Mac app has no title bar: its window's buttons lie over the page's corner, and its top is what moves the window. */
+  --lights: env(titlebar-area-x, 0px);
+  --title-bar: env(titlebar-area-height, 0px);
+  --inset-top: env(safe-area-inset-top, 0px);
   font: 16px/1.5 var(--font-sans);
 }
+/* One column leaves the buttons a row of their own. */
+@media (max-width: 767px) {
+  :root { --lights: 0px; --inset-top: max(env(safe-area-inset-top, 0px), var(--title-bar)); }
+}
+.window-handle { position: fixed; inset: 0 0 auto; height: var(--title-bar); pointer-events: none; app-region: drag; }
+:is(a, button, input, textarea, select, [role], [contenteditable]):not([role="dialog"], [role="status"], [role="group"]) { app-region: no-drag; }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; }
@@ -46,7 +56,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 }
 .home.sidebar-collapsed { --side: 0px; }
 .home.sidebar-collapsed > .pane,
-.home.sidebar-collapsed.info-only > .info-pane { grid-column: 2; --chat-inset: 52px; }
+.home.sidebar-collapsed.info-only > .info-pane { grid-column: 2; --chat-inset: calc(max(16px, var(--lights)) + 36px); }
 .home.sidebar-collapsed:is(.with-info, .with-screen) > .info-pane { grid-column: 3; }
 .home.sidebar-collapsed .pane .chat-head { padding-left: var(--chat-inset); }
 .avatar { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-fg); font-weight: 600; flex: none; }
@@ -60,7 +70,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .conversation-scroll[data-new-content] {
   mask-image: linear-gradient(to bottom, transparent, black var(--fade-top, 0px), black calc(100% - 72px), transparent calc(100% - 20px));
 }
-.chat-head { display: flex; align-items: center; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 12px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.chat-head { display: flex; align-items: center; gap: 10px; padding: calc(10px + var(--inset-top)) 12px 10px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .chat-title { flex: 1; min-width: 0; }
 .chat-title h2 { margin: 0; font-size: 1rem; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status { margin: 0; font-size: 0.8rem; color: var(--muted); }

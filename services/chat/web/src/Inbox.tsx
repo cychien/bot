@@ -40,7 +40,7 @@ export function Inbox(props: InboxProps) {
   const [actions, setActions] = useState(props.needs > 0);
   return (
     <section aria-labelledby="inbox-title" className="h-full overflow-y-auto overscroll-contain bg-white font-sans text-14 text-ink antialiased">
-      <div className="mx-auto w-full max-w-180 px-5 pt-[calc(--spacing(5)+env(safe-area-inset-top))] pb-[calc(--spacing(10)+env(safe-area-inset-bottom))] md:px-8 md:pt-11">
+      <div className="mx-auto w-full max-w-180 px-5 pt-[calc(--spacing(5)+var(--inset-top))] pb-[calc(--spacing(10)+env(safe-area-inset-bottom))] md:px-8 md:pt-11">
         <header className="flex items-center gap-2">
           <IconButton icon={ArrowLeft01Icon} label="Back" onClick={props.onBack} className="-ml-1.5 md:hidden" />
           <h2 id="inbox-title" className="m-0 text-24 font-semibold tracking-[-0.025em]">Inbox</h2>

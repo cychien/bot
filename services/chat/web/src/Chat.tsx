@@ -23,6 +23,7 @@ import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthoriz
 import { pastedFile, preview } from "./longText";
 import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
+import { drafts } from "./useFreshPage";
 import { modelCommand } from "./models";
 import { chatHistory, composerOffers } from "./api";
 import { cardLine } from "../../src/catalog";
@@ -139,7 +140,7 @@ function OpenSession(props: Props & HeaderProps) {
 
 function ChatHeader({ bot, screen, onBack, onInfo, children }: SessionProps & { children: React.ReactNode }) {
   return (
-    <header className="flex shrink-0 items-center gap-x-1 pt-[env(safe-area-inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-x-0.5 max-md:px-1 @max-[540px]/chat:flex-wrap">
+    <header className="flex shrink-0 items-center gap-x-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-x-0.5 max-md:px-1 @max-[540px]/chat:flex-wrap">
       <IconButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} className="md:hidden" />
       <div data-glide="left" className="mr-1.5 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center @max-[540px]/chat:max-w-[42%]">
         <button
@@ -881,9 +882,6 @@ const MORPH = "grid place-items-center transition-[opacity,scale,filter] duratio
 const MORPHED_AWAY = "scale-60 opacity-0 blur-[2px]";
 const StopMark = () => <span className="block size-2.5 rounded-[2px] bg-current" />;
 
-/** What the owner typed in each tab and has not sent, kept while the app runs. */
-const drafts = new Map<string, string>();
-
 function Composer(props: {
   bot: string;
   /** The tab whose draft this is. */
@@ -951,9 +949,12 @@ function Composer(props: {
   useEffect(() => () => uploads.forEach((u) => u.preview && URL.revokeObjectURL(u.preview)), []);
 
   useEffect(() => {
-    if (text) drafts.set(props.draft, text);
+    if (written) drafts.set(props.draft, text);
     else drafts.delete(props.draft);
-  }, [props.draft, text]);
+    return () => {
+      if (!text) drafts.delete(props.draft);
+    };
+  }, [props.draft, text, written]);
 
   function patch(id: string, change: Partial<Upload>) {
     setUploads((all) => all.map((u) => (u.id === id ? { ...u, ...change } : u)));

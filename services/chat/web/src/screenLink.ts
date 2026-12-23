@@ -1,4 +1,4 @@
-import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY, type ScreenDevice, type ScreenSize } from "../../src/wire";
+import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY, type ScreenDevice, type ScreenSize, screenWaiting } from "../../src/wire";
 
 export type ScreenState = { at: "opening" | "installing" | "live" | "paused" } | { at: "failed"; why: string };
 
@@ -18,6 +18,8 @@ interface Means {
   /** Draws what comes over the socket from now on, and resolves once it does. */
   draw: (socket: WebSocket) => Promise<void>;
   report: (state: ScreenState) => void;
+  /** Which site a page on the screen waits for the owner's computer to open, if one does. */
+  waits: (site: string | null) => void;
 }
 
 /** The owner's look at a bot's screen, opened again when it drops. */
@@ -71,6 +73,7 @@ export class ScreenLink {
   private connect(after: number): void {
     const look = ++this.look;
     this.means.report({ at: "opening" });
+    this.means.waits(null);
     this.again = setTimeout(() => void this.open(look), after);
   }
 
@@ -89,6 +92,8 @@ export class ScreenLink {
     socket.addEventListener("open", () => this.tell());
     socket.addEventListener("message", ({ data }) => {
       if (look !== this.look) return;
+      const waits = screenWaiting(data);
+      if (waits !== undefined) means.waits(waits);
       if (data === SCREEN_INSTALLING) means.report({ at: "installing" });
       if (data !== SCREEN_READY) return;
       means.draw(socket).then(

@@ -5,12 +5,13 @@
 // somebody signed in there does not come from two places in turn.
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { type AddressInfo, type Server, isIP } from "node:net";
+import type { AddressInfo, Server } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Companion } from "../companion/companion.ts";
+import { siteOf } from "../companion/site.ts";
 import { socks } from "../companion/socks.ts";
 import { PROXY_PORT, type System, guard } from "./desktop.ts";
 
@@ -21,19 +22,6 @@ const TAKEN_MS = 1_000;
 const TRY_AGAIN_MS = 3_000;
 /** How long a site that also refused the owner's connection is left alone. */
 const BARRED_MS = 24 * 60 * 60_000;
-/** Under a country's domain these are not sites, but hold some. */
-const SHARED = new Set(["ac", "co", "com", "edu", "go", "gov", "idv", "ne", "net", "or", "org"]);
-const AT_HOME = new Set(["local", "localhost", "internal", "lan", "home", "arpa"]);
-
-/** `www.shop.com.tw` belongs to `shop.com.tw`. Null for what is not a site on the internet. */
-export function siteOf(host: string): string | null {
-  const labels = host.toLowerCase().replace(/\.$/, "").split(".");
-  const [second, top] = labels.slice(-2);
-  if (!second || !top || isIP(host) || AT_HOME.has(top)) return null;
-  const site = labels.slice(top.length === 2 && SHARED.has(second) ? -3 : -2);
-  return site.length === 2 && top.length === 2 && SHARED.has(second) ? null : site.join(".");
-}
-
 /** Never straight to the site instead: it would see the same person come from two places. */
 export const script = (sites: readonly string[], port: number) => `function FindProxyForURL(url, host) {
   return ${JSON.stringify(sites)}.some(function (site) { return host === site || dnsDomainIs(host, "." + site); }) ? "SOCKS5 127.0.0.1:${port}" : "DIRECT";

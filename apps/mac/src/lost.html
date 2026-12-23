@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Bucky</title>
+    <style>
+      body { margin: 0; height: 100vh; display: grid; place-content: center; justify-items: center; font: 15px/1.5 system-ui; color: #1c1917; background: #fff; text-align: center; user-select: none; cursor: default; -webkit-app-region: drag; }
+      h1 { margin: 20px 0 4px; font-size: 22px; font-weight: 600; letter-spacing: -0.02em; }
+      p { margin: 0 0 24px; color: #57534e; }
+      a { padding: 7px 14px; border-radius: 8px; background: #1c1917; color: #fff; font-size: 14px; font-weight: 500; text-decoration: none; -webkit-app-region: no-drag; }
+    </style>
+  </head>
+  <body>
+    <img src="bucky.png" width="64" alt="" />
+    <h1>Can’t reach Bucky</h1>
+    <p>This Mac may be offline. Bucky opens as soon as it is back.</p>
+    <a>Try again</a>
+    <script>
+      const page = new URLSearchParams(location.search).get("page");
+      document.querySelector("a").href = page;
+      setTimeout(() => location.replace(page), 30_000);
+    </script>
+  </body>
+</html>

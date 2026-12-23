@@ -1,7 +1,9 @@
 import { AlertCircleIcon, Mail01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { signInRefusal } from "../../../gateway/src/signinText";
-import { enroll, explain, googleSignInUrl, signIn, signInMethods } from "./api";
+import type { MacApp } from "../../src/macapp";
+import { appSession, enroll, explain, googleSignInUrl, signIn, signInMethods } from "./api";
+import { macApp } from "./macApp";
 import { Button, ButtonAnchor } from "./ui/button";
 import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
@@ -79,7 +81,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const next = location.pathname + location.search;
   return (
     <div className="flex min-h-full flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
-      <header className="flex items-center justify-between px-5 pt-[max(--spacing(5),env(safe-area-inset-top))] pb-5 sm:px-8 sm:py-6">
+      <header className="flex items-center justify-between px-5 pt-[max(--spacing(5),calc(var(--title-bar)+--spacing(1)),var(--inset-top))] pb-5 sm:px-8 sm:pt-[max(--spacing(6),calc(var(--title-bar)+--spacing(1)))] sm:pb-6">
         <Lockup />
         <span className="text-13 text-ink-3 max-sm:hidden">Invite-only beta</span>
       </header>
@@ -94,7 +96,9 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
             <Notice tone="invite">You have an invite. It works once and stays in this tab until you finish.</Notice>
           ) : null}
           <div className={`w-full ${error || invited ? "mt-7" : "mt-8"}`}>
-            {google === null ? (
+            {macApp ? (
+              <BrowserSignIn app={macApp} onProblem={setError} onSignedIn={onSignedIn} />
+            ) : google === null ? (
               <div className="h-11" aria-busy="true" />
             ) : google ? (
               <ButtonAnchor
@@ -156,10 +160,35 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
               Dev: sign in as the owner
             </ButtonAnchor>
           )}
-          {google && <p className="m-0 mt-4 text-12 text-ink-3">{uninvited ? "Have an invite? Open the link from your email." : "New here? The same button creates your account."}</p>}
+          {(google || macApp) && <p className="m-0 mt-4 text-12 text-ink-3">{uninvited ? "Have an invite? Open the link from your email." : "New here? The same button creates your account."}</p>}
         </div>
       </main>
     </div>
+  );
+}
+
+/** Google signs nobody in inside an app, so the owner's own browser does. */
+function BrowserSignIn({ app, onProblem, onSignedIn }: { app: MacApp; onProblem: (text: string) => void; onSignedIn: () => void }) {
+  const [waiting, setWaiting] = useState(false);
+
+  async function begin() {
+    setWaiting(true);
+    onProblem("");
+    try {
+      const { code, verifier } = await app.signIn();
+      await appSession(code, verifier);
+      onSignedIn();
+    } catch (error) {
+      onProblem(explain(error));
+      setWaiting(false);
+    }
+  }
+
+  return (
+    <>
+      <Button variant="primary" size="lg" className="w-full" onClick={() => void begin()}>{waiting ? "Open the browser again" : "Sign in with your browser"}</Button>
+      {waiting && <p role="status" className="m-0 mt-3 text-13 text-ink-2">Finish signing in in your browser, then come back here.</p>}
+    </>
   );
 }
 

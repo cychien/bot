@@ -2,9 +2,10 @@
 // this machine loads again through the owner's computer (detours.ts), so nobody has to know that it did.
 import { setTimeout as delay } from "node:timers/promises";
 import type { Companion } from "../companion/companion.ts";
+import { siteOf } from "../companion/site.ts";
 import { Cdp } from "./cdp.ts";
 import { LOAD_MS, LOOK_MS, type Opened, type Page, SHOWN, refused } from "./chrome.ts";
-import { type Detours, siteOf } from "./detours.ts";
+import type { Detours } from "./detours.ts";
 
 /** How a page came: as always, or through the owner's computer. `away` waits for that computer, and `refused` has no way
  * left. */
