@@ -9,12 +9,17 @@ import {
   type CellState,
   DEFAULT_SETTINGS,
   HOLD_MS,
+  MOVE_AFTER_MS,
   type Resident,
-  WAKE_SETTLE_MS,
+  SETTLE_MS,
+  SOUND_ASLEEP_MS,
   admit,
   alerts,
   hasRoomFor,
   left,
+  moved,
+  movesAt,
+  newResident,
   occupied,
   place,
   reconcile,
@@ -25,11 +30,16 @@ import {
   sparesToMake,
   standing,
   standingChangesAt,
+  startMove,
+  stillSlow,
   stock,
   storedSettings,
   suspended,
+  toMove,
   toSuspend,
+  usualWake,
   victim,
+  woken,
 } from "../src/pool";
 
 const SLEEP = DEFAULT_SETTINGS.sleep;
@@ -39,11 +49,11 @@ const SHARE = 10;
 const T = 1_000_000;
 
 function load(cell: string, over: Partial<CellLoad> = {}): CellLoad {
-  return { provider: "sprites", cell, settings: { ...OPEN }, stock: { sellable: 2, reserved: 1, free: 1 }, accountBots: 0, perAccount: 2, spares: 0, peakRunning: 0, runningLimit: 2, ...over };
+  return { provider: "sprites", cell, settings: { ...OPEN }, stock: { sellable: 2, reserved: 1, free: 1 }, accountBots: 0, perAccount: 2, spares: 0, peakRunning: 0, runningLimit: 2, stillSlow: 0, ...over };
 }
 
 function resident(machine: string, over: Partial<Resident> = {}, account = "owner"): Resident {
-  return { machine, owner: { account: account as AccountId, bot: machine as BotId }, phase: "asleep", generation: 0, report: null, idleSince: null, since: 0, ...over };
+  return { ...newResident(machine, { account: account as AccountId, bot: machine as BotId }, 0), ...over };
 }
 
 function cell(residents: Resident[], limit = 2, settings: CellSettings = OPEN): CellState {
@@ -87,7 +97,7 @@ describe("settings", () => {
     };
     expect(storedSettings(old)).toEqual({
       pool: { freeSlotMargin: 2, alertAt: 0.8 },
-      sleep: { idleTimeoutMs: 20_000, watchWindowMs: 10_000, lingerMs: 60_000, prewakeMs: 15_000 },
+      sleep: { idleTimeoutMs: 20_000, watchWindowMs: 10_000, lingerMs: 60_000, prewakeMs: 15_000, slowWakeMs: 3_500 },
       providers: { sprites: { perAccount: 10 } },
       cellDefaults: { reserve: 2, spares: 1, state: "open" },
     });
@@ -317,10 +327,36 @@ describe("reports and sleep", () => {
     expect(toSuspend(s, SLEEP, 0, T - 1)).toEqual([]);
   });
 
+  it("trusts the provider's list on a suspending machine only once its suspend is long over", () => {
+    const s = cell([resident("m1", { phase: "suspending", generation: 3, since: T }), resident("m2", { phase: "suspending", generation: 5, since: T })]);
+    const listed = { names: ["m2"], running: 1, runningLimit: 2 };
+    const waited = admit(s, "m1", "message", null, SLEEP, SHARE, T).state;
+    const under = reconcile(waited, listed, SHARE, T + SETTLE_MS.suspending - 1);
+    expect(phases(under.state)).toEqual({ m1: "suspending/3", m2: "suspending/5" });
+    expect([under.admitted, under.ended]).toEqual([[], []]);
+    const over = reconcile(waited, listed, SHARE, T + SETTLE_MS.suspending);
+    expect(phases(over.state)).toEqual({ m1: "waking/4", m2: "running/6" });
+    expect(over.admitted).toEqual([{ machine: "m1", generation: 4, why: "message", warm: null }]);
+  });
+
+  it("trusts no list on a machine that changed after it was asked for, or whose slow wake may still be under way", () => {
+    const s = cell(
+      [
+        resident("m1", { phase: "running", generation: 2, report: busyReport(2), since: T + 1 }),
+        resident("m2", { phase: "asleep", generation: 5, since: T + 1 }),
+        resident("m3", { phase: "waking", generation: 7, since: T - 25_000 }),
+      ],
+      4,
+    );
+    const r = reconcile(s, { names: ["m2"], running: 1, runningLimit: 4 }, SHARE, T);
+    expect(phases(r.state)).toEqual({ m1: "running/2", m2: "asleep/5", m3: "waking/7" });
+    expect(r.ended).toEqual([]);
+  });
+
   it("reconciles against what the provider runs: missing ones end, unknown ones count busy, waiters get freed slots", () => {
     const s = cell([
       resident("m1", { phase: "running", generation: 2, report: { ...idleReport(2), busy: ["turn"] } }),
-      resident("m2", { phase: "waking", generation: 5, since: T - WAKE_SETTLE_MS + 1 }),
+      resident("m2", { phase: "waking", generation: 5, since: T - SETTLE_MS.waking + 1 }),
       resident("m3", { generation: 1 }),
       resident("m4", { generation: 8 }),
     ]);
@@ -330,8 +366,8 @@ describe("reports and sleep", () => {
     expect(phases(r.state)).toEqual({ m1: "asleep/2", m2: "waking/5", m3: "running/2", m4: "asleep/8" });
     expect(r.admitted).toEqual([]);
     expect(r.drift).toBe(0);
-    const later = reconcile(r.state, { names: ["m3"], running: 1, runningLimit: 2 }, SHARE, T + WAKE_SETTLE_MS);
-    expect(later.ended).toEqual([{ machine: "m2", generation: 5, at: T + WAKE_SETTLE_MS }]);
+    const later = reconcile(r.state, { names: ["m3"], running: 1, runningLimit: 2 }, SHARE, T + SETTLE_MS.waking);
+    expect(later.ended).toEqual([{ machine: "m2", generation: 5, at: T + SETTLE_MS.waking }]);
     expect(later.admitted).toEqual([{ machine: "m4", generation: 9, why: "message", warm: null }]);
     expect(reconcileEveryMs(later.state)).toBe(30_000);
     expect(reconcileEveryMs(cell([resident("m1")]))).toBe(600_000);
@@ -419,5 +455,81 @@ describe("an account's share: its bots wait only behind its own", () => {
     expect(answers.filter((a) => a.kind === "go")).toHaveLength(6);
     expect(answers.filter((a) => a.kind === "wait").every((a) => a.kind === "wait" && a.behind === "account")).toBe(true);
     expect(occupied(s)).toBe(6);
+  });
+});
+
+describe("bots on slow hosts", () => {
+  const HOUR = 60 * 60_000;
+  const NOW = 30 * 24 * HOUR;
+  const host = (wakes: number[], moves = 0, movedAt = 0) => ({ wakes, moves, movedAt });
+  const slept = (m: string, over: Partial<Resident> = {}) => resident(m, { since: NOW - HOUR, restartable: true, host: host([4_000, 4_200, 3_900]), ...over });
+  const due = (r: Resident, sleep = SLEEP) => (movesAt(r, sleep, NOW) ?? Infinity) <= NOW;
+
+  it("goes by the middle one of the last five wakes, once three tell", () => {
+    let s = cell([resident("m1")]);
+    const usual = () => usualWake(s.residents.get("m1")!.host);
+    for (const [ms, expected] of [[9_000, null], [4_000, null], [1_000, 4_000], [2_000, 4_000], [2_100, 2_100], [2_200, 2_100]] as const) {
+      s = woken(s, "m1", ms, HOUR);
+      expect(usual()).toBe(expected);
+    }
+    expect(s.residents.get("m1")!.host.wakes).toEqual([2_200, 2_100, 2_000, 1_000, 4_000]);
+  });
+
+  it("does not go by a wake that waited for the machine to fall asleep, or found it awake", () => {
+    const s = cell([resident("m1")]);
+    expect(woken(s, "m1", 6_000, SOUND_ASLEEP_MS - 1)).toBe(s);
+    expect(woken(s, "m1", 700, HOUR)).toBe(s);
+    expect(woken(s, "m1", 6_000, SOUND_ASLEEP_MS).residents.get("m1")!.host.wakes).toEqual([6_000]);
+  });
+
+  it("moves a bot only where it usually wakes slowly, after half an hour asleep, and nothing it left running would end", () => {
+    expect(due(slept("m1"))).toBe(true);
+    expect(movesAt(slept("m1", { since: NOW - 60_000 }), SLEEP, NOW)).toBe(NOW - 60_000 + MOVE_AFTER_MS);
+    for (const [why, over] of Object.entries({
+      "one slow wake": { host: host([9_000]) },
+      "a slow wake among quick ones": { host: host([9_000, 2_000, 2_100]) },
+      "something runs there": { restartable: false },
+      awake: { phase: "running" },
+      "falling asleep": { phase: "suspending" },
+      "a spare": { owner: null },
+    } satisfies Record<string, Partial<Resident>>)) {
+      expect(due(slept("m1", over)), why).toBe(false);
+    }
+    expect(due(slept("m1"), { ...SLEEP, slowWakeMs: 0 }), "turned off").toBe(false);
+  });
+
+  it("gives up after three moves in a row, says so, and tries again a week later", () => {
+    const wakes = [4_000, 4_000, 4_000];
+    expect(due(slept("m1", { host: host(wakes, 2, NOW - HOUR) }))).toBe(true);
+    const given = slept("m1", { host: host(wakes, 3, NOW - HOUR) });
+    expect(due(given)).toBe(false);
+    expect(stillSlow(given, SLEEP, NOW)).toBe(true);
+    expect(due(slept("m1", { host: host(wakes, 3, NOW - 8 * 24 * HOUR) }))).toBe(true);
+    expect(alerts([load("a", { stillSlow: 1 })], DEFAULT_SETTINGS.pool)).toEqual(["a has 1 bot that still wakes slowly after 3 moves to other hosts. Runtime updates shows how long each takes."]);
+  });
+
+  it("moves the one asleep the longest first, never with a wake waiting or on the last free slots", () => {
+    const both = [slept("m1"), slept("m2", { since: NOW - 2 * HOUR })];
+    expect(toMove(cell(both), SLEEP, 1, NOW)).toBe("m2");
+    expect(toMove({ ...cell(both), waiting: [{ machine: "m3", why: "message", warm: null, at: NOW }] }, SLEEP, 1, NOW)).toBe(null);
+    expect(toMove(cell([...both, resident("m3", { phase: "running" })]), SLEEP, 1, NOW)).toBe(null);
+  });
+
+  it("has a wake wait for the move, then starts it, and learns the new host from the wakes there", () => {
+    const moving = startMove(cell([slept("m1", { generation: 4, host: host([4_000, 4_000, 4_000], 1, NOW - HOUR) })]), "m1", NOW);
+    const asked = admit(moving, "m1", "message", "s1", SLEEP, SHARE, NOW + 1);
+    expect(asked.admission).toMatchObject({ kind: "wait" });
+    const there = moved(asked.state, "m1", NOW + 2);
+    expect(there.residents.get("m1")!.host).toEqual(host([], 2, NOW + 2));
+    const done = suspended(there, "m1", SHARE, NOW + 2);
+    expect(done.admitted).toEqual([{ machine: "m1", generation: 5, why: "message", warm: "s1" }]);
+    expect(done.state.residents.get("m1")).toMatchObject({ phase: "waking", restartable: false });
+  });
+
+  it("asks no more of one that stayed after all, until its next sleep", () => {
+    const s = cell([slept("m1")]);
+    const stayed = suspended(startMove(s, "m1", NOW), "m1", SHARE, NOW).state.residents.get("m1")!;
+    expect(stayed).toMatchObject({ phase: "asleep", host: s.residents.get("m1")!.host });
+    expect(movesAt(stayed, SLEEP, NOW)).toBe(null);
   });
 });

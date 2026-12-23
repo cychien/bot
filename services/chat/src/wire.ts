@@ -113,6 +113,9 @@ export type DeskFrame =
   /** The owner closed the session's tab: end its process once it has nothing left to do. The session resumes on its next
    * turn. Sent only to a box with the `release` cap. */
   | { t: "release"; session: SessionId }
+  /** The machine sleeps next, unless work comes first: get ready to wake quickly, then say `rested`. Sent only to a box
+   * with the `rest` cap. */
+  | { t: "rest" }
   /** Durable frames up to `seq` arrived; the box may forget them. */
   | { t: "ack"; seq: number }
   /** The answer to `hello`: the Desk's view of the plan's usage limit, so a box does not start turns into it. `caps`
@@ -288,6 +291,9 @@ export type BoxFrame =
   | { t: "retire" }
   /** Current work on every change and after each welcome, including before the pool takes over the lease. */
   | { t: "busy"; why: BusyReason[] }
+  /** Not durable: the answer to `rest`. The machine is as ready to sleep as it gets, or work came. `restartable`: a
+   * restart of the machine would end nothing the bot left running there. */
+  | { t: "rested"; restartable?: true }
   /** Not durable: the slash commands Claude Code offers on this Sprite, its skills with their descriptions, sent when
    * they change and on every link open. */
   | { t: "commands"; commands: Command[] }
@@ -683,6 +689,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return id(f.session) ? { t: "stop", session: f.session } : null;
     case "release":
       return id(f.session) ? { t: "release", session: f.session } : null;
+    case "rest":
+      return { t: "rest" };
     case "ack":
       return count(f.seq) ? { t: "ack", seq: f.seq } : null;
     case "welcome":
@@ -736,7 +744,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release" || c === "rest") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),
@@ -795,6 +803,8 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return { t: "retire" };
     case "leaving":
       return { t: "leaving" };
+    case "rested":
+      return { t: "rested", ...(f.restartable === true ? { restartable: true } : {}) };
     case "renew":
       return typeof f.token === "string" && f.token.length <= 256 && f.token.startsWith("bks1.") ? { t: "renew", token: f.token } : null;
     case "busy":

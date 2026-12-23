@@ -66,6 +66,8 @@ export class NativeInteraction {
 }
 
 export type HarnessEvent =
+  /** It started: the next turn no longer waits for that. */
+  | { t: "ready" }
   /** The harness named a new session itself; the supervisor journals it so the session resumes. */
   | { t: "native"; id: string }
   | { t: "started"; turn: TurnId; at: number }
@@ -96,6 +98,10 @@ export interface Background {
 /** One session's live process on one harness. */
 export interface HarnessSession {
   readonly harness: HarnessId;
+  /** The harness's own id for the conversation, null until it says it. One not begun yet has it before it can be resumed,
+   * which is what the `native` event tells. */
+  readonly native: string | null;
+  readonly pid: number | undefined;
   readonly closing?: boolean;
   /** Start a turn. One at a time: the supervisor sends the next after `finished`. */
   send(turn: TurnInput): void;
@@ -128,6 +134,8 @@ export interface Harness {
   transcriptFile(native: string): string | null;
   /** The model whole transcript lines name last, by the owner's `/model` or a reply run on it; null when none does. */
   modelIn(text: string): string | null;
+  /** The files its CLI goes through a piece at a time, such as its databases, for the box to read ahead (readahead.ts). */
+  reads(): Promise<string[]>;
 }
 
 export interface TerminalOpen {

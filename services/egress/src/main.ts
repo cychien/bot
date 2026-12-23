@@ -6,4 +6,4 @@ if (!secret || secret.length < 32) {
   process.exit(1);
 }
 const port = Number(process.env.PORT ?? 8080);
-relay({ secret, timing: (sample) => console.log(JSON.stringify(sample)) }).listen(port, "::", () => console.log(`egress: relaying to chatgpt.com on :${port}`));
+relay({ secret, instance: process.env.FLY_MACHINE_ID, timing: (sample) => console.log(JSON.stringify(sample)) }).listen(port, "::", () => console.log(`egress: relaying to chatgpt.com on :${port}`));

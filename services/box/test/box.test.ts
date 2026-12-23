@@ -8,6 +8,7 @@ import { type Server, createServer } from "node:http";
 import { type AddressInfo, type Socket, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 import { WebSocket, WebSocketServer } from "ws";
 import { catalog, installOf } from "../../chat/src/abilities.ts";
@@ -117,7 +118,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files", "release"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files", "release", "rest"], harnesses: ["claude", "codex"] });
   });
 
   test("a reconnect says which settings it runs", async () => {
@@ -386,15 +387,15 @@ describe("box against a fake Desk", () => {
       gateway.close();
     });
 
-    async function turn(id: string, fresh: boolean): Promise<void> {
-      desk.send({ t: "turn", turn: id, session: { id: S1, fresh, harness: "codex" }, text: "hi" });
+    async function turn(id: string, fresh: boolean, session = S1): Promise<void> {
+      desk.send({ t: "turn", turn: id, session: { id: session, fresh, harness: "codex" }, text: "hi" });
       await desk.until(id, () => desk.finished(id) !== undefined);
     }
 
-    /** What Codex keeps open between turns, opened at the address its process was given. */
-    async function modelSocket(): Promise<WebSocket> {
+    /** What Codex keeps open for a conversation between turns, opened at the address its process was given. */
+    async function modelSocket(thread = daemon.journal.native(S1, "codex")!): Promise<WebSocket> {
       const base = /openai_base_url=\\"(https:[^"\\]+)/.exec(readFileSync(join(root, "codex.jsonl"), "utf8"))![1]!;
-      const socket = new WebSocket(`${base.replace("https:", "wss:")}/responses`, { rejectUnauthorized: false });
+      const socket = new WebSocket(`${base.replace("https:", "wss:")}/responses`, { rejectUnauthorized: false, headers: { "thread-id": thread } });
       socket.on("error", () => {});
       await once(socket, "open");
       return socket;
@@ -442,6 +443,23 @@ describe("box against a fake Desk", () => {
         assert.equal(live(), 1);
       });
     }
+
+    test("are open again for the conversations that still have a process, one not begun included", async (t) => {
+      const { supervisor } = daemon;
+      await turn("c:other", true, S2);
+      desk.send({ t: "warm", session: { id: "33333333-3333-4333-8333-333333333333", fresh: true, harness: "codex" } });
+      await desk.until("the process that stands by", () => supervisor.natives().length === 3);
+      for (const thread of supervisor.natives()) await modelSocket(thread);
+      const asked: string[] = [];
+      models.on("connection", (_socket, request) => asked.push(String(request.headers["thread-id"])));
+      desk.send({ t: "release", session: S2 });
+      await desk.until("the end of its process", () => supervisor.sessions().length === 2);
+      await sleepFor(t, 60_000);
+      await desk.until("the upstream halves", () => asked.length >= 2);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.deepEqual(asked.sort(), supervisor.natives().sort());
+      assert.ok(!asked.includes(daemon.journal.native(S2, "codex")!));
+    });
 
     test("are never ended under a running turn", async (t) => {
       const socket = await modelSocket();
@@ -1018,6 +1036,46 @@ describe("box against a fake Desk", () => {
     assert.equal(starts().length, 1);
   });
 
+  const rested = () => desk.frames.filter((f) => f.t === "rested").length;
+
+  for (const harness of ["claude", "codex"] as const) {
+    test(`asked to rest, says so once its ${harness} process has started`, async () => {
+      const { supervisor } = await boot(config(), env({ FAKE_CODEX_START_MS: "300" }));
+      await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+      desk.send({ t: "warm", session: { id: S1, fresh: true, harness } });
+      await desk.until("the process", () => supervisor.starting());
+      desk.send({ t: "rest" });
+      await desk.until("rested", () => rested() === 1);
+      assert.equal(supervisor.starting(), false);
+    });
+  }
+
+  test("a message ends the rest at once", async () => {
+    const { supervisor } = await boot(config(), env({ FAKE_CODEX_START_MS: "5000" }));
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "warm", session: { id: S1, fresh: true, harness: "codex" } });
+    await desk.until("the process", () => supervisor.starting());
+    desk.send({ t: "rest" });
+    desk.send({ t: "turn", turn: "c:one", session: { id: S2, fresh: true }, text: "hi" });
+    await desk.until("rested", () => rested() === 1, 2_000);
+    assert.equal(supervisor.starting(), true);
+    await desk.until("finished", () => desk.finished("c:one") !== undefined);
+  });
+
+  test("a rest ends with its link", async () => {
+    const { supervisor } = await boot(config(), env({ FAKE_CODEX_START_MS: "2000" }));
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "warm", session: { id: S1, fresh: true, harness: "codex" } });
+    await desk.until("the process", () => supervisor.starting());
+    desk.send({ t: "rest" });
+    desk.drop();
+    await desk.until("the next link", () => desk.connections === 2 && desk.connected);
+    assert.equal(supervisor.starting(), true);
+    await desk.until("the process started", () => !supervisor.starting());
+    await delay(500);
+    assert.equal(rested(), 0);
+  });
+
   test("a closed tab's process ends once its work is done, and its next message resumes the session", async () => {
     const { supervisor } = await boot();
     await desk.until("hello", () => desk.connected && desk.frames.length > 0);
@@ -1468,6 +1526,29 @@ describe("a conversation's harness", () => {
     assert.deepEqual(supervisor.sessions().sort(), [first, second, unused].sort());
   });
 
+  test("at rest, keeps the process of a conversation not begun when one begun earlier has a new process too", async (t) => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const seen = recorder();
+    let now = Date.now();
+    const supervisor = new Supervisor(c, journal, seen.out, undefined, () => now, env());
+    t.after(async () => {
+      await supervisor.shutdown();
+      journal.close();
+    });
+    supervisor.turn({ t: "turn", turn: "c:first", session: { id: S1, fresh: true }, text: "hi" });
+    await until("the reply", () => seen.frames.some((f) => f.t === "finished"));
+    const next = { id: S2, fresh: true };
+    supervisor.warm(next);
+    await until("its process", () => supervisor.canReuse(next));
+    now += 100;
+    supervisor.stop(S1);
+    await until("the process after the Stop", () => starts().length === 3 && supervisor.canReuse({ id: S1, fresh: false }));
+    now += 5_000;
+    supervisor.reap();
+    assert.ok(supervisor.canReuse(next) && supervisor.canReuse({ id: S1, fresh: false }));
+  });
+
   test("a night asleep does not end a process: only its waking idle time counts", async t => {
     const c = config();
     const journal = Journal.open(join(c.home, "journal.jsonl"));
@@ -1497,6 +1578,25 @@ describe("a conversation's harness", () => {
     assert.equal(starts().length, 1);
     pass(200_000);
     await until("the end of the process", () => supervisor.sessions().length === 0);
+  });
+
+  test("reads ahead what a harness needs from the disk whenever one starts, and once the machine woke with one", async () => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const ahead: string[] = [];
+    const supervisor = new Supervisor(c, journal, recorder().out, undefined, undefined, env(), (harness, runs) => void ahead.push(`${harness.id} ${runs ? "runs" : "starts"}`));
+    try {
+      supervisor.slept(60_000);
+      assert.deepEqual(ahead, []);
+      supervisor.warm({ id: S1, fresh: true, harness: "codex" });
+      supervisor.warm({ id: S2, fresh: true, harness: "codex" });
+      assert.deepEqual(ahead, ["codex starts", "codex starts"]);
+      supervisor.slept(60_000);
+      assert.deepEqual(ahead, ["codex starts", "codex starts", "codex runs"]);
+    } finally {
+      await supervisor.shutdown();
+      journal.close();
+    }
   });
 
   test("routes Codex questions to the owner's chat once, separately from progress and replies", async () => {

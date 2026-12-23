@@ -85,7 +85,7 @@ else process.stdin.once("data", () => console.log(JSON.stringify({ type: "contro
   assert(!records.has("releases/3.json"));
 });
 
-async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "harness" | "session") {
+async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "harness" | "session", { onRefusal = (_port: number) => {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), "runtime-"));
   const box = join(home, ".agents/box");
   const root = join(box, "runtime/base");
@@ -114,7 +114,8 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
     if (req.url === "/v1/machine/session" && req.headers.authorization === "Bearer " + locator) {
       if (!refusedAtStartup) {
         refusedAtStartup = true;
-        return res.writeHead(503).end();
+        res.writeHead(503).end();
+        return onRefusal(doorbellPort);
       }
       if (sessionsIssued++) {
         expiresAt = Date.now() + 900_000;
@@ -212,6 +213,20 @@ test("a managed launcher retries a failed startup lease and keeps its session ou
   const logged = readFileSync(join(home, "claude.log"), "utf8");
   assert.match(logged, /local-[a-f0-9]{64}/);
   assert.doesNotMatch(logged, /bkl1\.|bks1\.|test-claude|test-tools/);
+});
+
+test("a managed launcher refused at startup starts the box as soon as a ring brings it a session", async t => {
+  let rangAt = 0;
+  const { desk } = await machine(t, "session", {
+    onRefusal: (port) => void setTimeout(() => {
+      rangAt = Date.now();
+      void fetch("http://127.0.0.1:" + port + "/doorbell", { method: "POST", body: "{}" });
+    }, 200),
+  });
+  const waited = Date.now() - rangAt;
+  assert.ok(waited < 3_000, `the first turn started ${waited} ms after the ring`);
+  await desk.until("the reply", () => !!desk.finished("one"));
+  assert.equal(desk.connections, 1);
 });
 
 test("a machine whose session ran out in its sleep is back on the link with a new one before any doorbell", async t => {

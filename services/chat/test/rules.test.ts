@@ -433,6 +433,9 @@ describe("wire", () => {
     }
     expect(parseBoxFrame('{"t":"reseed","turn":"c:1"}')).toEqual({ t: "reseed", turn: "c:1" });
     expect(parseBoxFrame('{"t":"reseed"}')).toBeNull();
+    expect(parseBoxFrame('{"t":"rested"}')).toEqual({ t: "rested" });
+    expect(parseBoxFrame('{"t":"rested","restartable":true}')).toEqual({ t: "rested", restartable: true });
+    expect(parseBoxFrame('{"t":"rested","restartable":"yes"}')).toEqual({ t: "rested" });
   });
 
   it("a welcome's open turns and a box's forgotten answer parse, a lost interrupt keeps its reason, and junk is dropped or null", () => {

@@ -2,7 +2,7 @@
 // sessions it started, and the durable frames the Desk has not acked yet. It is what makes delivery idempotent on the
 // box's side: a turn the Desk sends twice is accepted once, and a frame produced while the link was down is sent when
 // it comes back.
-import { closeSync, existsSync, fsyncSync, ftruncateSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { closeSync, existsSync, fsync, fsyncSync, ftruncateSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import type { DurableBoxFrame, HarnessId, SessionId, TurnId } from "../../chat/src/wire.ts";
 
 export type Entry =
@@ -59,6 +59,8 @@ export class Journal {
   private readonly terminals = new Map<SessionId, TerminalEntry>();
   private acked = 0;
   private highest = 0;
+  private unsynced = false;
+  private syncing = false;
 
   private constructor(path: string) {
     this.path = path;
@@ -119,11 +121,26 @@ export class Journal {
     return this.terminals.get(session) ?? null;
   }
 
-  /** Append and fsync, then apply in memory. */
+  /** Append, then apply in memory. What is appended outlives this process. It outlives the machine once the disk has it
+   * too, which nothing waits for: right after a wake that can take a second. What a machine that dies in it had accepted
+   * comes again from the Desk, or is not known here when the Desk names it, and ends there as interrupted. */
   record(entry: Entry): void {
     writeSync(this.fd, JSON.stringify(entry) + "\n");
-    fsyncSync(this.fd);
+    this.unsynced = true;
+    this.sync();
     this.apply(entry);
+  }
+
+  private sync(): void {
+    if (this.syncing || !this.unsynced) return;
+    this.unsynced = false;
+    this.syncing = true;
+    const { fd } = this;
+    fsync(fd, (error) => {
+      if (error && fd === this.fd) console.error("box: journal:", error);
+      this.syncing = false;
+      this.sync();
+    });
   }
 
   /** The next durable frame's number: one more than the highest ever written. */
@@ -171,7 +188,7 @@ export class Journal {
     writeSync(fd, entries.map((e) => JSON.stringify(e) + "\n").join(""));
     fsyncSync(fd);
     closeSync(fd);
-    closeSync(this.fd);
+    this.close();
     renameSync(next, this.path);
     this.fd = openSync(this.path, "a");
     this.turns.clear();
@@ -180,6 +197,8 @@ export class Journal {
 
   close(): void {
     closeSync(this.fd);
+    this.fd = -1;
+    this.unsynced = false;
   }
 
   private finished(turn: TurnId, at: number): void {

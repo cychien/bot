@@ -30,11 +30,11 @@ form.settings td { vertical-align: middle; } form.settings table input { width: 
 form.settings table button { padding: 4px 10px; margin-left: 6px; font-size: 0.85rem; }
 form.settings th, form.settings td { white-space: nowrap; } form.settings td .wrap { white-space: normal; } .with-cap { display: flex; align-items: center; gap: 6px; }
 .cap { font-size: 0.8rem; white-space: nowrap; }
-.setting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 16px 0; }
+.setting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 16px 0; align-items: end; }
 .setting { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; } .setting span:empty { display: none; } .setting span { color: var(--muted); }
 details { margin-top: 24px; } summary { cursor: pointer; color: var(--muted); } details table { margin-top: 8px; }
 .copy { display: flex; gap: 6px; } .copy input { min-width: 0; flex: 1; font-size: 0.85rem; } .copy button { padding: 4px 10px; font-size: 0.85rem; }
-.runtime td:first-child { overflow-wrap: anywhere; }
+.nowrap, .runtime th, .runtime td:last-child { white-space: nowrap; } .runtime td:first-child { overflow-wrap: anywhere; }
 .runtime .failed { color: var(--danger); }
 .runtime .current { color: var(--accent); }
 @media (max-width: 640px) {
@@ -43,7 +43,7 @@ details { margin-top: 24px; } summary { cursor: pointer; color: var(--muted); } 
   .runtime tr { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 10px; border-bottom: 1px solid var(--line); padding: 12px 0; }
   .runtime td { padding: 0; border: none; }
   .runtime td:first-child { grid-column: 1 / 3; }
-  .runtime td:last-child { grid-row: 1; grid-column: 3; text-align: right; }
+  .runtime td:last-child { grid-row: 1; grid-column: 3; text-align: right; white-space: normal; }
   .runtime td:nth-child(2)::before, .runtime td:nth-child(3)::before, .runtime td:nth-child(4)::before { display: block; color: var(--muted); }
   .runtime td:nth-child(2)::before { content: "Box"; }
   .runtime td:nth-child(3)::before { content: "Claude Code"; }
@@ -236,7 +236,7 @@ const seconds = (ms: number) => String(ms / 1000);
 export function runtimeSection(pool: PoolView, target?: Release | null): string {
   const desired = target === undefined ? "Release unavailable" : target === null ? "No release published"
     : [`Release ${target.revision}`, `box ${target.box.version.slice(0, 10)}`, target.claude && `Claude Code ${target.claude.version}`, target.codex && `Codex ${target.codex.version}`].filter(Boolean).join(" · ");
-  const rows = pool.cells.flatMap((cell) => cell.residents.map(({ machine, bot, phase, runtime }) => {
+  const rows = pool.cells.flatMap((cell) => cell.residents.map(({ machine, bot, phase, wakeMs, runtime }) => {
     const stale = target && runtime && runtime.revision < target.revision;
     const tone = stale || !runtime ? "" : ["failed", "rolled-back"].includes(runtime.phase) ? "failed" : target && runtime.phase === "current" ? "current" : "";
     const status = !bot ? "Spare" : !runtime ? "Awaiting setup" : stale ? "Pending" : ({
@@ -244,7 +244,7 @@ export function runtimeSection(pool: PoolView, target?: Release | null): string 
       switching: "Starting", "rolled-back": "Rolled back", failed: "Update failed",
     })[runtime.phase];
     return [
-      `<strong>${e(bot ?? machine)}</strong><br><span class="muted">${e(bot ? machine + " · " : "")}${e(phase)}</span>`,
+      `<strong>${e(bot ?? machine)}</strong><br><span class="muted">${e(bot ? machine + " · " : "")}${e(phase)}${wakeMs === null ? "" : ` · <span class="nowrap">wakes in ${(wakeMs / 1000).toFixed(1)} s</span>`}</span>`,
       runtime ? e(runtime.box.slice(0, 10)) : "-",
       e(runtime?.claude ?? "-"),
       e(runtime?.codex ?? "-"),
@@ -291,6 +291,7 @@ function machinesSection(pool: PoolView): string {
          ${field("watchWindowS", "Watch window, seconds", seconds(s.sleep.watchWindowMs))}
          ${field("lingerS", "Stay awake after an answer still in front, seconds", seconds(s.sleep.lingerMs))}
          ${field("prewakeS", "Prewake, seconds", seconds(s.sleep.prewakeMs))}
+         ${field("slowWakeS", "Move bots that wake slower than, seconds (0: never)", seconds(s.sleep.slowWakeMs))}
          ${field("freeSlotMargin", "Free slots per cell", s.pool.freeSlotMargin)}
          ${field("alertAt", "Alert at share of slots", s.pool.alertAt, "0.05")}
        </div>

@@ -19,7 +19,7 @@ import type { LatencyRecord } from "../../telemetry/src/contract";
 import { clientDevice, resolveBot } from "../../gateway/src/principal";
 import { FOUNDER, accountId, type AccountId, type BotId, type Identity } from "../../gateway/src/identity";
 import { isBotAttachment } from "./attachments";
-import { type Generation, type Hold, type LivenessReport, type MachineRef, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
+import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
 import { DEFAULT_SKILLS } from "./defaultSkills";
@@ -51,6 +51,7 @@ import {
   DOORBELL_TRIES,
   OPEN_AGAIN_MS,
   type Project,
+  REST_MS,
   RING_AGAIN_MS,
   IN_LINE_RING_MS,
   type Session,
@@ -104,6 +105,10 @@ interface Attachment {
   files?: boolean;
   /** The box ends a session's process when told its tab was closed (its hello's `release` cap). */
   release?: boolean;
+  /** The box gets its machine ready before a sleep (its hello's `rest` cap). */
+  rest?: boolean;
+  /** No conversation had a process as the box said hello: it started anew. */
+  anew?: boolean;
   synced?: number;
   sprite: string;
   token: string;
@@ -270,6 +275,8 @@ export class Desk extends DurableObject<Env> {
   /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
   private readonly rechecks = new Map<WebSocket, Promise<boolean>>();
   private readonly fileAsks = new Map<string, FileAsk>();
+  /** Who waits for a box to get its machine ready to sleep, by Sprite. */
+  private readonly resting = new Map<string, ((restartable: boolean) => void)[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -396,7 +403,7 @@ export class Desk extends DurableObject<Env> {
         this.warningsRead(focus.tab, now);
         if (frame.composing || (frame.opened && this.wakesOnOpening(focus.bot, now))) {
           this.touched(focus.bot, now);
-          focus.pendingWarm = this.prewake(focus.bot, focus.tab, now) === "sync";
+          focus.pendingWarm = this.prewake(focus.bot, focus.tab, now);
           show();
         } else {
           this.liveness(focus.bot);
@@ -825,29 +832,32 @@ export class Desk extends DurableObject<Env> {
     return true;
   }
 
-  private prewake(bot: string, tabId: TabId, now: number): "sync" | void {
+  /** Start the process of the conversation a tab shows ahead of its next turn, waking the machine if it sleeps. Whether
+   * the box is still to be told, once it is linked and current. */
+  private prewake(bot: string, tabId: TabId, now: number): boolean {
     const project = this.project(bot);
-    if (!project || !reachable(project) || this.limitedUntil(now) !== null) return;
+    if (!project || !reachable(project) || this.limitedUntil(now) !== null) return false;
     const tab = this.tab(tabId);
-    if (!tab || tab.bot !== project.name || tab.closedAt !== null) return;
+    if (!tab || tab.bot !== project.name || tab.closedAt !== null) return false;
     const socket = this.socket(project.sprite);
     const row = this.projectRow(project.name)!;
     if (socket) {
       const caps = attachment(socket);
-      if (!caps.warm) return;
-      if (row.rev && caps.synced !== row.rev) return "sync";
-      if (tab.current && this.sql.exec("SELECT 1 FROM turns WHERE session = ? AND state != 'finished' LIMIT 1", tab.current).toArray().length) return;
+      if (!caps.warm) return false;
+      if (row.rev && caps.synced !== row.rev) return true;
+      if (tab.current && this.sql.exec("SELECT 1 FROM turns WHERE session = ? AND state != 'finished' LIMIT 1", tab.current).toArray().length) return false;
     } else {
       const rangAt = num(row.rang_at);
-      if (rangAt !== null && now - rangAt < RING_AGAIN_MS) return;
+      if (rangAt !== null && now - rangAt < RING_AGAIN_MS) return true;
     }
     const p = plan(tab, tab.current === null ? null : this.session(tab.current), () => this.nextSession(project), now);
-    if (p.session.writer !== "chat") return;
+    if (p.session.writer !== "chat") return false;
     if (p.kind === "start") {
       this.insertSession(p.session);
       this.sql.exec("UPDATE tabs SET current = ? WHERE id = ?", p.session.id, tab.id);
     }
     this.warm(project, this.ref(p.session), now, "intent");
+    return !socket;
   }
 
   /** The box is linked and current: warm the conversations someone is writing in, or else the next one. */
@@ -862,17 +872,34 @@ export class Desk extends DurableObject<Env> {
       if (now - state.checkedAt < TOKEN_RECHECK_MS) tabs.add(focus.tab);
     }
     for (const tab of tabs) this.prewake(project.name, tab, now);
-    if (tabs.size === 0) this.standBy(project.name);
+    if (tabs.size > 0) return;
+    if (attachment(ws).anew) this.prewakeLast(project.name, now);
+    this.standBy(project.name);
+  }
+
+  /** The conversation last spoken in is where the next message is likeliest. */
+  private prewakeLast(bot: string, now: number): void {
+    if (this.inFlight(bot)) return;
+    const [last] = this.sql
+      .exec<{ id: string }>("SELECT tabs.id FROM tabs JOIN sessions ON sessions.id = tabs.current WHERE tabs.bot = ? AND closed_at IS NULL AND fresh = 0 ORDER BY last_turn_at DESC LIMIT 1", bot)
+      .toArray();
+    if (last) this.prewake(bot, last.id, now);
   }
 
   /** While the bot's machine is up with nothing to do, start a process for its next new conversation, whose first turn
-   * then does not wait for one. */
+   * then does not wait for one. One that a person has open and has yet to write in is the next. */
   private standBy(bot: string): void {
     const project = this.project(bot);
     const socket = project && this.socket(project.sprite);
     if (!project || !socket || !attachment(socket).warm || !reachable(project) || this.inFlight(bot)) return;
     const row = this.projectRow(bot)!;
     if (row.rev && attachment(socket).synced !== row.rev) return;
+    for (const client of this.links(CLIENT_TAG)) {
+      const focus = focusOf(client);
+      const current = focus?.bot === bot && this.tab(focus.tab)?.current;
+      const session = current && this.session(current);
+      if (session && session.fresh && session.writer === "chat") return this.send(socket, { t: "warm", session: this.ref(session) });
+    }
     let standby = json<Standby | null>(row.standby);
     if (standby?.harness !== project.harness) {
       standby = { id: crypto.randomUUID(), harness: project.harness };
@@ -2057,6 +2084,7 @@ export class Desk extends DurableObject<Env> {
       if (project) {
         this.botChanged(project.name, ws);
         if (this.socket(project.sprite, ws) === null) {
+          this.rested(project.sprite, false);
           this.sql.exec("UPDATE projects SET box_busy = NULL WHERE name = ?", project.name);
           this.liveness(project.name);
         }
@@ -2232,6 +2260,7 @@ export class Desk extends DurableObject<Env> {
       if (project) this.botChanged(project.name, ws);
       return;
     }
+    if (frame.t === "rested") return this.rested(sprite, frame.restartable ?? false);
     if (frame.t === "busy") {
       const project = this.projectOfSprite(sprite);
       if (!project) return;
@@ -2609,7 +2638,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release") });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), anew: frame.hot.length === 0 });
     this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -3156,20 +3185,47 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** From the pool, through ChatRpc: before it suspends the bot, is it still idle? Fenced then: its link is closed,
-   * so new work asks the pool for a wake, which waits behind the suspend. */
-  async confirmIdle(bot: string, generation: Generation): Promise<"fenced" | "busy"> {
+   * so new work asks the pool for a wake, which waits behind the suspend. The box first gets ready to wake quickly, on
+   * an open link, so a message sent meanwhile is answered at once. */
+  async confirmIdle(bot: string, generation: Generation): Promise<IdleAnswer> {
     const project = this.project(bot);
     if (!project) return "fenced";
-    const row = this.projectRow(bot)!;
-    const answer = confirmIdle(this.facts(project), generation, num(row.generation), json<LivenessReport | null>(row.reported));
-    if (answer === "busy") {
+    const before = this.projectRow(bot)!.interacted_at;
+    const busy = (row: Record<string, SqlStorageValue>) =>
+      row.interacted_at !== before || confirmIdle(this.facts(project), generation, num(row.generation), json<LivenessReport | null>(row.reported)) === "busy";
+    const box = this.socket(project.sprite);
+    const restartable = box !== null && !busy(this.projectRow(bot)!) && (await this.rest(project.sprite, box));
+    const row = this.projectRow(bot);
+    if (!row) return "fenced";
+    if (busy(row)) {
       this.liveness(bot);
       return "busy";
     }
     this.sql.exec("UPDATE projects SET fenced = 1, held = 0 WHERE name = ?", bot);
     const socket = this.socket(project.sprite);
     if (socket) hangUp(socket, 1000, "sleeping");
-    return "fenced";
+    return restartable ? "restartable" : "fenced";
+  }
+
+  /** Has the box get its machine ready to sleep, and says whether a restart meanwhile would do no harm. */
+  private async rest(sprite: string, box: WebSocket): Promise<boolean> {
+    if (!attachment(box).rest) return false;
+    const asked = this.resting.get(sprite);
+    const waits = asked ?? [];
+    if (!asked) {
+      this.resting.set(sprite, waits);
+      this.send(box, { t: "rest" });
+    }
+    const late = setTimeout(() => this.rested(sprite, false), REST_MS);
+    const restartable = await new Promise<boolean>((done) => waits.push(done));
+    clearTimeout(late);
+    return restartable;
+  }
+
+  private rested(sprite: string, restartable: boolean): void {
+    const waits = this.resting.get(sprite) ?? [];
+    this.resting.delete(sprite);
+    for (const done of waits) done(restartable);
   }
 
   /** From the pool, through ChatRpc: a queued wake was admitted (its doorbell already rung). */

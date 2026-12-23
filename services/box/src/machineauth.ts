@@ -49,14 +49,20 @@ export class GatewayAuth {
     return this.leases && this.leases.expiresAt > this.now() ? this.leases[scope] : null;
   }
 
+  /** The machine is about to sleep: leaves its model sockets where they stay open. */
+  async leave(): Promise<void> {
+    await this.bridge?.leave();
+  }
+
   /** The machine slept, and a connection that died meanwhile still looks open: ends those that cannot be trusted. */
   awoke(slept: number): void {
     this.bridge?.awoke(slept);
   }
 
-  /** A turn is expected on a live process: have its model socket open before it asks. */
-  reopen(): void {
-    this.bridge?.reopen();
+  /** A turn is expected in one of `conversations`, by the ids their harness gave them: have its model socket open before
+   * it asks. */
+  reopen(conversations: readonly string[]): void {
+    this.bridge?.reopen(conversations);
   }
 
   close(): void {

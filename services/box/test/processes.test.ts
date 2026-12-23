@@ -1,0 +1,42 @@
+// What runs on the machine, read from Linux as it writes it.
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { describe, test } from "node:test";
+import { type Program, programFiles, programOf, restartable } from "../src/processes.ts";
+
+describe("a restart of the machine", () => {
+  const system: Program[] = [{ pid: 1, parent: 0, user: 0, startedAt: 54 }, { pid: 29, parent: 1, user: 997, startedAt: 124 }];
+  const launcher: Program = { pid: 39, parent: 0, user: 1001, startedAt: 131 };
+  const box: Program = { pid: 50, parent: 39, user: 1001, startedAt: 9000 };
+  const harness: Program = { pid: 61, parent: 50, user: 1001, startedAt: 9100 };
+  const own = [...system, launcher, box, harness];
+  const may = (all: Program[], harnesses = [harness.pid]) => restartable(all, box.pid, harnesses);
+
+  test("ends nothing for good where only the box, what started it, its harnesses and the system run", () => {
+    assert.equal(may(own), true);
+    assert.equal(may([...system, { ...box, parent: 1 }, harness]), true);
+  });
+
+  test("would end what the bot left running, whoever runs it now", () => {
+    assert.equal(may([...own, { pid: 70, parent: 1, user: 1001, startedAt: 9500 }]), false, "a server it started");
+    assert.equal(may([...own, { pid: 70, parent: 61, user: 1001, startedAt: 9500 }]), false, "one its harness still holds");
+    assert.equal(may([...own, { pid: 70, parent: 1, user: 105, startedAt: 9500 }]), false, "a database it installed");
+    assert.equal(may([...own, { pid: 20, parent: 0, user: 1001, startedAt: 90 }]), false, "one of the same user, however old");
+    assert.equal(may(own, []), false);
+  });
+
+  test("is refused where the box cannot see itself", () => {
+    assert.equal(may([]), false);
+  });
+});
+
+test("a program is told from the kernel's threads and from one that has ended, whatever its name holds", () => {
+  const status = (state: string, flags: number) => `70 (node (a) S 3) ${state} 39 70 70 0 -1 ${flags} 100 0 0 0 10 5 0 0 20 0 7 0 9500 1000000 300`;
+  assert.deepEqual(programOf(status("S", 4194560), 1001), { pid: 70, parent: 39, user: 1001, startedAt: 9500 });
+  assert.equal(programOf(status("Z", 4194560), 1001), null);
+  assert.equal(programOf(status("I", 0x200000 | 64), 0), null);
+});
+
+test("the files of the programs that run are told once each", { skip: !existsSync("/proc/self/exe") }, async () => {
+  assert.equal((await programFiles()).filter((file) => file === process.execPath).length, 1);
+});

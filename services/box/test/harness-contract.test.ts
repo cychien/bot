@@ -165,6 +165,15 @@ for (const [name, the] of HARNESSES) {
       assert.equal(spec.argv.some((arg) => arg === "--resume" || arg === "resume"), false);
     });
 
+    it("says once that it started, before a turn that waited for that begins", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "hello", choice: null });
+      await run.until("t1", () => run.finished("t1").length === 1);
+      assert.equal(run.events.filter((e) => e.t === "ready").length, 1);
+      assert.ok(run.events.findIndex((e) => e.t === "ready") < run.events.findIndex((e) => e.t === "started"));
+      await run.session.close("wait");
+    });
+
     it("finishes each sent turn exactly once, with its reply", async () => {
       const run = new Run(make());
       run.session.send({ turn: "t1", content: "hello", choice: null });
@@ -463,6 +472,14 @@ describe("the codex harness", () => {
     assert.equal(statSync(file).mode & 0o777, 0o600);
     open({ env: { BUCKY_OPENAI_KEY: "placeholder" }, config: {}, chatgpt: null });
     assert.equal(existsSync(file), false);
+  });
+
+  it("names the databases Codex goes through, wherever its home is", async () => {
+    const harness = new CodexHarness(config(), undefined, undefined, env());
+    assert.deepEqual(await harness.reads(), []);
+    mkdirSync(join(root, ".codex"), { recursive: true });
+    for (const name of ["state_5.sqlite", "state_5.sqlite-wal", "state_5.sqlite-shm", "config.toml"]) writeFileSync(join(root, ".codex", name), "");
+    assert.deepEqual((await harness.reads()).sort(), ["state_5.sqlite", "state_5.sqlite-wal"].map((name) => join(root, ".codex", name)));
   });
 
   it("leaves the TUI's own sign-in alone off the gateway", () => {

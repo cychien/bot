@@ -23,7 +23,9 @@ See [primitives and session behavior](../spec/primitives.md) for the current exe
 - `egress/`: Bucky's egress relay, a dependency-free Node server on Fly (`bucky-egress`, Ashburn). chatgpt.com refuses
   Workers egress, so the gateway's model proxy sends ChatGPT sign-in traffic through it, each request signed with the
   gateway's `EGRESS_RELAY_SECRET` (the relay's `RELAY_SECRET`). It forwards to chatgpt.com only, streams, carries
-  WebSocket upgrades, never follows a redirect, and stores nothing.
+  WebSocket upgrades, never follows a redirect, and writes nothing to disk. While a bot sleeps, it holds the bot's
+  model connections open in memory, for at most 55 minutes; a new release of the relay ends those, and the bot opens
+  new ones.
 - `sprites/`: the bot template's build, the provisioning script for a project's Sprite, and the `project` helper
   (list, SSH, destroy).
 

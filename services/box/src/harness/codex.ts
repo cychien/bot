@@ -3,6 +3,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { basename } from "node:path";
 import { createInterface } from "node:readline";
 import { CODEX_SIGN_IN, DETAIL_LIMIT, OPTIONS_LIMIT, workspaceUnauthorized, type ModelChoice, type Outcome, type Step, type TurnId, type TurnUsage, cut, effortValue, models } from "../../../chat/src/wire.ts";
@@ -156,8 +157,17 @@ export class CodexHarness implements Harness {
   }
 
   transcriptFile(native: string): string | null {
+    return codexRollout(this.codexHome(), native);
+  }
+
+  private codexHome(): string {
     const own = this.config.modelAuth.kind === "gateway" ? undefined : this.env.CODEX_HOME;
-    return codexRollout(own ?? join(this.env.HOME ?? homedir(), ".codex"), native);
+    return own ?? join(this.home(), ".codex");
+  }
+
+  async reads(): Promise<string[]> {
+    const names = await readdir(this.codexHome()).catch(() => []);
+    return names.filter((name) => /\.sqlite(-wal)?$/.test(name)).map((name) => join(this.codexHome(), name));
   }
 
   modelIn(text: string): string | null {
@@ -266,7 +276,7 @@ class CodexSession implements HarnessSession {
   private readonly on: (event: HarnessEvent) => void;
   private readonly pending = new Map<number, Pending>();
   private next = 0;
-  private thread: string | null = null;
+  native: string | null = null;
   private newThread = false;
   private ready = false;
   private queued: TurnInput | null = null;
@@ -328,9 +338,10 @@ class CodexSession implements HarnessSession {
     const chatgpt = this.machine?.codex?.chatgpt;
     if (chatgpt) await this.call("account/login/start", { type: "chatgptAuthTokens", accessToken: chatgpt.accessToken, chatgptAccountId: chatgpt.accountId, chatgptPlanType: chatgpt.planType });
     const opened = spec.native ? await this.call("thread/resume", { threadId: spec.native, ...settings }) : await this.call("thread/start", settings);
-    this.thread = String((opened.thread as { id?: unknown } | undefined)?.id ?? spec.native);
+    this.native = String((opened.thread as { id?: unknown } | undefined)?.id ?? spec.native);
     this.newThread = !spec.native;
     this.ready = true;
+    this.on({ t: "ready" });
     const queued = this.queued;
     this.queued = null;
     if (queued) this.start(queued);
@@ -357,7 +368,7 @@ class CodexSession implements HarnessSession {
 
   private start(turn: TurnInput): void {
     this.choice = turn.choice ?? this.choice;
-    this.call("turn/start", { threadId: this.thread, input: input(turn.content), model: this.choice.model, effort: this.choice.effort })
+    this.call("turn/start", { threadId: this.native, input: input(turn.content), model: this.choice.model, effort: this.choice.effort })
       .then((result) => {
         const id = (result.turn as { id?: unknown } | undefined)?.id;
         if (typeof id === "string" && this.inflight === turn.turn) this.codexTurn ??= id;
@@ -370,11 +381,11 @@ class CodexSession implements HarnessSession {
   steer({ turn, content, choice }: TurnInput): void {
     const target = this.inflight;
     const expectedTurnId = this.codexTurn;
-    if (!target || !expectedTurnId || !this.thread || this.closing || this.steering === turn) return;
+    if (!target || !expectedTurnId || !this.native || this.closing || this.steering === turn) return;
     if (choice && (choice.model !== this.choice.model || choice.effort !== this.choice.effort)) return;
     this.steering = turn;
     // Record acceptance before a turn/completed notification in the same stdout chunk.
-    this.rpc("turn/steer", { threadId: this.thread, expectedTurnId, input: input(content) }, {
+    this.rpc("turn/steer", { threadId: this.native, expectedTurnId, input: input(content) }, {
       resolve: ({ turnId }) => {
         if (turnId === expectedTurnId && target === this.inflight) this.on({ t: "steered", turn, target, at: this.now() });
       },
@@ -385,17 +396,17 @@ class CodexSession implements HarnessSession {
   interrupt(): void {
     if (this.ending !== null) return;
     this.ending = "stop";
-    if (this.inflight === null || !this.thread || !this.codexTurn) return this.signal("SIGTERM");
-    void this.call("turn/interrupt", { threadId: this.thread, turnId: this.codexTurn }).catch(() => {});
+    if (this.inflight === null || !this.native || !this.codexTurn) return this.signal("SIGTERM");
+    void this.call("turn/interrupt", { threadId: this.native, turnId: this.codexTurn }).catch(() => {});
     const timer = setTimeout(() => this.signal("SIGTERM"), STOP_GRACE_MS);
     this.child.once("exit", () => clearTimeout(timer));
   }
 
   /** Codex forgets a message it was stopped in the middle of, so the thread gets it back. */
   private async remember(text: string): Promise<void> {
-    if (this.gone || !this.thread || !text.trim()) return;
+    if (this.gone || !this.native || !text.trim()) return;
     const item = { type: "message", role: "assistant", content: [{ type: "output_text", text }] };
-    await this.call("thread/inject_items", { threadId: this.thread, items: [item] }).catch(() => {});
+    await this.call("thread/inject_items", { threadId: this.native, items: [item] }).catch(() => {});
   }
 
   background(stuckMs: number): Background {
@@ -468,13 +479,13 @@ class CodexSession implements HarnessSession {
 
   private notified(method: string, p: Record<string, unknown>): void {
     const item = (p.item ?? null) as Record<string, unknown> | null;
-    if (typeof p.threadId === "string" && this.thread !== null && p.threadId !== this.thread) return this.agentNotified(p.threadId, method, item);
+    if (typeof p.threadId === "string" && this.native !== null && p.threadId !== this.native) return this.agentNotified(p.threadId, method, item);
     switch (method) {
       case "turn/started": {
         // Codex only persists a rollout once the first turn begins.
-        if (this.newThread && this.thread) {
+        if (this.newThread && this.native) {
           this.newThread = false;
-          this.on({ t: "native", id: this.thread });
+          this.on({ t: "native", id: this.native });
         }
         const id = String((p.turn as { id?: unknown } | undefined)?.id ?? "");
         if (this.inflight === null && this.ending === null) {
@@ -529,7 +540,7 @@ class CodexSession implements HarnessSession {
         const message = String((p.error as { message?: unknown } | undefined)?.message ?? "");
         const denied = this.machine?.codex?.chatgpt && workspaceUnauthorized(message);
         if (this.inflight !== null && (denied || upstreamBlocked(message))) {
-          if (this.thread && this.codexTurn) void this.call("turn/interrupt", { threadId: this.thread, turnId: this.codexTurn }).catch(() => {});
+          if (this.native && this.codexTurn) void this.call("turn/interrupt", { threadId: this.native, turnId: this.codexTurn }).catch(() => {});
           this.finish({ kind: "error", message: denied ? CODEX_SIGN_IN : UPSTREAM_BLOCKED });
         }
         return;
@@ -590,6 +601,10 @@ class CodexSession implements HarnessSession {
       this.finish(/active writer/i.test(message) ? { kind: "in-terminal" } : { kind: "error", message });
     }
     this.signal("SIGTERM");
+  }
+
+  get pid(): number | undefined {
+    return this.child.pid;
   }
 
   get closing(): boolean {

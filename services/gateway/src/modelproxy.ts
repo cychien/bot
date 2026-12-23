@@ -2,7 +2,7 @@
 //
 // The upstream is fixed by the credential's kind, never by anything the machine sent, and so is the egress:
 // chatgpt.com refuses Cloudflare Workers egress, so a ChatGPT sign-in leaves through Bucky's egress relay on Fly, which
-// is handed the finished request and holds nothing at rest.
+// is handed the finished request, stores nothing, and holds the socket of a machine that sleeps.
 import type { Env } from "./env";
 import type { Identity } from "./identity";
 import { LEND_MS, type MachineAuth, type MachineLogins, type ModelCredential, type ModelProvider, type RuntimeLeases } from "./modelauth";
@@ -73,7 +73,9 @@ export async function relayMac(secret: string, at: string, method: string, pathA
   return base64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(`${at}\n${method}\n${pathAndQuery}`))));
 }
 
-/** `upstream` as the relay should get it: the same request at the relay's origin, signed for the next RELAY_SKEW_MS. */
+/** `upstream` as the relay should get it: the same request at the relay's origin, signed for the next RELAY_SKEW_MS. The
+ * ticket for a socket that was left with the relay (services/egress/src/lines.ts) names the one of its machines that
+ * holds it. */
 export async function relayRequest(relay: EgressRelay, upstream: Request, now: number): Promise<Request> {
   const url = new URL(upstream.url);
   const pathAndQuery = url.pathname + url.search;
@@ -82,6 +84,8 @@ export async function relayRequest(relay: EgressRelay, upstream: Request, now: n
   headers.set("x-relay-id", crypto.randomUUID());
   headers.set("x-relay-at", at);
   headers.set("x-relay-mac", await relayMac(relay.secret, at, upstream.method, pathAndQuery));
+  const ticket = headers.get("x-bucky-line");
+  if (ticket) headers.set("fly-prefer-instance-id", ticket.split(".")[0]!);
   return new Request(relay.url + pathAndQuery, { method: upstream.method, headers, body: upstream.body, redirect: "manual" });
 }
 

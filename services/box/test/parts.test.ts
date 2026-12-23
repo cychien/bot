@@ -1,6 +1,7 @@
 // The journal, the hold policy, the doorbell's body, the configuration, and the Sprite service, each on its own.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
@@ -43,6 +44,26 @@ describe("routing a turn", () => {
 });
 
 describe("journal", () => {
+  test("never waits for the disk, which can take a second right after a wake, and has it keep all that was written", (t) => {
+    const asked: (() => void)[] = [];
+    t.mock.method(fs, "fsync", (_fd: number, done: () => void) => void asked.push(done));
+    t.mock.method(fs, "fsyncSync", () => assert.fail("waited for the disk"));
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    const path = join(dir(), "journal.jsonl");
+    const j = Journal.open(path);
+    for (const turn of ["one", "two", "three"]) j.record({ k: "accepted", turn, session: S, at: 1 });
+    assert.equal(Journal.open(path).turn("three"), "accepted");
+    assert.equal(asked.length, 1);
+    asked[0]!();
+    assert.equal(asked.length, 2);
+    asked[1]!();
+    assert.equal(asked.length, 2);
+  });
+
   test("keeps each harness's native session of a conversation, through a reopen and a compaction", () => {
     const path = join(dir(), "journal.jsonl");
     const j = Journal.open(path);

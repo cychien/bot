@@ -85,6 +85,9 @@ export interface MachineProvider {
   keepAwake(machine: MachineRef, until: number | null): Promise<void>;
   /** Returns once the machine is suspended: its slot is free only then (research.md, capacity prototype). */
   suspend(machine: MachineRef): Promise<void>;
+  /** Keeps only the disk of a machine asleep since then, so its next wake starts it anew, on whichever host has room.
+   * False, and nothing done, if anything woke it since. */
+  stop(machine: MachineRef, asleepSince: number): Promise<boolean>;
   destroy(machine: MachineRef): Promise<void>;
   exec(machine: MachineRef, argv: string[], env: Record<string, string>, timeoutMs: number): Promise<ExecResult>;
   writeFile(machine: MachineRef, path: string, content: Uint8Array, mode: number): Promise<void>;
@@ -207,14 +210,19 @@ export interface MachineContract {
   destroyMachine(who: Identity, machine: MachineRef): Promise<{ ok: true } | { error: string }>;
 }
 
+/** Whether a bot may sleep, as its Desk answers the pool. `restartable`: it may, and a restart of its machine meanwhile
+ * would end nothing the bot left running there. */
+export type IdleAnswer = "busy" | "fenced" | "restartable";
+
 /** What the pool tells an account's Desk without being asked. Implemented by chat's `ChatRpc`; every call is safe to
  * repeat, since the pool resends until it is answered. */
 export interface MachineSink {
   /** Before the pool suspends a bot it believes idle (to free a slot, or at the end of its idle tail), the owning
    * Desk confirms it is still idle for `generation` and fences it in the same step: until the next wake, the Desk
    * sends nothing to the link and asks `wake` for new work, which then waits behind the suspend. `busy`: work or an
-   * interaction arrived since the last report, so the pool leaves it running and takes another victim or none. */
-  confirmIdle(account: AccountId, bot: BotId, generation: Generation): Promise<"fenced" | "busy">;
+   * interaction arrived since the last report, so the pool leaves it running and takes another victim or none. The
+   * answer takes seconds, while the machine gets ready to wake quickly. */
+  confirmIdle(account: AccountId, bot: BotId, generation: Generation): Promise<IdleAnswer>;
   /** A queued wake was admitted, a waiting create was made, or a running bot was paused because its awake time could
    * not be renewed (A20). The Desk updates what devices show. */
   machineState(account: AccountId, bot: BotId, state: { kind: "admitted"; generation: Generation; why?: WakeReason } | { kind: "made"; machine: MachineRef; generation: Generation } | { kind: "paused"; reason: "plan_limit" | "monthly_cap"; message: string }): Promise<void>;
