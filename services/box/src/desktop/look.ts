@@ -157,6 +157,9 @@ const programsFor = (browser: string, list: string): Program[] => [
   { id: LIST, name: "All Programs", icon: `${ICONS}/symbolic/actions/view-app-grid-symbolic.svg`, command: `rofi -show drun -theme ${list}` },
 ];
 
+/** Each loads a program and shows nothing. */
+export const LOADS = [["xclip", "-version"], ["thunar", "--version"], ["mousepad", "--version"], ["xfce4-terminal", "--version"], ["rofi", "-version"], ["ristretto", "--version"]] as const;
+
 /** What came along with the desktop and is of no use to anyone on it. */
 const HIDDEN = ["tint2", "tint2conf", "rofi", "rofi-theme-selector", "ksh93", "thunar-settings", "thunar-bulk-rename"];
 
@@ -194,7 +197,7 @@ window { width: ${px(140 * columns)}; background-color: #ffffff; border: ${px(1)
 mainbox { spacing: ${px(14)}; children: [ inputbar, listview ]; }
 inputbar { background-color: #f2f2ef; border-radius: ${px(8)}; padding: ${px(9, 12)}; children: [ entry ]; }
 entry { placeholder: "Search programs"; placeholder-color: #8a8a86; cursor: text; }
-listview { columns: ${columns}; lines: 3; flow: horizontal; scrollbar: false; spacing: ${px(4)}; cycle: false; fixed-height: false; }
+listview { columns: ${columns}; lines: ${columns === 3 ? 3 : 2}; flow: horizontal; scrollbar: false; spacing: ${px(4)}; cycle: false; fixed-height: false; }
 element { orientation: vertical; padding: ${px(14, 6)}; spacing: ${px(8)}; border-radius: ${px(8)}; cursor: pointer; }
 element selected { background-color: #ebebe7; }
 element-icon { size: ${px(40)}; horizontal-align: 0.5; cursor: inherit; }

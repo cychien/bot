@@ -15,7 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type Locale, SCREEN_SIZE, type ScreenSize } from "../../../chat/src/wire.ts";
 import { type Page, type Tab, opened, tabs, tidy } from "./chrome.ts";
-import { BACKGROUND, BROWSER, FILL, ON_BAR, RESTORE, bus, buttons, entries, narrow, openers, programList, programs, taskBar, theme, windowManager } from "./look.ts";
+import { BACKGROUND, BROWSER, FILL, LOADS, ON_BAR, RESTORE, bus, buttons, entries, narrow, openers, programList, programs, taskBar, theme, windowManager } from "./look.ts";
 import { Messages } from "./rfb.ts";
 import type { Encoded, Encoder } from "./video.ts";
 import { videoSource } from "./videoSource.ts";
@@ -32,6 +32,8 @@ const INSTALL_AGAIN_MS = 60 * 60_000;
 const START_MS = 15_000;
 const STOP_MS = 5_000;
 const LOOK_MS = 50;
+/** How long a small program may take to load from the disk of a machine that just woke. */
+const LOAD_MS = 10_000;
 /** How long a program may take to fetch what is pasted into it, and to fetch it again: Chrome does so twice. */
 const PASTE_MS = 1_500;
 const PASTE_AGAIN_MS = 120;
@@ -154,7 +156,7 @@ export class Desktop {
     this.size = SCREEN_SIZE;
     this.launch("Xvnc", [DISPLAY, "-geometry", `${SCREEN_SIZE.width}x${SCREEN_SIZE.height}`, "-depth", "24", "-auth", authority,
       "-rfbport", "-1", "-rfbunixpath", this.socket, "-rfbunixmode", "0600", "-SecurityTypes", "None", "-UseBlacklist=0", "-AlwaysShared", "-AcceptCutText=0", "-SendCutText=0", "-nolisten", "tcp", "-nolisten", "local"]);
-    await this.until(this.socket, "The display did not start.");
+    await this.until(() => this.system.answers(this.socket), "The display did not start.");
     await this.system.run("xhost", [`+si:localuser:${username}`], { env: { ...this.env(), XAUTHORITY: authority } });
     await this.system.run("xsetroot", ["-solid", BACKGROUND], { env: this.env() });
     const manager = ["openbox", "--config-file", this.at("openbox.xml")];
@@ -165,6 +167,9 @@ export class Desktop {
       this.launch(manager[0]!, manager.slice(1));
     }
     this.launch("tint2", ["-c", this.at("tint2rc")]);
+    // Chrome looks for it once, as it starts, and shows a second title bar where it finds none.
+    await this.until(() => this.system.run("xdotool", ["get_num_desktops"], { env: this.env() }).then(() => true, () => false), "The window manager did not start.")
+      .catch((error) => console.error("box: desktop:", error));
     this.bare = true;
     if (!this.upToDate() || this.now() - this.system.installed()!.at > UPGRADE_EVERY_MS) {
       void this.install().catch((error) => console.error("box: desktop upgrade:", error));
@@ -231,7 +236,7 @@ export class Desktop {
     await this.start();
     this.bare = false;
     this.launch("google-chrome-stable", [...this.browserArgs(), ...urls]);
-    await this.until(CDP_PORT, "Chrome did not start.");
+    await this.until(() => this.system.answers(CDP_PORT), "Chrome did not start.");
   }
 
   /** What the owner finds on a desktop that the bot put nothing on. */
@@ -239,6 +244,13 @@ export class Desktop {
     return (this.welcoming ??= this.start().then(() => (this.bare ? this.openChrome() : undefined)).finally(() => {
       this.welcoming = null;
     }));
+  }
+
+  /** Has the programs' files read before the owner opens one. The machine forgets them as it sleeps, and one opened from
+   * its slow disk can take 5 seconds and more. */
+  readAhead(): void {
+    if (!this.whole()) return;
+    for (const load of LOADS) void this.system.run("nice", ["-n", "19", ...load], { env: this.env() }).catch(() => {});
   }
 
   /** The bot is about to open programs of its own. */
@@ -282,8 +294,7 @@ export class Desktop {
     await Promise.all([signal("HUP", "xsettingsd"), signal("USR1", "tint2"), this.system.run("openbox", ["--reconfigure"], { env: this.env() })]);
   }
 
-  /** The screen as H.264, where this machine can make it. */
-  /** The encoder of another version may not understand this one. The display then sends its own pictures. */
+  /** The screen as H.264, where this machine can make it: the encoder of another version may not understand this one. */
   encode(on: Encoded): Encoder | null {
     return this.upToDate() ? this.system.encode(this.env(), on) : null;
   }
@@ -320,9 +331,12 @@ export class Desktop {
   }
 
   private browserArgs(): string[] {
+    const { language } = this.locale;
     return [`--user-data-dir=${this.profile}`, `--remote-debugging-port=${CDP_PORT}`, "--no-first-run", "--no-default-browser-check", "--password-store=basic", "--hide-crash-restore-bubble",
       // WebGL without a graphics card, which maps and 3D pages need.
-      "--enable-unsafe-swiftshader"];
+      "--enable-unsafe-swiftshader",
+      // Its profile keeps telling websites the language it began with.
+      ...(language ? [`--accept-lang=${acceptLanguages(language)}`] : [])];
   }
 
   /** Where a program finds the display, the other programs on it, and which of them opens what. */
@@ -352,9 +366,9 @@ export class Desktop {
     this.system.launch(program, args, { env: this.env(), log: join(this.folder, `${program}.log`) });
   }
 
-  private async until(at: string | number, otherwise: string): Promise<void> {
+  private async until(ready: () => Promise<boolean>, otherwise: string): Promise<void> {
     const by = this.now() + START_MS;
-    while (!(await this.system.answers(at))) {
+    while (!(await ready())) {
       if (this.now() >= by) throw new Error(otherwise);
       await delay(LOOK_MS);
     }
@@ -368,6 +382,12 @@ const nameOf = ({ width, height, scale }: ScreenSize) => `${width * scale}x${hei
 function localeName(tag: string): string {
   const { language, region } = new Intl.Locale(tag).maximize();
   return region ? `${language}_${region}` : language;
+}
+
+/** The languages that a browser of the owner's own would ask websites for. */
+function acceptLanguages(tag: string): string {
+  const [language, region] = localeName(tag).split("_");
+  return [...new Set([region ? `${language}-${region}` : language, language, "en-US", "en"])].join(",");
 }
 
 /** The kernel refuses Chrome's debugging port to every other user. Loaded again, it replaces itself. */
@@ -454,8 +474,12 @@ const LINUX: System = {
   lend: (text, env, paste) =>
     new Promise((done, fail) => {
       const clipboard = spawn("xclip", ["-quiet", "-selection", "clipboard"], { env, stdio: ["pipe", "ignore", "pipe"] });
-      const end = () => clipboard.kill();
-      let ending = setTimeout(end, PASTE_MS);
+      let ending: NodeJS.Timeout | undefined;
+      const endIn = (ms: number) => {
+        clearTimeout(ending);
+        ending = setTimeout(() => clipboard.kill(), ms);
+      };
+      endIn(LOAD_MS);
       clipboard.once("error", fail);
       clipboard.once("close", () => {
         clearTimeout(ending);
@@ -463,11 +487,13 @@ const LINUX: System = {
       });
       // It speaks once it has the clipboard, and then for each time it was read.
       clipboard.stderr.once("data", () => {
-        paste().catch(fail);
+        let read = false;
         clipboard.stderr.on("data", () => {
-          clearTimeout(ending);
-          ending = setTimeout(end, PASTE_AGAIN_MS);
+          read = true;
+          endIn(PASTE_AGAIN_MS);
         });
+        endIn(LOAD_MS);
+        paste().then(() => read || endIn(PASTE_MS), fail);
       });
       clipboard.stdin.on("error", () => {});
       clipboard.stdin.end(text);

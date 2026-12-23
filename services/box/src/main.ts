@@ -394,7 +394,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     const working = supervisor.busy();
     screens.look(working);
     if (working && drivenNow()) desktop.used();
-    if (working && config.spriteEnv !== null && awake.pooled) desktop.prepare();
+    if ((working || screens.busy()) && config.spriteEnv !== null && awake.pooled) desktop.prepare();
     update(now);
     link.keepalive();
     const busy = reportBusy();

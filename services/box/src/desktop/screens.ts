@@ -87,7 +87,10 @@ export class Screens {
     });
     view.vnc = vnc;
     view.video = video;
-    vnc.once("connect", () => socket.send(SCREEN_READY));
+    vnc.once("connect", () => {
+      socket.send(SCREEN_READY);
+      this.desktop.readAhead();
+    });
     vnc.on("data", (bytes: Buffer) => {
       video.fromDisplay(bytes);
       if (socket.bufferedAmount > HELD_BYTES) wait(vnc, socket);

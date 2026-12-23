@@ -82,7 +82,16 @@ describe("Desktop", () => {
     const older = new FakeSystem(join(home, "tmp"));
     older.installedAt = now - week - 1;
     await new Desktop(home, older, () => now).start();
-    assert.deepEqual(older.did.map((d) => d[0]).slice(-2), ["tint2", "sh"]);
+    assert.deepEqual([older.launched(), older.did.at(-1)![0]], [["Xvnc", "openbox", "tint2"], "sh"]);
+  });
+
+  test("opens no program before the window manager is there", async () => {
+    let looks = 0;
+    system.fails = (args) => args[0] === "get_num_desktops" && ++looks < 3;
+    await desktop.welcome();
+    const ran = system.did.map(([program]) => program);
+    assert.equal(looks, 3);
+    assert.ok(ran.lastIndexOf("xdotool") < ran.indexOf("google-chrome-stable"));
   });
 
   test("gives programs none of the box's environment, and the owner's timezone and language", async () => {
@@ -96,11 +105,14 @@ describe("Desktop", () => {
     assert.deepEqual([system.environment.TZ, system.environment.LANGUAGE], ["Asia/Taipei", "zh_TW"]);
   });
 
-  test("names the owner's language as programs here do", async () => {
-    for (const [language, name] of [["zh-Hant", "zh_TW"], ["en", "en_US"], ["ja-JP", "ja_JP"], ["zh-Hans-CN", "zh_CN"]] as const) {
+  test("names the owner's language as programs here do, and as websites expect it", async () => {
+    for (const [language, name, accepts] of [
+      ["zh-Hant", "zh_TW", "zh-TW,zh,en-US,en"], ["en", "en_US", "en-US,en"], ["en-GB", "en_GB", "en-GB,en,en-US"], ["ja-JP", "ja_JP", "ja-JP,ja,en-US,en"], ["zh-Hans-CN", "zh_CN", "zh-CN,zh,en-US,en"],
+    ] as const) {
       desktop.locale = { language };
       await desktop.browse("https://example.com/");
       assert.equal(system.environment.LANGUAGE, name);
+      assert.ok(system.did.findLast(([program]) => program === "google-chrome-stable")!.includes(`--accept-lang=${accepts}`));
     }
   });
 
@@ -171,7 +183,7 @@ describe("Desktop", () => {
   });
 
   test("fills a phone with every window, and gives them their sizes back on a computer", async () => {
-    const pressed = () => system.did.filter(([p]) => p === "xdotool").map((d) => d.at(-1));
+    const pressed = () => system.did.filter(([, what]) => what === "key").map((d) => d.at(-1));
     await desktop.start();
     assert.match(settings("openbox.xml"), /<application class="Google-chrome" type="normal"><maximized>yes/);
     await desktop.resize({ width: 1440, height: 900, scale: 2 });
@@ -218,6 +230,19 @@ describe("Desktop", () => {
     assert.equal(system.did.filter(([p]) => p === "sh").length, 1);
     await desktop.resize({ width: 500, height: 900, scale: 2 });
     assert.deepEqual(modes(), ["1000x1800"]);
+  });
+
+  test("loads the programs ahead of a click, where there are any", async () => {
+    const loaded = () => system.did.filter(([, option]) => option?.endsWith("-version")).map(([program]) => program);
+    system.version = "";
+    await desktop.start();
+    desktop.readAhead();
+    assert.deepEqual(loaded(), []);
+    system = new FakeSystem(join(home, "tmp2"));
+    desktop = new Desktop(join(home, "home2"), system, () => now);
+    await desktop.start();
+    desktop.readAhead();
+    assert.deepEqual(loaded(), ["xclip", "thunar", "mousepad", "xfce4-terminal", "rofi", "ristretto"]);
   });
 
   test("shows no video from another version's encoder", () => {
