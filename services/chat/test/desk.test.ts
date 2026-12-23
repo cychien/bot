@@ -1286,6 +1286,23 @@ describe("the machine pool", () => {
     expect(box.closed).toBe(null);
   });
 
+  it("keeps a machine awake while its owner waits for its screen, and rings again when it does not come", async () => {
+    await asleep();
+    const opened = runInDurableObject(desk(env), (instance: Desk) => instance.openScreen("brew-site"));
+    await vi.waitFor(async () => expect(await wakes()).toHaveLength(1));
+    expect(await runInDurableObject(desk(env), (instance: Desk) => instance.confirmIdle("brew-site", 1))).toBe("busy");
+    await tick(15_000);
+    expect(await wakes()).toHaveLength(2);
+    const back = await Box.connect("bot-brew", { caps: ["screen"], resumed: true });
+    expect(await opened).toEqual({ ticket: expect.any(String) });
+    expect(back.received.filter((f) => f.t === "screen")).toHaveLength(1);
+    await back.send({ t: "busy", why: [] });
+    await back.leave(1000, "gone");
+    await tick(60_000);
+    expect(await wakes()).toHaveLength(2);
+    expect(notes()).toEqual([]);
+  });
+
   it("waits no longer for a box whose link closes while it gets ready", async () => {
     const { box, answer } = await resting();
     await box.leave(1001, "restarting");

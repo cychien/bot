@@ -420,6 +420,12 @@ export function suspended(state: CellState, machine: MachineName, perAccountLimi
   return { state: next, admitted };
 }
 
+/** The machine is up, or its doorbell gave up: only now can it be idle, however long the wake took. */
+export function awake(state: CellState, machine: MachineName, now: number): CellState {
+  const r = state.residents.get(machine);
+  return !r || r.idleSince === null ? state : withResident(state, { ...r, idleSince: now });
+}
+
 /** A wake of the machine took `ms`, from its doorbell to the answer, after `asleepMs` asleep. Tells of its host only
  * when that is what it waited for: not for the end of its falling asleep, nor when something else had woken it. */
 export function woken(state: CellState, machine: MachineName, ms: number, asleepMs: number): CellState {

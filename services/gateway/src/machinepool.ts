@@ -25,6 +25,7 @@ import {
   type Stock,
   admit,
   alerts,
+  awake,
   hasRoomFor,
   moved,
   movesAt,
@@ -125,6 +126,8 @@ export class MachinePool extends DurableObject<Env> {
   private readonly leases = new Map<MachineName, number>();
   private readonly awakeFrom = new Map<MachineName, number>();
   private readonly fallingAsleep = new Set<MachineName>();
+  /** Rung with no answer yet, which takes long for one that had just begun to fall asleep. Not idle meanwhile. */
+  private readonly wakingUp = new Set<MachineName>();
   private moving = false;
   /** Until when each running bot may stay awake before the pool asks its account's Ledger for more. */
   private readonly permits = new Map<MachineName, number>();
@@ -821,7 +824,7 @@ export class MachinePool extends DurableObject<Env> {
 
   /** Every bot `toSuspend` names, each confirmed idle at its Desk first. All at once, as each takes seconds. */
   private async sleepPass(cell: Cell): Promise<void> {
-    const due = toSuspend(cell.state, this.config.sleep, this.config.pool.freeSlotMargin, Date.now()).filter((m) => !this.fallingAsleep.has(m));
+    const due = toSuspend(cell.state, this.config.sleep, this.config.pool.freeSlotMargin, Date.now()).filter((m) => !this.fallingAsleep.has(m) && !this.wakingUp.has(m));
     await Promise.all(due.map(async (machine) => {
       this.fallingAsleep.add(machine);
       await this.sleep(cell, machine).finally(() => this.fallingAsleep.delete(machine));
@@ -888,13 +891,20 @@ export class MachinePool extends DurableObject<Env> {
   private async rouse(cell: Cell, ref: MachineRef, body: string): Promise<{ woke: true } | CellFull> {
     const p = this.provider(cell);
     const hold = () => p.keepAwake(ref, Date.now() + HOLD_MS).then(() => true, () => false);
-    const held = hold();
-    const woke = await p.wake(ref, body).finally(() => held);
-    if (!(await held) && "woke" in woke && !(await hold())) this.leases.delete(ref.name);
-    return woke;
+    this.wakingUp.add(ref.name);
+    try {
+      const held = hold();
+      const woke = await p.wake(ref, body).finally(() => held);
+      if (!(await held) && "woke" in woke && !(await hold())) this.leases.delete(ref.name);
+      return woke;
+    } finally {
+      this.wakingUp.delete(ref.name);
+      cell.state = awake(cell.state, ref.name, Date.now());
+    }
   }
 
-  /** A machine admitted from the line: hold it, ring it, and tell its Desk. */
+  /** A machine admitted from the line: hold it, ring it, and tell its Desk, at once, as the Desk turns away a box that
+   * says hello while its wake still waits, and one can before its doorbell answers. */
   private async started(cell: Cell, { machine, generation, why, warm }: Admitted): Promise<void> {
     const ref = this.refs.get(machine)!;
     const resident = cell.state.residents.get(machine)!;
@@ -908,19 +918,19 @@ export class MachinePool extends DurableObject<Env> {
       if (resident.owner) await this.sink()?.machineState?.(resident.owner.account, resident.owner.bot, { kind: "admitted", generation, why }).catch(() => {});
       return;
     }
+    const told = resident.owner && this.sink()?.machineState?.(resident.owner.account, resident.owner.bot, { kind: "admitted", generation }).catch(() => {});
     const woke = await this.rouse(cell, ref, doorbellBody(warm)).catch((error: unknown) => {
       console.log(JSON.stringify({ event: "pool.doorbell_failed", machine, message: String(error) }));
       return { woke: true as const };
     });
+    await told;
     if ("full" in woke) {
       cell.state = refused(cell.state, machine, why, warm, Date.now());
       this.leases.delete(machine);
       this.awakeFrom.delete(machine);
       await p.keepAwake(ref, null).catch(() => {});
-      this.save(cell);
-      return;
     }
-    if (resident.owner) await this.sink()?.machineState?.(resident.owner.account, resident.owner.bot, { kind: "admitted", generation }).catch(() => {});
+    this.save(cell);
   }
 
   private async reconcileCell(cell: Cell, now: number, force: boolean): Promise<void> {
@@ -1053,7 +1063,7 @@ export class MachinePool extends DurableObject<Env> {
         if (permit !== undefined) due.push(this.renewAt(r.machine, permit));
         const change = standingChangesAt(r.report, this.config.sleep, now);
         if (change !== null) due.push(change);
-        if (standing(r.report, this.config.sleep, now) === "idle") due.push((r.idleSince ?? r.since) + this.config.sleep.idleTimeoutMs);
+        if (standing(r.report, this.config.sleep, now) === "idle" && !this.wakingUp.has(r.machine)) due.push((r.idleSince ?? r.since) + this.config.sleep.idleTimeoutMs);
       }
     }
     if (this.loads(null).some((load) => sparesToMake(load) > 0)) due.push(Math.max(now, this.sparesRetryAt));
