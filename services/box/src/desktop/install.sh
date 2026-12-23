@@ -20,7 +20,8 @@ apt install -y --no-install-recommends \
   tigervnc-standalone-server openbox tint2 x11-xserver-utils xauth xclip xdotool scrot nftables \
   fonts-noto-cjk fonts-noto-color-emoji fonts-liberation google-chrome-stable
 
-# The owner's passwords and cards stay out of the bot's browser, and its pages come back after a restart.
+# The owner's passwords and cards stay out of the bot's browser. This reaches every Chrome here, also a headless one of
+# the bot's own, which never ends when told to open its last pages again.
 sudo -n install -d -m 755 /etc/opt/chrome/policies/managed
 sudo -n tee /etc/opt/chrome/policies/managed/bucky.json >/dev/null <<'POLICY'
 {
@@ -33,7 +34,6 @@ sudo -n tee /etc/opt/chrome/policies/managed/bucky.json >/dev/null <<'POLICY'
   "PasswordLeakDetectionEnabled": false,
   "PasswordManagerEnabled": false,
   "PromotionsEnabled": false,
-  "RestoreOnStartup": 1,
   "TranslateEnabled": false
 }
 POLICY

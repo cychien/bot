@@ -7,7 +7,7 @@
 // browser holds the owner's sign-ins: the display asks who connects, and the kernel guards Chrome's debugging port.
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { userInfo } from "node:os";
 import { join } from "node:path";
@@ -112,6 +112,7 @@ export class Desktop {
     writeFileSync(at("openbox.xml"), windowManager(theme));
     writeFileSync(at("browser.desktop"), launcher(["google-chrome-stable", ...this.browserArgs()].join(" ")));
     writeFileSync(at("tint2rc"), taskBar(at("browser.desktop")));
+    if (browserPid(this.profile) === null) reopenPages(this.profile);
 
     const authority = at("authority");
     const sockets = join(this.system.tmp, ".X11-unix");
@@ -270,6 +271,22 @@ export function drivenNow(): boolean {
   } catch {
     return false;
   }
+}
+
+/** Has Chrome open its last pages again when it starts, unless the owner chose otherwise in its settings. */
+function reopenPages(profile: string): void {
+  const file = join(profile, "Default", "Preferences");
+  let preferences: { session?: { restore_on_startup?: number } } = {};
+  if (existsSync(file)) {
+    try {
+      preferences = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      return;
+    }
+  }
+  if (preferences.session?.restore_on_startup !== undefined) return;
+  mkdirSync(join(profile, "Default"), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify({ ...preferences, session: { ...preferences.session, restore_on_startup: 1 } }), { mode: 0o600 });
 }
 
 /** Chrome's lock on its profile links to `<machine>-<pid>`. */
