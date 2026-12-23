@@ -105,7 +105,7 @@ export class Desktop {
   }
 
   private async begin(): Promise<void> {
-    if (await this.system.answers(this.socket)) return;
+    if (await this.stands()) return;
     if (!this.installed()) await this.install();
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     const at = (name: string) => join(this.folder, name);
@@ -147,6 +147,19 @@ export class Desktop {
       this.installAfter = this.now() + INSTALL_AGAIN_MS;
       console.error("box: desktop install:", error);
     });
+  }
+
+  /** Whether the display is there and lets this user in. One that is there but does not was left half started, and ends. */
+  private async stands(): Promise<boolean> {
+    if (!(await this.system.answers(this.socket))) return false;
+    if (await this.system.run("xset", ["q"], { env: this.env() }).then(() => true, () => false)) return true;
+    await this.endDisplay();
+    return false;
+  }
+
+  private async endDisplay(): Promise<void> {
+    const display = displayPid(this.displayLock);
+    if (display !== null) await this.system.end(display);
   }
 
   private install(program = "sh", args: string[] = []): Promise<void> {
@@ -227,8 +240,7 @@ export class Desktop {
     if (this.now() < this.keptUntil || this.starting || !(await this.system.answers(this.socket))) return;
     const browser = browserPid(this.profile);
     if (browser !== null) await this.system.end(browser);
-    const display = displayPid(this.displayLock);
-    if (display !== null) await this.system.end(display);
+    await this.endDisplay();
   }
 
   private get displayLock(): string {

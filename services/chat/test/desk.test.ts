@@ -1233,9 +1233,9 @@ describe("the machine pool", () => {
   });
 
   /** An idle box the pool is about to put to sleep, asked to get its machine ready first. */
-  async function resting(): Promise<{ box: Box; answer: Promise<IdleAnswer> }> {
+  async function resting(caps: string[] = []): Promise<{ box: Box; answer: Promise<IdleAnswer> }> {
     await pool().usePool({ wake: { kind: "waking", generation: 1 } });
-    const box = await Box.connect("bot-brew", { caps: ["rest", "warm"] });
+    const box = await Box.connect("bot-brew", { caps: ["rest", "warm", ...caps] });
     phone = await device();
     await box.send({ t: "busy", why: [] });
     await rows("UPDATE projects SET generation = 1");
@@ -1271,6 +1271,16 @@ describe("the machine pool", () => {
   it("keeps a machine awake whose conversation a person opens while it gets ready to sleep", async () => {
     const { box, answer } = await resting();
     await phone.send({ t: "focus", bot: "brew-site", composing: true });
+    await box.send({ t: "rested" });
+    expect(await answer).toBe("busy");
+    expect(box.closed).toBe(null);
+  });
+
+  it("keeps a machine awake whose screen the owner opens while it gets ready to sleep", async () => {
+    const { box, answer } = await resting(["screen"]);
+    const opened = runInDurableObject(desk(env), (instance: Desk) => instance.openScreen("brew-site"));
+    await vi.waitFor(() => expect(box.received.filter((f) => f.t === "screen")).toHaveLength(1));
+    expect(await opened).toEqual({ ticket: expect.any(String) });
     await box.send({ t: "rested" });
     expect(await answer).toBe("busy");
     expect(box.closed).toBe(null);

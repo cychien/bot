@@ -61,6 +61,17 @@ describe("Desktop", () => {
     assert.equal(installs(), 3);
   });
 
+  test("starts over a display that an earlier start left half done, and leaves a whole one alone", async () => {
+    await desktop.start();
+    writeFileSync(join(home, "tmp", ".X10-lock"), "      4242\n");
+    await desktop.start();
+    assert.deepEqual([system.ended, system.launched()], [[], ["Xvnc", "openbox", "tint2"]]);
+
+    system.fails = (args) => args[0] === "q";
+    await desktop.start();
+    assert.deepEqual([system.ended, system.launched().slice(3)], [[4242], ["Xvnc", "openbox", "tint2"]]);
+  });
+
   test("brings its programs up to date after a week, once the display is there to use", async () => {
     const week = 7 * 24 * 60 * 60_000;
     system.installedAt = now - week;

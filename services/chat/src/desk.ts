@@ -1280,7 +1280,15 @@ export class Desk extends DurableObject<Env> {
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       return await new Promise<T | { error: string }>((settle) => {
-        const ask: MachineAsk<T> = { bot: project.name, tell: (ws) => tell(id, ws, settle), settle };
+        const ask: MachineAsk<T> = {
+          bot: project.name,
+          tell: (ws) => {
+            // A machine about to sleep stays: its box says that it is busy only once it is at it.
+            this.touched(project.name, Date.now());
+            tell(id, ws, settle);
+          },
+          settle,
+        };
         this.asks.set(id, ask as MachineAsk);
         timer = setTimeout(() => settle({ error: `${computer} did not answer. Try again in a moment.` }), MACHINE_WAIT_MS);
         const socket = this.socket(project.sprite);
