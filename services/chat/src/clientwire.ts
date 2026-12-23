@@ -1,5 +1,6 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
+import type { ComputerView } from "./computerwire";
 import type { BotState, TurnState } from "./model";
 import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, type Locale, locale, modelValue } from "./wire";
 
@@ -347,6 +348,8 @@ export type ClientFrame =
   | { t: "focus"; bot: string | null; tab: string | null; opened?: true; composing?: true }
   /** Interaction reported by older clients. */
   | { t: "active"; bot: string }
+  /** The owner's bots use this computer no more. */
+  | { t: "forget-computer"; id: string }
   | { t: "inbox-read"; id: number; through: boolean }
   /** `tab` null means the bot's main tab, as an older page sends it. */
   | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
@@ -378,11 +381,11 @@ export type ClientFrame =
 
 export type ServerFrame =
   /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
-  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs>; inboxUnread?: number; needs?: Need[] }
+  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs>; inboxUnread?: number; needs?: Need[]; computers?: ComputerView[] }
   /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
   | ({ t: "event"; seq: number } & EventBody)
   /** Steps aren't in the event log, so catch-up also refreshes unfinished turns. */
-  | { t: "ready"; seq: number; turns?: TurnView[]; inboxUnread?: number; needs?: Need[] }
+  | { t: "ready"; seq: number; turns?: TurnView[]; inboxUnread?: number; needs?: Need[]; computers?: ComputerView[] }
   /** The owner's message is stored; the device swaps its pending copy for `message`. */
   | { t: "sent"; clientId: string; message: MessageView }
   /** The bot a `make` asked for is being set up; the device opens its chat. */
@@ -392,6 +395,8 @@ export type ServerFrame =
   | { t: "delta"; turn: string; bot: string; tab: string; text: string }
   /** Not durable: which bots hold the library at its last saved commit, on every change. */
   | { t: "library"; sync: LibrarySync }
+  /** Not durable: the owner's computers that lend their bots something, on every change. */
+  | { t: "computers"; computers: ComputerView[] }
   /** Not durable: the answer to the device's `view`. `terminal` holds the ticket to dial when it opened; `reason` says
    * why it did not. */
   | { t: "view"; bot: string; tab: string; view: "chat" | "terminal"; terminal: { ticket: string } | null; reason: string | null }
@@ -477,6 +482,10 @@ export function parseClientFrame(data: string): ClientFrame | null {
       };
     case "focus":
       return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab, ...(frame.opened === true ? { opened: true } : {}), ...(frame.composing === true ? { composing: true } : {}) } : null;
+    case "forget-computer": {
+      const id = text(frame.id, 36);
+      return id ? { t: "forget-computer", id } : null;
+    }
     case "active":
       return typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "active", bot: frame.bot } : null;
     case "inbox-read":

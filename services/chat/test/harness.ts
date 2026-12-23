@@ -221,8 +221,8 @@ export async function finishSilently(turn: string) {
   return res.json<{ ok: boolean; text: string }>();
 }
 
-export async function socket(session: string, query = "") {
-  const res = await call("/v1/client/connect" + query, { session, headers: { upgrade: "websocket" } });
+export async function socket(session: string, query = "", path = "/v1/client/connect") {
+  const res = await call(path + query, { session, headers: { upgrade: "websocket" } });
   if (res.status !== 101 || !res.webSocket) return { status: res.status, frames: [] as unknown[], ws: null };
   res.webSocket.accept();
   ours.add(res.webSocket);

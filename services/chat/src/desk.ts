@@ -79,9 +79,12 @@ import { askedLine, limitedLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSION, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
+import { companion, newCompanionTicket } from "./companion";
+import { COMPUTERS_TABLE, type ComputerLink, Computers, isComputer, send as tellComputer } from "./computers";
+import { parseComputerFrame } from "./computerwire";
 import { newScreenTicket, screen } from "./screen";
 import { newTicket, terminal } from "./terminal";
-import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, locale, parseBoxFrame } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type Lent, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, locale, parseBoxFrame } from "./wire";
 import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
@@ -110,6 +113,8 @@ interface Attachment {
   rest?: boolean;
   /** The box shows its machine's screen (its hello's `screen` cap). */
   screen?: boolean;
+  /** The box uses what the owner lends from their computer (its hello's `companion` cap). */
+  companion?: boolean;
   /** No conversation had a process as the box said hello: it started anew. */
   anew?: boolean;
   synced?: number;
@@ -194,6 +199,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS land_events (id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS deleted_event_runs (id TEXT PRIMARY KEY, bot TEXT NOT NULL)`,
+  COMPUTERS_TABLE,
   `CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, device TEXT NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL, session TEXT, role TEXT NOT NULL,
      text TEXT NOT NULL, turn TEXT, outcome TEXT, client_id TEXT UNIQUE, at INTEGER NOT NULL)`,
@@ -275,6 +281,7 @@ export class Desk extends DurableObject<Env> {
   private readonly latency = new TurnLatency();
   private readonly sql: SqlStorage;
   private readonly versions: Versions;
+  private readonly computers: Computers;
   private readonly discovery: ContextIndex;
   /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
   private readonly rechecks = new Map<WebSocket, Promise<boolean>>();
@@ -297,6 +304,7 @@ export class Desk extends DurableObject<Env> {
     if (this.setting("tabs_migrated") === null) this.intoTabs(Date.now());
     migrateDesk(this.sql);
     if (this.setting("context_positions") === null) this.giveContextPositions();
+    this.computers = new Computers(ctx);
     this.discovery = new ContextIndex(ctx, env.CONTEXT_AI ? workersEmbed(env.CONTEXT_AI) : undefined, () => env.GATEWAY.operations());
     this.versions = new Versions(ctx.storage, (bot) => this.connections(bot), () => this.ownerSignIns(), () => this.setting("agent_timezone"));
     if (this.setting("roles_merged") === null) {
@@ -370,6 +378,11 @@ export class Desk extends DurableObject<Env> {
       this.dropSilent(client.checkedAt);
     }
     const pair = new WebSocketPair();
+    if (new URL(request.url).pathname === "/v1/client/computer") {
+      this.computers.accept(pair[1]);
+      pair[1].serializeAttachment({ ...client, computer: null } satisfies ClientAttachment & ComputerLink);
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    }
     this.ctx.acceptWebSocket(pair[1], [CLIENT_TAG]);
     pair[1].serializeAttachment(client);
     if (client.initialSince !== undefined) this.catchUp(pair[1], client.initialSince);
@@ -378,6 +391,12 @@ export class Desk extends DurableObject<Env> {
 
   private async clientMessage(ws: WebSocket, data: string | ArrayBuffer): Promise<void> {
     if (!(await this.clientServed(ws, Date.now())) || typeof data !== "string") return;
+    if (isComputer(ws)) {
+      const frame = parseComputerFrame(data);
+      if (!frame) return;
+      this.computers.said(ws, frame, Date.now());
+      return this.lentChanged();
+    }
     const frame = parseClientFrame(data);
     if (!frame) {
       const refused = unreadable(data);
@@ -429,6 +448,10 @@ export class Desk extends DurableObject<Env> {
         break;
       case "active":
         this.touched(frame.bot, now);
+        break;
+      case "forget-computer":
+        this.computers.forget(frame.id, now);
+        this.lentChanged();
         break;
       case "stop":
         this.clientStop(frame.bot, frame.tab ?? mainTab(frame.bot));
@@ -490,7 +513,7 @@ export class Desk extends DurableObject<Env> {
       for (const r of this.sql.exec("SELECT seq, body FROM events WHERE seq > ? ORDER BY seq", since)) {
         send(ws, { t: "event", seq: Number(r.seq), ...json<EventBody>(r.body) });
       }
-      send(ws, { t: "ready", seq: last, turns: turns.length ? turns : undefined, ...this.inboxState() });
+      send(ws, { t: "ready", seq: last, turns: turns.length ? turns : undefined, ...this.inboxState(), computers: this.computers.views(Date.now()) });
       return;
     }
     const carried = snapshotTabs(this.sql);
@@ -514,7 +537,7 @@ export class Desk extends DurableObject<Env> {
       return offered ? [[p.name, offered]] : [];
     }));
     const catalogs = Object.fromEntries(this.projects().map((p) => [p.name, this.catalogsOf(p)]));
-    send(ws, { t: "snapshot", seq: last, bots: this.botViews(), tabs, messages, turns, commands, models, catalogs, ...this.inboxState() });
+    send(ws, { t: "snapshot", seq: last, bots: this.botViews(), tabs, messages, turns, commands, models, catalogs, ...this.inboxState(), computers: this.computers.views(Date.now()) });
   }
 
   /** Each bot's box applies the manifest the catalog has now, but pulls only a new revision: a release that changes an
@@ -1267,6 +1290,29 @@ export class Desk extends DurableObject<Env> {
       this.send(ws, { t: "screen", ticket, ...this.locale() });
       settle({ ticket });
     });
+  }
+
+  /** A bot's machine wants to reach the owner's computer: both are told to dial the same Companion. */
+  private async companionLink(sprite: string, ws: WebSocket, wants: Lent): Promise<void> {
+    const lender = this.computers.lender(wants, Date.now());
+    if (!lender || !(await this.clientServed(lender, Date.now()))) {
+      this.send(ws, { t: "companion-link", ticket: null });
+      return this.lentChanged();
+    }
+    const ticket = newCompanionTicket();
+    await companion(this.env, ticket).open({ account: this.account(), sprite });
+    tellComputer(lender, { t: "companion", ticket });
+    this.send(ws, { t: "companion-link", ticket });
+  }
+
+  private lentChanged(): void {
+    const now = Date.now();
+    this.toClients({ t: "computers", computers: this.computers.views(now) });
+    for (const ws of this.links()) this.tellLent(ws, now);
+  }
+
+  private tellLent(ws: WebSocket, now: number): void {
+    if (attachment(ws).companion) this.send(ws, { t: "companion", ...this.computers.lent(now) });
   }
 
   /** Has a bot's machine do something the owner waits for, and wakes it first if it sleeps. */
@@ -2110,7 +2156,10 @@ export class Desk extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket): Promise<void> {
     hangUp(ws, 1000, "bye");
     const a = ws.deserializeAttachment() as Partial<Attachment & ClientAttachment> | null;
-    if (a?.client) {
+    if (a?.client && isComputer(ws)) {
+      this.computers.left(ws, Date.now());
+      this.lentChanged();
+    } else if (a?.client) {
       const left = focusOf(ws)?.bot;
       if (left) this.liveness(left);
     } else if (a?.sprite) {
@@ -2166,6 +2215,7 @@ export class Desk extends DurableObject<Env> {
   /** Every due time is derived from rows, so a lost alarm is recovered by the next one set. */
   async alarm(): Promise<void> {
     this.dropSilent(Date.now());
+    if (this.computers.dropSilent(Date.now())) this.lentChanged();
     const now = Date.now();
     this.runRoutines(now);
     await this.flushReplies();
@@ -2295,6 +2345,7 @@ export class Desk extends DurableObject<Env> {
       return;
     }
     if (frame.t === "rested") return this.rested(sprite, frame.restartable ?? false);
+    if (frame.t === "companion") return void this.ctx.waitUntil(this.companionLink(sprite, ws, frame.wants));
     if (frame.t === "busy") {
       const project = this.projectOfSprite(sprite);
       if (!project) return;
@@ -2677,7 +2728,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), anew: frame.hot.length === 0 });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), anew: frame.hot.length === 0 });
     this.sql.exec("UPDATE projects SET fenced = 0, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -2688,6 +2739,7 @@ export class Desk extends DurableObject<Env> {
     this.liveness(frame.project);
     const library = this.libraryCommit();
     if (library) this.send(ws, { t: "library", commit: library });
+    this.tellLent(ws, now);
     this.botChanged(frame.project);
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
     if (current) this.resumePrewake(this.project(frame.project)!, ws, now);
@@ -2955,10 +3007,9 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM push_subs WHERE endpoint = ?", endpoint);
   }
 
-  /** A push to every subscription, unless a device shows the tab it is about; `tab` defaults to the bot's main tab. */
+  /** A push to every subscription, and a word to every computer's app, unless a device shows the tab it is about; `tab`
+   * defaults to the bot's main tab. */
   private notify(bot: string, line: string, tabId: TabId = mainTab(bot)): void {
-    const vapid = this.vapid();
-    if (!vapid) return;
     if (this.inFront(bot, tabId)) return;
     const project = this.project(bot);
     const tab = this.tab(tabId);
@@ -2969,6 +3020,9 @@ export class Desk extends DurableObject<Env> {
       body: cut(line.replace(/\s+/g, " ").trim(), 160),
       url: tab ? `/bots/${encodeURIComponent(bot)}/tabs/${encodeURIComponent(tab.id)}` : `/bots/${encodeURIComponent(bot)}`,
     };
+    this.computers.tell(message, Date.now());
+    const vapid = this.vapid();
+    if (!vapid) return;
     for (const r of this.sql.exec("SELECT * FROM push_subs").toArray()) {
       const sub = { endpoint: String(r.endpoint), p256dh: String(r.p256dh), auth: String(r.auth) };
       this.ctx.waitUntil(

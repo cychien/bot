@@ -225,6 +225,10 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   signInMethods(): Promise<{ google: boolean }>;
   googleStart(site: ClientSite, ask: { nonce: string; invite: string | null; device: string; next: string }): Promise<{ url: string } | SignInRefusal>;
   googleFinish(site: ClientSite, back: { code: string; state: string; nonce: string }): Promise<{ session: string; next: string } | SignInRefusal>;
+  /** Signs the Bucky app on the owner's computer in from a browser that is: a code, good once and for minutes, that only
+   * the app can turn into a session of its own, with the secret whose SHA-256 is `challenge`. */
+  appCode(token: string, challenge: string): Promise<{ code: string } | ClientRefusal>;
+  appSession(code: string, verifier: string, device: string): Promise<ClientSignedIn | ClientRefusal>;
   machineToken(token: string): Promise<string | null>;
   /** The menu, as `GET /v1/operations` shows it, with each parameter described. */
   operations(): Promise<MenuEntry[]>;

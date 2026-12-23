@@ -150,7 +150,16 @@ export type DeskFrame =
   | { t: "file"; id: string; path: string }
   /** The owner opened this machine's screen: dial the Screen at `ticket`, which carries it to them. Sent only to a box
    * with the `screen` cap. */
-  | ({ t: "screen"; ticket: string } & Locale);
+  | ({ t: "screen"; ticket: string } & Locale)
+  /** What the owner's computers lend this bot (Lent), and what of that can be had now. Sent on every link open and every
+   * change, only to a box with the `companion` cap. */
+  | { t: "companion"; lends: Lent[]; here: Lent[] }
+  /** The answer to the box's `companion`: the Companion to dial, or null when no computer that lends it is there. */
+  | { t: "companion-link"; ticket: string | null };
+
+/** What an owner can lend their bots from the computer in front of them: its internet connection. */
+export type Lent = (typeof LENT)[number];
+const LENT = ["network"] as const;
 
 /** One message said in a terminal, as the harness's transcript has it. `id` is the harness's own. */
 export interface BackfillMessage {
@@ -172,6 +181,8 @@ export const TERMINAL_WAIT = '{"ready":false}';
 /** The text frames beside a Screen's VNC. To the box: the owner's device is there, and what fits it (`ScreenDevice`). To
  * the device: this machine still gets its desktop, which takes about a minute once, and VNC comes next. */
 export const SCREEN_PAIRED = '{"paired":true}';
+/** To the box of any pair of sockets (pairing.ts): the other side is there. */
+export const PAIRED = SCREEN_PAIRED;
 export const SCREEN_INSTALLING = '{"installing":true}';
 export const SCREEN_READY = '{"ready":true}';
 /** How a box closes a Screen: nobody used it for a while, or it could not be shown and the reason says why. */
@@ -342,6 +353,8 @@ export type BoxFrame =
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number; timing?: BoxTiming }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
+  /** Something here wants to reach the owner's computer for what it lends. The Desk answers with `companion-link`. */
+  | { t: "companion"; wants: Lent }
   | { t: "renew"; token: string }
   | { t: "retire" }
   /** Current work on every change and after each welcome, including before the pool takes over the lease. */
@@ -565,8 +578,13 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function ticket(value: unknown, kind: "tt" | "ts" = "tt"): value is string {
-  return typeof value === "string" && value.startsWith(kind) && /^t[ts]_[A-Za-z0-9_-]{22}$/.test(value);
+function ticket(value: unknown, kind: "tt" | "ts" | "tc" = "tt"): value is string {
+  return typeof value === "string" && value.startsWith(kind) && /^t[tsc]_[A-Za-z0-9_-]{22}$/.test(value);
+}
+
+/** What an owner lends, or null for anything that is not a list. What this version does not know of is left out. */
+export function lent(value: unknown): Lent[] | null {
+  return Array.isArray(value) ? LENT.filter((what) => value.includes(what)) : null;
 }
 
 function size(value: unknown): value is number {
@@ -788,6 +806,12 @@ export function parseDeskFrame(data: string): DeskFrame | null {
     }
     case "screen":
       return ticket(f.ticket, "ts") ? { t: "screen", ticket: f.ticket, ...locale(f) } : null;
+    case "companion": {
+      const [lends, here] = [lent(f.lends), lent(f.here)];
+      return lends && here ? { t: "companion", lends, here } : null;
+    }
+    case "companion-link":
+      return f.ticket === null || ticket(f.ticket, "tc") ? { t: "companion-link", ticket: f.ticket } : null;
     case "detach":
       return id(f.session) && count(f.writerEpoch) ? { t: "detach", session: f.session, writerEpoch: f.writerEpoch } : null;
     case "resend":
@@ -815,7 +839,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),
@@ -874,6 +898,10 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return { t: "retire" };
     case "leaving":
       return { t: "leaving" };
+    case "companion": {
+      const wants = lent([f.wants])?.[0];
+      return wants ? { t: "companion", wants } : null;
+    }
     case "rested":
       return { t: "rested", ...(f.restartable === true ? { restartable: true } : {}) };
     case "renew":
