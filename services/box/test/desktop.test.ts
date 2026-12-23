@@ -32,6 +32,35 @@ describe("Desktop", () => {
     for (const flag of ["-auth", "-nolisten", "-UseBlacklist=0", "-AcceptCutText=0", "-SendCutText=0"]) assert.ok(display.includes(flag), flag);
   });
 
+  test("installs what is missing ahead of its first use, and a start then waits for that same install", async () => {
+    system.installedAt = null;
+    desktop.prepare();
+    desktop.prepare();
+    await desktop.start();
+    desktop.prepare();
+    assert.equal(system.did.filter(([p]) => p === "sh").length, 1);
+    assert.deepEqual(system.launched(), ["Xvnc", "openbox", "tint2"]);
+  });
+
+  test("after an install that failed, prepares again an hour later, and a start tries at once", async () => {
+    const installs = () => system.did.filter(([p]) => p === "sh").length;
+    system.installedAt = null;
+    system.fails = (args) => args.some((arg) => arg.endsWith("install.sh"));
+    desktop.prepare();
+    await new Promise(setImmediate);
+    desktop.prepare();
+    assert.equal(installs(), 1);
+
+    now += 60 * 60_000;
+    desktop.prepare();
+    await new Promise(setImmediate);
+    assert.equal(installs(), 2);
+
+    system.fails = () => false;
+    await desktop.start();
+    assert.equal(installs(), 3);
+  });
+
   test("brings its programs up to date after a week, once the display is there to use", async () => {
     const week = 7 * 24 * 60 * 60_000;
     system.installedAt = now - week;
@@ -64,6 +93,7 @@ describe("Desktop", () => {
 
     const again = () => new Desktop(home, new FakeSystem(join(home, "tmp")), () => now).start();
     writeFileSync(file, JSON.stringify({ zoom: 2, session: { urls: ["a"] } }));
+    symlinkSync("machine-4242", join(home, ".config", "bucky-browser", "SingletonLock"));
     await again();
     assert.deepEqual(saved(), { zoom: 2, session: { urls: ["a"], restore_on_startup: 1 } });
 

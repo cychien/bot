@@ -2,7 +2,16 @@
 # Puts on this machine what its screen is made of (desktop.ts): an X display that serves VNC, a window manager, a task
 # bar, Chrome, and fonts for Chinese, Japanese, Korean and emoji. Run again, it brings Chrome up to date.
 set -eu
-apt() { sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -qq -o DPkg::Lock::Timeout=120 "$@"; }
+
+# The bot may use apt while this runs. Lists and downloads of its own keep the two apart, and each waits while the other
+# installs.
+own=/var/cache/bucky-screen
+sudo -n mkdir -p "$own/lists/partial" "$own/archives/partial"
+echo 'DPkg::Lock::Timeout "300";' | sudo -n tee /etc/apt/apt.conf.d/90bucky-wait >/dev/null
+apt() {
+  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -qq -o Acquire::Retries=3 \
+    -o Dir::State::lists="$own/lists" -o Dir::Cache="$own" "$@"
+}
 
 # Chrome's own package takes the source file over.
 if ! command -v google-chrome-stable >/dev/null; then
@@ -19,6 +28,8 @@ apt update
 apt install -y --no-install-recommends \
   tigervnc-standalone-server openbox tint2 x11-xserver-utils xauth xclip xdotool scrot nftables \
   fonts-noto-cjk fonts-noto-color-emoji fonts-liberation google-chrome-stable
+
+sudo -n rm -rf "$own"
 
 # The owner's passwords and cards stay out of the bot's browser. This reaches every Chrome here, also a headless one of
 # the bot's own, which never ends when told to open its last pages again.

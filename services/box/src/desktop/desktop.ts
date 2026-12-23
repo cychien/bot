@@ -25,6 +25,7 @@ export const KEEP_MS = 30 * 60_000;
 export const ASKED_MS = 24 * 60 * 60_000;
 const UPGRADE_EVERY_MS = 7 * 24 * 60 * 60_000;
 const INSTALL_MS = 10 * 60_000;
+const INSTALL_AGAIN_MS = 60 * 60_000;
 const START_MS = 15_000;
 const STOP_MS = 5_000;
 const LOOK_MS = 50;
@@ -66,6 +67,8 @@ export class Desktop {
   private readonly system: System;
   private readonly now: () => number;
   private starting: Promise<void> | null = null;
+  private installing: Promise<void> | null = null;
+  private installAfter = 0;
   private welcoming: Promise<void> | null = null;
   private sizing: Promise<void> = Promise.resolve();
   private keptUntil: number;
@@ -112,7 +115,7 @@ export class Desktop {
     writeFileSync(at("openbox.xml"), windowManager(theme));
     writeFileSync(at("browser.desktop"), launcher(["google-chrome-stable", ...this.browserArgs()].join(" ")));
     writeFileSync(at("tint2rc"), taskBar(at("browser.desktop")));
-    if (browserPid(this.profile) === null) reopenPages(this.profile);
+    reopenPages(this.profile);
 
     const authority = at("authority");
     const sockets = join(this.system.tmp, ".X11-unix");
@@ -137,8 +140,19 @@ export class Desktop {
     }
   }
 
-  private install(): Promise<void> {
-    return this.system.run("sh", [INSTALLER], { timeout: INSTALL_MS });
+  /** Installs what is missing before anyone waits for it, behind the work that keeps the machine awake. */
+  prepare(): void {
+    if (this.installing || this.now() < this.installAfter || this.installed()) return;
+    void this.install("nice", ["-n", "19", "sh"]).catch((error) => {
+      this.installAfter = this.now() + INSTALL_AGAIN_MS;
+      console.error("box: desktop install:", error);
+    });
+  }
+
+  private install(program = "sh", args: string[] = []): Promise<void> {
+    return (this.installing ??= this.system.run(program, [...args, INSTALLER], { timeout: INSTALL_MS }).finally(() => {
+      this.installing = null;
+    }));
   }
 
   /** `url` in a tab of its own, and what that shows: null while it shows nothing. */

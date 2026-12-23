@@ -62,7 +62,7 @@ export interface Daemon {
 /** The parts of the daemon, wired and started: the journal replayed, cut-off turns finished, the doorbell listening,
  * the link dialed, and the hold policy ticking. Booting counts as a ring: a Sprite service starts when the Sprite
  * wakes, and a wake is usually the Desk's doorbell. */
-export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.env, retire?: () => void): Promise<Daemon> {
+export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.env, retire?: () => void, desktop = new Desktop(env.HOME ?? homedir())): Promise<Daemon> {
   let trial = !!retire && env.BOX_TRIAL === "1";
   const tell = (message: Answer) => {
     if (retire && process.connected) process.send?.(message);
@@ -175,7 +175,6 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   });
   const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>
     void track(terminals.attach(frame, () => prepare(frame.session))).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
-  const desktop = new Desktop(home);
   const screens = new Screens(config, desktop);
   let resting: AbortController | null = null;
   const rest = async () => {
@@ -395,6 +394,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     const working = supervisor.busy();
     screens.look(working);
     if (working && drivenNow()) desktop.used();
+    if (working && config.spriteEnv !== null && awake.pooled) desktop.prepare();
     update(now);
     link.keepalive();
     const busy = reportBusy();

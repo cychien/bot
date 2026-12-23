@@ -31,10 +31,10 @@ export class FakeSystem implements System {
   }
 
   async run(program: string, args: string[]): Promise<void> {
-    const [name, rest] = program === "sudo" ? [args[1]!, args.slice(2)] : [program, args];
+    const [name, rest] = program === "sudo" ? [args[1]!, args.slice(2)] : program === "nice" ? [args[2]!, args.slice(3)] : [program, args];
     this.did.push([name, ...rest]);
-    if (name === "sh") this.installedAt = Infinity;
     if (this.fails(args)) throw new Error(`${name} failed`);
+    if (name === "sh") this.installedAt = Infinity;
   }
 
   async lend(text: string, _env: Record<string, string>, paste: () => Promise<void>): Promise<void> {
