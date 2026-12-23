@@ -824,6 +824,7 @@ class Template(Harness):
             ([*self.TGUEST, shlex.join(["python3", "-I", "/tmp/bot-install.py", "--agent", "claude", "--no-instructions", "--ref", "main"])], None),
             ([*self.TGUEST, shlex.join(["sh", "-c", project.SKIT_UPDATE])], None),
             (self.tstep("env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"]), None),
+            (self.tstep("screen"), None),
             (self.tstep("box", "--sprite", "bot-template", "--url", "https://http--bot-template--default--acme.sprites.app",
                         "--project", "template", "--dir-name", "work", "--desk", urls["desk"], "--tools", urls["tools"],
                         "--telemetry", urls["telemetry"], "--gateway", urls["gateway"], "--doorbell-port", "8080",
@@ -1454,6 +1455,21 @@ class RemoteSteps(unittest.TestCase):
         self.assertIn(f"check: {settings} registers hooks on a plain machine\n", self.step("check", "--user", "sprite", "--plain")[1])
         settings.write_text(json.dumps({}))
         self.assertNotIn("hooks", self.step("check", "--user", "sprite", "--plain")[1])
+
+    def test_screen_runs_the_boxs_own_installer_and_shows_why_it_failed(self):
+        self.sprite.commit_box("")
+        installer = self.sprite.home / ".agents" / "skit" / "source" / "services" / "box" / "src" / "desktop" / "install.sh"
+        code, _, err = self.step("screen")
+        self.assertEqual(code, 1)
+        self.assertIn("the checkout has no screen; pick a ref that has it with --ref", err)
+        installer.parent.mkdir()
+        installer.write_text('echo ran >> "$HOME/installs"\n')
+        self.assertEqual(self.step("screen"), (0, "screen: Chrome, its display and the fonts are installed\n", ""))
+        self.assertEqual((self.sprite.home / "installs").read_text(), "ran\n")
+        installer.write_text("echo 'E: Unable to locate package openbox' >&2; exit 100\n")
+        code, _, err = self.step("screen")
+        self.assertEqual(code, 1)
+        self.assertIn("exited 100: E: Unable to locate package openbox", err)
 
     def test_preview_needs_a_checkout_with_the_jail(self):
         code, _, err = self.step("preview")

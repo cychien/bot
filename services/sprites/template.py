@@ -4,9 +4,9 @@
 usage: template.py [--org ORG] [--dry-run] build [--ref REF] [--workers DOMAIN | --dev]
 
 The template holds what every bot shares and no secret: our Claude Code settings and the tools MCP server, skit's
-checkout of this repository with nothing selected, the shell environment, and the box registered as its `http` service
-but stopped, with ~/work as its folder. A new bot is plain: skills, hooks, land, and previews come with the abilities its
-owner installs (the Coding ability selects them in skit and prepares previews).
+checkout of this repository with nothing selected, the shell environment, the programs of the bot's screen, and the box
+registered as its `http` service but stopped, with ~/work as its folder. A new bot is plain: skills, hooks, land, and
+previews come with the abilities its owner installs (the Coding ability selects them in skit and prepares previews).
 The gateway forks a new bot from the checkpoint this prints (`BOT_TEMPLATE`), writes the bot's secrets, and
 runs the kept `remote.py bot` there, which names the bot in the box's config and starts it. Anything every bot should
 have goes into the template; the next build carries it. Building again replaces nothing a bot already forked.
@@ -49,6 +49,8 @@ class Template:
         self.sprites.guest("installing skit", self.sprite, ["python3", "-I", project.INSTALLER, "--agent", "claude", "--no-instructions", "--ref", ref])
         self.sprites.guest("updating the checkout", self.sprite, ["sh", "-c", project.SKIT_UPDATE])
         step("writing the shell environment", self.sprite, "env", "--gateway", urls["gateway"], "--telemetry", urls["telemetry"])
+        self.say(f"{self.sprite}: Chrome and the display it runs on")
+        step("installing the screen", self.sprite, "screen")
         self.say(f"{self.sprite}: the box, stopped until a bot is forked")
         step("installing the box", self.sprite, "box", "--sprite", self.sprite, "--url", sprites2.service_url(self.sprite, "http", self.org),
                "--project", "template", "--dir-name", "work", "--desk", urls["desk"], "--tools", urls["tools"],
