@@ -968,6 +968,7 @@
             "bucky.open",
             "bucky.resolve",
             "bucky.undo",
+            "bucky.screen",
             "setState"
           ]
         },

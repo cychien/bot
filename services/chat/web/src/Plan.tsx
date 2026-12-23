@@ -167,7 +167,7 @@ export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
               </div>
             )}
           </List>
-          <Hint>Tasks, background work and open terminals count as active time. Reading, drafting and idle time are free.</Hint>
+          <Hint>Tasks, background work, open terminals and open screens count as active time. Reading, drafting and idle time are free.</Hint>
         </>
       )}
       <Dialog

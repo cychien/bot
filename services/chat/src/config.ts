@@ -1,7 +1,7 @@
 import { BOT_NAME_LIMIT, BOT_ROLE_LIMIT, MEMORY_TEXT_LIMIT, MEMORY_TITLE_LIMIT } from "./wire.ts";
 import { BUILT_IN } from "./abilityFormat.ts";
 import { type AbilityInstall, type AbilityView, type Installed, activeManifest, catalog, installOf, parseConfig } from "./abilities.ts";
-import { type AutomationBody, type AutomationRun, parseAutomation } from "./automations.ts";
+import { type AutomationBody, type AutomationRun, type Clock, parseAutomation } from "./automations.ts";
 import { type Dependency, parseDependencies, tracksDependencies } from "./dependencies.ts";
 import { type Skill, SKILL_NAME, parseSkill } from "./skill.ts";
 
@@ -37,6 +37,8 @@ export interface Version {
   automationTitle?: string;
   /** An automation set off by events rather than a schedule. */
   rule?: true;
+  /** A one-time routine that ran, and so is gone. */
+  ran?: true;
   toggle?: { name: string; enabled: boolean };
   added?: true;
   /** The catalog moved or retired this installation. Undo cannot restore the old manifest. */
@@ -82,15 +84,15 @@ export interface BotBundle {
 const text = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
-export function parseChange(scope: string, input: unknown): Change | string {
-  const change = parseSetting(scope, input);
+export function parseChange(scope: string, input: unknown, clock?: Clock): Change | string {
+  const change = parseSetting(scope, input, clock);
   if (typeof change === "string" || !object(input) || input.dependsOn === undefined) return change;
   if (change.op !== "put" || scope === "*" || !tracksDependencies(change.item.kind)) return "Only this bot's automations, skills and memories can declare dependencies on put.";
   const dependsOn = parseDependencies(input.dependsOn);
   return typeof dependsOn === "string" ? dependsOn : { ...change, dependsOn };
 }
 
-function parseSetting(scope: string, input: unknown): Change | string {
+function parseSetting(scope: string, input: unknown, clock?: Clock): Change | string {
   if (!object(input)) return "Choose a setting to change.";
   if (input.op === "undo" && typeof input.id === "number" && Number.isSafeInteger(input.id)) return { op: "undo", id: input.id };
   if (input.op === "remove" && (input.kind === "skill" || input.kind === "memory" || input.kind === "automation" || input.kind === "ability") && typeof input.key === "string" && SKILL_NAME.test(input.key)) {
@@ -126,7 +128,7 @@ function parseSetting(scope: string, input: unknown): Change | string {
     return { op: "put", item: { kind, key: manifest.id, body: { version: manifest.version, ...status, ...(Object.keys(config).length ? { config } : {}) } } };
   }
   if (kind === "automation") {
-    const automation = parseAutomation(String(key), body);
+    const automation = parseAutomation(String(key), body, clock);
     if (typeof automation === "string") return automation;
     const { id, ...rest } = automation;
     return { op: "put", item: { kind, key: id, body: rest } };

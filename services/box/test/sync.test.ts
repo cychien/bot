@@ -37,7 +37,7 @@ describe("applyBundle", () => {
     assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
     assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 21, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 23, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(skills, "draft")), false);

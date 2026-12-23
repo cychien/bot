@@ -4,6 +4,6 @@ declare namespace Cloudflare {
   interface Env extends ChatEnv {}
   interface GlobalProps {
     mainModule: typeof import("../src/index");
-    durableNamespaces: "Desk" | "Terminal";
+    durableNamespaces: "Desk" | "Terminal" | "Screen";
   }
 }

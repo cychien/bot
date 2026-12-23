@@ -1,4 +1,5 @@
-import { type AttachmentRef, type BotView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, fold } from "../../src/clientwire";
+import { BUILT_IN } from "../../src/abilityFormat";
+import { type AttachmentRef, type BotView, type CardView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, fold } from "../../src/clientwire";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../../src/sessionLimits";
 import { TEXT_LIMIT, isAnswer } from "../../src/wire";
 
@@ -367,6 +368,15 @@ function frame(state: State, f: ServerFrame): State {
 export function liveTurn(state: State, tab: string): Live | null {
   const turns = Object.values(state.live).filter((l) => l.turn.tab === tab);
   return turns.findLast(l => l.turn.state === "started") ?? turns.findLast(l => l.turn.state !== "queued") ?? turns.at(-1) ?? null;
+}
+
+/** The question of this conversation that still waits for the owner: a message of theirs answers every open one. */
+export function openQuestion(state: State, tab: string): CardView | null {
+  const messages = state.messages[tab] ?? [];
+  const asked = messages.findLast((m) => m.card?.ability === BUILT_IN && m.card?.card === "question" && m.card?.state === "open");
+  if (!asked) return null;
+  const said = messages.some((m) => m.role === "owner" && m.id > asked.id) || state.pending.some((p) => (p.tab ?? mainTabOf(p.bot)) === tab && !p.failed);
+  return said ? null : asked.card!;
 }
 
 export function mainTabOf(bot: string): string {

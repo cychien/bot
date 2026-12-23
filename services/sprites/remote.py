@@ -9,6 +9,7 @@ usage: remote.py secret NAME < value
        remote.py land --relay URL URL [URL ...]
        remote.py box --sprite NAME --url URL --project NAME --dir-name NAME --desk URL --tools URL --telemetry URL
                      --gateway URL --doorbell-port PORT [--codex-version VERSION]
+       remote.py screen
        remote.py preview [--remove]
        remote.py check --user NAME [--parked] [--plain]
 """
@@ -487,6 +488,16 @@ def box(a):
     service("http", [str(wrapper)], a.doorbell_port, reads=reads, revision="managed" if managed else commit)
 
 
+def screen():
+    """What the bot's screen needs, put there by the box's own installer. A machine without it runs that the first time
+    the screen is opened, which takes about a minute."""
+    installer = skit_checkout() / "services" / "box" / "src" / "desktop" / "install.sh"
+    if not installer.is_file():
+        raise Failed(f"{installer} is missing: the checkout has no screen; pick a ref that has it with --ref")
+    run(["sh", str(installer)])
+    print("screen: Chrome, its display and the fonts are installed")
+
+
 def jail_script():
     return skit_checkout() / "services" / "box" / "src" / "preview" / "jail.sh"
 
@@ -719,6 +730,7 @@ def main(argv):
     p.add_argument("--doorbell-port", type=int, required=True)
     p.add_argument("--daily-skills-update", action="store_true")
     p.add_argument("--codex-version")
+    steps.add_parser("screen")
     steps.add_parser("preview").add_argument("--remove", action="store_true")
     steps.add_parser("keep")
     steps.add_parser("park")
@@ -747,6 +759,8 @@ def main(argv):
             land(a.relay, a.urls)
         elif a.step == "box":
             box(a)
+        elif a.step == "screen":
+            screen()
         elif a.step == "preview":
             preview(a.remove)
         elif a.step == "keep":

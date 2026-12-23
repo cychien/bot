@@ -47,7 +47,7 @@ export interface TerminalHost {
 /** How the box dials a ticket: Node's WebSocket, which takes headers. */
 export type Dial = (url: string, headers: Record<string, string>) => WebSocket;
 
-const dialWebSocket: Dial = (url, headers) => new WebSocket(url, { headers } as WebSocketInit);
+export const dialWebSocket: Dial = (url, headers) => new WebSocket(url, { headers } as WebSocketInit);
 
 interface Live {
   ticket: string;

@@ -5,6 +5,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, desk } from "../src/desk";
 import type { Env } from "../src/env";
+import { SCREEN_PAIRED } from "../src/wire";
 import { APP, Box, type Device, type World, call, device, fakeWorld, gateway, inbox, now, reset, rows, socket, tick, wakes, withCoding } from "./harness";
 import { subscriber } from "./push";
 
@@ -1091,6 +1092,74 @@ describe("attachments", () => {
     expect(await (await put("bot-brew")).json()).toEqual(ref);
     expect((await put("bot-brew", path.replace("report.html", "late.html"))).status).toBe(409);
     expect((await env.FILES!.list()).objects).toHaveLength(1);
+  });
+});
+
+describe("a look at a bot's screen", () => {
+  const open = (init: Parameters<typeof call>[1] = {}) => call("/v1/client/bots/brew-site/screen", { method: "POST", session: "cs_phone", ...init });
+  const asks = (box: Box) => box.received.flatMap((f) => (f.t === "screen" ? [f] : []));
+  const dial = (path: string, headers: Record<string, string>, init: Parameters<typeof call>[1] = {}) => call(path, { ...init, headers: { upgrade: "websocket", ...headers } });
+
+  it("pairs the owner's device with the bot's machine, and nobody else", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["screen"] });
+    const phone = await device("cs_phone");
+    await phone.send({ t: "hello", since: null, timezone: "Asia/Taipei" });
+    const opened = await open();
+    expect(opened.status).toBe(200);
+    const { ticket } = await opened.json<{ ticket: string }>();
+    expect(asks(box)).toEqual([{ t: "screen", ticket, timezone: "Asia/Taipei" }]);
+
+    const [client, machine] = [`/v1/client/screen/${ticket}`, `/v1/box/screen/${ticket}`];
+    expect((await dial(client, {})).status).toBe(401);
+    expect((await dial(client, {}, { session: "cs_phone", origin: "https://evil.example" })).status).toBe(403);
+    expect((await dial(machine, { authorization: "Bearer nobody" }, { origin: null })).status).toBe(401);
+    expect((await dial(machine, { authorization: "Bearer bot-seo" }, { origin: null })).status).toBe(403);
+    expect((await dial(`/v1/client/terminal/${ticket}`, {}, { session: "cs_phone" })).status).toBe(404);
+
+    const got: unknown[] = [];
+    const theirs = await dial(machine, { authorization: "Bearer bot-brew" }, { origin: null });
+    theirs.webSocket!.accept();
+    theirs.webSocket!.addEventListener("message", (e) => void got.push(e.data));
+    const ours = await dial(client, {}, { session: "cs_phone" });
+    expect([theirs.status, ours.status]).toEqual([101, 101]);
+    ours.webSocket!.accept();
+    await vi.waitFor(() => expect(got).toEqual([SCREEN_PAIRED]));
+    ours.webSocket!.close(1000, "left");
+  });
+
+  it("wakes a sleeping machine for it", async () => {
+    await (await Box.connect("bot-brew", { caps: ["screen"] })).leave(1000, "sleeping");
+    const opened = open();
+    await vi.waitFor(async () => expect(await wakes()).toHaveLength(1));
+    const box = await Box.connect("bot-brew", { caps: ["screen"] });
+    const { ticket } = await (await opened).json<{ ticket: string }>();
+    expect(asks(box)).toEqual([expect.objectContaining({ ticket })]);
+  });
+
+  it("says why there is none", async () => {
+    await Box.connect("bot-brew", { caps: [] });
+    const old = await open();
+    expect([old.status, await old.json()]).toEqual([409, { error: "This bot's computer cannot show its screen yet. It can once its software is updated." }]);
+    const gone = await call("/v1/client/bots/nobody/screen", { method: "POST", session: "cs_phone" });
+    expect([gone.status, await gone.json()]).toEqual([409, { error: "This bot is not here any more." }]);
+  });
+
+  it("is not opened by another site's page or without a sign-in", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["screen"] });
+    expect((await open({ origin: "https://evil.example" })).status).toBe(403);
+    expect((await open({ session: "" })).status).toBe(401);
+    expect(asks(box)).toEqual([]);
+  });
+
+  it("is offered by the question that needs it", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["screen"] });
+    const phone = await device("cs_phone");
+    await phone.send({ t: "send", bot: "brew-site", clientId: "star", text: "Star the repository" });
+    const { turn } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "ask", turn, question: "Sign in to GitHub.", options: ["Done"], multi: false, screen: true });
+    const cards = phone.events().flatMap((f) => (f.kind === "message" && f.message.card ? [f.message.card] : []));
+    expect(cards.at(-1)).toMatchObject({ card: "question", data: { question: "Sign in to GitHub.", options: ["Done"], multi: false, screen: true } });
   });
 });
 

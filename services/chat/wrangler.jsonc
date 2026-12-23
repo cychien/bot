@@ -9,8 +9,8 @@
   "observability": { "enabled": true },
   // The client's PWA; /v1/* always reaches the Worker first.
   "assets": { "directory": "./web/dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/v1/*"] },
-  "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }, { "name": "TERMINALS", "class_name": "Terminal" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }, { "tag": "v2", "new_sqlite_classes": ["Terminal"] }],
+  "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }, { "name": "TERMINALS", "class_name": "Terminal" }, { "name": "SCREENS", "class_name": "Screen" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk"] }, { "tag": "v2", "new_sqlite_classes": ["Terminal"] }, { "tag": "v3", "new_sqlite_classes": ["Screen"] }],
   // The owner's attachments. Its lifecycle rule (att/ after 30 days) is set once on the bucket, as the README says.
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "chat-files" }],
   "services": [

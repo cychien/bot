@@ -5,6 +5,7 @@
 //   GET  /v1/box/attachments/<key>  a file the owner attached for this Sprite's bot, under its bot token
 //   PUT  /v1/box/artifacts    a file of this Sprite's workspace: for a turn's reply, or for the owner who opened a link
 //   GET  /v1/box/terminal/<ticket>  a box's PTY socket for an open terminal, under its bot token -> the Terminal
+//   GET  /v1/box/screen/<ticket>    a box's socket for the owner's look at its screen, under its bot token -> the Screen
 //   /v1/client/*              the chat client: sign-in, its session cookie, its WebSocket to its account's Desk (client.ts)
 //   anything else             the client's static files (web/dist)
 import type { Identity } from "../../gateway/src/identity";
@@ -13,6 +14,7 @@ import { attachmentKey, attachmentName, isBotAttachment } from "./attachments";
 import { clientRoute } from "./client";
 import { Desk, deskOf } from "./desk";
 import type { Env } from "./env";
+import { screen } from "./screen";
 import { terminal } from "./terminal";
 import { checkCatalog } from "./abilityCheck";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
@@ -21,6 +23,7 @@ import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
 checkCatalog();
 
 export { Desk };
+export { Screen } from "./screen";
 export { Terminal } from "./terminal";
 export { ChatRpc } from "./rpc";
 
@@ -47,14 +50,14 @@ async function boxConnect(request: Request, env: Env): Promise<Response> {
   return box.desk.fetch(new Request(request, { headers }));
 }
 
-async function boxTerminal(request: Request, env: Env, ticket: string): Promise<Response> {
+async function boxSocket(request: Request, env: Env, to: { fetch(request: Request): Promise<Response> }): Promise<Response> {
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
   const box = await boxOf(request, env);
   if (!box) return new Response(null, { status: 401 });
   const sprite = box.who.legacyMachine ?? (await box.desk.spriteOfBot(box.who.bot));
   if (!sprite) return new Response(null, { status: 401 });
   const headers = new Headers({ upgrade: "websocket", "x-side": "box", "x-sprite": sprite });
-  return terminal(env, ticket).fetch(new Request(request, { headers }));
+  return to.fetch(new Request(request, { headers }));
 }
 
 async function boxAttachment(request: Request, env: Env, key: string): Promise<Response> {
@@ -135,7 +138,9 @@ export default {
     if (path === "/v1/box/connect" && request.method === "GET") return boxConnect(request, env);
     if (path === "/v1/box/artifacts" && request.method === "PUT") return boxArtifact(request, env, url);
     const ticket = /^\/v1\/box\/terminal\/(tt_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];
-    if (ticket && request.method === "GET") return boxTerminal(request, env, ticket);
+    if (ticket && request.method === "GET") return boxSocket(request, env, terminal(env, ticket));
+    const look = /^\/v1\/box\/screen\/(ts_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];
+    if (look && request.method === "GET") return boxSocket(request, env, screen(env, look));
     if (path.startsWith("/v1/box/attachments/") && request.method === "GET") {
       return boxAttachment(request, env, decodeURIComponent(path.slice("/v1/box/attachments/".length)));
     }

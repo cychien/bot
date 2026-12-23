@@ -15,16 +15,19 @@
         "question": { "type": "longtext" },
         "context": { "type": "longtext", "required": false },
         "options": { "type": "list", "required": false },
-        "multi": { "type": "toggle", "required": false }
+        "multi": { "type": "toggle", "required": false },
+        "screen": { "type": "toggle", "required": false }
       },
       "outcomes": ["answered"],
       "view": {
         "root": "card",
         "elements": {
-          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["context", "divider", "question", "choices", "hint"] },
+          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["context", "divider", "question", "screen-row", "choices", "hint"] },
           "context": { "type": "Markdown", "props": { "text": { "$state": "/data/context" } }, "visible": { "$state": "/data/context" } },
           "divider": { "type": "Divider", "props": {}, "visible": { "$state": "/data/context" } },
           "question": { "type": "Markdown", "props": { "text": { "$state": "/data/question" } } },
+          "screen-row": { "type": "Row", "props": {}, "children": ["screen"], "visible": [{ "$state": "/data/screen" }, { "$state": "/card/open" }, { "$state": "/card/screenClosed" }] },
+          "screen": { "type": "Button", "props": { "label": "Open screen", "tone": "primary" }, "on": { "press": { "action": "bucky.screen" } } },
           "choices": {
             "type": "Choices",
             "props": { "options": { "$state": "/data/options" }, "multi": { "$state": "/data/multi" }, "value": { "$bindState": "/ui/answer" } },

@@ -3,6 +3,7 @@ import type { Nodes } from "mdast";
 import { type AnchorHTMLAttributes, type ImgHTMLAttributes, useContext } from "react";
 import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { bareLinks } from "./bareLinks";
 import { workspaceFileUrl, workspacePath } from "./links";
 import { BotFiles } from "./MessageText";
 import { wordStarts } from "./textReveal";
@@ -62,7 +63,7 @@ export default function RichText({ children, card = false, animate = false }: { 
   return (
     <Markdown
       components={{ input: Checkbox, a: Link, img: Picture }}
-      remarkPlugins={[remarkGfm, lineBreaks]}
+      remarkPlugins={[remarkGfm, bareLinks, lineBreaks]}
       urlTransform={(url) => (workspacePath(url) === null ? defaultUrlTransform(url) : url)}
       rehypePlugins={animate ? [[revealWords, Math.max(0, children.length - REVEAL_TAIL)]] : undefined}
       disallowedElements={card ? ["img"] : undefined}

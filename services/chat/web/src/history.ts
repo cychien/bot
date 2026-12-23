@@ -21,6 +21,7 @@ export function change(v: Version): { verb: string; what: string } {
   const what = settingName(v);
   if (v.undoes !== null) return { verb: "undid a change to", what };
   if (v.toggle) return { verb: v.toggle.enabled ? "enabled" : "paused", what: v.toggle.name };
+  if (v.ran) return { verb: "ran", what };
   return { verb: v.removed ? "removed" : v.added ? "added" : "changed", what };
 }
 
@@ -43,6 +44,7 @@ export function describe(v: Version): string {
 export function activitySummary(v: Version) {
   const kind = v.rule ? "Trigger" : v.roleOnly ? "Role" : LABEL[v.kind];
   const title = v.automationTitle ?? v.memoryTitle ?? v.toggle?.name ?? (v.kind === "ability" ? abilityTitle(v.key) : v.key || kind);
+  if (v.ran) return { kind, title, detail: "ran once" };
   const action = v.undoes !== null ? "reverted" : v.fixed ? "updated" : v.removed ? "removed" : v.added ? "added" :
     v.toggle ? (v.toggle.enabled ? "enabled" : "paused") : "edited";
   return { kind, title, detail: `was ${action}` };

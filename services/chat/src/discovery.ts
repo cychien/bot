@@ -55,7 +55,7 @@ export function* documents(bot: string, items: Item[], shared: Set<string>, conn
     }
     if (kind === "automation" && body.enabled) {
       const trigger = body.trigger;
-      const when = trigger.on === "schedule" ? `routine ${trigger.cron} ${trigger.timezone}` : `trigger ${trigger.connection} ${trigger.event} ${trigger.place ?? ""}`;
+      const when = trigger.on === "event" ? `trigger ${trigger.connection} ${trigger.event} ${trigger.place ?? ""}` : `routine ${trigger.on === "once" ? trigger.at : trigger.cron} ${trigger.timezone}`;
       yield { kind, key, title: body.title, content: when + "\n" + body.prompt };
     }
     if (kind === "ability") {

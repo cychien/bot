@@ -320,11 +320,11 @@ The state a view reads:
 |---|---|
 | `/data` | The card's data. |
 | `/config` | The ability's config on this bot, without secrets. |
-| `/card` | `{ id, open, outcome, shownAt }`. |
+| `/card` | `{ id, open, outcome, shownAt, screenClosed }`. `screenClosed` says that this device does not show the bot's screen. |
 | `/result/<command>` | The last result of that command run from this card: `{ ok, output, at }`. |
 | `/ui` | Scratch state the view's own inputs write with `$bindState`; it is kept per card. |
 
-A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
+A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. `bucky.screen` takes none and opens the bot's screen beside the chat. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
 
 ### The component catalog
 
@@ -361,7 +361,7 @@ Every card in the chat is an ability's card. What Bucky shows on its own comes f
 
 | Card | Data | Replaces |
 |---|---|---|
-| `question` | `question`, `options` (list), `multi` (toggle) | the question card: the options as `Choices`, whose pick it `send`s; any other answer is the owner's next message |
+| `question` | `question`, `context` (longtext), `options` (list), `multi` (toggle), `screen` (toggle) | the question card: the options as `Choices`, whose pick it `send`s; any other answer is the owner's next message. With `screen`, it has a button that opens the bot's screen, where the owner does what it asks |
 | `change` | `title`, `detail`, `version` (number), `pending` (legacy toggle) | Legacy cards stay in storage for compatibility. Chat hides them. Changes apply directly and the owner can undo them in Bot info > Activity. |
 
 The pull request review card becomes Coding's `change-ready`. Paid calls and run budgets have no card: the gateway's own approve page, reached from its notification, is where the owner decides them.

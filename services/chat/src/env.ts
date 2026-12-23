@@ -1,6 +1,7 @@
 import type { TelemetryContract } from "../../telemetry/src/contract";
 import type { GatewayContract } from "../../gateway/src/contract";
 import type { Desk } from "./desk";
+import type { Screen } from "./screen";
 import type { Terminal } from "./terminal";
 
 export interface Env {
@@ -9,6 +10,8 @@ export interface Env {
   DESK: DurableObjectNamespace<Desk>;
   /** One per terminal ticket: pairs a device with a box's PTY (terminal.ts). */
   TERMINALS: DurableObjectNamespace<Terminal>;
+  /** One per screen ticket: pairs a device with a box's screen (screen.ts). */
+  SCREENS: DurableObjectNamespace<Screen>;
   /** The gateway's `GatewayRpc`: bot tokens, client sign-in, bots' Sprites, and card decisions. */
   GATEWAY: GatewayContract;
   TELEMETRY?: Pick<TelemetryContract, "recordLatency">;

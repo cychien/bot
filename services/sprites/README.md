@@ -105,8 +105,11 @@ The gateway's MachinePool normally suspends idle bots after 10 seconds. Its 10-s
 overlaps the idle timer. Both templates keep Fly's 5-minute auto-suspend as a fallback.
 
 `build` runs the steps of `new` that every bot shares, with no secret and no repository: our Claude Code
-configuration, skit's checkout of this repository with nothing selected, the shell environment, a kept copy of
-`remote.py` at `~/.agents/sprites/remote.py`, and the box registered as the `http` service in `~/work`, then stopped.
+configuration, skit's checkout of this repository with nothing selected, the shell environment, the programs of the
+bot's screen (the box's own [installer](../box/src/desktop/install.sh): Chrome, a display, and Chinese, Japanese, Korean
+and emoji fonts), a kept copy of `remote.py` at `~/.agents/sprites/remote.py`, and the box registered as the `http`
+service in `~/work`, then stopped. A bot forked from an older template installs those programs the first time its screen
+is opened, and every bot brings them up to date once a week when it uses them.
 A new bot is plain: no skill, hook, or global instruction until its owner installs an ability, whose skills the box
 selects in skit, and whose setup it runs from the checkout (Coding's prepares previews with `remote.py preview` and puts
 `gh` through the gateway; removing it runs `remote.py preview --remove`). A bot's box pulls the checkout at most once a

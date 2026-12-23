@@ -1,12 +1,14 @@
 // The bot's own way to reach the owner: an MCP server named `chat` on localhost, offered to every Claude Code session
 // the box starts. `ask_user` puts a question card in the owner's chat and `notify_user` a note, each with a push; both
 // are durable frames to the Desk, tied to the session's running turn. Claude Code in print mode has no AskUserQuestion,
-// so this is how a bot asks.
+// so this is how a bot asks. `open_screen` turns on the screen that the owner can watch and use (desktop/desktop.ts).
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, createServer } from "node:http";
-import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, type TurnId } from "../../chat/src/wire.ts";
+import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, SCREEN_SIZE, type TurnId } from "../../chat/src/wire.ts";
 import { unreachable } from "./bucky.ts";
 import type { Emit } from "./claude.ts";
+import type { Page } from "./desktop/chrome.ts";
+import { CDP_PORT, DISPLAY } from "./desktop/desktop.ts";
 import { type Rpc, buckyAnswer, rpc, text } from "./mcp.ts";
 
 /** Where a session reaches the server, and the secret it shows, which Claude Code reads from BOX_CHAT_SECRET. */
@@ -29,8 +31,9 @@ export const TOOLS = [
         context: { type: "string", description: "Markdown shown above the question: the findings, risks and trade-offs the owner needs to answer well. Leave it out when the question says it all." },
         options: { type: "array", items: { type: "string" }, maxItems: OPTIONS_LIMIT, description: "Short answers to tap." },
         multiSelect: { type: "boolean", description: "Whether the owner may pick several options." },
+        screen: { type: "boolean", description: "Whether the owner first has to do something on this computer's screen, such as sign in, solve a CAPTCHA or pay. The card then has a button that opens the screen, the only way there for many owners. Give an option to tap once it is done, in their language." },
       },
-      required: ["question"],
+      required: ["question", "screen"],
     },
   },
   {
@@ -41,6 +44,15 @@ export const TOOLS = [
       type: "object",
       properties: { message: { type: "string", description: "What the owner needs to do, in one or two sentences." } },
       required: ["message"],
+    },
+  },
+  {
+    name: "open_screen",
+    description:
+      "Turn on this computer's screen, which the owner can watch and use from the chat, and learn how to drive it. With url, the page opens there in Chrome, which keeps its pages and sign-ins between turns. Use it for a site that needs the owner to sign in or that refuses a headless browser, for desktop programs, and whenever the owner wants to watch.",
+    inputSchema: {
+      type: "object",
+      properties: { url: { type: "string", description: "An http or https page to open." } },
     },
   },
   {
@@ -58,8 +70,55 @@ export const TOOLS = [
 type OwnerFrame = Extract<Emit, { t: "ask" | "notify" }>;
 type AttachFile = (turn: TurnId, path: string) => Promise<BuckyAnswer>;
 
+/** The machine's screen, for the bot. */
+export interface Screen {
+  /** What `url` shows once it is open there, or null while it shows nothing. */
+  open(session: string, url: string | null): Promise<Page | null>;
+  /** The owner was asked to act on it. */
+  asked(): void;
+}
+
+/** A harness gives a tool about a minute, which the first use on a machine can take. */
+const SCREEN_WAIT_MS = 45_000;
+
+/** What the owner taps once they did what they were asked to do on the screen. */
+const DONE = "Done";
+
+/** In the page's own words, which may be that the site turned the bot away. */
+function shows(url: string, page: Page | null): string {
+  if (!page) return `Chrome is still opening ${url}.`;
+  const says = page.text && ` It says: ${JSON.stringify(page.text)}`;
+  if (page.url.startsWith("chrome-error:")) return `Chrome could not open ${url}.${says}`;
+  const state = [page.status && `HTTP ${page.status}`, !page.loaded && "still loading"].filter(Boolean).join(", ");
+  return `Chrome shows ${page.url}${state && ` (${state})`}${page.title && `, titled ${JSON.stringify(page.title)}`}.${says}`;
+}
+
+const ON_SCREEN =
+  `The screen is on: DISPLAY=${DISPLAY}, ${SCREEN_SIZE.width}x${SCREEN_SIZE.height}. The owner can watch and use it from the chat. ` +
+  `Drive Chrome over CDP at http://127.0.0.1:${CDP_PORT}, for example with connectOverCDP of the npm package playwright-core, and desktop programs with xdotool and scrot. ` +
+  "Leave Chrome running, so its pages are there for the owner and your next turn. " +
+  "For a step only the owner can take, such as a sign-in, a CAPTCHA or a payment, leave the page open on it, call ask_user with screen true and end your turn.";
+
+async function openScreen(session: string, args: Record<string, unknown>, screen: Screen | undefined) {
+  if (!screen) return text("This machine has no screen.", true);
+  let url: string | null = null;
+  if (args.url !== undefined) {
+    const asked = typeof args.url === "string" && URL.canParse(args.url) ? new URL(args.url) : null;
+    if (asked?.protocol !== "https:" && asked?.protocol !== "http:") return text("url takes a complete http or https address.", true);
+    url = asked.href;
+  }
+  try {
+    const late = new Promise<"late">((tell) => setTimeout(tell, SCREEN_WAIT_MS, "late").unref());
+    const page = await Promise.race([screen.open(session, url), late]);
+    if (page === "late") return text("The screen is still being set up, which takes about a minute the first time. Call open_screen again.");
+    return text(url === null ? ON_SCREEN : `${shows(url, page)}\n\n${ON_SCREEN}`);
+  } catch (error) {
+    return text(`The screen could not be turned on. ${(error as Error).message}`, true);
+  }
+}
+
 /** One JSON-RPC message to `chat` from `session`'s harness. */
-export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, attach?: AttachFile): object | Promise<object> | null {
+export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, attach?: AttachFile, screen?: Screen): object | Promise<object> | null {
   const r = rpc(message, "chat", TOOLS);
   if ("done" in r) return r.done;
   const reply = (result: object) => ({ jsonrpc: "2.0", id: r.id, result });
@@ -71,10 +130,11 @@ export function answer(message: Rpc, session: string, turnOf: (session: string) 
     if (!attach) return reply(text("File delivery is unavailable on this machine.", true));
     return attach(turn, path).then(result => reply(text(result.text, !result.ok)));
   }
-  return reply(call(r.name, r.args, turn, emit));
+  if (r.name === "open_screen") return openScreen(session, r.args, screen).then(reply);
+  return reply(call(r.name, r.args, turn, emit, screen));
 }
 
-function call(name: string, args: Record<string, unknown>, turn: TurnId, emit: (frame: OwnerFrame) => void) {
+function call(name: string, args: Record<string, unknown>, turn: TurnId, emit: (frame: OwnerFrame) => void, screen: Screen | undefined) {
   if (name === "ask_user") {
     const question = typeof args.question === "string" ? args.question.trim() : "";
     if (!question) return text("ask_user needs a question.", true);
@@ -83,7 +143,13 @@ function call(name: string, args: Record<string, unknown>, turn: TurnId, emit: (
     if (context.length > CONTEXT_LIMIT) return text(`context takes at most ${CONTEXT_LIMIT} characters. Keep what the owner needs to answer.`, true);
     const options = Array.isArray(args.options) ? args.options.filter((o): o is string => typeof o === "string" && o.trim() !== "").map((o) => o.trim()) : [];
     if (options.length > OPTIONS_LIMIT) return text(`ask_user takes at most ${OPTIONS_LIMIT} options.`, true);
-    emit({ t: "ask", turn, question, ...(context ? { context } : {}), options, multi: args.multiSelect === true && options.length > 1 });
+    if (screen && typeof args.screen !== "boolean") return text("Say with screen, true or false, whether the owner first has to do something on this computer's screen.", true);
+    const here = screen !== undefined && args.screen === true;
+    if (here) {
+      screen.asked();
+      if (options.length === 0) options.push(DONE);
+    }
+    emit({ t: "ask", turn, question, ...(context ? { context } : {}), options, multi: args.multiSelect === true && options.length > 1, ...(here ? { screen: true } : {}) });
     return text("The question is on the owner's screen, and their phone was notified. Their answer arrives as their next message, so end your turn now. Close with what they should know that the card does not say, if anything; do not repeat the card.");
   }
   if (name === "notify_user") {
@@ -120,12 +186,14 @@ export class OwnerTools {
   private readonly emit: (frame: OwnerFrame) => void;
   private readonly bucky: (call: BuckyCall) => Promise<BuckyAnswer>;
   private readonly attach?: AttachFile;
+  private readonly screen?: Screen;
 
-  constructor(turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, bucky: (call: BuckyCall) => Promise<BuckyAnswer> = async () => unreachable("no Desk"), attach?: AttachFile) {
+  constructor(turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, bucky: (call: BuckyCall) => Promise<BuckyAnswer> = async () => unreachable("no Desk"), attach?: AttachFile, screen?: Screen) {
     this.turnOf = turnOf;
     this.emit = emit;
     this.bucky = bucky;
     this.attach = attach;
+    this.screen = screen;
   }
 
   listen(): Promise<OwnerChannel> {
@@ -141,7 +209,7 @@ export class OwnerTools {
       } catch {
         return res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Not JSON." } }));
       }
-      const reply = await (server === "bucky" ? buckyAnswer(message, session, this.turnOf, this.bucky) : answer(message, session, this.turnOf, this.emit, this.attach));
+      const reply = await (server === "bucky" ? buckyAnswer(message, session, this.turnOf, this.bucky) : answer(message, session, this.turnOf, this.emit, this.attach, this.screen));
       if (reply === null) return res.writeHead(202).end();
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
     });

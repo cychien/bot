@@ -248,6 +248,11 @@ export class Supervisor {
     return this.hot.get(session)?.inflight ?? null;
   }
 
+  /** The owner's timezone, as `session` was told it. */
+  timezone(session: SessionId): string | null {
+    return this.hot.get(session)?.ref.timezone ?? null;
+  }
+
   /** The harnesses this machine runs, by id. */
   harnessMap(): ReadonlyMap<HarnessId, Harness> {
     return this.harnesses;

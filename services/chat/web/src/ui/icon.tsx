@@ -4,6 +4,16 @@ import { cx } from "./cx";
 
 export type IconData = IconSvgElement;
 
+const LINE = { stroke: "currentColor", strokeLinecap: "round", strokeLinejoin: "round", strokeWidth: "1.5" };
+
+/** Hugeicons' own keyboard looks like a bot. */
+export const KeyboardIcon: IconData = [
+  ["rect", { ...LINE, x: "2", y: "5", width: "20", height: "14", rx: "3.5", key: "case" }],
+  ["path", { ...LINE, d: "M6 9H6.5M10 9H10.5M13.75 9H14.25M17.5 9H18", key: "top" }],
+  ["path", { ...LINE, d: "M6 12.25H6.5M10 12.25H10.5M13.75 12.25H14.25M17.5 12.25H18", key: "middle" }],
+  ["path", { ...LINE, d: "M8.5 15.5H15.5", key: "space" }],
+];
+
 /** Icons that read too thin at the shared stroke. */
 const OWN_STROKE = new Map<IconData, number>([
   [CheckIcon, 2],

@@ -1,7 +1,7 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { ownerOnly } from "../../box/src/invocation";
-import { type AutomationBody, type AutomationRun, describeRule, describeSchedule } from "./automations";
+import { type AutomationBody, type AutomationRun, type Clock, describeTrigger, localTime } from "./automations";
 import { EVENT_KINDS, type GithubGrant } from "../../gateway/src/connector";
 import { allBindings, bindings } from "../../gateway/src/connectors/credentials";
 import { API_PROVIDERS, BUILT_INS, builtIn, readAllowed, type Proposal } from "../../gateway/src/connectors/recipes";
@@ -61,8 +61,8 @@ function overlaps(a: Item, b: Item): boolean {
   return a.kind === "skill" && b.kind === "skill" && normalized(a.body.description) === normalized(b.body.description);
 }
 
-export function parseBotChange(scope: string, input: unknown, items: Item[]): Change | string {
-  if (!object(input) || input.op !== "put" || !object(input.item) || !object(input.item.body)) return parseChange(scope, input);
+export function parseBotChange(scope: string, input: unknown, items: Item[], clock?: Clock): Change | string {
+  if (!object(input) || input.op !== "put" || !object(input.item) || !object(input.item.body)) return parseChange(scope, input, clock);
   const { kind, key, body } = input.item;
   if (typeof key !== "string") return "Use a text key from list_settings.";
   const previous = items.find(i => i.kind === kind && i.key === key);
@@ -70,7 +70,7 @@ export function parseBotChange(scope: string, input: unknown, items: Item[]): Ch
   if ("dependsOn" in input.item || "dependsOn" in body) return "Put dependsOn on change, alongside item.";
   const linksOnly = input.dependsOn !== undefined && !Object.keys(body).length;
   const revised = previous ? (linksOnly ? previous.body : revisedBody(previous, body)) : body;
-  const change = parseChange(scope, { ...input, item: { kind, key, body: revised } });
+  const change = parseChange(scope, { ...input, item: { kind, key, body: revised } }, clock);
   if (typeof change === "string" || change.op !== "put" || previous || input.separate === true) return change;
   const matches = items.filter(i => overlaps(i, change.item)).map(i => i.key);
   if (!matches.length) return change;
@@ -212,8 +212,7 @@ export function summarize(v: Applied): { title: string; detail: string } {
 function detailOf(kind: Item["kind"], body: unknown): string {
   if (kind === "automation") {
     const a = body as AutomationBody;
-    const when = a.trigger.on === "schedule" ? `${describeSchedule(a.trigger.cron)}, ${a.trigger.timezone}` : describeRule(a.trigger);
-    return `${when}${a.enabled ? "" : " · Paused"}\n${a.trigger.on === "event" && a.trigger.from !== "owner" ? a.prompt : cut(a.prompt)}`;
+    return `${describeTrigger(a.trigger)}${a.enabled ? "" : " · Paused"}\n${a.trigger.on === "event" && a.trigger.from !== "owner" ? a.prompt : cut(a.prompt)}`;
   }
   if (kind === "skill") return cut((body as { description: string }).description);
   if (kind === "ability") return `Version ${(body as AbilityBody).version}`;
@@ -230,6 +229,7 @@ function cut(text: string): string {
 
 /** What the bot is told once its change is applied. */
 export function changedText(v: Applied, nextRunAt: number | null): string {
-  const next = nextRunAt === null ? "" : ` It runs next at ${new Date(nextRunAt).toISOString()}.`;
+  const trigger = (v.body as AutomationBody | null)?.trigger;
+  const next = nextRunAt === null || trigger?.on === "event" || !trigger ? "" : ` It runs next at ${localTime(nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
   return `Done: ${summarize(v).title} (change ${v.id}).${next}`;
 }

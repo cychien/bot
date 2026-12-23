@@ -12,6 +12,7 @@ import { deskOf } from "./desk";
 import type { Env } from "./env";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
 import { pushSubscription } from "./webpush";
+import { screen } from "./screen";
 import { terminal } from "./terminal";
 
 export const SESSION_COOKIE = "__Host-session";
@@ -550,11 +551,19 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   if (file && method === "GET") return workspaceFile(env, session, decodeURIComponent(file[1]!), new URL(request.url).searchParams.get("path") ?? "");
   const avatar = /^\/v1\/client\/bots\/([^/]+)\/avatar\/([0-9a-f]{24})$/.exec(path);
   if (avatar && method === "GET") return botAvatar(env, session, decodeURIComponent(avatar[1]!), avatar[2]!);
-  const ticket = /^\/v1\/client\/terminal\/(tt_[A-Za-z0-9_-]{22})$/.exec(path)?.[1];
+  const watched = /^\/v1\/client\/bots\/([^/]+)\/screen$/.exec(path);
+  if (watched && method === "POST") {
+    if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
+    const opened = await desk().openScreen(decodeURIComponent(watched[1]!));
+    return json(opened, "error" in opened ? 409 : 200);
+  }
+  const ticket = /^\/v1\/client\/(terminal\/tt|screen\/ts)_[A-Za-z0-9_-]{22}$/.exec(path);
   if (ticket && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
-    return terminal(env, ticket).fetch(new Request(request, { headers: new Headers({ upgrade: "websocket", "x-side": "device", "x-account": session.account }) }));
+    const id = path.slice(path.lastIndexOf("/") + 1);
+    const device = new Request(request, { headers: new Headers({ upgrade: "websocket", "x-side": "device", "x-account": session.account }) });
+    return ticket[1] === "screen/ts" ? screen(env, id).fetch(device) : terminal(env, id).fetch(device);
   }
   if (path === "/v1/client/connect" && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
