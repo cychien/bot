@@ -3,10 +3,11 @@
 // piles up on the way and a still screen costs nothing.
 //
 //   in:  32-bit numbers in the machine's byte order: 0 lets one more picture go, 1 says that the device moves the
-//        pointer, any other is the most kbit a picture may take
+//        pointer, any other is the kbit that one of many pictures in a row may take
 //   out: a 32-bit length in the network's byte order, then a FramebufferUpdate that long
 //
-// A moving picture is coarse. Once it rests, it follows again a few rows at a time, sharp.
+// What moves is coarse. What rests follows again in parts, sharp, also while something else still moves. The first picture
+// after the line was quiet may be much larger than those in a row, so that a page that opens is readable at once.
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/extensions/XShm.h>
@@ -34,11 +35,17 @@ enum {
   FRAMES_PER_SECOND = 60,
   RESTS_AFTER_MS = 120,
   POINTER_EVERY_MS = 33,
+  SETTLES_MS = 80,
+  SETTLES_BY_MS = 400,
   HELD_MS = 1000,
   FIRST_KBITS = 800,
+  QUIET_MS = 200,
+  FIRST_IS_LARGER = 8,
   NO_KBITS_LIMIT = 200000,
   // What sharp text comes to at most.
   BITS_PER_PIXEL = 4,
+  // A plain part says little of the next, so not much more follows it at once.
+  SHARP_GROWTH = 4,
   ENCODING_H264 = 50,
   ENCODING_DESKTOP_SIZE = -223,
 };
@@ -58,9 +65,15 @@ static x264_param_t param;
 static x264_picture_t picture;
 static uint8_t *unchanged;
 static float *raised;
-static bool *coarse;
-static int width, height, across, down, sharp_rows, kbits = FIRST_KBITS;
-static bool resized = true, fresh;
+// When a block that is still coarse changed last, or 0.
+static int64_t *coarse;
+// How many blocks the next picture is about.
+static int marked;
+static int width, height, across, down, sharp_blocks, kbits = FIRST_KBITS;
+// When much of the screen last changed, and took a good part of what it may.
+static int64_t busy;
+// The screen may have another size, all of it is to be read again, and the picture is the first of its size.
+static bool resized = true, all, fresh;
 // The device draws the pointer it moves itself. Once anyone else moves it, it is part of the picture.
 static XFixesCursorImage *pointer;
 static XRectangle drawn;
@@ -87,7 +100,10 @@ static int ignore(Display *d, XErrorEvent *e) {
 static void limit(int most) {
   param.rc.i_vbv_buffer_size = most;
   param.rc.i_vbv_max_bitrate = most * FRAMES_PER_SECOND;
+  if (encoder) x264_encoder_reconfig(encoder, &param);
 }
+
+static int most_kbits(void) { return now() - busy < QUIET_MS ? kbits : kbits * FIRST_IS_LARGER; }
 
 static void open_encoder(void) {
   int threads = (width * height + THREAD_PIXELS - 1) / THREAD_PIXELS;
@@ -110,10 +126,10 @@ static void open_encoder(void) {
   param.vui.i_colorprim = 1;
   param.vui.i_transfer = 13;
   param.vui.i_colmatrix = 6;
-  // On, and of no strength: only what `raised` says.
+  // For what `raised` says and nothing else. With no strength at all it would be off.
   param.rc.i_aq_mode = X264_AQ_VARIANCE;
-  param.rc.f_aq_strength = 0;
-  limit(kbits);
+  param.rc.f_aq_strength = 0.0001;
+  limit(most_kbits());
   encoder = x264_encoder_open(&param);
   if (!encoder || x264_picture_alloc(&picture, param.i_csp, param.i_width, param.i_height)) fail("no encoder");
 }
@@ -136,6 +152,7 @@ static void end_picture(void) {
 static void fit_screen(void) {
   XWindowAttributes is;
   XGetWindowAttributes(display, root, &is);
+  all = true;
   if (encoder && is.width == width && is.height == height) return;
   end_picture();
   width = is.width;
@@ -154,7 +171,7 @@ static void fit_screen(void) {
   if (!image || image->bits_per_pixel != 32) fail("the display has other colors");
   unchanged = malloc((size_t)across * down);
   raised = malloc((size_t)across * down * sizeof *raised);
-  coarse = calloc(down, sizeof *coarse);
+  coarse = calloc((size_t)across * down, sizeof *coarse);
   open_encoder();
   fresh = true;
   if (pointer) XFree(pointer);
@@ -167,29 +184,43 @@ static int least(int a, int b) { return a < b ? a : b; }
 static int most(int a, int b) { return a > b ? a : b; }
 
 static void leave_all(void) {
+  marked = 0;
   memset(unchanged, X264_MBINFO_CONSTANT, (size_t)across * down);
   for (int i = 0; i < across * down; i++) raised[i] = LEAVE;
 }
 
-static void mark(int top, int bottom, int left, int right, bool changed) {
+static void mark(int top, int bottom, int left, int right) {
+  int64_t at = now();
   for (int row = top; row < bottom; row++) {
-    for (int i = row * across + left; i < row * across + right; i++) raised[i] = 0;
-    if (changed) memset(unchanged + row * across + left, 0, right - left);
-    coarse[row] = changed;
+    for (int i = row * across + left; i < row * across + right; i++) {
+      marked += raised[i] > 0;
+      unchanged[i] = 0;
+      raised[i] = 0;
+      coarse[i] = at;
+    }
   }
 }
 
-// The next coarse rows, or none.
-static int mark_coarse(void) {
-  leave_all();
-  int sure = most(1, kbits * 1000 / (across * BLOCK * BLOCK * BITS_PER_PIXEL)), rows = 0;
-  sharp_rows = least(sure * 2, most(sure, sharp_rows));
-  for (int row = 0; row < down && rows < sharp_rows; row++) {
-    if (!coarse[row]) continue;
-    mark(row, row + 1, 0, across, false);
-    rows++;
+// When the first of the coarse blocks has rested, or never.
+static int64_t rested(void) {
+  int64_t first = INT64_MAX;
+  for (int i = 0; i < across * down; i++) {
+    if (coarse[i] && coarse[i] < first) first = coarse[i];
   }
-  return rows;
+  return first < INT64_MAX ? first + RESTS_AFTER_MS : first;
+}
+
+// The next coarse blocks that rest.
+static void mark_coarse(void) {
+  leave_all();
+  int64_t at = now();
+  int room = most(sharp_blocks, kbits * 1000 / (BLOCK * BLOCK * BITS_PER_PIXEL));
+  for (int i = 0; i < across * down && marked < room; i++) {
+    if (!coarse[i] || coarse[i] + RESTS_AFTER_MS > at) continue;
+    raised[i] = 0;
+    coarse[i] = 0;
+    marked++;
+  }
 }
 
 // Where the pointer is on the screen, or nowhere.
@@ -230,7 +261,7 @@ static void mark_part(XRectangle part, int *first, int *last) {
   int left = part.x / BLOCK, right = least(across, (part.x + part.width + BLOCK - 1) / BLOCK);
   int top = part.y / BLOCK, bottom = least(down, (part.y + part.height + BLOCK - 1) / BLOCK);
   if (!part.width || left >= right || top >= bottom) return;
-  mark(top, bottom, left, right, true);
+  mark(top, bottom, left, right);
   *first = least(*first, top);
   *last = most(*last, bottom);
 }
@@ -238,8 +269,8 @@ static void mark_part(XRectangle part, int *first, int *last) {
 // Reads what changed into the picture, by whole rows of blocks. False when the screen has another size by now.
 static bool read_changes(void) {
   leave_all();
-  if (fresh) mark(0, down, 0, across, true);
-  int first = fresh ? 0 : down, last = fresh ? down : 0, n = 0;
+  if (all) mark(0, down, 0, across);
+  int first = all ? 0 : down, last = all ? down : 0, n = 0;
   XDamageSubtract(display, damage, None, region);
   XRectangle *parts = XFixesFetchRegion(display, region, &n);
   for (int i = 0; i < n; i++) mark_part(parts[i], &first, &last);
@@ -247,12 +278,13 @@ static bool read_changes(void) {
   mark_part(drawn, &first, &last);
   drawn = spot();
   mark_part(drawn, &first, &last);
-  if (first >= last) return true;
+  if (!marked) return true;
 
   int y = first * BLOCK, stride = image->bytes_per_line;
   image->height = least(height, last * BLOCK) - y;
   image->data = memory.shmaddr + (size_t)y * stride;
   if (!XShmGetImage(display, root, image, 0, y, AllPlanes)) return false;
+  all = false;
   draw_pointer(y, y + image->height);
   uint8_t **to = picture.img.plane;
   int *step = picture.img.i_stride;
@@ -276,7 +308,7 @@ static void put_rect(int32_t encoding) {
   put(&kind, sizeof kind);
 }
 
-// Writes the picture, and returns its size.
+// Writes the picture, and returns its bits.
 static int show(bool sharp) {
   x264_nal_t *parts;
   x264_picture_t out;
@@ -300,16 +332,22 @@ static int show(bool sharp) {
   put(parts[0].p_payload, bytes);
   if (fflush(stdout)) exit(0);
   fresh = false;
-  return bytes;
+  return bytes * 8;
 }
 
-static void show_sharp(int rows) {
+static void show_changes(void) {
+  bool first = fresh;
+  limit(most_kbits());
+  if (show(false) < kbits * 1000 / 4) return;
+  sharp_blocks = 0;
+  if (!first && marked > across * down / 8) busy = now();
+}
+
+static void show_sharp(void) {
+  mark_coarse();
   limit(NO_KBITS_LIMIT);
-  x264_encoder_reconfig(encoder, &param);
-  int bits = show(true) * 8;
-  limit(kbits);
-  x264_encoder_reconfig(encoder, &param);
-  sharp_rows = least(down, (int)(kbits * 1000LL * rows / bits));
+  int bits = show(true);
+  sharp_blocks = least(marked * SHARP_GROWTH, kbits * 1000LL * marked / bits);
 }
 
 int main(void) {
@@ -324,47 +362,49 @@ int main(void) {
   damage = XDamageCreate(display, root, XDamageReportNonEmpty);
 
   int allowed = 0;
-  bool moved = true, rough = false;
-  int64_t shown = 0, changed = 0, looked = 0;
+  bool moved = true, was_sharp = false;
+  int64_t shown = 0, looked = 0, sized = 0, changed = 0;
   for (;;) {
+    int64_t at = now();
     while (XPending(display)) {
       XEvent event;
       XNextEvent(display, &event);
-      if (event.type == ConfigureNotify) resized = true;
       if (event.type != ConfigureNotify && event.type != damage_event + XDamageNotify) continue;
+      if (event.type == ConfigureNotify && !resized) {
+        resized = true;
+        sized = at;
+      }
       moved = true;
-      changed = now();
+      changed = at;
+      // It tells of the next change only once it was asked what changed.
+      if (resized) XDamageSubtract(display, damage, None, None);
     }
-    int64_t at = now(), due = INT64_MAX;
     if (encoder && at >= looked + POINTER_EVERY_MS) {
       looked = at;
-      if (look_at_pointer()) {
-        moved = true;
-        changed = at;
-      }
+      if (look_at_pointer()) moved = true;
     }
-    if (moved || rough) due = moved ? shown + 1000 / FRAMES_PER_SECOND : changed + RESTS_AFTER_MS;
-    if (allowed > 0 && due <= at) {
-      shown = now();
-      if (resized) fit_screen();
-      resized = false;
-      if (moved) {
-        if (!read_changes()) {
-          resized = true;
-          continue;
-        }
-        show(false);
-        moved = false;
-        rough = true;
-      } else {
-        int rows = mark_coarse();
-        rough = rows > 0;
-        if (!rows) continue;
-        show_sharp(rows);
-      }
+    int64_t moving = moved ? shown + 1000 / FRAMES_PER_SECOND : INT64_MAX, resting = rested();
+    // In another size all is drawn again, in steps. Until that is done, the device keeps the last picture.
+    if (resized) moving = changed + SETTLES_MS < sized + SETTLES_BY_MS ? changed + SETTLES_MS : sized + SETTLES_BY_MS;
+    if (allowed > 0 && resting <= at && (moving > at || !was_sharp)) {
+      show_sharp();
+      was_sharp = true;
       allowed--;
       continue;
     }
+    if (allowed > 0 && moving <= at) {
+      if (resized) fit_screen();
+      resized = !read_changes();
+      if (resized) continue;
+      moved = false;
+      if (!marked) continue;
+      shown = at;
+      show_changes();
+      was_sharp = false;
+      allowed--;
+      continue;
+    }
+    int64_t due = moving < resting ? moving : resting;
     struct pollfd on[2] = {{STDIN_FILENO, POLLIN, 0}, {ConnectionNumber(display), POLLIN, 0}};
     int64_t next = encoder && looked + POINTER_EVERY_MS < due ? looked + POINTER_EVERY_MS : due;
     if (poll(on, 2, allowed > 0 && next < INT64_MAX ? (int)most(0, next - at) : -1) < 0 && errno != EINTR) fail("poll");
@@ -376,10 +416,7 @@ int main(void) {
     for (ssize_t i = 0; i < got / 4; i++) {
       if (words[i] == 0) allowed++;
       if (words[i] == 1) held = now();
-      if (words[i] <= 1) continue;
-      kbits = words[i];
-      limit(kbits);
-      if (encoder) x264_encoder_reconfig(encoder, &param);
+      if (words[i] > 1) kbits = words[i];
     }
   }
 }

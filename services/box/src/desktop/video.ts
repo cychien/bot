@@ -3,9 +3,9 @@
 // a single pixel, so what it sends is short and of a known length, and the encoder's pictures go in between.
 //
 // A fence follows each picture, and the device answers it once it is through with the picture. The fastest answer tells
-// how long the way is, and later ones what the line carries. No more than that is ever on its way, so a slow line costs
-// pictures and sharpness, and what the owner does still shows without delay.
-import { ENCODING, FENCE, FROM_DEVICE, FROM_DISPLAY, Messages, ask, deviceMessage, displayMessage, encodingsOf, setEncodings } from "./rfb.ts";
+// how long the way is, and each shows a rate that the line has at least. Little more than that is ever on its way, so a
+// slow line costs pictures and sharpness, and what the owner does still shows without delay.
+import { ENCODING, FENCE, FROM_DEVICE, FROM_DISPLAY, Messages, ask, deviceMessage, displayMessage, encodingsOf, setEncodings, tellsSize } from "./rfb.ts";
 
 export interface Encoder {
   /** Lets one more picture go, once there is one. */
@@ -44,13 +44,14 @@ const GREETING = [12, 1, 1];
 
 /** The encoder takes the pointer for the device's for longer than this after it heard so. */
 const HOLD_MS = 500;
-/** How much longer than the way a picture may take before less goes over the line. */
+/** How much longer than the way a picture may take, and how long all may take that much before the line counts as
+ * slower: for a moment, the device itself may be busy. */
 const LATE_MS = 50;
+const SLOWER_AFTER_MS = 500;
+/** Answers differ by this much for no reason. */
+const BLUR_MS = 10;
 /** How much of what the line carries in a second one picture may take. */
 const SHARE = 1 / 40;
-/** How fast more goes over the line where that comes in time: twice as much each time until it was too much once, and
- * then this share more. */
-const CAREFUL = 1 / 8;
 /** The most kbit a picture takes: at first, on the slowest line, and on the fastest. */
 export const KBITS = { first: 800, least: 60, most: 2_500 };
 const BYTES = 1000 / 8;
@@ -71,14 +72,17 @@ export class Video {
   /** What the device said it can show, for the display's own pictures. */
   private encodings: Buffer | null = null;
   private asked: Buffer | null = null;
+  /** What the display said of its size. The device hears of it with the first picture in that size. */
+  private size: Buffer = Buffer.alloc(0);
   private waiting: Buffer[] = [];
   private readonly sent: Sent[] = [];
   private under = 0;
-  /** The most bytes that may be on their way. */
-  private room = 2 * KBITS.first * BYTES;
   /** How long the way there and back is, in milliseconds. */
   private way = Infinity;
-  private growth = 1;
+  /** The bytes that the line carries in a millisecond, once a picture has shown it. */
+  private carries = 0;
+  /** Since when every picture was late. */
+  private lateSince: number | null = null;
   private full = false;
   private kbits = KBITS.first;
   private heldAt = -Infinity;
@@ -97,7 +101,8 @@ export class Video {
   fromDisplay(bytes: Buffer): void {
     if (!this.encoder) return this.means.toDevice(bytes);
     for (const message of this.display.from(bytes)) {
-      this.means.toDevice(message);
+      if (tellsSize(message)) this.size = Buffer.from(message);
+      else this.means.toDevice(message);
       if (message[0] === FROM_DISPLAY.update) this.means.toDisplay(ask(1, 1, "changed"));
     }
     this.show();
@@ -141,7 +146,8 @@ export class Video {
     if (!this.encoder) return;
     this.encoder = null;
     this.waiting = [];
-    this.means.toDevice(this.display.rest);
+    this.means.toDevice(Buffer.concat([this.size, this.display.rest]));
+    this.size = Buffer.alloc(0);
     this.means.toDisplay(this.encodings!);
     if (!this.asked) return;
     this.asked[1] = 0;
@@ -175,30 +181,36 @@ export class Video {
     this.under -= picture.bytes;
     const took = this.means.now() - picture.at;
     this.way = Math.min(this.way, took);
-    if (this.full || picture.among > this.room / 2) this.learn(picture, took);
+    this.learn(picture, took);
     this.fit();
     this.letNext();
   }
 
-  /** What a line that was busy says of how much it carries. */
+  /** All that was on its way arrived within the time a picture took, and the picture itself within what that was longer
+   * than the way. So the line carries as much as either says, or more. */
   private learn(picture: Sent, took: number): void {
-    if (took <= this.way + LATE_MS) {
-      this.room += picture.bytes * this.growth;
-      return;
-    }
-    this.growth = CAREFUL;
-    this.room = Math.min(this.room, (picture.among * (this.way + LATE_MS)) / took);
+    const now = this.means.now();
+    const carries = Math.max(picture.among / took, picture.bytes / Math.max(BLUR_MS, took - this.way));
+    this.lateSince = took > this.way + LATE_MS ? (this.lateSince ?? now) : null;
+    const slower = this.lateSince !== null && now - this.lateSince >= SLOWER_AFTER_MS;
+    if (slower) this.lateSince = null;
+    this.carries = slower ? carries : Math.max(this.carries, carries);
   }
 
   private letNext(): void {
-    if (!this.full || !this.encoder || (this.sent.length > 0 && this.under + this.kbits * BYTES > this.room)) return;
+    if (!this.full || !this.encoder || (this.sent.length > 0 && this.under + this.kbits * BYTES > this.room())) return;
     this.full = false;
     this.encoder.next();
   }
 
+  /** The most bytes that may be on their way. */
+  private room(): number {
+    return this.carries ? this.carries * (this.way + LATE_MS) : 2 * KBITS.first * BYTES;
+  }
+
   private fit(): void {
-    const carried = this.room / BYTES / ((this.way + LATE_MS) / 1000);
-    const kbits = Math.round(Math.min(KBITS.most, Math.max(KBITS.least, carried * SHARE)));
+    if (!this.carries) return;
+    const kbits = Math.round(Math.min(KBITS.most, Math.max(KBITS.least, ((this.carries * 1000) / BYTES) * SHARE)));
     if (Math.abs(kbits - this.kbits) < this.kbits / 10) return;
     this.kbits = kbits;
     this.encoder?.limit(kbits);

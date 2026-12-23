@@ -21,6 +21,7 @@ function update(...rects: { width: number; height: number; encoding: number; bod
   })]);
 }
 const CURSOR = update({ width: 10, height: 3, encoding: ENCODING.cursor, body: Buffer.alloc(10 * 3 * 4 + 2 * 3, 7) });
+const LIGHTS = update({ width: 0, height: 0, encoding: ENCODING.lights, body: Buffer.from([1]) });
 const SCREENS = update({ width: 1280, height: 800, encoding: ENCODING.screens, body: Buffer.concat([Buffer.from([1, 0, 0, 0]), Buffer.alloc(16)]) });
 
 describe("Video", () => {
@@ -110,7 +111,7 @@ describe("Video", () => {
 
   test("puts no picture inside a message of the display, however it is cut", () => {
     start();
-    const all = Buffer.concat([CURSOR, SCREENS]);
+    const all = Buffer.concat([CURSOR, LIGHTS]);
     for (const cut of [1, 3, 11, 17, CURSOR.length - 1, CURSOR.length + 2, all.length - 1]) {
       toDevice = [];
       video.fromDisplay(all.subarray(0, cut));
@@ -145,13 +146,15 @@ describe("Video", () => {
     assert.equal(touches, 3);
   });
 
-  /** A line with a device at its end, which answers `way` milliseconds after what was sent got through. */
+  /** A line with a device at its end, which answers `way` milliseconds after what was sent got through, and nothing
+   * before `busyUntil`. */
   function line(way: number) {
     const answers: number[] = [];
     let free = 0;
     let used = 0;
+    let busyUntil = 0;
     /** Shows pictures of `bytes`, or of the most they may be, as fast as they may go over a line of so many Mbit/s. */
-    return (ms: number, mbits: number, bytes = Infinity) => {
+    const send = (ms: number, mbits: number, bytes = Infinity) => {
       let pictures = 0;
       let behind = 0;
       for (const end = now + ms; now < end; now++) {
@@ -160,7 +163,7 @@ describe("Video", () => {
           behind = Math.max(behind, free - now);
           answers.push(free + way);
         }
-        while (answers.length > 0 && answers[0]! <= now) {
+        while (answers.length > 0 && answers[0]! <= now && busyUntil <= now) {
           answers.shift();
           video.fromDevice(ANSWER);
         }
@@ -171,6 +174,7 @@ describe("Video", () => {
       }
       return { pictures: (pictures * 1000) / ms, behind };
     };
+    return Object.assign(send, { busy: (ms: number) => (busyUntil = now + ms) });
   }
 
   test("sends every picture over a long way that carries them", () => {
@@ -191,12 +195,60 @@ describe("Video", () => {
     assert.ok(behind < 150, `${behind} ms behind`);
   });
 
+  test("learns from a single large picture what a line carries", () => {
+    for (const [way, mbits] of [[210, 10], [210, 4], [40, 4]] as const) {
+      toDevice = [];
+      video = watched();
+      start();
+      line(way)(1_000, mbits);
+      const share = (mbits * 1000) / 40;
+      const kbits = encoder!.limits.at(-1)!;
+      assert.ok(kbits > share * 0.7 && kbits < share * 1.3, `${kbits} of ${share} kbit over ${mbits} Mbit/s and ${way} ms`);
+    }
+  });
+
+  test("does not take a device that is busy for a moment for a slow line", () => {
+    start();
+    const send = line(210);
+    send(3_000, 20);
+    const before = encoder!.limits.at(-1)!;
+    send.busy(350);
+    send(1_000, 20);
+    assert.ok(encoder!.limits.at(-1)! > before * 0.8, `${encoder!.limits.at(-1)} after ${before} kbit`);
+  });
+
+  test("sends less soon after the line got slower", () => {
+    start();
+    const send = line(210);
+    send(3_000, 30);
+    send(2_500, 3);
+    const { behind } = send(1_000, 3);
+    assert.ok(encoder!.limits.at(-1)! < 100, `${encoder!.limits.at(-1)} kbit`);
+    assert.ok(behind < 150, `${behind} ms behind`);
+  });
+
   test("lets pictures grow again once the line is fast", () => {
     start();
     const send = line(40);
     send(4_000, 3);
     send(6_000, 100);
     assert.ok(encoder!.limits.at(-1)! > KBITS.most * 0.75, `${encoder!.limits.at(-1)} kbit`);
+  });
+
+  test("keeps the display's new size to itself until a picture brings it", () => {
+    start();
+    toDevice = [];
+    toDisplay = [];
+    video.fromDisplay(Buffer.concat([SCREENS, CURSOR]));
+    assert.equal(sent(toDevice), sent([CURSOR]));
+    assert.deepEqual(toDisplay, [ask(1, 1, "changed"), ask(1, 1, "changed")]);
+    encoder!.ended();
+    assert.equal(sent(toDevice), sent([CURSOR, SCREENS]));
+
+    video.fromDevice(setEncodings(DEVICE));
+    toDevice = [];
+    encoder!.ended();
+    assert.equal(sent(toDevice), "");
   });
 
   test("goes back to the display's own pictures when the encoder ends", () => {

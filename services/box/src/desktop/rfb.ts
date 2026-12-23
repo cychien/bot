@@ -77,6 +77,12 @@ const update: Length = (bytes) => {
   return at;
 };
 
+/** Whether a message only tells that the display has another size, which it does on its own. */
+export function tellsSize(message: Buffer): boolean {
+  const encoding = message[0] === FROM_DISPLAY.update && message.length >= 16 ? message.readInt32BE(12) : null;
+  return encoding === ENCODING.screens || encoding === ENCODING.desktopSize;
+}
+
 const PIXEL_BYTES = 4;
 
 function rectangle(body: Buffer, encoding: number, width: number, height: number): number | null {
