@@ -463,6 +463,11 @@ describe("the model proxy", () => {
     expect(relayed.headers.get("x-relay-at")).toBe("1000");
     expect(relayed.headers.get("x-relay-mac")).toBe(await relayMac("s", "1000", "POST", "/backend-api/codex/responses?x=1"));
     expect(relayed.headers.get("x-relay-mac")).not.toBe(await relayMac("s", "1000", "GET", "/backend-api/codex/responses?x=1"));
+    expect(relayed.headers.get("fly-prefer-instance-id")).toBeNull();
+    const ticket = "148ed193a93189.c2VjcmV0";
+    const resumed = await relayRequest({ url: "https://relay.example.com", secret: "s" }, new Request("https://chatgpt.com/backend-api/codex/responses", { headers: { "x-bucky-line": ticket } }), 1_000);
+    expect(resumed.headers.get("x-bucky-line")).toBe(ticket);
+    expect(resumed.headers.get("fly-prefer-instance-id")).toBe("148ed193a93189");
   });
 });
 
