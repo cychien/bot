@@ -225,7 +225,7 @@ async function work(message) {
   if (text.startsWith("ask:")) {
     const chat = JSON.parse(flag("--mcp-config")).mcpServers.chat;
     const authorization = chat.headers.Authorization.replace("${BOX_CHAT_SECRET}", process.env.BOX_CHAT_SECRET ?? "");
-    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_user", arguments: { question: text.slice(4), options: ["Yes", "No"] } } };
+    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_user", arguments: { question: text.slice(4), options: ["Yes", "No"], screen: false } } };
     const res = await fetch(chat.url, { method: "POST", headers: { "content-type": "application/json", authorization }, body: JSON.stringify(call) });
     const reply = await res.json();
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "mcp__chat__ask_user", input: call.params.arguments }] } });

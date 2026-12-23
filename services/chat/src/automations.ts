@@ -1,12 +1,14 @@
 // Routines and rules are one thing: an automation is a trigger and a prompt, and running one opens (or continues) a
-// conversation with a turn, exactly as a person's message does. A routine's trigger is a schedule; a rule's is an
-// event from one of the bot's connections. One table, one run path, one idempotency rule. Pure; the Desk's alarm
-// calls these.
+// conversation with a turn, exactly as a person's message does. A routine's trigger is a schedule, or one time after
+// which it is gone; a rule's is an event from one of the bot's connections. One table, one run path, one idempotency
+// rule. Pure; the Desk's alarm calls these.
 import { HARNESSES, type HarnessId, type TurnId } from "./wire.ts";
 
 export type Trigger =
   /** Five-field cron in `timezone`. */
   | { on: "schedule"; cron: string; timezone: string }
+  /** One run, at the wall-clock time `at` in `timezone`: `2026-12-24T15:00`, with seconds when it has any. */
+  | { on: "once"; at: string; timezone: string }
   | {
       on: "event";
       event: string;
@@ -26,7 +28,8 @@ export interface Automation {
   trigger: Trigger;
   /** What the bot is told to do, in the account's own words. */
   prompt: string;
-  /** `new`: every run is its own conversation in the bot's list. `continue`: one conversation carried across runs. */
+  /** `new`: every run is its own conversation in the bot's list. `continue`: one conversation carried across runs,
+   * which for a one-time run is the conversation it was asked in. */
   conversation: "new" | "continue";
   inbox?: boolean;
   /** Null for the bot's defaults. */
@@ -38,13 +41,20 @@ export interface Automation {
 
 export type AutomationBody = Omit<Automation, "id">;
 
+/** What a trigger's times are read against. */
+export interface Clock {
+  now: number;
+  /** The owner's own timezone, for a trigger that names none; null while no device has told it. */
+  timezone: string | null;
+}
+
 export function sendsToInbox(automation: AutomationBody): boolean {
-  return automation.inbox ?? automation.trigger.on === "schedule";
+  return automation.inbox ?? automation.trigger.on !== "event";
 }
 
 /** A routine or a rule is which trigger it has, never a field that could disagree with it. */
 export function kindOf(automation: Pick<Automation, "trigger">): "routine" | "rule" {
-  return automation.trigger.on === "schedule" ? "routine" : "rule";
+  return automation.trigger.on === "event" ? "rule" : "routine";
 }
 
 /** What only running an automation changes, beside its config body. */
@@ -60,7 +70,7 @@ export interface AutomationRun {
 export interface AutomationRow {
   bot: string;
   automation: Automation;
-  /** When it runs next (schedules only), spread already applied. */
+  /** When it runs next (routines only), spread already applied. */
   nextDue: number | null;
   tab: string | null;
   lastRunAt: number | null;
@@ -73,6 +83,7 @@ export const AUTOMATION_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const PROMPT_LIMIT = 16_000;
 const TITLE_LIMIT = 80;
 const MAX_MISSED = 100;
+const MAX_DELAY_MINUTES = 366 * 24 * 60;
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
@@ -80,27 +91,27 @@ const optional = (v: unknown, max: number): v is string | null | undefined => v 
 
 /** The automation an info-column save or the bot sent, or why it is not one. Checks its shape and its schedule;
  * what depends on the bot (its connections, how many it has) the Desk checks with `automationProblems`. */
-export function parseAutomation(id: string, input: unknown): Automation | string {
+export function parseAutomation(id: string, input: unknown, clock: Clock = { now: Date.now(), timezone: null }): Automation | string {
   if (!AUTOMATION_ID.test(id)) return "Use up to 40 lowercase letters, numbers and dashes for a routine's id.";
   if (!object(input)) return "Invalid routine.";
   const title = typeof input.title === "string" ? input.title.trim() : "";
   if (!title || title.length > TITLE_LIMIT) return `Give it a name of up to ${TITLE_LIMIT} characters.`;
   const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
   if (!prompt || prompt.length > PROMPT_LIMIT) return `Say what it does, in up to ${PROMPT_LIMIT.toLocaleString("en-US")} characters.`;
-  const conversation = input.conversation ?? "new";
-  if (conversation !== "new" && conversation !== "continue") return 'Choose "new" or "continue" for its conversation.';
+  if (input.conversation !== undefined && input.conversation !== "new" && input.conversation !== "continue") return 'Choose "new" or "continue" for its conversation.';
   if (input.harness !== undefined && input.harness !== null && !HARNESSES.includes(input.harness as HarnessId)) return `Choose an agent: ${HARNESSES.join(" or ")}.`;
   if (!optional(input.model, 100) || !optional(input.effort, 40)) return "Invalid model or effort.";
   if (input.enabled !== undefined && typeof input.enabled !== "boolean") return "Say whether it is on with true or false.";
   if (input.inbox !== undefined && typeof input.inbox !== "boolean") return "Use true or false for Inbox delivery.";
-  const trigger = parseTrigger(input.trigger);
+  const trigger = parseTrigger(input.trigger, clock);
   if (typeof trigger === "string") return trigger;
+  if (trigger.on === "once" && input.enabled === false) return "A one-time routine cannot be paused. Remove it instead.";
   return {
     id,
     title,
     trigger,
     prompt,
-    conversation,
+    conversation: input.conversation ?? (trigger.on === "once" ? "continue" : "new"),
     ...(typeof input.inbox === "boolean" && { inbox: input.inbox }),
     harness: (input.harness as HarnessId | null | undefined) ?? null,
     model: (input.model as string | null | undefined) ?? null,
@@ -109,14 +120,16 @@ export function parseAutomation(id: string, input: unknown): Automation | string
   };
 }
 
-function parseTrigger(input: unknown): Trigger | string {
-  if (!object(input)) return "Say when it runs: a schedule, or an event.";
+function parseTrigger(input: unknown, clock: Clock): Trigger | string {
+  if (!object(input)) return "Say when it runs: a schedule, one time, or an event.";
   if (input.on === "schedule") {
-    if (!short(input.cron, 100) || !short(input.timezone, 64)) return "A schedule needs a cron and a timezone.";
+    const timezone = input.timezone ?? clock.timezone;
+    if (!short(input.cron, 100) || !short(timezone, 64)) return "A schedule needs a cron and a timezone.";
     const cron = input.cron.trim().replace(/\s+/g, " ");
-    const problem = scheduleProblem(cron, input.timezone);
-    return problem ?? { on: "schedule", cron, timezone: input.timezone };
+    const problem = scheduleProblem(cron, timezone);
+    return problem ?? { on: "schedule", cron, timezone };
   }
+  if (input.on === "once") return parseOnce(input, clock);
   if (input.on === "event") {
     if (!short(input.event, 60) || !input.event || !short(input.connection, 60) || !input.connection) return "An event trigger needs an event and a connection.";
     if (input.place !== undefined && input.place !== null && !short(input.place, 200)) return "Invalid place.";
@@ -127,14 +140,53 @@ function parseTrigger(input: unknown): Trigger | string {
     if (from !== "owner" && from !== "allowed" && from !== "anyone") return 'Say whose events start it: "owner", "allowed", or "anyone".';
     return { on: "event", event: input.event, connection: input.connection, place: (input.place as string | null | undefined) ?? null, filter: filter as Record<string, string>, from, ...(input.reply ? { reply: input.reply } : {}) };
   }
-  return 'Say when it runs: { on: "schedule", cron, timezone } or { on: "event", ... }.';
+  return 'Say when it runs: { on: "schedule", cron }, { on: "once", at } or { on: "once", inMinutes }, or { on: "event", ... }.';
 }
 
-/** Why this automation cannot be saved for a bot with these connections and this many other automations, or []. */
-export function automationProblems(automation: Automation, connections: readonly BotConnection[], others: number): string[] {
+const LOCAL_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?$/;
+
+/** One time, however it was said: a wall-clock time in a timezone, an instant with its own offset, or `inMinutes` from
+ * now, which wins over a time it moves. Kept as the wall-clock time. */
+function parseOnce(input: Record<string, unknown>, clock: Clock): Trigger | string {
+  const timezone = input.timezone ?? clock.timezone ?? "UTC";
+  if (typeof timezone !== "string" || !validZone(timezone)) return notAZone(timezone);
+  const at = (instant: number): Trigger => ({ on: "once", at: localTime(instant, timezone), timezone });
+  if (input.inMinutes !== undefined) {
+    const minutes = input.inMinutes;
+    if (typeof minutes !== "number" || !(minutes > 0 && minutes <= MAX_DELAY_MINUTES)) return "inMinutes is how many minutes from now, up to a year.";
+    return at(clock.now + minutes * 60_000);
+  }
+  const text = typeof input.at === "string" ? input.at.trim().replace(" ", "T") : "";
+  const match = LOCAL_TIME.exec(text);
+  if (!match) return "Say when with at, a wall-clock time such as 2026-12-24T15:00, or with inMinutes, a number of minutes from now.";
+  const local = `${text.slice(0, 16)}:${match[6] ?? "00"}`;
+  const read = Date.parse(`${local}Z`);
+  if (!Number.isFinite(read) || new Date(read).toISOString().slice(0, 19) !== local) return `${text} is not a real date and time.`;
+  if (match[7]) return at(Date.parse(`${local}${match[7]}`));
+  if (input.timezone == null && clock.timezone === null) return "Say which timezone the time is in, such as Asia/Taipei.";
+  return at(onceAt({ at: local, timezone }));
+}
+
+/** The wall clock of `instant` in `timezone`, to the minute when it has no seconds. */
+export function localTime(instant: number, timezone: string): string {
+  const { year, month, day, hour, minute } = wall(instant, timezone);
+  const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+  const seconds = new Date(instant).getUTCSeconds();
+  return `${pad(year, 4)}-${pad(month)}-${pad(day)}T${pad(hour)}:${pad(minute)}${seconds ? `:${pad(seconds)}` : ""}`;
+}
+
+/** The instant of a one-time trigger. */
+export function onceAt({ at, timezone }: Pick<Extract<Trigger, { on: "once" }>, "at" | "timezone">): number {
+  const [year, month, day, hour, minute, seconds = 0] = at.split(/\D/).map(Number) as [number, number, number, number, number, number?];
+  return instantOf({ year, month, day, hour, minute }, timezone) + seconds * 1000;
+}
+
+/** Why this automation cannot be saved now for a bot with these connections and this many other automations, or []. */
+export function automationProblems(automation: Automation, connections: readonly BotConnection[], others: number, now: number): string[] {
   const problems: string[] = [];
   if (others >= AUTOMATIONS_PER_BOT) problems.push(`A bot holds at most ${AUTOMATIONS_PER_BOT} routines and rules. Remove one first.`);
   const trigger = automation.trigger;
+  if (trigger.on === "once" && onceAt(trigger) <= now) problems.push(`${trigger.at} has already passed: it is ${localTime(now, trigger.timezone)} in ${trigger.timezone}. Choose a later time.`);
   if (trigger.on === "event") {
     const connection = connections.find((c) => c.id === trigger.connection);
     if (!connection) problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Connect it in Bot info > Connections first.`);
@@ -166,6 +218,16 @@ const DOES: Record<string, [string, string]> = {
   "google.event_soon": ["has an event coming up on Google Calendar", "have an event coming up on Google Calendar"],
 };
 
+/** When an automation runs, in words. */
+export function describeTrigger(trigger: Trigger): string {
+  if (trigger.on === "event") return describeRule(trigger);
+  const when = trigger.on === "once" ? `Once on ${dateText(onceAt(trigger), trigger.timezone)}` : describeSchedule(trigger.cron);
+  return `${when}, ${trigger.timezone}`;
+}
+
+const dateText = (at: number, timezone: string) =>
+  new Intl.DateTimeFormat("en-US", { timeZone: timezone, dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(at);
+
 export function describeRule(t: Extract<Trigger, { on: "event" }>): string {
   const [one, many] = DOES[t.event] ?? [`sets off ${t.event}`, `set off ${t.event}`];
   const fields = { ...t.filter };
@@ -189,13 +251,15 @@ export function describeRule(t: Extract<Trigger, { on: "event" }>): string {
 /** Why a schedule cannot run: a cron that does not parse, an unknown zone, one more often than every 5 minutes, or
  * one that never comes. */
 export function scheduleProblem(cron: string, timezone: string): string | null {
-  if (!validZone(timezone)) return `${timezone} is not a timezone. Use one such as Asia/Taipei or Europe/London.`;
+  if (!validZone(timezone)) return notAZone(timezone);
   const parsed = parseCron(cron);
   if (typeof parsed === "string") return parsed;
   if (shortestGapMs(parsed) < MIN_INTERVAL_MS) return "A routine runs at most every 5 minutes.";
   if (nextMinute(parsed, timezone, Date.UTC(2026, 0, 1)) === null) return "That schedule never comes.";
   return null;
 }
+
+const notAZone = (timezone: unknown) => `${String(timezone)} is not a timezone. Use one such as Asia/Taipei or Europe/London.`;
 
 interface Cron {
   minutes: number[];
@@ -319,10 +383,9 @@ const asUtc = (w: Wall) => Date.UTC(w.year, w.month - 1, w.day, w.hour, w.minute
  * that never happens (clocks going forward) is the moment the clocks skip to. */
 function instantOf(w: Wall, zone: string): number {
   const guess = asUtc(w);
-  const before = guess - (asUtc(wall(guess, zone)) - guess);
-  const after = guess - (asUtc(wall(before, zone)) - before);
-  const exact = [before, after].filter((t) => asUtc(wall(t, zone)) === guess);
-  return exact.length ? Math.min(...exact) : Math.max(before, after);
+  const read = [guess - DAY_MS, guess + DAY_MS].map((near) => guess - (asUtc(wall(near, zone)) - near));
+  const exact = read.filter((t) => asUtc(wall(t, zone)) === guess);
+  return exact.length ? Math.min(...exact) : Math.max(...read);
 }
 
 const DAY_MS = 86_400_000;
@@ -364,14 +427,19 @@ export function spread(bot: string, automationId: string): number {
   return hash % SPREAD_MS;
 }
 
-/** The first start after `after`: the cron's next minute in its zone, plus `spread`. Null for an event trigger or
- * one that is off. */
+/** The first start after `after`: the cron's next minute in its zone or the one time it names, plus `spread`. Null for
+ * an event trigger, one that is off, or a time that has passed. */
 export function nextDue(bot: string, automation: Automation, after: number): number | null {
-  if (automation.trigger.on !== "schedule" || !automation.enabled) return null;
-  const cron = parseCron(automation.trigger.cron);
-  if (typeof cron === "string") return null;
+  const { trigger } = automation;
+  if (trigger.on === "event" || !automation.enabled) return null;
   const offset = spread(bot, automation.id);
-  const minute = nextMinute(cron, automation.trigger.timezone, after - offset);
+  if (trigger.on === "once") {
+    const due = onceAt(trigger) + offset;
+    return due > after ? due : null;
+  }
+  const cron = parseCron(trigger.cron);
+  if (typeof cron === "string") return null;
+  const minute = nextMinute(cron, trigger.timezone, after - offset);
   return minute === null ? null : minute + offset;
 }
 
@@ -421,8 +489,9 @@ export function runKey(bot: string, automation: string, due: number): TurnId {
 /** What a scheduled run's turn says: which routine, for when, what it merged, then the owner's own prompt. */
 export function runText(run: Pick<ScheduledRun, "automation" | "due" | "missed">): string {
   const { automation, due, missed } = run;
-  if (automation.trigger.on !== "schedule") return automation.prompt;
-  const at = new Intl.DateTimeFormat("en-US", { timeZone: automation.trigger.timezone, dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(due);
+  if (automation.trigger.on === "event") return automation.prompt;
+  const at = dateText(due, automation.trigger.timezone);
+  if (automation.trigger.on === "once") return `The time of your one-time routine "${automation.title}" has come (${at}, ${automation.trigger.timezone}). Do it now.\n\n${automation.prompt}`;
   const count = missed >= MAX_MISSED ? `${MAX_MISSED} or more` : String(missed);
   const covers = missed ? ` It also covers ${count} earlier ${missed === 1 ? "run" : "runs"} that could not start in time.` : "";
   return `This is a scheduled run of your routine "${automation.title}" (${at}, ${automation.trigger.timezone}).${covers}\n\n${automation.prompt}`;

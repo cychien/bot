@@ -3,8 +3,10 @@ import { useId, useState } from "react";
 import { useSessionPages } from "./sessionPages";
 import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
-import { type AutomationBody, describeRule, describeSchedule, sendsToInbox } from "../../src/automations";
+import { type AutomationBody, describeRule, describeSchedule, localTime, onceAt, sendsToInbox } from "../../src/automations";
+import { comes } from "./ago";
 import { AddButton, Button } from "./ui/button";
+import { DatePicker } from "./ui/date-picker";
 import { Dialog } from "./ui/dialog";
 import { Checkbox, Field, Input, Textarea } from "./ui/field";
 import { tabName } from "./SessionMark";
@@ -13,12 +15,13 @@ import { CHIP, Group, List, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 import { Select } from "./ui/select";
 import { TimePicker } from "./ui/time-picker";
 
-type Frequency = "day" | "weekdays" | "week" | "hour" | "custom";
+type Frequency = "once" | "day" | "weekdays" | "week" | "hour" | "custom";
 
 interface Draft {
   key: string | null;
   title: string;
   frequency: Frequency;
+  date: string;
   time: string;
   weekday: string;
   minute: string;
@@ -31,11 +34,13 @@ interface Draft {
 }
 
 type Routine = Extract<Item, { kind: "automation" }>;
+type Trigger = AutomationBody["trigger"];
+type Schedule = Extract<Trigger, { on: "schedule" }>;
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-/** The bot's automations: routines that run on a schedule, and rules that someone else's event sets off. The owner
+/** The bot's automations: routines that run on a schedule or once, and rules that someone else's event sets off. The owner
  * makes and edits routines here; the bot makes rules, and the owner pauses or removes them here. */
 export function Automations({ bot, info, offline, busy, apply, onOpenSession }: {
   bot: string;
@@ -50,7 +55,8 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
   const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
   const automations = info.items.filter((i): i is Routine => i.kind === "automation");
-  const routines = automations.filter((r) => r.body.trigger.on === "schedule");
+  const once = automations.flatMap((r) => (r.body.trigger.on === "once" ? [{ routine: r, at: onceAt(r.body.trigger) }] : [])).sort((a, b) => a.at - b.at);
+  const scheduled = automations.filter((r) => r.body.trigger.on === "schedule");
   const rules = automations.filter((r) => r.body.trigger.on === "event");
 
   const rule = rules.find((r) => r.key === selected);
@@ -59,18 +65,20 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
 
   async function save() {
     if (!draft) return;
+    const trigger = triggerOf(draft);
+    if (trigger.on === "once" && onceAt(trigger) <= Date.now()) return setProblem("That time has passed. Choose a later one.");
     const key = draft.key ?? freshKey(draft.title, new Set(automations.map((i) => i.key)));
-    const existing = routines.find((r) => r.key === draft.key)?.body;
+    const existing = automations.find((r) => r.key === draft.key)?.body;
     const body: AutomationBody = {
       title: draft.title,
       prompt: draft.prompt,
-      trigger: { on: "schedule", cron: cronOf(draft), timezone: draft.timezone },
+      trigger,
       conversation: draft.continues ? "continue" : "new",
       inbox: draft.inbox,
       harness: existing?.harness ?? null,
       model: existing?.model ?? null,
       effort: existing?.effort ?? null,
-      enabled: !draft.paused,
+      enabled: trigger.on === "once" || !draft.paused,
     };
     await act({ op: "put", item: { kind: "automation", key, body } });
   }
@@ -79,6 +87,11 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
     setProblem(null);
     if (await apply(change)) setDraft(null);
     else setProblem("Could not save. Check the connection and try again.");
+  }
+
+  function edit(r: Routine) {
+    setProblem(null);
+    setDraft(draftOf(r));
   }
 
   const toggle = (r: Routine, on: boolean) => void apply({ op: "put", item: { kind: "automation", key: r.key, body: { ...r.body, enabled: on } } });
@@ -100,12 +113,15 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
           />
         }
       >
-        {routines.length === 0 ? (
+        {once.length + scheduled.length === 0 ? (
           <span className={CHIP}>empty</span>
         ) : (
           <List>
-            {routines.map((r) => {
-              const trigger = r.body.trigger as Extract<AutomationBody["trigger"], { on: "schedule" }>;
+            {once.map(({ routine: r, at }) => (
+              <Row key={r.key} lead={<RowIcon kind="routine" />} title={r.body.title} detail={`Once · ${comes(at, Date.now())}`} onClick={() => edit(r)} disabled={offline} />
+            ))}
+            {scheduled.map((r) => {
+              const trigger = r.body.trigger as Schedule;
               const schedule = describeSchedule(trigger.cron);
               return (
                 <Row
@@ -113,10 +129,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
                   lead={<RowIcon kind="routine" />}
                   title={r.body.title}
                   detail={trigger.timezone === HERE ? schedule : `${schedule} · ${trigger.timezone}`}
-                  onClick={() => {
-                    setProblem(null);
-                    setDraft(draftOf(r));
-                  }}
+                  onClick={() => edit(r)}
                   disabled={offline}
                   actions={<Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />}
                 />
@@ -236,14 +249,15 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
               <Input id={`${id}-title`} value={draft.title} maxLength={80} required placeholder="Morning brief" onChange={(e) => setDraft({ ...draft, title: e.target.value })} />
             </Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Runs" required htmlFor={`${id}-frequency`}>
+              <Field label="Runs" required htmlFor={`${id}-frequency`} className={draft.frequency === "once" || draft.frequency === "week" ? "col-span-2" : undefined}>
                 <Select<Frequency>
                   id={`${id}-frequency`}
                   label="Runs"
                   required
                   value={draft.frequency}
-                  onChange={(frequency) => setDraft({ ...draft, frequency })}
+                  onChange={(frequency) => setDraft({ ...draft, frequency, ...(frequency === "once" ? nextHour() : draft.frequency === "once" ? { continues: false } : {}) })}
                   options={[
+                    { value: "once", label: "Once" },
                     { value: "day", label: "Every day" },
                     { value: "weekdays", label: "Weekdays" },
                     { value: "week", label: "Every week" },
@@ -252,12 +266,17 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
                   ]}
                 />
               </Field>
+              {draft.frequency === "once" && (
+                <Field label="On" required htmlFor={`${id}-date`}>
+                  <DatePicker id={`${id}-date`} value={draft.date} min={localTime(Date.now(), draft.timezone).slice(0, 10)} onChange={(date) => setDraft({ ...draft, date })} />
+                </Field>
+              )}
               {draft.frequency === "week" && (
                 <Field label="On" required htmlFor={`${id}-weekday`}>
                   <Select id={`${id}-weekday`} label="On" required value={draft.weekday} onChange={(weekday) => setDraft({ ...draft, weekday })} options={WEEKDAYS.map((name, i) => ({ value: String(i), label: name }))} />
                 </Field>
               )}
-              {(draft.frequency === "day" || draft.frequency === "weekdays" || draft.frequency === "week") && (
+              {draft.frequency !== "hour" && draft.frequency !== "custom" && (
                 <Field label="At" required htmlFor={`${id}-time`}>
                   <TimePicker id={`${id}-time`} value={draft.time} onChange={(time) => setDraft({ ...draft, time })} />
                 </Field>
@@ -290,10 +309,12 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
               <Checkbox className="mt-1" checked={draft.inbox} onChange={(e) => setDraft({ ...draft, inbox: e.target.checked })} />
               <span>Send results to Inbox</span>
             </label>
-            <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
-              <Checkbox className="mt-1" checked={draft.continues} onChange={(e) => setDraft({ ...draft, continues: e.target.checked })} />
-              <span>Keep one conversation across runs, so each run remembers the last</span>
-            </label>
+            {draft.frequency !== "once" && (
+              <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
+                <Checkbox className="mt-1" checked={draft.continues} onChange={(e) => setDraft({ ...draft, continues: e.target.checked })} />
+                <span>Keep one conversation across runs, so each run remembers the last</span>
+              </label>
+            )}
             {problem && (
               <p role="alert" className="m-0 text-13 text-bad">
                 {problem}
@@ -306,13 +327,27 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
   );
 }
 
+/** The next full hour on this device. */
+function nextHour(): Pick<Draft, "date" | "time" | "timezone"> {
+  const at = new Date();
+  at.setHours(at.getHours() + 1, 0, 0, 0);
+  return { ...momentOf(at.getTime()), timezone: HERE };
+}
+
+function momentOf(at: number): Pick<Draft, "date" | "time"> {
+  const local = localTime(at, HERE);
+  return { date: local.slice(0, 10), time: local.slice(11, 16) };
+}
+
 function blank(): Draft {
-  return { key: null, title: "", frequency: "day", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: false, inbox: true, paused: false };
+  return { key: null, title: "", frequency: "day", date: "", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: false, inbox: true, paused: false };
 }
 
 function draftOf(routine: Routine): Draft {
-  const trigger = routine.body.trigger as Extract<AutomationBody["trigger"], { on: "schedule" }>;
-  const base = { ...blank(), key: routine.key, title: routine.body.title, cron: trigger.cron, timezone: trigger.timezone, prompt: routine.body.prompt, continues: routine.body.conversation === "continue", inbox: sendsToInbox(routine.body), paused: !routine.body.enabled };
+  const own = { ...blank(), key: routine.key, title: routine.body.title, prompt: routine.body.prompt, continues: routine.body.conversation === "continue", inbox: sendsToInbox(routine.body), paused: !routine.body.enabled };
+  if (routine.body.trigger.on === "once") return { ...own, frequency: "once", ...momentOf(onceAt(routine.body.trigger)) };
+  const trigger = routine.body.trigger as Schedule;
+  const base = { ...own, cron: trigger.cron, timezone: trigger.timezone };
   const pad = (n: string) => n.padStart(2, "0");
   const timed = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-6]|1-5)$/.exec(trigger.cron);
   if (timed) {
@@ -324,6 +359,11 @@ function draftOf(routine: Routine): Draft {
   const hourly = /^(\d{1,2}) \* \* \* \*$/.exec(trigger.cron);
   if (hourly) return { ...base, frequency: "hour", minute: hourly[1]! };
   return { ...base, frequency: "custom" };
+}
+
+function triggerOf(draft: Draft): Exclude<Trigger, { on: "event" }> {
+  if (draft.frequency === "once") return { on: "once", at: `${draft.date}T${draft.time}`, timezone: draft.timezone };
+  return { on: "schedule", cron: cronOf(draft), timezone: draft.timezone };
 }
 
 function cronOf(draft: Draft): string {

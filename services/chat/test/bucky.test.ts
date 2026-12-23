@@ -222,7 +222,7 @@ describe("the bot's own settings", () => {
     const { box, phone } = await asked("every morning at 01:05 UTC, summarize my inbox");
     const answer = await bucky({ id: "1", tool: "change_setting", args: { change: morning() } });
     const id = (await info("brew-site")).history[0]!.id;
-    expect(answer).toEqual({ ok: true, text: `Done: Added routine "Morning brief" (change ${id}). It runs next at 2093-12-07T01:05:01.123Z.` });
+    expect(answer).toEqual({ ok: true, text: `Done: Added routine "Morning brief" (change ${id}). It runs next at 2093-12-07T01:05:01, UTC.` });
     expect(await cards()).toEqual([]);
     expect((await info("brew-site")).history.map((v) => [v.kind, v.key, v.author, v.rule, v.added])).toEqual([["automation", "morning", "bot", undefined, true]]);
 
@@ -235,6 +235,69 @@ describe("the bot's own settings", () => {
     expect(box.turns().map((t) => t.turn)).toEqual(["c:c1", `r:brew-site:morning:${DUE}`]);
     const opened = phone.frames.filter((f) => f.t === "event" && f.kind === "tab").map((f) => (f as { tab: { automation?: string; openedBy?: string } }).tab);
     expect(opened.filter((t) => t.automation).map((t) => [t.automation, t.openedBy])).toContainEqual(["morning", "routine"]);
+  });
+
+  const later = (body: Record<string, unknown> = {}) => ({ op: "put", ifVersion: null, item: { kind: "automation", key: "later", body: { title: "Check the site", prompt: "See whether it is up", trigger: { on: "once", inMinutes: 10 }, ...body } } });
+  const LATER = T0 + 10 * 60_000 + 1_046;
+
+  it("answers a one-time routine in the conversation that asked, once, then forgets it", async () => {
+    const { box, phone } = await asked("check the site again in 10 minutes");
+    const asking = box.turns()[0]!;
+    const answer = await bucky({ id: "1", tool: "change_setting", args: { change: later() } });
+    expect(answer).toEqual({ ok: true, text: expect.stringMatching(/^Done: Added routine "Check the site" \(change \d+\)\. It runs next at 2093-12-07T01:10, UTC\.$/) });
+    const [run] = (await info("brew-site")).runs;
+    expect(run).toMatchObject({ id: "later", lastRunAt: null });
+    const due = run!.nextRunAt!;
+    expect(due).toBeGreaterThan(T0 + 10 * 60_000 - 1);
+    expect(due).toBeLessThan(T0 + 10 * 60_000 + 2_000);
+
+    await box.durable({ t: "finished", turn: asking.turn, outcome: { kind: "done" }, reply: "I will.", usage: null, at: T0 });
+    await tick(due - T0);
+    const ran = box.turns()[1]!;
+    expect(ran).toMatchObject({ turn: `r:brew-site:later:${due}`, session: { id: asking.session.id } });
+    expect(ran.text).toBe('The time of your one-time routine "Check the site" has come (Dec 7, 2093, 01:10, UTC). Do it now.\n\nSee whether it is up');
+    const after = await info("brew-site");
+    expect(after.runs).toEqual([]);
+    expect(after.items.filter((i) => i.kind === "automation")).toEqual([]);
+    expect(after.history.map((v) => [v.automationTitle, v.added ?? false, v.ran ?? false])).toEqual([["Check the site", false, true], ["Check the site", true, false]]);
+    expect(await rows("SELECT COUNT(*) AS n FROM tabs")).toEqual([{ n: 1 }]);
+
+    await box.durable({ t: "accepted", turn: ran.turn });
+    await box.durable({ t: "started", turn: ran.turn, session: asking.session.id, at: due });
+    await box.durable({ t: "finished", turn: ran.turn, outcome: { kind: "done" }, reply: "It is up.", usage: null, at: due });
+    await tick(86_400_000);
+    expect(box.turns()).toHaveLength(2);
+    expect((await inbox()).items).toMatchObject([{ kind: "routine", summary: "It is up." }]);
+    expect(await rows("SELECT closed_at FROM tabs")).toEqual([{ closed_at: null }]);
+    expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "It is up."]);
+  });
+
+  it("keeps a one-time answer out of the Inbox while the owner has its conversation in front", async () => {
+    const { box, phone } = await asked("check the site again in 10 minutes");
+    const asking = box.turns()[0]!;
+    await bucky({ id: "1", tool: "change_setting", args: { change: later() } });
+    await box.durable({ t: "finished", turn: asking.turn, outcome: { kind: "done" }, reply: "I will.", usage: null, at: T0 });
+    await phone.send({ t: "focus", bot: "brew-site", tab: null });
+    await tick(10 * 60_000 + 2_000);
+    const ran = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn: ran.turn });
+    await box.durable({ t: "started", turn: ran.turn, session: asking.session.id, at: LATER });
+    await box.durable({ t: "finished", turn: ran.turn, outcome: { kind: "done" }, reply: "It is up.", usage: null, at: LATER });
+    expect((await inbox()).items).toEqual([]);
+  });
+
+  it("moves and cancels a one-time routine, and refuses a time that has passed", async () => {
+    const { box } = await asked("check the site again in 10 minutes");
+    await bucky({ id: "1", tool: "change_setting", args: { change: later() } });
+    const version = JSON.parse((await bucky({ id: "2", tool: "list_settings", args: { kind: "automation", key: "later" } })).text)[0].version;
+    const move = (id: string, trigger: object) => bucky({ id, tool: "change_setting", args: { change: { op: "put", ifVersion: version, item: { kind: "automation", key: "later", body: { trigger } } } } });
+    expect(await move("3", { on: "once", at: "2093-12-07T00:30" })).toEqual({ ok: false, text: "2093-12-07T00:30 has already passed: it is 2093-12-07T01:00 in UTC. Choose a later time." });
+    expect((await move("4", { on: "once", inMinutes: 30 })).ok).toBe(true);
+    await tick(11 * 60_000);
+    expect(box.turns()).toHaveLength(1);
+    await owner({ op: "remove", kind: "automation", key: "later" }, (await info("brew-site")).rev);
+    await tick(60 * 60_000);
+    expect(box.turns()).toHaveLength(1);
   });
 
   it("refuses what the rules do not allow, with the reason, and changes nothing", async () => {
@@ -274,7 +337,7 @@ describe("the bot's own settings", () => {
 
     const undo = await bucky({ id: "2", tool: "undo_change", args: { change: (await info("brew-site")).history[0]!.id } });
     expect(await cards()).toEqual([]);
-    expect(undo.text).toMatch(/^Done: Undid a change to routine "Morning brief" \(change \d+\)\. It runs next at 2093-12-07T01:05:01\.123Z\.$/);
+    expect(undo.text).toMatch(/^Done: Undid a change to routine "Morning brief" \(change \d+\)\. It runs next at 2093-12-07T01:05:01, UTC\.$/);
     expect((await info("brew-site")).items.find((i) => i.kind === "automation")!.body).toMatchObject({ title: "Morning brief" });
     await owner({ op: "remove", kind: "automation", key: "morning" }, (await info("brew-site")).rev);
     await owner(morning(), (await info("brew-site")).rev);

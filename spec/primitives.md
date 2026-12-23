@@ -25,6 +25,7 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 | 「早報改到十點，順便加上轉換率」 | 修改同一份早報，保留時區、其他欄位、model 和 conversation 設定 |
 | 「晚間另外送一份，早上的照舊」 | 保留早報，另設晚報，能共用的計算方式用同一個 skill |
 | 「以後不用列點擊數」 | 只移除該欄位，檢查同一份報告的相關指令 |
+| 「三點提醒我寄發票」「兩小時後再查一次」 | 建立只跑一次的 routine，跑完自動移除 |
 | 「先暫停早報」「恢復早報」 | 設定原項目的 `enabled`。暫停中調整細節仍維持暫停 |
 | 「以後不用寄週報，Slack 回饋繼續收」 | 移除週報和專屬設定，保留收集用的 trigger 及仍需使用的 skill |
 | 「整套回饋追蹤都不用了」 | 逐一移除專用的 routine、trigger、skill、過時的 memory 和 Role 中的相關指示。保留獨立用途、其他任務、授權、資料與歷史 |
@@ -43,6 +44,14 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 ```json
 {"change":{"op":"put","ifVersion":3,"item":{"kind":"automation","key":"daily-ads","body":{"trigger":{"cron":"0 10 * * 1-5"}}}}}
 ```
+
+### 只跑一次的任務
+
+Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 `{"on":"once","inMinutes":120}` 指定幾分鐘後。沒給 `timezone` 時用 owner 裝置回報的時區。Desk 把兩種寫法都存成當地時間，已經過去的時間會被拒絕並附上現在時間。
+
+- 預設回到提出要求的對話繼續，`"conversation":"new"` 改為另開新對話。結果同樣送進 Inbox。
+- 開始執行時移除設定，Activity 記為「ran once」。它不能暫停，不需要時直接移除。
+- 時間由 Desk 計算，機器休眠或 box 重啟都不影響。Claude Code 內建的排程只活在自己的 process 裡，機器一睡就消失，因此 box 將它關閉。
 
 ### Dependency tracking
 
@@ -110,6 +119,21 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 切換 harness 時，Desk 按實際處理順序交接已接收的訊息、問題及選項、附件清單與 bot 交付的檔案。未處理的排隊訊息留到自己的 turn。長對話只直接帶入近期內容，若有省略或截斷會告知 agent。舊版 session 第一次接收新格式時，另補最近的問題和檔案參照，保留原有進度。Box 確認接收後才記錄格式版本。
 
 在 Chat turn 內，agent 可用 `bucky.read_conversation` 查這個 session 的紀錄。無參數時按畫面順序由新到舊回傳，將 `next` 傳入 `cursor` 取下一頁。同一筆長訊息按 `offset` 接續。用 `file` 傳入清單中的 ID，Box 會在 workspace 另存一份原始檔。不同 tab 共用 bot 的檔案系統。此工具只在當前 session 查找資料，無法隔離 agent 透過其他工具讀寫的 workspace 檔案。
+
+## 機器畫面與接手操作
+
+每個 bot 的機器有一個桌面和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open screen 觀看和操作。網站要求登入、擋下 headless browser，或需要桌面程式時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
+
+需要 owner 親自完成的步驟，例如登入、CAPTCHA 或付款，bot 先開好頁面，再用 `chat.ask_user` 帶 `"screen":true` 提問。卡片上的 Open screen 直接開啟畫面，手機也能操作。Owner 做完後點選項，bot 從同一個 Chrome 繼續。密碼只輸入在機器的畫面，不經過聊天，也不進入紀錄。登入狀態留在這台機器的 Chrome。
+
+- 在同一個對話裡，同一時間只有一方操作。Bot 執行 turn 時 owner 只能觀看，選 Stop and take over 會停止該 turn。每個 bot 只有一個桌面，其他對話的 turn 仍可能同時使用它。
+- Bot 使用時解析度固定為 1280x800，座標才穩定。Owner 操作時改為符合裝置的大小。
+- [Screen](../services/chat/src/screen.ts) 為每次觀看配對裝置和 box 的 WebSocket，轉送 VNC，不保存內容。[box](../services/box/src/desktop/screens.ts) 主動連出，機器不對外開放 port。桌面只接受 bot 自己的使用者，preview 等其他使用者連不到 VNC 和 Chrome 的 debugging port。
+- 貼上的文字送到機器後立即清除，機器的剪貼簿不會傳回裝置。
+- 開著的畫面讓機器保持清醒，計入 active time。三分鐘沒有操作且 bot 沒在工作就暫停，切到背景一段時間也會中斷，回來時自動接續。桌面閒置三十分鐘後關閉，等 owner 完成步驟時最多保留一天。下次開啟時 Chrome 還原原本的分頁，只留最近用過的 8 個。
+- 新 bot 的 template 已裝好所需程式。較早建立的 bot 第一次開啟時安裝，約需一分鐘。
+
+從 datacenter 連線時，有視窗的 Chrome 仍會被部分網站擋下，也可能更常遇到 CAPTCHA。Bot 不代解 CAPTCHA。
 
 ## 誰知道什麼
 
@@ -315,4 +339,4 @@ place 優先用頻道 ID。僅知道名稱時，使用 `place: null` 和 `filter
 - Composer 只取啟用中的 ability id、actions 和 manual skill metadata。設定頁需要時才載入完整資料。Vite 的入口 JavaScript 約 496 kB，打開已有 card 的聊天仍會下載相關 chunk。
 - 可在 services/gateway、services/chat、services/box、services/tools 和 services/telemetry 各跑 `npm run typecheck` 與 `npm test`，在 services/chat 加跑 `npm run build`。本機 Chrome 搭配 Miniflare、模擬 box 和 provider，另由 box 整合測試跑真 daemon 與測試 CLI。這些檢查不會呼叫正式模型或廣告帳戶。
 - 正式環境比較要固定模型、effort、prompt、輸出長度、region 和網路，分開測 cold Sprite、warm Sprite、hot CLI 與本機 CLI。每組記錄送出至第一個可見字、完成時間、首次 tool call、重連次數與記憶體，分開報告 p50 和 p95。先在 staging 測試再判定是否達到本機體感。
-- 發布順序建議為 Gateway、chat Worker 與 web，最後更新 box 與重連現有 bot。舊 box 可以忽略新增的 turn metadata，無法提供新增的 MCP tools 或 WebSocket 預熱。首次部署後以測試帳戶確認 connector 的授權、暫停、移除及跨 bot 拒絕，再擴大發布。
+- 發布順序建議為 Gateway、chat Worker 與 web，最後更新 box 與重連現有 bot。Box 尚未更新時，Open screen 會說明要先更新這台機器的軟體。舊 box 可以忽略新增的 turn metadata，無法提供新增的 MCP tools 或 WebSocket 預熱。首次部署後以測試帳戶確認 connector 的授權、暫停、移除及跨 bot 拒絕，再擴大發布。

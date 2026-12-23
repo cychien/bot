@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 export default defineConfig({
   root: import.meta.dirname,
   plugins: [ezdesignSource(), react(), tailwindcss()],
-  build: { outDir: "dist", emptyOutDir: true },
+  build: { outDir: "dist", emptyOutDir: true, license: { fileName: "licenses.md" } },
   server: {
     proxy: {
       "/v1": { target: process.env.BUCKY_DEV_API ?? "http://127.0.0.1:8787", ws: true },

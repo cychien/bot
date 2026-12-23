@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { OwnerTools, answer } from "../src/owner.ts";
+import { describe, test } from "node:test";
 import { attachFile, sendFile } from "../src/artifacts.ts";
+import type { Page } from "../src/desktop/chrome.ts";
+import { OwnerTools, type Screen, answer } from "../src/owner.ts";
 
 const S = "0d7f3a52-6a8e-4c0b-9b0e-2f5d1c3e4a6b";
 
@@ -23,7 +24,7 @@ test("answers the MCP handshake and lists the chat tools", () => {
   });
   assert.equal(ask({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
   const listed = ask({ jsonrpc: "2.0", id: 2, method: "tools/list" }) as { result: { tools: { name: string }[] } };
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ["ask_user", "notify_user", "attach_file"]);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ["ask_user", "notify_user", "open_screen", "attach_file"]);
   assert.deepEqual(ask({ jsonrpc: "2.0", id: 3, method: "resources/list" }), { jsonrpc: "2.0", id: 3, error: { code: -32601, message: "No method resources/list." } });
 });
 
@@ -95,6 +96,74 @@ test("the server answers only a session path with the secret, on localhost", asy
   } finally {
     tools.close();
   }
+});
+
+describe("the screen", () => {
+  function machine(open: Screen["open"] = async () => null) {
+    const frames: object[] = [];
+    const did: unknown[] = [];
+    const screen: Screen = { open: (session, url) => (did.push(["open", session, url]), open(session, url)), asked: () => void did.push("asked") };
+    const call = async (name: string, args: object) =>
+      ((await answer({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, S, () => "turn-1", (f) => frames.push(f), undefined, screen)) as { result: { isError?: boolean; content: { text: string }[] } }).result;
+    return { frames, did, call };
+  }
+
+  test("open_screen turns it on, opens a page, and says how to drive it", async () => {
+    const { did, call } = machine();
+    const plain = await call("open_screen", {});
+    const page = await call("open_screen", { url: "https://example.com" });
+    assert.deepEqual(did, [["open", S, null], ["open", S, "https://example.com/"]]);
+    for (const part of ["DISPLAY=:10", "1280x800", "http://127.0.0.1:9222"]) assert.ok(plain.content[0]!.text.includes(part), part);
+    assert.equal(page.content[0]!.text, `Chrome is still opening https://example.com/.\n\n${plain.content[0]!.text}`);
+  });
+
+  test("open_screen says what the page shows, so the bot does not call a refusal a success", async () => {
+    const page = { url: "https://shop.example/", title: "", status: 200, text: "", loaded: true };
+    const said = async (shown: Partial<Page>) => (await machine(async () => ({ ...page, ...shown })).call("open_screen", { url: "https://shop.example/cart?id=7" })).content[0]!.text.split("\n")[0];
+    assert.equal(await said({ title: "Cart", text: "Your cart is empty" }), 'Chrome shows https://shop.example/ (HTTP 200), titled "Cart". It says: "Your cart is empty"');
+    assert.equal(await said({ status: 403, text: "You have been blocked" }), 'Chrome shows https://shop.example/ (HTTP 403). It says: "You have been blocked"');
+    assert.equal(await said({ loaded: false }), "Chrome shows https://shop.example/ (HTTP 200, still loading).");
+    assert.equal(await said({ url: "chrome-error://chromewebdata/", title: "shop.example", status: null, text: "This site can’t be reached" }), 'Chrome could not open https://shop.example/cart?id=7. It says: "This site can’t be reached"');
+  });
+
+  test("open_screen takes only web addresses, and says what went wrong", async () => {
+    const { did, call } = machine(async () => {
+      throw new Error("Chrome did not start.");
+    });
+    for (const url of ["file:///etc/passwd", "--gpu-launcher=sh", "javascript:alert(1)", "", 7]) assert.equal((await call("open_screen", { url })).isError, true);
+    assert.deepEqual(did, []);
+    assert.deepEqual(await call("open_screen", {}), { content: [{ type: "text", text: "The screen could not be turned on. Chrome did not start." }], isError: true });
+  });
+
+  test("open_screen answers before a harness gives up on it, while the machine is still set up", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { call } = machine(() => new Promise(() => {}));
+    const reply = call("open_screen", {});
+    t.mock.timers.tick(45_000);
+    assert.match((await reply).content[0]!.text, /Call open_screen again/);
+  });
+
+  test("a question about the screen keeps it on for the owner and always has something to tap", async () => {
+    const { frames, did, call } = machine();
+    await call("ask_user", { question: "Sign in to GitHub, please.", screen: true });
+    await call("ask_user", { question: "Solved it?", screen: true, options: ["Yes", "No"] });
+    await call("ask_user", { question: "Which plan?", screen: false });
+    assert.deepEqual(frames, [
+      { t: "ask", turn: "turn-1", question: "Sign in to GitHub, please.", options: ["Done"], multi: false, screen: true },
+      { t: "ask", turn: "turn-1", question: "Solved it?", options: ["Yes", "No"], multi: false, screen: true },
+      { t: "ask", turn: "turn-1", question: "Which plan?", options: [], multi: false },
+    ]);
+    assert.deepEqual(did, ["asked", "asked"]);
+  });
+
+  test("a question says whether it is about the screen, or the owner would not learn where to go", async () => {
+    const { frames, call } = machine();
+    assert.deepEqual(await call("ask_user", { question: "Sign in to GitHub, please." }), {
+      content: [{ type: "text", text: "Say with screen, true or false, whether the owner first has to do something on this computer's screen." }],
+      isError: true,
+    });
+    assert.deepEqual(frames, []);
+  });
 });
 
 test("attach_file sends the complete workspace file for this turn and rejects an escaping symlink", async () => {

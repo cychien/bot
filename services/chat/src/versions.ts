@@ -27,12 +27,14 @@ export class Versions {
 
   /** The connectors the account owner signed in to as themselves. */
   private readonly owner: () => string[];
+  private readonly timezone: () => string | null;
 
-  constructor(storage: DurableObjectStorage, connections: (bot: string) => BotConnection[] = () => [], owner: () => string[] = () => []) {
+  constructor(storage: DurableObjectStorage, connections: (bot: string) => BotConnection[] = () => [], owner: () => string[] = () => [], timezone: () => string | null = () => null) {
     this.storage = storage;
     this.sql = storage.sql;
     this.connections = connections;
     this.owner = owner;
+    this.timezone = timezone;
   }
 
   sharedRev() {
@@ -148,6 +150,7 @@ export class Versions {
       ...(row.kind === "memory" && row.item_title ? { memoryTitle: String(row.item_title) } : {}),
       ...(row.kind === "automation" && row.item_title ? { automationTitle: String(row.item_title) } : {}),
       ...(row.trigger_on === "event" ? { rule: true as const } : {}),
+      ...(row.kind === "automation" && row.removed && row.author === "bucky" ? { ran: true as const } : {}),
       ...(!row.removed && !row.existed && row.kind !== "profile" && row.kind !== "role" ? { added: true as const } : {}),
       ...(row.existed && row.kind === "ability" && row.author === "bucky" ? { fixed: true as const } : {}),
     }));
@@ -175,7 +178,9 @@ export class Versions {
         if (prior.state !== "applied") return { error: "This change was never applied. Check the current settings and submit a new change." };
         return { id: Number(prior.id), duplicate: true };
       }
-      const change = author === "bot" ? parseBotChange(scope, input, current.items) : parseChange(scope, input);
+      const at = Date.now();
+      const clock = { now: at, timezone: this.timezone() };
+      const change = author === "bot" ? parseBotChange(scope, input, current.items, clock) : parseChange(scope, input, clock);
       if (typeof change === "string") return { error: change };
       const target = change.op === "undo"
         ? this.sql.exec<Stored>("SELECT * FROM config_versions WHERE id = ? AND scope = ? AND state = 'applied'", change.id, scope).toArray()[0]
@@ -220,7 +225,6 @@ export class Versions {
           }
         }
       }
-      const at = Date.now();
       if (kind === "profile" && !latest) {
         const original = current.items.find(item => item.kind === "profile")!;
         this.insertInitialProfile(scope, original.body, at);
@@ -255,7 +259,7 @@ export class Versions {
       }
       if (kind === "automation" && body !== null) {
         const others = Number(this.sql.exec("SELECT COUNT(*) AS n FROM automations WHERE bot = ? AND id != ?", scope, key).one().n);
-        const problems = automationProblems(automationOf(key, body), connections, others);
+        const problems = automationProblems(automationOf(key, body), connections, others, at);
         if (problems.length) return { error: problems.join(" ") };
       }
       if (kind === "memory" && body !== null) {
@@ -366,6 +370,12 @@ export class Versions {
       const version = this.nextVersion(scope, item.kind, item.key);
       return this.land(scope, item.kind, item.key, version, JSON.stringify(item.body), "bucky", null, `give:${scope}:${item.kind}:${item.key}:${version}`, at);
     });
+  }
+
+  /** A one-time routine started its run, and is done. */
+  ran(bot: string, automation: string, at: number): void {
+    const version = this.nextVersion(bot, "automation", automation);
+    this.land(bot, "automation", automation, version, null, "bucky", null, `ran:${bot}:${automation}:${version}`, at);
   }
 
   takeBackShared(at: number): void {

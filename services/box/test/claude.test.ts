@@ -154,6 +154,7 @@ describe("spawning", () => {
       config,
     );
     assert.deepEqual(env, {
+      CLAUDE_CODE_DISABLE_CRON: "1",
       PATH: "/usr/bin",
       CLAUDE_CODE_OAUTH_TOKEN: "oauth",
       CLAUDE_CODE_USE_POWERSHELL_TOOL: "0",
@@ -179,6 +180,7 @@ describe("spawning", () => {
       config,
     );
     assert.deepEqual(env, {
+      CLAUDE_CODE_DISABLE_CRON: "1",
       CRON_KEY: "sk-1",
       ANTHROPIC_API_KEY: "sk-1",
       ANTHROPIC_BASE_URL: "https://gateway.ai.cloudflare.com/v1/a/g/anthropic",
@@ -189,7 +191,7 @@ describe("spawning", () => {
     assert.equal(plain.ANTHROPIC_BASE_URL, undefined);
     assert.throws(() => childEnv({}, { kind: "api-key", keyEnv: "CRON_KEY", baseUrl: null }, config), AuthError);
     const named = childEnv({ ANTHROPIC_API_KEY: "sk-2", ANTHROPIC_CUSTOM_HEADERS: "h: 1" }, { kind: "api-key", keyEnv: "ANTHROPIC_API_KEY", baseUrl: null }, config);
-    assert.deepEqual(named, { ANTHROPIC_API_KEY: "sk-2", ...TELEMETRY, BOT_TOKEN: "bot-1" });
+    assert.deepEqual(named, { CLAUDE_CODE_DISABLE_CRON: "1", ANTHROPIC_API_KEY: "sk-2", ...TELEMETRY, BOT_TOKEN: "bot-1" });
   });
 
   test("gateway: the machine's placeholders and git route replace every credential, and an unknown sign-in refuses to spawn", () => {
@@ -200,7 +202,7 @@ describe("spawning", () => {
       git: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "url.https://gw/git/.insteadOf", GIT_CONFIG_VALUE_0: "https://github.com/" },
     };
     const env = childEnv({ PATH: "/usr/bin", CLAUDE_CODE_OAUTH_TOKEN: "real-oauth", ANTHROPIC_API_KEY: "real-key" }, gateway.modelAuth, gateway, machine);
-    assert.deepEqual(env, { PATH: "/usr/bin", ...machine.claude.env, ...machine.git, ...TELEMETRY, BOT_TOKEN: "bot-1" });
+    assert.deepEqual(env, { PATH: "/usr/bin", CLAUDE_CODE_DISABLE_CRON: "1", ...machine.claude.env, ...machine.git, ...TELEMETRY, BOT_TOKEN: "bot-1" });
     assert.throws(() => childEnv({}, gateway.modelAuth, gateway, null), /has not said how this bot signs in/);
     assert.throws(() => childEnv({}, gateway.modelAuth, gateway, { ...machine, claude: null }), /no Claude sign-in/);
     const spec = spawnSpec(gateway, { id: S, fresh: true }, false, {}, null, { model: null, effort: null }, machine);

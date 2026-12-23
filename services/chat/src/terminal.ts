@@ -43,9 +43,9 @@ export function terminal(env: Env, ticket: string): DurableObjectStub<Terminal> 
   return env.TERMINALS.get(env.TERMINALS.idFromName(ticket), { locationHint: "enam" });
 }
 
-export function newTicket(): string {
+export function newTicket(kind: "tt" | "ts" = "tt"): string {
   const bytes = crypto.getRandomValues(new Uint8Array(17));
-  return `tt_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 22)}`;
+  return `${kind}_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 22)}`;
 }
 
 export class Terminal extends DurableObject<Env> {
@@ -157,15 +157,15 @@ export class Terminal extends DurableObject<Env> {
   }
 }
 
-function sideOf(tags: string[]): TerminalSide | null {
+export function sideOf(tags: string[]): TerminalSide | null {
   return tags.includes("device") ? "device" : tags.includes("box") ? "box" : null;
 }
 
-function other(side: TerminalSide): TerminalSide {
+export function other(side: TerminalSide): TerminalSide {
   return side === "device" ? "box" : "device";
 }
 
-function hangUp(ws: WebSocket, code: number, reason: string): void {
+export function hangUp(ws: WebSocket, code: number, reason: string): void {
   try {
     ws.close(code, reason);
   } catch {

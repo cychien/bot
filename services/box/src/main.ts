@@ -41,6 +41,8 @@ import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/co
 import { mayRestart } from "./processes.ts";
 import { getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
+import { DISPLAY, Desktop, drivenNow } from "./desktop/desktop.ts";
+import { Screens } from "./desktop/screens.ts";
 
 export const TICK_MS = 1000;
 /** Nothing heard for this long, though it ticks, means the Sprite was paused: backoff and connections are stale. */
@@ -94,6 +96,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     for (const name of ["OPENAI_API_KEY", "CODEX_API_KEY", "BUCKY_OPENAI_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
       "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"]) delete env[name];
   }
+  env = { ...env, DISPLAY };
   const supervisor: Supervisor = new Supervisor(
     client,
     journal,
@@ -172,11 +175,14 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   });
   const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>
     void track(terminals.attach(frame, () => prepare(frame.session))).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
+  const desktop = new Desktop(home);
+  const screens = new Screens(config, desktop);
   let resting: AbortController | null = null;
   const rest = async () => {
     if (resting) return;
     resting = new AbortController();
     const { signal } = resting;
+    await desktop.rest().catch((error) => console.error("box: desktop:", error));
     await getReady(supervisor, signal);
     if (!signal.aborted) await gatewayAuth?.leave();
     resting = null;
@@ -209,6 +215,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "attach") attach(frame);
       else if (frame.t === "detach") void track(terminals.detach(frame)).catch((error) => console.error(`box: terminal ${frame.session}:`, error));
       else if (frame.t === "resend") terminals.resend(frame);
+      else if (frame.t === "screen") {
+        desktop.timezone = frame.timezone ?? null;
+        screens.open(frame.ticket);
+      }
       else if (frame.t === "stop") supervisor.stop(frame.session);
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
@@ -274,7 +284,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (slept <= WOKE_AFTER_MS) return;
     link.resumed();
     supervisor.slept(slept);
-    if (supervisor.busy() || terminals.busy()) return;
+    if (supervisor.busy() || terminals.busy() || screens.busy()) return;
     gatewayAuth?.awoke(slept);
     void gatewayAuth?.ready();
     reopenModels();
@@ -296,6 +306,14 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       ? setupTool((call.args ?? {}) as Record<string, unknown>)
       : forward(config.desk, config.botToken, call).then(answer => openReplyFile(config, answer))),
     (turn, path) => track(attachFile(config, turn, path)),
+    {
+      open: (session, url) => {
+        desktop.timezone = supervisor.timezone(session);
+        desktop.taken();
+        return track(url === null ? desktop.start().then(() => null) : desktop.browse(url));
+      },
+      asked: () => desktop.asked(),
+    },
   );
   ownerChannel = await owner.listen();
   supervisor.offer(ownerChannel);
@@ -303,7 +321,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     const ids = update.box ? supervisor.harnessIds() : update.changed;
     if (pending || land.busy() || library.busy() || settings.busy()) return false;
     if (journal.openTerminals().some((held) => ids.includes(held.harness))) return false;
-    if (update.box && (terminals.busy() || journal.unfinished().length || journal.unacked().length)) return false;
+    if (update.box && (terminals.busy() || screens.busy() || journal.unfinished().length || journal.unacked().length)) return false;
     return supervisor.drain(ids);
   }
   function update(now: number) {
@@ -355,7 +373,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   }
   if (retire) process.on("message", command);
   function reportBusy(): boolean {
-    const why = busyWhy({ session: supervisor.busy() || terminals.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
+    const why = busyWhy({ session: supervisor.busy() || terminals.busy() || screens.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
     if (!sameWhy(toldWhy, why) && link.sendOffer({ t: "busy", why })) toldWhy = why;
     return why.length > 0;
   }
@@ -374,6 +392,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         .finally(() => { cleaning = false; });
     }
     supervisor.reap();
+    const working = supervisor.busy();
+    screens.look(working);
+    if (working && drivenNow()) desktop.used();
     update(now);
     link.keepalive();
     const busy = reportBusy();
@@ -413,6 +434,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       link.hangUp();
       doorbell.close();
       owner.close();
+      screens.close();
       await Promise.all([terminals.shutdown(), supervisor.shutdown(), drained]);
       gatewayAuth?.close();
       journal.compact();

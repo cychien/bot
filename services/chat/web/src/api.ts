@@ -55,6 +55,11 @@ export function sessionTab(bot: string, tab: string): Promise<{ tab: TabView }> 
   return call("GET", `/v1/client/bots/${encodeURIComponent(bot)}/sessions/${encodeURIComponent(tab)}`);
 }
 
+/** Wakes the bot's machine if it sleeps. The ticket opens one look at its screen. */
+export function openScreen(bot: string): Promise<{ ticket: string }> {
+  return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/screen`);
+}
+
 export function deviceName(): string {
   const ua = navigator.userAgent;
   const kind = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : "Device";

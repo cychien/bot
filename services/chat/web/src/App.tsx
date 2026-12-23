@@ -21,7 +21,7 @@ import { Link, type LinkState } from "./socket";
 import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
-import { EMPTY, type State, conversationOf, landing, liveTurn, mainTabOf, markOf, markElsewhere, openTabs, recentSessions, reduce, runningCount, tabLayout } from "./store";
+import { EMPTY, type State, conversationOf, landing, liveTurn, mainTabOf, openQuestion, markOf, markElsewhere, openTabs, recentSessions, reduce, runningCount, tabLayout } from "./store";
 
 const Inbox = lazy(() => import("./Inbox").then((m) => ({ default: m.Inbox })));
 const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
@@ -29,6 +29,7 @@ const SignIn = lazy(() => import("./SignIn").then((m) => ({ default: m.SignIn })
 const NewBot = lazy(() => import("./NewBot").then((m) => ({ default: m.NewBot })));
 const SettingsPage = lazy(() => import("./SharedSettings").then((m) => ({ default: m.SettingsPage })));
 const Library = lazy(() => import("./Library").then((m) => ({ default: m.Library })));
+const Screen = lazy(() => import("./Screen").then((m) => ({ default: m.Screen })));
 const BotPanel = lazy(() => import("./BotPanel").then((m) => ({ default: m.BotPanel })));
 const loading = <div className="grid h-full place-items-center"><Spinner size={20} /></div>;
 
@@ -75,8 +76,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const notifications = useNotifications();
   const setup = useSetup();
   const wide = useWide();
+  const roomy = useMedia(ROOMY);
   const narrow = useNarrow();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("sidebar") === "collapsed");
+  const [screenFull, setScreenFull] = useState(false);
   const [infoOpen, setInfoOpen] = useState(() => placeInPath()?.info === true || localStorage.getItem("infoOpen") === "1");
   const waiting = useRef(new Map<string, (frame: ServerFrame) => void>());
   const linkRef = useRef<Link | null>(null);
@@ -147,8 +150,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  function open(bot: string | null, replace = false, tab: string | null = null, info = false, message?: number) {
-    const next = bot ? { bot, tab, info, message } : null;
+  function open(bot: string | null, replace = false, tab: string | null = null, info = false, message?: number, screen = false) {
+    const next = bot ? { bot, tab, info, message, screen } : null;
     history[replace ? "replaceState" : "pushState"](null, "", pathOf(next));
     setPlace(next);
     setMaking(false);
@@ -160,6 +163,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }, [born]);
 
   function toggleInfo(bot: string) {
+    if (watching) {
+      if (wide) setInfoOpen(true);
+      return open(bot, false, tabId, !wide);
+    }
     if (!wide) return open(bot, false, place?.tab ?? null, !place?.info, place?.message);
     localStorage.setItem("infoOpen", infoOpen ? "0" : "1");
     setInfoOpen(!infoOpen);
@@ -395,10 +402,20 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     return () => { current = false; };
   }, [selected, missing]);
 
-  const showInfo = bot !== null && (wide ? infoOpen : place?.info === true);
   const chatting = !locked && bot !== null;
+  const watching = chatting && tab !== null && place?.screen === true;
+  const screenBeside = watching && roomy && !screenFull;
+  const screenStays = useLinger(screenBeside, PANEL_CLOSE_MS);
+  const showInfo = bot !== null && !watching && (wide ? infoOpen : place?.info === true);
   const beside = showInfo && chatting && wide;
   const infoStays = useLinger(beside, PANEL_CLOSE_MS);
+  const toggleScreen = useCallback(() => {
+    if (!selected || !tabId) return;
+    if (watching && history.state?.overChat) return history.back();
+    setScreenFull(false);
+    open(selected, watching, tabId, false, undefined, !watching);
+    if (!watching) history.replaceState({ overChat: true }, "");
+  }, [selected, tabId, watching]);
   const sidebar = narrow || !collapsed;
   function readInbox(id: number, through: boolean) {
     linkRef.current?.send({ t: "inbox-read", id, through });
@@ -414,7 +431,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     info: showInfo,
     onBack: () => open(null),
     onInfo: () => toggleInfo(bot.id),
-    onOpenTab: (id: string) => open(bot.id, false, id),
+    screen: watching,
+    onScreen: toggleScreen,
+    onOpenTab: (id: string) => open(bot.id, false, id, false, undefined, screenBeside),
     onOpenSession: (tab: TabView, message?: number) => {
       if (!tabOf(tab.id)) dispatch({ kind: "tab", tab });
       open(bot.id, false, tab.id, false, message);
@@ -423,10 +442,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   };
   return (
     <Shell
-      className={`home${chatting || elsewhere ? " has-chat" : ""}${showInfo ? (wide ? " with-info" : " info-only") : ""}${sidebar ? "" : " sidebar-collapsed"}`}
+      className={`home${chatting || elsewhere ? " has-chat" : ""}${screenBeside ? " with-screen" : watching ? " info-only" : showInfo ? (wide ? " with-info" : " info-only") : ""}${sidebar ? "" : " sidebar-collapsed"}`}
       view={`${selected ?? page}:${wide}:${narrow}`}
       sidebar={sidebar}
-      info={beside}
+      panel={screenBeside ? "screen" : beside ? "info" : null}
     >
       <Sidebar
         state={state}
@@ -535,6 +554,25 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           </Suspense>
         </aside>
       )}
+      {chatting && bot && tab && (watching || (screenStays && roomy)) && (
+        <aside className="info-pane screen-pane" data-glide={roomy ? "from-right" : undefined} data-leaving={!watching || undefined} inert={!watching}>
+          <Suspense fallback={loading}>
+            <Screen
+              key={bot.id}
+              bot={bot}
+              working={liveTurn(state, tab.id) !== null}
+              offline={link !== "open"}
+              question={screenBeside ? null : openQuestion(state, tab.id)}
+              beside={roomy}
+              full={screenFull}
+              onFull={() => setScreenFull(!screenFull)}
+              onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
+              onAnswer={(text) => sendHere(text, [])}
+              onClose={toggleScreen}
+            />
+          </Suspense>
+        </aside>
+      )}
     </Shell>
   );
 }
@@ -546,6 +584,8 @@ interface Place {
   message?: number;
   /** The bot's info instead of its chat, on a screen too narrow for both. */
   info: boolean;
+  /** The bot's own screen, beside the chat or in its place. */
+  screen: boolean;
 }
 
 function pageInPath(): SettingsPath | "/library" | "/inbox" | null {
@@ -556,14 +596,16 @@ function pageInPath(): SettingsPath | "/library" | "/inbox" | null {
 }
 
 function placeInPath(): Place | null {
-  const m = /^\/bots\/([^/]+)(?:\/tabs\/([^/]+))?(\/info)?$/.exec(location.pathname);
+  const m = /^\/bots\/([^/]+)(?:\/tabs\/([^/]+))?(\/info|\/screen)?$/.exec(location.pathname);
   if (!m) return null;
   const message = m[2] ? Number(new URLSearchParams(location.search).get("message")) : 0;
-  return { bot: decodeURIComponent(m[1]!), tab: m[2] ? decodeURIComponent(m[2]) : null, info: m[3] !== undefined,
+  return { bot: decodeURIComponent(m[1]!), tab: m[2] ? decodeURIComponent(m[2]) : null, info: m[3] === "/info", screen: m[3] === "/screen",
     message: Number.isSafeInteger(message) && message > 0 ? message : undefined };
 }
 
 const WIDE = "(min-width: 1100px)";
+/** Wide enough for the bot's screen beside the conversation. */
+const ROOMY = "(min-width: 1280px)";
 
 /** Whether bots, the conversation, and the bot's info fit side by side. */
 function useWide(): boolean {
@@ -590,7 +632,7 @@ function pathOf(place: Place | null): string {
   if (!place) return "/";
   const bot = `/bots/${encodeURIComponent(place.bot)}`;
   const at = place.tab ? `${bot}/tabs/${encodeURIComponent(place.tab)}` : bot;
-  return `${at}${place.info ? "/info" : ""}${place.message ? `?message=${place.message}` : ""}`;
+  return `${at}${place.screen ? "/screen" : place.info ? "/info" : ""}${place.message ? `?message=${place.message}` : ""}`;
 }
 
 /** What a tab with no conversation yet runs on: the bot's agent and default model, with the effort last picked for it. */

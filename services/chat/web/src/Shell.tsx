@@ -10,7 +10,8 @@ interface ShellProps {
   /** What the page is about. The layout moves only while this stays, not when the owner goes elsewhere. */
   readonly view: string;
   readonly sidebar: boolean;
-  readonly info: boolean;
+  /** What the panel at the right shows, if there is one. */
+  readonly panel: string | null;
   readonly children: ReactNode;
 }
 
@@ -32,14 +33,14 @@ export class Shell extends Component<ShellProps> {
   }
 
   override getSnapshotBeforeUpdate(previous: ShellProps): Map<HTMLElement, DOMRect> | null {
-    const { view, sidebar, info } = this.props;
-    return previous.view === view && (previous.sidebar !== sidebar || previous.info !== info) ? this.parts() : null;
+    const { view, sidebar, panel } = this.props;
+    return previous.view === view && (previous.sidebar !== sidebar || previous.panel !== panel) ? this.parts() : null;
   }
 
   override componentDidUpdate(previous: ShellProps, _state: unknown, before: Map<HTMLElement, DOMRect> | null): void {
     if (!before) return;
     for (const glide of this.gliding) glide?.cancel();
-    const opening = (this.props.sidebar && !previous.sidebar) || (this.props.info && !previous.info);
+    const opening = (this.props.sidebar && !previous.sidebar) || (this.props.panel !== null && previous.panel === null);
     this.gliding = [...this.parts()].map(([part, now]) => {
       const was = before.get(part);
       const edge = part.dataset.glide === "from-left" ? -now.width : part.dataset.glide === "from-right" ? now.width : null;

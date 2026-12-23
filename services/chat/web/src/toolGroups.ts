@@ -121,6 +121,10 @@ function say(key: string, n: number): string {
       return n === 1 ? "Asked you a question" : `Asked you ${n} questions`;
     case "chat.notify_user":
       return n === 1 ? "Notified you" : `Notified you ${n} times`;
+    case "chat.open_screen":
+      return "Turned on the screen";
+    case "chat.attach_file":
+      return `Attached ${plural(n, "file")}`;
     default:
       return n === 1 ? `Used ${key}` : `Used ${key} ${n} times`;
   }

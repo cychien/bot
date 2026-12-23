@@ -3,8 +3,10 @@ import {
   type Automation,
   automationProblems,
   describeSchedule,
+  describeTrigger,
   dueNow,
   nextDue,
+  onceAt,
   parseAutomation,
   runKey,
   runText,
@@ -13,6 +15,14 @@ import {
 } from "../src/automations";
 
 const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString());
+/** 21:47:30 on Dec 23 in Taipei. */
+const NOW = Date.UTC(2026, 11, 23, 13, 47, 30);
+const TAIPEI = { now: NOW, timezone: "Asia/Taipei" };
+
+function once(trigger: Record<string, unknown>, clock: { now: number; timezone: string | null } = TAIPEI) {
+  const parsed = parseAutomation("later", { title: "Weather", prompt: "Check it", trigger: { on: "once", ...trigger } }, clock);
+  return typeof parsed === "string" ? parsed : (parsed.trigger as Extract<Automation["trigger"], { on: "once" }>);
+}
 
 function routine(cron: string, timezone: string, id = "morning", extra: Record<string, unknown> = {}): Automation {
   const parsed = parseAutomation(id, { title: "Morning", prompt: "Summarize", trigger: { on: "schedule", cron, timezone }, ...extra });
@@ -43,10 +53,40 @@ describe("parsing an automation", () => {
     expect(parseAutomation("m", { title: "M", prompt: "p", trigger: schedule, conversation: "fork" })).toBe('Choose "new" or "continue" for its conversation.');
     expect(parseAutomation("m", { title: "M", prompt: "p", trigger: schedule, harness: "gemini" })).toBe("Choose an agent: claude or codex.");
     expect(parseAutomation("m", { title: "M", prompt: "p", trigger: schedule, enabled: "yes" })).toBe("Say whether it is on with true or false.");
-    expect(parseAutomation("m", { title: "M", prompt: "p" })).toBe("Say when it runs: a schedule, or an event.");
+    expect(parseAutomation("m", { title: "M", prompt: "p" })).toBe("Say when it runs: a schedule, one time, or an event.");
+    expect(parseAutomation("m", { title: "M", prompt: "p", trigger: { on: "schedule", cron: "0 9 * * *" } })).toBe("A schedule needs a cron and a timezone.");
+    expect(parseAutomation("m", { title: "M", prompt: "p", trigger: { on: "once", inMinutes: 5 }, enabled: false })).toBe("A one-time routine cannot be paused. Remove it instead.");
     expect(parseAutomation("m", { title: "M", prompt: "p", trigger: { on: "event", event: "mention", connection: "slack", from: "everyone" } })).toBe(
       'Say whose events start it: "owner", "allowed", or "anyone".',
     );
+  });
+
+  it("reads a schedule without a timezone in the owner's own", () => {
+    expect(parseAutomation("m", { title: "M", prompt: "p", trigger: { on: "schedule", cron: "0 9 * * *" } }, TAIPEI)).toMatchObject({ trigger: { on: "schedule", cron: "0 9 * * *", timezone: "Asia/Taipei" } });
+  });
+
+  it("keeps one time as a wall clock, however it was said", () => {
+    expect(once({ at: "2026-12-24T15:00" })).toEqual({ on: "once", at: "2026-12-24T15:00", timezone: "Asia/Taipei" });
+    expect(once({ at: "2026-12-24 15:00:00", timezone: "Europe/London" })).toEqual({ on: "once", at: "2026-12-24T15:00", timezone: "Europe/London" });
+    expect(once({ at: "2026-12-24T07:00:00.000Z" })).toEqual({ on: "once", at: "2026-12-24T15:00", timezone: "Asia/Taipei" });
+    expect(once({ at: "2026-12-24T16:00+09:00" }, { now: NOW, timezone: null })).toEqual({ on: "once", at: "2026-12-24T07:00", timezone: "UTC" });
+    expect(once({ inMinutes: 10 })).toEqual({ on: "once", at: "2026-12-23T21:57:30", timezone: "Asia/Taipei" });
+    expect(once({ inMinutes: 10 }, { now: NOW, timezone: null })).toEqual({ on: "once", at: "2026-12-23T13:57:30", timezone: "UTC" });
+    expect(once({ at: "2026-12-24T15:00", inMinutes: 0.5 })).toEqual({ on: "once", at: "2026-12-23T21:48", timezone: "Asia/Taipei" });
+    expect(parseAutomation("later", { title: "W", prompt: "p", trigger: { on: "once", inMinutes: 10 } }, TAIPEI)).toMatchObject({ conversation: "continue" });
+  });
+
+  it("names what is wrong with one time", () => {
+    expect(once({})).toBe("Say when with at, a wall-clock time such as 2026-12-24T15:00, or with inMinutes, a number of minutes from now.");
+    expect(once({ at: "tomorrow" })).toBe("Say when with at, a wall-clock time such as 2026-12-24T15:00, or with inMinutes, a number of minutes from now.");
+    expect(once({ at: "2026-02-30T10:00" })).toBe("2026-02-30T10:00 is not a real date and time.");
+    expect(once({ at: "2026-12-24T24:00" })).toBe("2026-12-24T24:00 is not a real date and time.");
+    expect(once({ at: "2026-12-24T15:00" }, { now: NOW, timezone: null })).toBe("Say which timezone the time is in, such as Asia/Taipei.");
+    expect(once({ at: "2026-12-24T15:00", timezone: "Taipei" })).toBe("Taipei is not a timezone. Use one such as Asia/Taipei or Europe/London.");
+    for (const inMinutes of [0, -5, Infinity, "10", 600_000]) expect(once({ inMinutes })).toBe("inMinutes is how many minutes from now, up to a year.");
+    const passed = parseAutomation("later", { title: "W", prompt: "p", trigger: { on: "once", at: "2026-12-23T15:00" } }, TAIPEI) as Automation;
+    expect(automationProblems(passed, [], 0, NOW)).toEqual(["2026-12-23T15:00 has already passed: it is 2026-12-23T21:47:30 in Asia/Taipei. Choose a later time."]);
+    expect(automationProblems(passed, [], 0, NOW - 86_400_000)).toEqual([]);
   });
 
   it("names what is wrong with a schedule", () => {
@@ -63,11 +103,11 @@ describe("parsing an automation", () => {
 
   it("refuses a rule on a connection the bot does not have, and a 51st automation", () => {
     const rule = parseAutomation("triage", { title: "Triage", prompt: "Sort it", trigger: { on: "event", event: "mention", connection: "slack" } }) as Automation;
-    expect(automationProblems(rule, [], 0)).toEqual(["This bot has no Slack connector. Connect it in Bot info > Connections first."]);
+    expect(automationProblems(rule, [], 0, NOW)).toEqual(["This bot has no Slack connector. Connect it in Bot info > Connections first."]);
     const slack = { id: "slack", provider: "slack", events: ["slack.mention", "slack.message"] };
-    expect(automationProblems(rule, [slack], 0)).toEqual(['Slack has no event "mention". Use one of: slack.mention, slack.message.']);
-    expect(automationProblems({ ...rule, trigger: { ...rule.trigger, event: "slack.mention" } as Automation["trigger"] }, [slack], 0)).toEqual([]);
-    expect(automationProblems(routine("0 9 * * *", "UTC"), [], 50)).toEqual(["A bot holds at most 50 routines and rules. Remove one first."]);
+    expect(automationProblems(rule, [slack], 0, NOW)).toEqual(['Slack has no event "mention". Use one of: slack.mention, slack.message.']);
+    expect(automationProblems({ ...rule, trigger: { ...rule.trigger, event: "slack.mention" } as Automation["trigger"] }, [slack], 0, NOW)).toEqual([]);
+    expect(automationProblems(routine("0 9 * * *", "UTC"), [], 50, NOW)).toEqual(["A bot holds at most 50 routines and rules. Remove one first."]);
   });
 
   it("rejects unknown event reply modes", () => {
@@ -104,6 +144,7 @@ describe("when a routine runs", () => {
     const first = nextDue("x", repeated, Date.UTC(2027, 10, 6, 12))!;
     expect(iso(first)).toBe("2027-11-07T05:30:01.311Z");
     expect(iso(nextDue("x", repeated, first))).toBe("2027-11-08T06:30:01.311Z");
+    expect(iso(nextDue("x", routine("30 1 * * *", "Europe/London"), Date.UTC(2026, 9, 24, 12)))).toBe("2026-10-25T00:30:01.311Z");
   });
 
   it("does not run one that is off", () => {
@@ -142,6 +183,21 @@ describe("when a routine runs", () => {
     expect(iso(alarmAt)).toBe("2026-01-01T18:00:00.000Z");
   });
 
+  it("runs a one-time routine at its time, never again, and late when the clock was stopped", () => {
+    const later = { ...routine("0 9 * * *", "UTC", "later"), trigger: once({ at: "2026-12-24T15:00" }) as Automation["trigger"] };
+    const due = Date.UTC(2026, 11, 24, 7) + spread("brew-site", "later");
+    expect(iso(nextDue("brew-site", later, NOW))).toBe(iso(due));
+    expect(nextDue("brew-site", later, due)).toBe(null);
+    const row = { bot: "brew-site", automation: later, nextDue: due, tab: null, lastRunAt: null };
+    expect(dueNow([row], due - 1)).toMatchObject({ run: [], alarmAt: due });
+    expect(dueNow([row], due + 86_400_000)).toEqual({ run: [{ bot: "brew-site", automation: later, due, key: runKey("brew-site", "later", due), missed: 0, next: null }], workDueAt: new Map(), alarmAt: null });
+  });
+
+  it("reads one time across a clock change: a skipped one when the clocks reach it, a repeated one the first time", () => {
+    expect(iso(onceAt({ at: "2026-03-29T01:30", timezone: "Europe/London" }))).toBe("2026-03-29T01:30:00.000Z");
+    expect(iso(onceAt({ at: "2026-10-25T01:30", timezone: "Europe/London" }))).toBe("2026-10-25T00:30:00.000Z");
+  });
+
   it("keys a run by bot, automation, and due time", () => {
     expect(runKey("brew-site", "morning", 1797210001123)).toBe("r:brew-site:morning:1797210001123");
   });
@@ -150,6 +206,15 @@ describe("when a routine runs", () => {
     expect(runText({ automation: routine("0 9 * * *", "Asia/Taipei"), due: Date.UTC(2026, 11, 17, 1, 0, 1), missed: 1 })).toBe(
       'This is a scheduled run of your routine "Morning" (Dec 17, 2026, 09:00, Asia/Taipei). It also covers 1 earlier run that could not start in time.\n\nSummarize',
     );
+  });
+
+  it("tells the bot its one-time routine's time has come", () => {
+    const later = { ...routine("0 9 * * *", "UTC"), trigger: once({ at: "2026-12-24T15:00" }) as Automation["trigger"] };
+    expect(runText({ automation: later, due: Date.UTC(2026, 11, 24, 7, 0, 1), missed: 0 })).toBe(
+      'The time of your one-time routine "Morning" has come (Dec 24, 2026, 15:00, Asia/Taipei). Do it now.\n\nSummarize',
+    );
+    expect(describeTrigger(later.trigger)).toBe("Once on Dec 24, 2026, 15:00, Asia/Taipei");
+    expect(describeTrigger({ on: "schedule", cron: "0 9 * * *", timezone: "UTC" })).toBe("Every day at 09:00, UTC");
   });
 
   it("says a schedule in words for the common shapes", () => {

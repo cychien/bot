@@ -146,7 +146,10 @@ export type DeskFrame =
   | { t: "setup"; ability: string; target: string | null; run: boolean }
   /** The owner opened a link to a file of the workspace: upload the file for ask `id`, or answer `file` with why not.
    * Sent only to a box with the `files` cap. */
-  | { t: "file"; id: string; path: string };
+  | { t: "file"; id: string; path: string }
+  /** The owner opened this machine's screen: dial the Screen at `ticket`, which carries it to them. `timezone` is
+   * theirs. Sent only to a box with the `screen` cap. */
+  | { t: "screen"; ticket: string; timezone?: string };
 
 /** One message said in a terminal, as the harness's transcript has it. `id` is the harness's own. */
 export interface BackfillMessage {
@@ -164,6 +167,38 @@ export const TERMINAL_REDIAL_MS = 5 * 60_000;
 export const TERMINAL_REDRAW = '{"redraw":true}';
 export const TERMINAL_READY = '{"ready":true}';
 export const TERMINAL_WAIT = '{"ready":false}';
+
+/** The text frames beside a Screen's VNC. To the box: the owner's device is there, and the size that fits it. To the
+ * device: this machine still gets its desktop, which takes about a minute once, and VNC comes next. */
+export const SCREEN_PAIRED = '{"paired":true}';
+export const SCREEN_INSTALLING = '{"installing":true}';
+export const SCREEN_READY = '{"ready":true}';
+/** How a box closes a Screen: nobody used it for a while, or it could not be shown and the reason says why. */
+export const SCREEN_IDLE = "idle";
+export const SCREEN_FAILED = 4000;
+
+export interface ScreenSize {
+  width: number;
+  height: number;
+}
+
+/** What the bot's programs run at while no owner's device asks for another. */
+export const SCREEN_SIZE: ScreenSize = { width: 1280, height: 800 };
+
+/** The most text one paste puts on the screen. */
+export const SCREEN_TEXT_LIMIT = 100_000;
+
+/** What the owner typed or pasted that no key stands for, such as Chinese. */
+export function screenText(frame: string): string | null {
+  const text = record(frame)?.text;
+  return typeof text === "string" && text !== "" && text.length <= SCREEN_TEXT_LIMIT ? text : null;
+}
+
+export function screenSize(text: string): ScreenSize | null {
+  const f = record(text);
+  const side = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 320 && n <= 3840;
+  return side(f?.width) && side(f.height) ? { width: f.width, height: f.height } : null;
+}
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
  * tool step is a name and a short summary, never file contents. */
@@ -305,7 +340,7 @@ export type BoxFrame =
   | { t: "library"; commit: string; ok: boolean; detail: string | null }
   /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push.
    * `context` is what the owner needs to know to answer, in Markdown. */
-  | { t: "ask"; seq: number; turn: TurnId; question: string; context?: string; options: string[]; multi: boolean }
+  | { t: "ask"; seq: number; turn: TurnId; question: string; context?: string; options: string[]; multi: boolean; screen?: true }
   /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
   | { t: "notify"; seq: number; turn: TurnId; text: string }
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
@@ -510,8 +545,8 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function ticket(value: unknown): value is string {
-  return typeof value === "string" && /^tt_[A-Za-z0-9_-]{22}$/.test(value);
+function ticket(value: unknown, kind: "tt" | "ts" = "tt"): value is string {
+  return typeof value === "string" && value.startsWith(kind) && /^t[ts]_[A-Za-z0-9_-]{22}$/.test(value);
 }
 
 function size(value: unknown): value is number {
@@ -717,6 +752,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       if (!session || !ticket(f.ticket) || !count(f.writerEpoch) || !size(f.cols) || !size(f.rows) || choice === null) return null;
       return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows, ...(choice ? { choice } : {}), ...(f.standalone === true ? { standalone: true } : {}) };
     }
+    case "screen":
+      return ticket(f.ticket, "ts") ? { t: "screen", ticket: f.ticket, ...(validTimezone(f.timezone) ? { timezone: f.timezone } : {}) } : null;
     case "detach":
       return id(f.session) && count(f.writerEpoch) ? { t: "detach", session: f.session, writerEpoch: f.writerEpoch } : null;
     case "resend":
@@ -744,7 +781,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release" || c === "rest") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),
@@ -826,7 +863,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!Array.isArray(f.options) || f.options.length > OPTIONS_LIMIT || !f.options.every((o) => typeof o === "string" && o.trim() !== "")) return null;
       const options = (f.options as string[]).map((o) => cut(o, OPTION_LIMIT));
       const context = typeof f.context === "string" && f.context.trim() !== "" ? { context: cut(f.context, CONTEXT_LIMIT) } : {};
-      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), ...context, options, multi: f.multi };
+      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), ...context, options, multi: f.multi, ...(f.screen === true ? { screen: true } : {}) };
     }
     case "notify":
       if (!count(f.seq) || !id(f.turn) || typeof f.text !== "string" || f.text.trim() === "") return null;

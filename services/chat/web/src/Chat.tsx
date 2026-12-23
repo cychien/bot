@@ -4,7 +4,7 @@ import {
   ArrowLeft01Icon,
   ArrowUp02Icon,
   Cancel01Icon,
-  ComputerTerminal01Icon,
+  ComputerIcon, ComputerTerminal01Icon,
   HistoryIcon,
   InformationCircleIcon,
   MoreHorizontalIcon,
@@ -62,6 +62,9 @@ interface SessionProps {
   onBack: () => void;
   info: boolean;
   onInfo: () => void;
+  /** Whether the bot's screen is open. */
+  screen: boolean;
+  onScreen: () => void;
 }
 
 interface Props extends SessionProps {
@@ -134,11 +137,11 @@ function OpenSession(props: Props & HeaderProps) {
   );
 }
 
-function ChatHeader({ bot, onBack, onInfo, children }: SessionProps & { children: React.ReactNode }) {
+function ChatHeader({ bot, screen, onBack, onInfo, children }: SessionProps & { children: React.ReactNode }) {
   return (
-    <header className="flex shrink-0 items-center gap-x-1 pt-[env(safe-area-inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-x-0.5 max-md:px-1 max-[540px]:flex-wrap">
+    <header className="flex shrink-0 items-center gap-x-1 pt-[env(safe-area-inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-x-0.5 max-md:px-1 @max-[540px]/chat:flex-wrap">
       <IconButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} className="md:hidden" />
-      <div data-glide="left" className="mr-1.5 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center max-[540px]:max-w-[42%]">
+      <div data-glide="left" className="mr-1.5 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center @max-[540px]/chat:max-w-[42%]">
         <button
           type="button"
           title="Bot info"
@@ -146,7 +149,7 @@ function ChatHeader({ bot, onBack, onInfo, children }: SessionProps & { children
           className="flex h-7 min-w-0 items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 text-left text-14 outline-none hover:bg-subtle focus-visible:shadow-focus"
         >
           <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
-          <span className="truncate font-medium">{bot.name}</span>
+          <span className={cx("truncate font-medium", screen && "@max-[420px]/chat:hidden")}>{bot.name}</span>
         </button>
       </div>
       {children}
@@ -235,11 +238,11 @@ function SessionTabs({ bot, tab: current, tabs: visible, onNewTab, onCloseTab, l
   }, [current.id]);
 
   return (
-    <div data-glide="left" className={cx("flex h-10 min-w-0 items-center gap-1", multiple ? "max-[540px]:order-last max-[540px]:h-9 max-[540px]:w-full" : "max-[540px]:flex-1")}>
+    <div data-glide="left" className={cx("flex h-10 min-w-0 items-center gap-1", multiple ? "@max-[540px]/chat:order-last @max-[540px]/chat:h-9 @max-[540px]/chat:w-full" : "@max-[540px]/chat:flex-1")}>
       <div ref={rail} className={cx("h-full min-w-0 scroll-px-6 overflow-x-auto overscroll-x-contain [scrollbar-width:none]", multiple && "session-tabs")}>
-        <Tabs.List ref={list} aria-label="Sessions" className={cx("flex h-full w-max border-0 border-l border-solid border-line", !multiple && "max-[540px]:max-w-full")}>
+        <Tabs.List ref={list} aria-label="Sessions" className={cx("flex h-full w-max border-0 border-l border-solid border-line", !multiple && "@max-[540px]/chat:max-w-full")}>
           {visible.map(({ tab, mark }) => (
-            <div key={tab.id} role="presentation" className="group/tab relative flex min-w-36 max-w-56 shrink-0 border-0 border-r border-solid border-line @max-[640px]/chat:min-w-24 @max-[640px]/chat:max-w-36 max-[540px]:only:min-w-0 max-[540px]:only:shrink">
+            <div key={tab.id} role="presentation" className="group/tab relative flex min-w-36 max-w-56 shrink-0 border-0 border-r border-solid border-line @max-[640px]/chat:min-w-24 @max-[640px]/chat:max-w-36 @max-[540px]/chat:only:min-w-0 @max-[540px]/chat:only:shrink">
               <Tabs.Tab
                 value={tab.id}
                 title={tabName(tab)}
@@ -271,22 +274,31 @@ function SessionActions(props: Props & HeaderProps) {
   const { bot, tab } = props;
   const busy = props.live !== null;
   const offline = props.link !== "open";
+  const screenable = props.screen || (!offline && bot.state === "ready");
+  const inTerminal = tab.view === "terminal";
+  const terminal = {
+    label: inTerminal ? "Back to chat" : "Open in terminal",
+    toggle: () => props.onView(inTerminal ? "chat" : "terminal"),
+    disabled: offline || bot.state !== "ready" || tab.view === "returning" || (!inTerminal && busy),
+  };
+  /** On a phone, and beside the screen, what is used least moves from the row to the menu. */
+  const folded = props.screen ? { button: "hidden" } : { button: "max-[540px]:hidden", item: "min-[541px]:hidden" };
   const [renaming, setRenaming] = useState<string | null>(null);
   return (
     <>
       <div data-glide="left" className="ml-auto flex shrink-0 items-center gap-0.5">
         <Menu align="end" width={210} trigger={<IconButton icon={MoreHorizontalIcon} iconSize={22} label="Session actions" />}>
           <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(tab.title)} disabled={offline}>Rename session</MenuItem>
+          <div className="min-[541px]:hidden"><MenuItem icon={ComputerIcon} onSelect={props.onScreen} disabled={!screenable}>Open screen</MenuItem></div>
+          <div className={folded.item}>
+            <MenuItem icon={ComputerTerminal01Icon} onSelect={terminal.toggle} disabled={terminal.disabled}>{terminal.label}</MenuItem>
+            <MenuItem icon={InformationCircleIcon} onSelect={props.onInfo}>Bot info</MenuItem>
+          </div>
         </Menu>
         <HistoryButton {...props} />
-        <IconButton
-          icon={ComputerTerminal01Icon}
-          label={tab.view === "terminal" ? "Back to chat" : "Open in terminal"}
-          aria-pressed={tab.view === "terminal"}
-          onClick={() => props.onView(tab.view === "terminal" ? "chat" : "terminal")}
-          disabled={offline || bot.state !== "ready" || tab.view === "returning" || (tab.view !== "terminal" && busy)}
-        />
-        <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} />
+        <IconButton icon={ComputerIcon} label={props.screen ? "Close screen" : "Open screen"} aria-pressed={props.screen} onClick={props.onScreen} disabled={!screenable} className="max-[540px]:hidden" />
+        <IconButton icon={ComputerTerminal01Icon} label={terminal.label} aria-pressed={inTerminal} onClick={terminal.toggle} disabled={terminal.disabled} className={folded.button} />
+        <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} className={folded.button} />
       </div>
       <Dialog
         open={renaming !== null}
@@ -493,7 +505,7 @@ function Conversation(props: Props) {
       ) : m.role === "owner" ? (
         <OwnerMessage key={key} text={m.text} attachments={m.attachments} skills={skills} />
       ) : (
-        <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
+        <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
     return m.id === props.targetMessage ? (
       <div key={key} ref={target} className="flex min-w-0 flex-col rounded-md">
@@ -696,11 +708,11 @@ const AbilityCard = lazy(() => import("./Cards").then((m) => ({ default: m.Abili
   default: ({ card }: { card: NonNullable<MessageView["card"]> }) => <p className="note">{cardLine(card)} · Reload to view card</p>,
 })));
 
-const Message = memo(function Message({ message, said, onAnswer, offline, active }: { active: boolean; message: MessageView; said: string | null; onAnswer: (text: string) => void; offline: boolean }) {
+const Message = memo(function Message({ message, said, onAnswer, onScreen, offline, active }: { active: boolean; message: MessageView; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; offline: boolean }) {
   if (!message.card) return <p className="note">{linked(message.text)}</p>;
   return (
     <Suspense fallback={<p className="note">{cardLine(message.card)}</p>}>
-      <AbilityCard card={message.card} said={said} host={{ active, send: onAnswer, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
+      <AbilityCard card={message.card} said={said} host={{ active, send: onAnswer, openScreen: onScreen, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
     </Suspense>
   );
 });
