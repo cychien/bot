@@ -1,5 +1,5 @@
 import { createContext, lazy, memo, Suspense, useLayoutEffect, useRef, useState } from "react";
-import type { Live } from "./store";
+import { type Live, liveReply } from "./store";
 import { FADE_MS, STAGGER_MS, TextReveal } from "./textReveal";
 
 /** The bot whose workspace the links in a message name files of. */
@@ -35,7 +35,7 @@ export function useReplyTransition(live: Live | null) {
         setReveal(undefined);
         return;
       }
-      setReveal(new ReplyMotion(turn));
+      setReveal(new ReplyMotion(turn, !liveReply(live!).text));
       const stop = () => setReveal(undefined);
       reduced.addEventListener("change", stop);
       return () => reduced.removeEventListener("change", stop);
@@ -49,7 +49,8 @@ export function useReplyTransition(live: Live | null) {
     }, FADE_MS + STAGGER_MS);
     return () => window.clearTimeout(timer);
   }, [turn]);
-  return { closing, reveal };
+  // The effect above keeps the reply one render after the turn ends; until then the last one stands in, so its row stays.
+  return { closing: closing ?? (live ? null : latest.current), reveal };
 }
 
 interface ReplyProps {
@@ -60,11 +61,14 @@ interface ReplyProps {
 
 export class ReplyMotion {
   private words = new TextReveal();
-  private height?: number;
+  private height: number | undefined;
   private resize?: Animation;
   private running = new WeakMap<HTMLElement, { start: number; animation: Animation }>();
 
-  constructor(readonly turn: string) {}
+  /** `fresh`: nothing of the reply shows yet, so its first line grows in like the rest. */
+  constructor(readonly turn: string, fresh: boolean) {
+    this.height = fresh ? 0 : undefined;
+  }
 
   resizeToFit(el: HTMLElement) {
     const resizing = this.resize?.playState === "running" && (this.resize.effect as KeyframeEffect).target === el;
@@ -72,7 +76,7 @@ export class ReplyMotion {
     this.resize?.cancel();
     const target = el.getBoundingClientRect().height;
     this.height = target;
-    if (height && height !== target) {
+    if (height !== undefined && height !== target) {
       this.resize = el.animate(
         { height: [height + "px", target + "px"], overflow: ["clip", "clip"] },
         { duration: 120, easing: target - height > 120 ? "linear" : "ease-out" },

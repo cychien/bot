@@ -80,6 +80,14 @@ function InboxList({ bots, revision, offline, unread, onRead, onOpen, actions, o
     return () => { active = false; };
   }, [revision, offline, actions, before, retry]);
 
+  // Marked here at once: the server's answer comes a moment later and says the same.
+  const [cleared, setCleared] = useState<number[]>([]);
+  function readAll(through: number) {
+    setCleared(page!.items.filter((item) => !item.read && !needsOwner({ ...item, read: true })).map((item) => item.id));
+    setPage({ ...page!, items: page!.items.map((item) => (item.id <= through ? { ...item, read: true } : item)) });
+    onRead(through, true);
+  }
+
   const latest = page?.items[0]?.id;
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   return (
@@ -92,7 +100,7 @@ function InboxList({ bots, revision, offline, unread, onRead, onOpen, actions, o
           ))}
         </div>
         {!actions && latest && unread > 0 ? (
-          <Button variant="ghost" size="sm" icon={TickDouble01Icon} disabled={offline || busy} onClick={() => onRead(latest, true)}
+          <Button variant="ghost" size="sm" icon={TickDouble01Icon} disabled={offline || busy} onClick={() => readAll(latest)}
             className="gap-1.5 px-1.5 text-12 text-ink-3">Mark all as read</Button>
         ) : null}
       </div>
@@ -109,7 +117,7 @@ function InboxList({ bots, revision, offline, unread, onRead, onOpen, actions, o
           </div>
         )}
         <ol className="m-0 list-none p-0">
-          {page?.items.map(item => <InboxRow key={item.id} item={item} bot={byId.get(item.bot)} disabled={offline} onOpen={onOpen} />)}
+          {page?.items.map(item => <InboxRow key={item.id} item={item} bot={byId.get(item.bot)} disabled={offline} place={cleared.indexOf(item.id)} onOpen={onOpen} />)}
         </ol>
         {error && !offline ? (
           <div role="alert" className="my-5 flex items-center justify-center gap-2 text-14 text-ink-2">
@@ -124,9 +132,16 @@ function InboxList({ bots, revision, offline, unread, onRead, onOpen, actions, o
   );
 }
 
-function InboxRow({ item, bot, disabled, onOpen }: { item: InboxItem; bot?: BotView; disabled: boolean; onOpen: InboxProps["onOpen"] }) {
+/** Dots cleared together leave one after another, up to this many apart. */
+const WAVE_ROWS = 10;
+const WAVE_MS = 30;
+
+function InboxRow({ item, bot, disabled, place, onOpen }: { item: InboxItem; bot?: BotView; disabled: boolean; /** Its place among the rows just cleared; below 0 for none. */ place: number; onOpen: InboxProps["onOpen"] }) {
   const source = sources[item.kind];
   const needsYou = needsOwner(item);
+  const marked = needsYou || !item.read;
+  const [wasAttn, setWasAttn] = useState(needsYou);
+  if (marked && wasAttn !== needsYou) setWasAttn(needsYou);
   const date = new Date(item.at);
   const today = new Date();
   const time = date.toDateString() === today.toDateString()
@@ -138,9 +153,13 @@ function InboxRow({ item, bot, disabled, onOpen }: { item: InboxItem; bot?: BotV
         className="group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-start gap-3 rounded-md border-0 bg-transparent px-2 py-4 text-left font-sans outline-none hover:bg-canvas focus-visible:shadow-focus disabled:cursor-default">
         <span className={cx("relative mt-0.5 grid size-8 shrink-0 place-items-center rounded-md", !("kind" in source) && "bg-subtle")}>
           {"kind" in source ? <RowIcon kind={source.kind} /> : <Icon icon={source.icon} size={17} className={item.kind === "error" ? "text-bad" : "text-ink-2"} />}
-          {(needsYou || !item.read) && (
-            <span role="img" aria-label={needsYou ? "Needs you" : "Unread"} className={cx("absolute -top-px -right-px size-2 rounded-full ring-2 ring-white", needsYou ? "bg-attn" : "bg-ok")} />
-          )}
+          <span
+            role={marked ? "img" : undefined}
+            aria-label={marked ? (needsYou ? "Needs you" : "Unread") : undefined}
+            aria-hidden={!marked}
+            style={{ transitionDelay: `${Math.max(0, Math.min(place, WAVE_ROWS)) * WAVE_MS}ms` }}
+            className={cx("absolute -top-px -right-px size-2 rounded-full ring-2 ring-white transition-[scale,opacity] duration-120 motion-reduce:transition-opacity", wasAttn ? "bg-attn" : "bg-ok", !marked && "scale-0 opacity-0")}
+          />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2 text-12 text-ink-3">

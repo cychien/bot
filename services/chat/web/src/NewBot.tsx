@@ -6,6 +6,7 @@ import type { HarnessId } from "../../src/wire";
 import { machineOptions } from "./api";
 import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
 import { RoleField } from "./RoleField";
+import { NEW_FACE } from "./newBotFlight";
 import { newStoneSeed } from "./stoneDesign";
 import { FlyLogo } from "./ui/logos";
 import { AvatarPicker } from "./ui/avatar";
@@ -110,7 +111,9 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
         }}
       >
         <div className="flex items-end gap-3.5">
-          <AvatarPicker seed={clientId} image={avatar} disabled={busy} onChange={setAvatar} onProblem={setError} />
+          <div {...{ [NEW_FACE]: "" }}>
+            <AvatarPicker seed={clientId} image={avatar} disabled={busy} onChange={setAvatar} onProblem={setError} />
+          </div>
           <Field label="Name" required htmlFor={`${id}-name`} className="flex-1 gap-1!">
             <Input id={`${id}-name`} required value={name} maxLength={BOT_NAME_LIMIT} autoFocus placeholder="Inbox assistant" autoComplete="off" onChange={(e) => setName(e.target.value)} />
           </Field>

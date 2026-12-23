@@ -6,6 +6,17 @@
 @import "@fontsource-variable/inter" layer(base);
 @import "./styles.css" layer(legacy);
 
+/* Motion: ui/motion.tsx reads these curves too, so they are always emitted. */
+@theme static {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.65, 0.05, 0.36, 1);
+  --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  --default-transition-timing-function: var(--ease-out);
+  --animate-fade-in: fade-in 180ms var(--ease-out);
+
+  @keyframes fade-in { from { opacity: 0; } }
+}
+
 /* Bucky's look, from its brand guideline: light neutrals, the hat's yellow as the one accent. */
 @theme {
   --color-*: initial;

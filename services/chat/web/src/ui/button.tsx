@@ -7,7 +7,7 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "dang
 export type ButtonSize = "sm" | "md" | "lg";
 
 const BASE =
-  "m-0 inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 border-0 py-0 font-sans font-medium whitespace-nowrap no-underline transition-[background-color,box-shadow,color,opacity,scale] select-none active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45 aria-disabled:pointer-events-none aria-disabled:opacity-45 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40";
+  "m-0 inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 border-0 py-0 font-sans font-medium whitespace-nowrap no-underline transition-[background-color,box-shadow,color,opacity,scale] duration-[150ms,150ms,150ms,150ms,120ms] hover:duration-[0s,0s,0s,150ms,120ms] select-none active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45 aria-disabled:pointer-events-none aria-disabled:opacity-45 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40";
 
 const VARIANTS: Record<ButtonVariant, string> = {
   primary: "bg-ink text-white hover:bg-ink/90",
@@ -76,7 +76,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
         aria-label={label}
         title={label}
         className={cx(
-          "m-0 grid shrink-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 outline-none transition-colors focus-visible:shadow-focus hover:bg-subtle hover:text-ink aria-pressed:bg-subtle aria-pressed:text-ink disabled:pointer-events-none disabled:opacity-40",
+          "m-0 grid shrink-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 outline-none transition-colors hover:duration-0 focus-visible:shadow-focus hover:bg-subtle hover:text-ink aria-pressed:bg-subtle aria-pressed:text-ink disabled:pointer-events-none disabled:opacity-40",
           iconSize <= 16 ? "size-6" : "size-6.5",
           className,
         )}

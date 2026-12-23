@@ -7,6 +7,7 @@ import { explain, transcriptOf } from "./api";
 import { type Tool, activeLabel, activitySteps, activitySummary, parts, phrase, running } from "./toolGroups";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
+import { Fold, SlideRows, Swap } from "./ui/motion";
 
 type Loaded = { kind: "idle" } | { kind: "loading" } | { kind: "ready"; steps: TranscriptStep[] } | { kind: "failed"; error: string };
 
@@ -39,23 +40,22 @@ function WorkMark({ paused }: { paused: boolean }) {
   );
 }
 
+const LIVE_GROUPS = 3;
+const FINISHED_GROUPS = 6;
+
 export function Process({ turn, process, status, startedAt, hasReply }: Props) {
   const live = status !== undefined;
   const [open, setOpen] = useState(live || !hasReply);
+  const [limit, setLimit] = useState(live ? LIVE_GROUPS : FINISHED_GROUPS);
+  const [wasLive, setWasLive] = useState(live);
   const [loaded, setLoaded] = useState<Loaded>({ kind: "idle" });
   const [all, setAll] = useState(false);
   const paused = status === "Paused";
-  const mark = live && <WorkMark paused={paused} />;
-  const time = <Elapsed startedAt={startedAt} durationMs={process?.durationMs} />;
-
-  if (!process) {
-    return (
-      <div className="process-head">
-        {mark}
-        <span role="status" className={paused ? undefined : "shimmer"}>{status}</span>
-        {time}
-      </div>
-    );
+  if (live !== wasLive) {
+    setWasLive(live);
+    setLoaded({ kind: "idle" });
+    setAll(false);
+    if (!live && hasReply) setOpen(false);
   }
 
   function load() {
@@ -67,67 +67,76 @@ export function Process({ turn, process, status, startedAt, hasReply }: Props) {
     );
   }
 
-  const { label, extra } = activitySummary(process);
-  const active = live && !hasReply ? running(process.steps) : null;
+  function toggle() {
+    setOpen(!open);
+    if (!open) setLimit(live ? LIVE_GROUPS : FINISHED_GROUPS);
+  }
+
+  const { label, extra } = process ? activitySummary(process) : { label: "", extra: undefined };
+  const active = live && !hasReply && process ? running(process.steps) : null;
   const current = active ? activeLabel(active) : status;
-  const headline = open ? status : current;
-  const full = all && process.omitted > 0 && loaded.kind === "ready" ? activitySteps(process, loaded.steps) : null;
-  const groups = open ? parts(full ?? process.steps) : [];
-  const hidden = all ? 0 : Math.max(0, groups.length - (live ? 3 : 6));
-  const earlier = hidden > 0 || (!full && process.omitted > 0);
-  const details = open && loaded.kind === "ready" ? byId(loaded.steps) : null;
+  const headline = (open ? status : current) ?? label;
+
+  function steps(process: ProcessView) {
+    const full = all && process.omitted > 0 && loaded.kind === "ready" ? activitySteps(process, loaded.steps) : null;
+    const groups = parts(full ?? process.steps);
+    const hidden = all ? 0 : Math.max(0, groups.length - limit);
+    const earlier = hidden > 0 || (!full && process.omitted > 0);
+    const details = loaded.kind === "ready" ? byId(loaded.steps) : null;
+    return (
+      <SlideRows className="process-steps">
+        {earlier && (
+          <button
+            type="button"
+            className="link process-more"
+            disabled={loaded.kind === "loading"}
+            onClick={() => {
+              setAll(true);
+              if (process.omitted) load();
+            }}
+          >
+            Show earlier steps
+          </button>
+        )}
+        {groups.slice(hidden).map((part, i) =>
+          part.kind === "text" ? (
+            <div key={hidden + i} className="process-update reply">
+              <MessageText>{part.text}</MessageText>
+            </div>
+          ) : (
+            <Tools
+              key={`tools-${part.tools[0]?.id ?? hidden + i}`}
+              tools={part.tools}
+              activity={part.tools.at(-1) === active ? current : undefined}
+              details={details}
+              onOpen={load}
+            />
+          ),
+        )}
+        {loaded.kind === "loading" && <span role="status" className="text-13">Loading details…</span>}
+        {loaded.kind === "ready" && !loaded.steps.length && <span role="status" className="text-13">Transcript details are no longer available.</span>}
+        {loaded.kind === "failed" && (
+          <span role="alert" className="text-13 text-bad">
+            {loaded.error} <button type="button" className="link p-0 text-inherit underline" onClick={load}>Retry</button>
+          </span>
+        )}
+      </SlideRows>
+    );
+  }
 
   return (
     <div className="process">
-      <button type="button" className="process-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {mark || <Icon icon={ArrowRight01Icon} size={15} className="process-chevron" />}
-        <span className={cx("min-w-0 truncate", live && !paused && "shimmer")}>
-          {headline ?? label}
+      <button type="button" className="process-head" disabled={!process} aria-expanded={process ? open : undefined} onClick={toggle}>
+        {live ? <WorkMark paused={paused} /> : <Icon icon={ArrowRight01Icon} size={15} className="process-chevron" />}
+        <Swap text={headline} textClassName={live && !paused ? "shimmer" : undefined}>
+          {headline}
           {!live && extra && <span className="@max-[520px]/chat:hidden"> · {extra}</span>}
-        </span>
-        {time}
-        {live && <Icon icon={ArrowRight01Icon} size={14} className="process-chevron" />}
+        </Swap>
+        <Elapsed startedAt={startedAt} durationMs={process?.durationMs} />
+        {live && process && <Icon icon={ArrowRight01Icon} size={14} className="process-chevron" />}
       </button>
       {live && <span role="status" className="sr-only">{current}</span>}
-      {open && (
-        <div className="process-steps">
-          {earlier && (
-            <button
-              type="button"
-              className="link process-more"
-              disabled={loaded.kind === "loading"}
-              onClick={() => {
-                setAll(true);
-                if (process.omitted) load();
-              }}
-            >
-              Show earlier steps
-            </button>
-          )}
-          {groups.slice(hidden).map((part, i) =>
-            part.kind === "text" ? (
-              <div key={hidden + i} className="process-update reply">
-                <MessageText>{part.text}</MessageText>
-              </div>
-            ) : (
-              <Tools
-                key={`tools-${part.tools[0]?.id ?? hidden + i}`}
-                tools={part.tools}
-                activity={part.tools.at(-1) === active ? current : undefined}
-                details={details}
-                onOpen={load}
-              />
-            ),
-          )}
-          {loaded.kind === "loading" && <span role="status" className="text-13">Loading details…</span>}
-          {loaded.kind === "ready" && !loaded.steps.length && <span role="status" className="text-13">Transcript details are no longer available.</span>}
-          {loaded.kind === "failed" && (
-            <span role="alert" className="text-13 text-bad">
-              {loaded.error} <button type="button" className="link p-0 text-inherit underline" onClick={load}>Retry</button>
-            </span>
-          )}
-        </div>
-      )}
+      <Fold open={open && process !== null}>{() => process && steps(process)}</Fold>
     </div>
   );
 }
@@ -141,15 +150,15 @@ function byId(steps: TranscriptStep[]) {
 function Tools({ tools, activity, details, onOpen }: { tools: Tool[]; activity?: string; details: ReturnType<typeof byId> | null; onOpen: () => void }) {
   const [open, setOpen] = useState(false);
   return (
-    <details className="tools" onToggle={(e) => {
-      setOpen(e.currentTarget.open);
-      if (e.currentTarget.open && tools.some((t) => t.id)) onOpen();
-    }}>
-      <summary className={activity ? "active" : undefined}>
+    <div className="tools">
+      <button type="button" className={cx("tools-head", activity && "active")} aria-expanded={open} onClick={() => {
+        setOpen(!open);
+        if (!open && tools.some((t) => t.id)) onOpen();
+      }}>
         <span className="min-w-0">{activity ?? phrase(tools)}</span>
         <Icon icon={ArrowRight01Icon} size={13} className="process-chevron" />
-      </summary>
-      {open && <ol>
+      </button>
+      <Fold open={open}>{() => <ol>
         {tools.map((t, i) => {
           const d = t.id ? details?.get(t.id) : undefined;
           const code = t.name === "Bash" || t.name === "Edit" || t.name === "Write";
@@ -164,7 +173,7 @@ function Tools({ tools, activity, details, onOpen }: { tools: Tool[]; activity?:
             </li>
           );
         })}
-      </ol>}
-    </details>
+      </ol>}</Fold>
+    </div>
   );
 }

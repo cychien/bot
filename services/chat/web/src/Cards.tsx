@@ -4,17 +4,19 @@
 import { defineCatalog } from "@json-render/core";
 import { JSONUIProvider, Renderer, type Spec, defineRegistry, useBoundProp, useStateValue } from "@json-render/react";
 import { schema } from "@json-render/react/schema";
-import { useMemo, useState } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import RichText from "./RichText";
 import { z } from "zod";
 import { cardView } from "../../src/catalog";
 import type { CardView } from "../../src/clientwire";
 import { cardAction, explain } from "./api";
-import { GitMergeIcon, GitPullRequestIcon } from "@hugeicons/core-free-icons";
+import { pickedOptions } from "./cardAnswer";
+import { CheckIcon, GitMergeIcon, GitPullRequestIcon } from "@hugeicons/core-free-icons";
 import { ButtonAnchor } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
 import { Checkbox } from "./ui/field";
+import { SmoothHeight } from "./ui/motion";
 
 const tone = z.enum(["normal", "muted", "warn", "good"]).nullish();
 const gap = z.enum(["s", "m", "l"]).nullish();
@@ -44,6 +46,14 @@ const catalog = defineCatalog(schema, {
   },
   actions: {},
 });
+
+/** The options the owner picked in a question, once they answered with them. */
+const Picked = createContext<{ options: string[]; justNow: boolean } | null>(null);
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+
+/** How long a picked option shows its tick before its card folds. */
+const TICK_MS = 420;
+const FOLD_MS = 220;
 
 const https = (url: unknown): string | null => (typeof url === "string" && /^https:\/\//.test(url) ? url : null);
 const shown = (value: unknown): string => (value === null || value === undefined ? "" : String(value));
@@ -167,10 +177,19 @@ const { registry } = defineRegistry(catalog, {
     },
     Choices: ({ props, bindings, emit }) => {
       const [value, setValue] = useBoundProp<string | string[]>(props.value as string | string[] | undefined, bindings?.value);
-      const picked = Array.isArray(value) ? value : [];
+      const answer = useContext(Picked);
+      const picked = answer?.options ?? (Array.isArray(value) ? value : []);
       const options = props.options ?? [];
       const open = useStateValue<boolean>("/card/open");
       if (!options.length) return null;
+      if (!open && answer) {
+        return (
+          <p className={cx("card-answer", answer.justNow && "animate-fade-in")}>
+            <Icon icon={CheckIcon} size={16} />
+            {answer.options.join(", ")}
+          </p>
+        );
+      }
       if (!open) {
         return (
           <ol className="m-0 list-decimal space-y-1 pl-5 text-ink-2 [overflow-wrap:anywhere]">
@@ -180,16 +199,20 @@ const { registry } = defineRegistry(catalog, {
       }
       if (!props.multi) {
         return (
-          <div className="card-options">
+          <div className="card-options" data-answered={answer ? "" : undefined}>
             {options.map((o) => (
               <button
                 key={o}
-                className="option"
+                className={cx("option", picked.includes(o) && "picked")}
+                disabled={answer !== null}
                 onClick={() => {
                   setValue(o);
                   queueMicrotask(() => emit("choose"));
                 }}
               >
+                <span className="option-mark" aria-hidden="true">
+                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path pathLength="1" d="m3 8.5 3.2 3.2L13 5" /></svg>
+                </span>
                 {o}
               </button>
             ))}
@@ -197,14 +220,14 @@ const { registry } = defineRegistry(catalog, {
         );
       }
       return (
-        <div className="card-options">
+        <div className="card-options" data-answered={answer ? "" : undefined}>
           {options.map((o) => (
             <label key={o} className={`option${picked.includes(o) ? " picked" : ""}`}>
-              <Checkbox checked={picked.includes(o)} onChange={() => setValue(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o])} />
+              <Checkbox checked={picked.includes(o)} disabled={answer !== null} onChange={() => setValue(picked.includes(o) ? picked.filter((x) => x !== o) : [...picked, o])} />
               {o}
             </label>
           ))}
-          <button className="primary" disabled={picked.length === 0} onClick={() => emit("choose")}>
+          <button className="primary" disabled={picked.length === 0 || answer !== null} onClick={() => emit("choose")}>
             Send
           </button>
         </div>
@@ -231,7 +254,32 @@ export interface CardHost {
   offline: boolean;
 }
 
-export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) {
+/** `said` is the owner's first message after the card, on its way or sent: it answers a question before the server says so. */
+export function AbilityCard({ card: latest, said, host }: { card: CardView; said: string | null; host: CardHost }) {
+  const picked = useMemo(
+    () => (latest.card === "question" && said !== null ? pickedOptions(strings(latest.data.options), said, latest.data.multi === true) : null),
+    [latest, said],
+  );
+  const [wasPicked, setWasPicked] = useState(picked !== null);
+  const [phase, setPhase] = useState<"still" | "ticking" | "folded">("still");
+  if ((picked !== null) !== wasPicked) {
+    setWasPicked(picked !== null);
+    setPhase(picked ? "ticking" : "still");
+  }
+  useEffect(() => {
+    if (phase !== "ticking") return;
+    const timer = window.setTimeout(() => setPhase("folded"), TICK_MS);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+  const answering = useRef(false);
+  useEffect(() => {
+    answering.current = picked !== null;
+  }, [picked]);
+  const card = useMemo<CardView>(
+    () => (phase === "ticking" ? { ...latest, state: "open", outcome: null } : picked ? { ...latest, state: "closed", outcome: null } : latest),
+    [latest, phase, picked],
+  );
+  const answer = useMemo(() => picked && { options: picked, justNow: phase !== "still" }, [picked, phase]);
   const [problem, setProblem] = useState<string | null>(null);
   const found = cardView(card.ability, card.card);
   const pullRequest = card.ability === "coding" && card.card === "change-ready";
@@ -249,7 +297,9 @@ export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) 
     return {
       "bucky.send": async (params: Record<string, unknown>) => {
         const said = Array.isArray(params.send) ? params.send.join(", ") : filled(shown(params.send), state);
-        if (said.trim()) host.send(said);
+        if (!said.trim() || answering.current) return;
+        answering.current = card.card === "question";
+        host.send(said);
       },
       "bucky.compose": async (params: Record<string, unknown>) => host.compose(filled(shown(params.compose), state)),
       "bucky.skill": async (params: Record<string, unknown>) => (params.input ? host.send(`/${shown(params.skill)} ${filled(shown(params.input), state)}`) : host.compose(`/${shown(params.skill)} `)),
@@ -261,17 +311,23 @@ export function AbilityCard({ card, host }: { card: CardView; host: CardHost }) 
       "bucky.undo": remote("bucky.undo"),
       "bucky.command": async () => setProblem("This button is not available yet."),
     };
-  }, [card.id, host, state]);
+  }, [card.id, card.card, host, state]);
 
   if (!found) return <p className="note">{card.data.title ? shown(card.data.title) : "This card is no longer available."}</p>;
   return (
     <article className={cx("card ability-card", pullRequest && "w-112", !open && "settled")} aria-label={found.title} inert={!host.active || (host.offline && open) ? true : undefined}>
-      <JSONUIProvider key={JSON.stringify(card)} registry={registry} initialState={state} handlers={handlers}>
-        <Renderer spec={found.view as unknown as Spec} registry={registry} />
-      </JSONUIProvider>
-      {!host.active && card.state === "open" && <p className="card-outcome">This ability is off.</p>}
-      {problem && <p className="card-problem">{problem}</p>}
-      {card.outcome && !(pullRequest && card.outcome === "Merged") && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
+      <SmoothHeight duration={FOLD_MS}>
+        <div className="flex flex-col gap-2">
+          <Picked value={answer}>
+            <JSONUIProvider key={JSON.stringify(card)} registry={registry} initialState={state} handlers={handlers}>
+              <Renderer spec={found.view as unknown as Spec} registry={registry} />
+            </JSONUIProvider>
+          </Picked>
+          {!host.active && card.state === "open" && <p className="card-outcome">This ability is off.</p>}
+          {problem && <p className="card-problem">{problem}</p>}
+          {card.outcome && !(pullRequest && card.outcome === "Merged") && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
+        </div>
+      </SmoothHeight>
     </article>
   );
 }

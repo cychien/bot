@@ -30,6 +30,7 @@ import { BUILT_IN } from "../../src/abilityFormat";
 import type { ComposerOffers } from "../../src/abilities";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
+import { stoneLife } from "./stoneLife";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
 import { BotFace } from "./ui/avatar";
 import { AddButton, Button, IconButton } from "./ui/button";
@@ -38,6 +39,7 @@ import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { Menu, MenuItem } from "./ui/menu";
+import { Fold, useEntrance, useLinger } from "./ui/motion";
 import { List, Row } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 import { type Live, type Pending, conversationStarted, liveReply, visibleInChat } from "./store";
@@ -125,7 +127,7 @@ function OpenSession(props: Props & HeaderProps) {
         <SessionTabs {...props} />
         <SessionActions key={tab.id} {...props} />
       </ChatHeader>
-      <Tabs.Panel key={tab.id} value={tab.id} className="flex min-h-0 flex-1 flex-col">
+      <Tabs.Panel key={tab.id} value={tab.id} data-glide={tab.view === "terminal" ? undefined : "thread"} className="flex min-h-0 flex-1 flex-col">
         <Conversation {...props} />
       </Tabs.Panel>
     </Tabs.Root>
@@ -136,14 +138,14 @@ function ChatHeader({ bot, onBack, onInfo, children }: SessionProps & { children
   return (
     <header className="flex shrink-0 items-center gap-x-1 pt-[env(safe-area-inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-x-0.5 max-md:px-1 max-[540px]:flex-wrap">
       <IconButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} className="md:hidden" />
-      <div className="mr-1.5 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center max-[540px]:max-w-[42%]">
+      <div data-glide="left" className="mr-1.5 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center max-[540px]:max-w-[42%]">
         <button
           type="button"
           title="Bot info"
           onClick={onInfo}
           className="flex h-7 min-w-0 items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 text-left text-14 outline-none hover:bg-subtle focus-visible:shadow-focus"
         >
-          <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" /></span>
+          <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
           <span className="truncate font-medium">{bot.name}</span>
         </button>
       </div>
@@ -176,15 +178,15 @@ function SessionPicker(props: HeaderProps) {
   return (
     <section className={CHAT} aria-label={`Chat with ${bot.name}`}>
       <ChatHeader {...props}>
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div data-glide="left" className="ml-auto flex shrink-0 items-center gap-0.5">
           <HistoryButton {...props} />
           <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} />
         </div>
       </ChatHeader>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-10">
+      <div data-glide="center" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-10">
         <div className="m-auto flex w-full max-w-95 flex-col items-center gap-4">
           <div className="flex flex-col items-center gap-4.5">
-            <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" />
+            <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
             <h2 className="m-0 text-18 font-semibold tracking-[-0.01em]">{empty ? "No sessions yet" : "Open a session"}</h2>
           </div>
           {!empty && (
@@ -233,7 +235,7 @@ function SessionTabs({ bot, tab: current, tabs: visible, onNewTab, onCloseTab, l
   }, [current.id]);
 
   return (
-    <div className={cx("flex h-10 min-w-0 items-center gap-1", multiple ? "max-[540px]:order-last max-[540px]:h-9 max-[540px]:w-full" : "max-[540px]:flex-1")}>
+    <div data-glide="left" className={cx("flex h-10 min-w-0 items-center gap-1", multiple ? "max-[540px]:order-last max-[540px]:h-9 max-[540px]:w-full" : "max-[540px]:flex-1")}>
       <div ref={rail} className={cx("h-full min-w-0 scroll-px-6 overflow-x-auto overscroll-x-contain [scrollbar-width:none]", multiple && "session-tabs")}>
         <Tabs.List ref={list} aria-label="Sessions" className={cx("flex h-full w-max border-0 border-l border-solid border-line", !multiple && "max-[540px]:max-w-full")}>
           {visible.map(({ tab, mark }) => (
@@ -272,7 +274,7 @@ function SessionActions(props: Props & HeaderProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
   return (
     <>
-      <div className="ml-auto flex shrink-0 items-center gap-0.5">
+      <div data-glide="left" className="ml-auto flex shrink-0 items-center gap-0.5">
         <Menu align="end" width={210} trigger={<IconButton icon={MoreHorizontalIcon} iconSize={22} label="Session actions" />}>
           <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(tab.title)} disabled={offline}>Rename session</MenuItem>
         </Menu>
@@ -365,6 +367,7 @@ function Conversation(props: Props) {
   }, [onSend]);
   const answer = useCallback((text: string) => send(text, []), [send]);
   const reading = useRef<Element | null>(null);
+  const [heldBefore] = useState(() => new Set([live?.turn.id, ...pending.map((p) => p.clientId)]));
   const [newContent, setNewContent] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
 
@@ -478,6 +481,47 @@ function Conversation(props: Props) {
     return () => observer.disconnect();
   }, [props, loadingOlder]);
 
+  // A sent message and a finished turn keep the row they began in, so neither is drawn anew when it is saved.
+  const drawn = new Set<string>();
+  const rows = (earlier ? [earlier, ...messages] : messages).map((m) => {
+    const turn = m.role === "bot" && m.turn && !drawn.has(m.turn) ? m.turn : null;
+    if (turn) drawn.add(turn);
+    const key = turn ? `turn:${turn}` : m.clientId ?? m.id;
+    const line =
+      m.role === "bot" ? (
+        <BotReply key={key} turn={m.turn} reveal={m.turn === reveal?.turn ? reveal : undefined} process={m.process} text={m.text} outcome={m.outcome} attachments={m.attachments} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
+      ) : m.role === "owner" ? (
+        <OwnerMessage key={key} text={m.text} attachments={m.attachments} skills={skills} />
+      ) : (
+        <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
+      );
+    return m.id === props.targetMessage ? (
+      <div key={key} ref={target} className="flex min-w-0 flex-col rounded-md">
+        {line}
+        {earlier && messages.length > 0 && <p className="note mt-6">More recent messages</p>}
+      </div>
+    ) : line;
+  });
+  for (const p of pending) {
+    rows.push(<OwnerMessage key={p.clientId} text={p.text} attachments={p.attachments} skills={skills} entering={!heldBefore.has(p.clientId)} unsent={p} onResend={props.onResend} onDiscard={props.onDiscard} />);
+  }
+  if (writing) {
+    const { id } = writing.turn;
+    const { steps, text, writing: speaking } = liveReply(writing);
+    rows.push(
+      <BotReply
+        key={drawn.has(id) ? `live:${id}` : `turn:${id}`}
+        entering={!heldBefore.has(id)}
+        turn={id}
+        reveal={id === reveal?.turn ? reveal : undefined}
+        process={steps.length ? { steps, omitted: 0 } : null}
+        text={text}
+        status={progressLabel(bot, writing, props.running, speaking)}
+        startedAt={writing.turn.startedAt}
+      />,
+    );
+  }
+
   return (
     <BotFiles value={bot.id}>
       <div
@@ -487,7 +531,7 @@ function Conversation(props: Props) {
         className="conversation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onClickCapture={(e) => {
           const target = e.target as Element;
-          reading.current = target.closest(".process summary") ?? target.closest(".process");
+          reading.current = target.closest(".tools-head") ?? target.closest(".process");
         }}
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -504,35 +548,7 @@ function Conversation(props: Props) {
           {empty && <Empty bot={bot} main={tab.main} />}
           {unloaded && (offline ? <p className="note">This session loads once you’re back online.</p> : <div role="status" aria-label="Loading session" className="grid flex-1 place-items-center"><Spinner size={20} /></div>)}
           {earlier === null && <p className="note" role="alert">Couldn’t load the selected message. <a href={location.href}>Try again</a></p>}
-          {!empty && (earlier ? [earlier, ...messages] : messages).map((m) => {
-            const line = <Message key={m.id} message={m} skills={skills} reveal={m.role === "bot" && m.turn === reveal?.turn ? reveal : undefined} onAnswer={answer} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />;
-            return m.id === props.targetMessage ? (
-              <div key={m.id} ref={target} className="flex min-w-0 flex-col rounded-md">
-                {line}
-                {earlier && messages.length > 0 && <p className="note mt-6">More recent messages</p>}
-              </div>
-            ) : line;
-          })}
-          {pending.map((p) => (
-            <div key={p.clientId} className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
-              <Attachments items={p.attachments} />
-              {p.text && <OwnerBubble text={p.text} skills={skills} className={p.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : "opacity-70"} />}
-              <p className="m-0 text-12 text-ink-3">
-                {p.failed ? (
-                  <>
-                    <span className="text-bad">{p.failed}</span>{" "}
-                    <span className="inline-flex gap-2.5">
-                      <UnsentAction label="Retry" onClick={() => props.onResend(p)} />
-                      <UnsentAction label="Delete" onClick={() => props.onDiscard(p)} />
-                    </span>
-                  </>
-                ) : (
-                  "Sending…"
-                )}
-              </p>
-            </div>
-          ))}
-          {!empty && writing && <LiveTurn key={writing.turn.id} bot={bot} live={writing} running={props.running} reveal={writing.turn.id === reveal?.turn ? reveal : undefined} />}
+          {!empty && rows}
         </div>
       </div>
       <div hidden={terminal} className="relative z-10 h-0 shrink-0" aria-live="polite">
@@ -576,6 +592,7 @@ function Conversation(props: Props) {
           placeholder={making ? `${bot.name} is setting up…` : link === "offline" ? "Offline. Reconnecting…" : "Ask anything, / for commands"}
           locked={making}
           busy={busy}
+          sending={pending.some((p) => !p.failed)}
           model={
             <ModelPicker
               open={picking}
@@ -635,14 +652,16 @@ function Empty({ bot, main }: { bot: BotView; main: boolean }) {
   return (
     <div className="grid flex-1 place-items-center p-6">
       <div className="flex max-w-95 flex-col items-center text-center">
-        <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" />
-        <h3 className="m-0 mt-4 text-18 font-semibold tracking-[-0.01em]">{title}</h3>
-        <p className="m-0 mt-1.5 text-14 text-ink-2">{body}</p>
-        {bot.state === "making" && (
-          <div role="progressbar" aria-label="Setting up" className="mt-5 h-1 w-55 overflow-hidden rounded-full bg-subtle">
-            <i className="block h-full w-[42%] animate-[setup_1.6s_ease-in-out_infinite] rounded-full bg-hat motion-reduce:animate-none" />
-          </div>
-        )}
+        <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
+        <h3 key={title} className="m-0 mt-4 animate-fade-in text-18 font-semibold tracking-[-0.01em]">{title}</h3>
+        <p key={body} className="m-0 mt-1.5 animate-fade-in text-14 text-ink-2">{body}</p>
+        <Fold open={bot.state === "making"}>
+          {() => (
+            <div role="progressbar" aria-label="Setting up" className="mt-5 h-1 w-55 overflow-hidden rounded-full bg-subtle">
+              <i className="block h-full w-[42%] animate-[setup_1.6s_ease-in-out_infinite] rounded-full bg-hat motion-reduce:animate-none" />
+            </div>
+          )}
+        </Fold>
       </div>
     </div>
   );
@@ -677,36 +696,63 @@ const AbilityCard = lazy(() => import("./Cards").then((m) => ({ default: m.Abili
   default: ({ card }: { card: NonNullable<MessageView["card"]> }) => <p className="note">{cardLine(card)} · Reload to view card</p>,
 })));
 
-const Message = memo(function Message({ message, skills, reveal, onAnswer, offline, active, onContinueNative }: { active: boolean; message: MessageView; skills: ReadonlySet<string>; reveal?: ReplyMotion; onAnswer: (text: string) => void; offline: boolean; onContinueNative?: () => void }) {
-  if (message.role === "note") return <p className="note">{linked(message.text)}</p>;
-  if (message.role === "card" && message.card) {
-    return (
-      <Suspense fallback={<p className="note">{cardLine(message.card)}</p>}>
-        <AbilityCard card={message.card} host={{ active, send: onAnswer, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
-      </Suspense>
-    );
-  }
-  if (message.role === "owner")
-    return (
-      <div className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
-        <Attachments items={message.attachments} />
-        {message.text && <OwnerBubble text={message.text} skills={skills} />}
-      </div>
-    );
+const Message = memo(function Message({ message, said, onAnswer, offline, active }: { active: boolean; message: MessageView; said: string | null; onAnswer: (text: string) => void; offline: boolean }) {
+  if (!message.card) return <p className="note">{linked(message.text)}</p>;
   return (
-    <BotReply
-      turn={message.turn}
-      reveal={reveal}
-      process={message.process}
-      text={message.text}
-      outcome={message.outcome}
-      attachments={message.attachments}
-      onContinueNative={onContinueNative}
-    />
+    <Suspense fallback={<p className="note">{cardLine(message.card)}</p>}>
+      <AbilityCard card={message.card} said={said} host={{ active, send: onAnswer, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
+    </Suspense>
   );
 });
 
-function BotReply({ turn, process, text, status, startedAt, outcome, reveal, attachments, onContinueNative }: {
+/** What the owner said first after a card, sent or on its way: a message answers every question open in its session. */
+function saidAfter(card: MessageView, messages: MessageView[], pending: Pending[]): string | null {
+  return messages.find((m) => m.role === "owner" && m.id > card.id)?.text ?? pending.find((p) => !p.failed)?.text ?? null;
+}
+
+const SENDING_SHOWN_MS = 400;
+
+function OwnerMessage({ text, attachments, skills, unsent, entering = false, onResend, onDiscard }: {
+  text: string;
+  attachments: AttachmentRef[];
+  skills: ReadonlySet<string>;
+  /** Set until the server has the message. */
+  unsent?: Pending;
+  entering?: boolean;
+  onResend?: (pending: Pending) => void;
+  onDiscard?: (pending: Pending) => void;
+}) {
+  const row = useEntrance<HTMLDivElement>(entering, true);
+  return (
+    <div ref={row} className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
+      <Attachments items={attachments} />
+      {text && <OwnerBubble text={text} skills={skills} className={unsent?.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : undefined} />}
+      {unsent?.failed ? (
+        <p className="m-0 text-12 text-ink-3">
+          <span className="text-bad">{unsent.failed}</span>{" "}
+          <span className="inline-flex gap-2.5">
+            <UnsentAction label="Retry" onClick={() => onResend?.(unsent)} />
+            <UnsentAction label="Delete" onClick={() => onDiscard?.(unsent)} />
+          </span>
+        </p>
+      ) : unsent && <Sending key={unsent.at} />}
+    </div>
+  );
+}
+
+/** Most messages arrive within a blink, so only a slow one says it is on its way. */
+function Sending() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSlow(true), SENDING_SHOWN_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return slow && <p className="m-0 animate-fade-in text-12 text-ink-3">Sending…</p>;
+}
+
+const BotReply = memo(function BotReply({ turn, process, text, status, startedAt, outcome, reveal, attachments, entering = false, onContinueNative }: {
+  /** The turn began while its conversation was on screen. */
+  entering?: boolean;
   turn: string | null;
   reveal?: ReplyMotion;
   process: ProcessView | null;
@@ -719,20 +765,28 @@ function BotReply({ turn, process, text, status, startedAt, outcome, reveal, att
 }) {
   const note = outcomeNote(outcome ?? null);
   const streaming = status !== undefined;
+  const row = useEntrance<HTMLElement>(entering);
   if (!streaming && !text && !note && !process && !attachments?.length) return null;
   return (
-    <article className="flex min-w-0 flex-col gap-1.5">
-      {turn && (process || (streaming && !text)) && (
-        <Process turn={turn} process={process} status={status} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} />
-      )}
-      {text && <ReplyText streaming={streaming} reveal={reveal}>{text}</ReplyText>}
+    <article ref={row} className="flex min-w-0 flex-col gap-1.5">
+      {/* Words move from the reply into the steps when a tool follows them, so each part gives its room back gradually. */}
+      <div>
+        <Fold open={turn !== null && (process !== null || (streaming && !text))}>
+          {() => turn && (
+            <div className={cx((streaming || text) && "pb-1.5")}>
+              <Process turn={turn} process={process} status={status} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} />
+            </div>
+          )}
+        </Fold>
+        <Fold open={!!text}>{() => <ReplyText streaming={streaming} reveal={reveal}>{text}</ReplyText>}</Fold>
+      </div>
       <Attachments items={attachments} />
       {note && <p className={cx("m-0 text-13 [overflow-wrap:anywhere]", outcome?.kind === "stopped" || outcome?.kind === "native-required" ? "text-ink-3" : "text-bad")}>{note}</p>}
       {outcome?.nativeUnavailable && <p className="m-0 text-13 text-ink-3">This session requested an interaction that chat couldn’t handle.</p>}
       {onContinueNative && <Button className="self-start" size="sm" variant="secondary" onClick={onContinueNative}>Open native terminal</Button>}
     </article>
   );
-}
+});
 
 function outcomeNote(outcome: Outcome | null): string | null {
   switch (outcome?.kind) {
@@ -764,20 +818,6 @@ function progressLabel(bot: BotView, live: Live, running: number, writing: boole
   }
   if (bot.online || bot.waiting === undefined || live.turn.state === "started") return "Thinking";
   return bot.waiting === 1 ? "Waiting for your other bot" : `Waiting for ${bot.waiting} other bots`;
-}
-
-function LiveTurn({ bot, live, running, reveal }: { bot: BotView; live: Live; running: number; reveal?: ReplyMotion }) {
-  const { steps, text, writing } = liveReply(live);
-  return (
-    <BotReply
-      turn={live.turn.id}
-      reveal={reveal}
-      process={steps.length ? { steps, omitted: 0 } : null}
-      text={text}
-      status={progressLabel(bot, live, running, writing)}
-      startedAt={live.turn.startedAt}
-    />
-  );
 }
 
 function Attachments({ items }: { items: AttachmentRef[] | undefined }) {
@@ -824,7 +864,10 @@ function useComposerOffers(bot: string, seq: number | undefined): ComposerOffers
   return cached?.bot === bot && cached.seq === seq ? cached.offers : noOffers;
 }
 
-/** What the owner typed in each tab and has not sent, kept while the app runs. */
+const ROUND_BUTTON = "m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 p-0 outline-none focus-visible:shadow-focus";
+const MORPH = "grid place-items-center transition-[opacity,scale,filter] duration-160 [grid-area:1/1] motion-reduce:transition-opacity";
+const MORPHED_AWAY = "scale-60 opacity-0 blur-[2px]";
+const StopMark = () => <span className="block size-2.5 rounded-[2px] bg-current" />;
 
 /** What the owner typed in each tab and has not sent, kept while the app runs. */
 const drafts = new Map<string, string>();
@@ -846,6 +889,8 @@ function Composer(props: {
   /** The bot cannot take a message yet, such as while its computer is set up. */
   locked: boolean;
   busy: boolean;
+  /** A message is on its way, so a turn is about to run. */
+  sending: boolean;
   /** The model picker, in the box's bottom bar. */
   model: React.ReactNode;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
@@ -873,6 +918,9 @@ function Composer(props: {
   const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
   const written = text.trim() !== "" || uploads.length > 0;
+  // The message is saved a moment before its turn is announced.
+  const working = useLinger(busy || props.sending, 150);
+  const stopping = working && !written;
   const ready = !offline && !uploading && uploads.every((u) => u.ref) && written;
 
   useLayoutEffect(() => {
@@ -950,7 +998,7 @@ function Composer(props: {
   return (
     <form
       className={cx(
-        "thread composer relative mx-auto mt-2 flex flex-col border-0 border-t border-solid border-line bg-white pt-3.5 transition-[border-color,box-shadow]",
+        "thread composer relative mx-auto mt-2 flex flex-col border-0 border-t border-solid border-line bg-white pt-3.5 transition-[border-color,box-shadow,opacity]",
         "max-md:w-full max-md:gap-2 max-md:px-3 max-md:pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]",
         "md:mb-[calc(--spacing(5)+env(safe-area-inset-bottom))] md:gap-3 md:rounded-[22px] md:border md:border-line-2 md:px-3.5 md:pb-2.5 md:shadow-[0_2px_6px_rgb(0_0_0/0.025)] md:focus-within:border-ink/25 md:focus-within:shadow-[0_2px_10px_rgb(0_0_0/0.05)]",
         props.locked && "opacity-55",
@@ -1116,25 +1164,22 @@ function Composer(props: {
         />
         <span className="flex-1" />
         {props.model}
-        {busy && (
-          <button
-            type="button"
-            onClick={props.onStop}
-            aria-label="Stop"
-            title="Stop"
-            className={cx(
-              "m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 p-0 outline-none focus-visible:shadow-focus",
-              written ? "bg-subtle text-ink hover:bg-line" : "bg-ink text-white hover:bg-ink/90",
-            )}
-          >
-            <span className="block size-2.5 rounded-[2px] bg-current" />
+        {busy && written && (
+          <button type="button" onClick={props.onStop} aria-label="Stop" title="Stop" className={cx(ROUND_BUTTON, "animate-fade-in bg-subtle text-ink hover:bg-line")}>
+            <StopMark />
           </button>
         )}
-        {(!busy || written) && (
-          <button aria-label="Send" title="Send" disabled={!ready} className="m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 bg-ink p-0 text-white outline-none hover:bg-ink/90 focus-visible:shadow-focus disabled:cursor-default disabled:bg-ink/65 disabled:opacity-100">
-            <Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} />
-          </button>
-        )}
+        <button
+          type={stopping ? "button" : "submit"}
+          onClick={stopping ? props.onStop : undefined}
+          aria-label={stopping ? "Stop" : "Send"}
+          title={stopping ? "Stop" : "Send"}
+          disabled={stopping ? !busy : !ready}
+          className={cx(ROUND_BUTTON, "bg-ink text-white transition-[background-color] hover:bg-ink/90 disabled:cursor-default disabled:opacity-100", !stopping && "disabled:bg-ink/65")}
+        >
+          <span className={cx(MORPH, stopping && MORPHED_AWAY)}><Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} /></span>
+          <span className={cx(MORPH, !stopping && MORPHED_AWAY)}><StopMark /></span>
+        </button>
       </div>
     </form>
   );

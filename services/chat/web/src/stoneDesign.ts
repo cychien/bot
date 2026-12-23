@@ -213,7 +213,6 @@ export function stoneDesign(seed: string) {
   return {
     path: curve(outline, true),
     width, height, angle, spacing,
-    background: paint(94, Math.min(3, chroma / 5)),
     highlight: paint(lightness + 4),
     body: paint(lightness),
     shadow: paint(lightness - 10, chroma, 6),
