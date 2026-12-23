@@ -131,7 +131,7 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 - [Screen](../services/chat/src/screen.ts) 為每次觀看配對裝置和 box 的 WebSocket，轉送 VNC，不保存內容。[box](../services/box/src/desktop/screens.ts) 主動連出，機器不對外開放 port。桌面只接受 bot 自己的使用者，preview 等其他使用者連不到 VNC 和 Chrome 的 debugging port。
 - 貼上的文字送到機器後立即清除，機器的剪貼簿不會傳回裝置。
 - 開著的畫面讓機器保持清醒，計入 active time。三分鐘沒有操作且 bot 沒在工作就暫停，切到背景一段時間也會中斷，回來時自動接續。桌面閒置三十分鐘後關閉，等 owner 完成步驟時最多保留一天。下次開啟時 Chrome 還原原本的分頁，只留最近用過的 8 個。
-- 新 bot 的 template 已裝好所需程式。較早建立的 bot 第一次開啟時安裝，約需一分鐘。
+- 新 bot 的 template 已裝好所需程式。較早建立的 bot 在下次工作時於背景安裝，不另外喚醒或延長機器的使用時間。裝好前就開啟畫面時要等安裝完成，最久約一分鐘。
 
 從 datacenter 連線時，有視窗的 Chrome 仍會被部分網站擋下，也可能更常遇到 CAPTCHA。Bot 不代解 CAPTCHA。
 

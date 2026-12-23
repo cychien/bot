@@ -19,6 +19,8 @@ import { DeskLink } from "../src/link.ts";
 import { ANSWER_MS } from "../src/modelsockets.ts";
 import { type Daemon, start } from "../src/main.ts";
 import { Supervisor } from "../src/supervisor.ts";
+import { Desktop } from "../src/desktop/desktop.ts";
+import { FakeSystem } from "./desktop.ts";
 import { FakeDesk } from "./fake-desk.ts";
 
 const TOKEN = "bot-token-1";
@@ -79,8 +81,8 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   };
 }
 
-async function boot(c = config(), e = env()): Promise<Daemon> {
-  const daemon = await start(c, e);
+async function boot(c = config(), e = env(), system = new FakeSystem(join(root, "tmp"))): Promise<Daemon> {
+  const daemon = await start(c, e, undefined, new Desktop(root, system));
   daemons.push(daemon);
   return daemon;
 }
@@ -772,6 +774,19 @@ describe("box against a fake Desk", () => {
     await desk.until("the box idle again", () => desk.frames.filter((f) => f.t === "busy").length >= 3);
     assert.deepEqual(desk.frames.filter((f) => f.t === "busy").map((f) => (f as { why: string[] }).why), [[], ["session"], []]);
     assert.equal(existsSync(log), false);
+  });
+
+  test("a bot without a screen gets it installed while it works, and not before", async () => {
+    const system = new FakeSystem(join(root, "tmp"));
+    system.installedAt = null;
+    const installs = () => system.did.filter(([program]) => program === "sh").length;
+    desk.caps = ["pool"];
+    await boot({ ...config(), spriteEnv: join(root, "sprite-env") }, env(), system);
+    await desk.until("the first busy frame", () => desk.frames.some((f) => f.t === "busy"));
+    assert.equal(installs(), 0);
+    desk.send({ t: "turn", turn: "tg:1:9", session: { id: S1, fresh: true }, text: "slow:1500" });
+    await desk.until("finished", () => desk.finished("tg:1:9") !== undefined);
+    assert.equal(installs(), 1);
   });
 
   for (const harness of ["claude", "codex"] as const) {
