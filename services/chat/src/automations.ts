@@ -84,6 +84,8 @@ export interface AutomationRun {
   /** The chat a linked routine belongs to; absent once that is deleted. */
   chat?: { tab: string; title: string };
   check?: { at: number; error: string | null };
+  /** How long its last runs took, on average. */
+  tookMs?: number;
 }
 
 /** `repair`: the run is asked to mend the check too. */
@@ -431,25 +433,26 @@ function instantOf(w: Wall, zone: string): number {
 const DAY_MS = 86_400_000;
 const HORIZON_DAYS = 366 * 9;
 
+export function runsOn(cron: Cron, date: Date): boolean {
+  if (!cron.months.has(date.getUTCMonth() + 1)) return false;
+  const day = cron.days.has(date.getUTCDate());
+  const weekday = cron.weekdays.has(date.getUTCDay());
+  return cron.anyDay ? cron.anyWeekday || weekday : cron.anyWeekday ? day : day || weekday;
+}
+
 /** The first minute the cron names in `zone` that is later than `after`, or null if none within nine years. */
 function nextMinute(cron: Cron, zone: string, after: number): number | null {
   const start = wall(after, zone);
   const first = Date.UTC(start.year, start.month - 1, start.day);
   for (let d = 0; d < HORIZON_DAYS; d++) {
     const date = new Date(first + d * DAY_MS);
-    const month = date.getUTCMonth() + 1;
-    if (!cron.months.has(month)) continue;
-    const day = date.getUTCDate();
-    const dayOk = cron.days.has(day);
-    const weekdayOk = cron.weekdays.has(date.getUTCDay());
-    const matches = cron.anyDay && cron.anyWeekday ? true : cron.anyDay ? weekdayOk : cron.anyWeekday ? dayOk : dayOk || weekdayOk;
-    if (!matches) continue;
+    if (!runsOn(cron, date)) continue;
     // Two hours of slack, so a zone's offset change that day cannot skip a minute that is still ahead.
     const floor = d === 0 ? start.hour * 60 + start.minute - 120 : -1;
     for (const hour of cron.hours) {
       for (const minute of cron.minutes) {
         if (hour * 60 + minute < floor) continue;
-        const at = instantOf({ year: date.getUTCFullYear(), month, day, hour, minute }, zone);
+        const at = instantOf({ year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), hour, minute }, zone);
         if (at > after) return at;
       }
     }

@@ -102,13 +102,16 @@ export class Versions {
   }
 
   private runs(scope: string): AutomationRun[] {
-    return this.sql.exec<{ id: string; next_due: number | null; last_run_at: number | null; tab: string | null; chat: string | null; chat_title: string | null; checked_at: number | null; check_error: string | null }>(
-      `SELECT a.id, a.next_due, a.last_run_at, a.tab, c.id AS chat, c.title AS chat_title, a.checked_at, a.check_error
+    return this.sql.exec<{ id: string; next_due: number | null; last_run_at: number | null; tab: string | null; chat: string | null; chat_title: string | null; checked_at: number | null; check_error: string | null; took: number | null }>(
+      `SELECT a.id, a.next_due, a.last_run_at, a.tab, c.id AS chat, c.title AS chat_title, a.checked_at, a.check_error,
+         (SELECT avg(took) FROM (SELECT finished_at - started_at AS took FROM turns WHERE id > 'r:' || a.bot || ':' || a.id || ':' AND id < 'r:' || a.bot || ':' || a.id || ';'
+            AND started_at IS NOT NULL AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 5)) AS took
        FROM automations a LEFT JOIN tabs c ON c.id = json_extract(a.body, '$.chat') AND c.bot = a.bot WHERE a.bot = ? ORDER BY a.id`, scope,
     ).toArray().map((row): AutomationRun => ({
       id: row.id, nextRunAt: row.next_due, lastRunAt: row.last_run_at, tab: row.tab,
       ...(row.chat !== null && { chat: { tab: row.chat, title: row.chat_title ?? "" } }),
       ...(row.checked_at !== null && { check: { at: row.checked_at, error: row.check_error } }),
+      ...(row.took !== null && { tookMs: Math.round(row.took) }),
     }));
   }
 

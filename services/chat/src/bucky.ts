@@ -3,6 +3,7 @@
 import { ownerOnly } from "../../box/src/invocation";
 import { type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, localTime, onComputer } from "./automations";
 import type { CloudAnswer } from "./cloudChecks";
+import { expectedUsage } from "./usage";
 import { EVENT_KINDS, type GithubGrant } from "../../gateway/src/connector";
 import { allBindings, bindings } from "../../gateway/src/connectors/credentials";
 import { API_PROVIDERS, BUILT_INS, builtIn, readAllowed, type Proposal } from "../../gateway/src/connectors/recipes";
@@ -307,5 +308,7 @@ export function changedText(v: Applied, run?: AutomationRun, here: string | null
   const next = run?.nextRunAt == null || trigger?.on === "event" || !trigger ? "" : ` It runs next at ${localTime(run.nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
   const chat = run?.chat && ` Each run starts from the latest of ${run.chat.tab === here ? "this chat" : `the chat "${run.chat.title}"`} and posts its result back there.`;
   const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it finds something" : `what it finds is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
-  return `Done: ${summarize(v).title} (change ${v.id}).${next}${chat ?? ""}${check}${triedText(tried)}`;
+  const usage = automation && expectedUsage(automation, run?.tookMs);
+  const told = usage ? ` ${usage} Tell the owner${automation.check ? "" : ", and give it a check if a program can tell whether there is anything to do"}.` : "";
+  return `Done: ${summarize(v).title} (change ${v.id}).${next}${chat ?? ""}${check}${told}${triedText(tried)}`;
 }

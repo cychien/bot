@@ -514,6 +514,14 @@ describe("a check the bot writes", () => {
     return box;
   }
 
+  it("is told what it comes to, and that a check would save its owner time", async () => {
+    await ask(CAPS);
+    expect((await change(tickets({ check: undefined }))).text).toContain(
+      "It runs about 8,030 times a month. At one minute a run that is about 156 hours of active time. Tell the owner, and give it a check if a program can tell whether there is anything to do.",
+    );
+    expect((await change({ ...tickets(), ifVersion: 1 })).text).toContain("Its check runs about 8,030 times a month and uses about 22 hours of active time. Runs it starts add to that. Tell the owner.");
+  });
+
   it("is told how it goes", async () => {
     await ask(CAPS);
     expect((await change(tickets())).text).toContain("Its check runs first, and a run starts only when it finds something.");
@@ -531,7 +539,7 @@ describe("a check the bot writes", () => {
 
   it("is tried in the cloud before it is saved, which is told and changes nothing else", async () => {
     await ask(CAPS);
-    const tried = async (check: string, ifVersion: number | null, extra = {}) => (await change({ ...tickets({ check, ...extra }), ifVersion })).text.split("finds something.")[1];
+    const tried = async (check: string, ifVersion: number | null, extra = {}) => (await change({ ...tickets({ check, ...extra }), ifVersion })).text.split("Tell the owner.")[1];
     expect(await tried("({ state, timezone }) => ({ found: `${state} in ${timezone}`, state: 1 })", null)).toBe(" Tried just now, it found: null in UTC");
     expect(await stored()).toMatchObject({ check_state: null });
     expect(await tried("() => null", 1)).toBe(" Tried just now, it found nothing.");

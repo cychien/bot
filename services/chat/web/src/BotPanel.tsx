@@ -181,7 +181,7 @@ export function BotPanel(props: BotPanelProps) {
         ) : section === "about" ? (
           <About {...props} info={info} busy={busy} apply={apply} />
         ) : section === "automations" ? (
-          <Automations bot={bot.id} info={info} offline={offline} busy={busy} apply={apply} onOpenSession={props.onOpenSession} />
+          <Automations bot={bot.id} info={info} offline={offline} busy={busy} error={problem} apply={apply} onOpenSession={props.onOpenSession} />
         ) : section === "connections" ? (
           <Connections bot={bot.id} info={info} offline={offline} onInfo={receive} link={link} />
         ) : section === "memory" ? (
