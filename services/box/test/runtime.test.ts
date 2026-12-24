@@ -186,7 +186,7 @@ Date.now = () => clock() + (existsSync(${JSON.stringify(slept)}) ? ${NAP_MS} : 0
 echo "0 0 10.0.0.2:5555 1.1.1.1:443 users:((\\"node\\",pid=$(ps -o ppid= -p $PPID | tr -d ' '),fd=9)) lastsnd:1780 lastrcv:1728 lastack:1728"
 `, { mode: 0o755 });
   writeFileSync(join(bin, "sudo"), `#!/bin/sh
-echo "$@" >> ${JSON.stringify(asRoot)}
+printf '%s\\n' "$*" >> ${JSON.stringify(asRoot)}
 `, { mode: 0o755 });
   const env = {
     NODE_OPTIONS: "--import=" + pathToFileURL(join(home, "clock.mjs")).href,
