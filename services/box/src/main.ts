@@ -115,6 +115,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         link.sendOffer({ t: "models", models: list, harness });
       },
       reseed: (turn) => link.sendOffer({ t: "reseed", turn }),
+      stalled: () => reportStalls(),
     },
     undefined,
     undefined,
@@ -148,7 +149,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
   let intake = Promise.resolve();
   let toldWhy: BusyReason[] | null = null;
-  if (gatewayAuth) supervisor.useMachineAuth(() => gatewayAuth.current());
+  const reportStalls = () => link.sendOffer({ t: "stalled", turns: supervisor.stalls() });
+  if (gatewayAuth) {
+    supervisor.useMachineAuth((session) => gatewayAuth.current(session));
+    gatewayAuth.watch = supervisor;
+  }
   const prepare = (session: SessionRef) => gatewayAuth?.ready(session.harness ?? "claude") ?? Promise.resolve();
   const take = async (frame: TurnFrame | Extract<DeskFrame, { t: "steer" }>) => {
     if (journal.turn(frame.turn) !== null) return;
@@ -255,6 +260,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       commands.opened();
       terminals.opened();
       for (const [harness, list] of models) link.sendOffer({ t: "models", models: list, harness });
+      reportStalls();
     },
     closed: () => resting?.abort(),
   });

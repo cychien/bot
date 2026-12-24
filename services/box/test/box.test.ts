@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { type Server, createServer } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { type AddressInfo, type Socket, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,12 +14,13 @@ import { afterEach, beforeEach, describe, test, type TestContext } from "node:te
 import { WebSocket, WebSocketServer } from "ws";
 import { catalog, installOf } from "../../chat/src/abilities.ts";
 import type { BoxFrame, Step } from "../../chat/src/wire.ts";
+import type { Emit } from "../src/claude.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { Journal } from "../src/journal.ts";
 import { DeskLink } from "../src/link.ts";
 import { ANSWER_MS } from "../src/modelsockets.ts";
 import { type Daemon, start } from "../src/main.ts";
-import { Supervisor } from "../src/supervisor.ts";
+import { type Outbound, Supervisor } from "../src/supervisor.ts";
 import { Desktop } from "../src/desktop/desktop.ts";
 import { FakeSystem } from "./desktop.ts";
 import { FakeDesk } from "./fake-desk.ts";
@@ -327,11 +329,77 @@ describe("box against a fake Desk", () => {
       assert.equal(started.env.CLAUDE_CODE_OAUTH_TOKEN, "sk-ant-oat01-bucky-local");
       assert.notEqual(started.env.BOT_TOKEN, TOKEN);
       assert.match(started.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT ?? "", /^http:\/\/127\.0\.0\.1:/);
-      assert.match(started.env.ANTHROPIC_BASE_URL ?? "", /^https:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/anthropic$/);
+      assert.match(started.env.ANTHROPIC_BASE_URL ?? "", /^https:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\/of\/[\w-]+\/anthropic$/);
       assert.ok(!started.args.includes("--model"));
       assert.ok(asked.every((line) => line === `/v1/machine/auth Bearer ${TOKEN}`));
     } finally {
       gateway.close();
+    }
+  });
+
+  test("a turn whose model cannot be reached says so to the Desk, on a new link too, until it answers", async (t) => {
+    let away = true;
+    const gateway = createServer((request, response) => {
+      if (request.url !== "/v1/machine/auth") return response.writeHead(away ? 502 : 200).end();
+      response.end(JSON.stringify({ claude: { env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-bucky" } }, codex: null, git: {}, leases: { anthropic: "a", expiresAt: Date.now() + 300_000 } }));
+    });
+    gateway.listen(0, "127.0.0.1");
+    await once(gateway, "listening");
+    t.after(() => (gateway.closeAllConnections(), gateway.close()));
+    await boot({ ...config(), gateway: new URL(`http://127.0.0.1:${(gateway.address() as AddressInfo).port}/`), modelAuth: { kind: "gateway" } });
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    desk.send({ t: "turn", turn: "c:1", session: { id: S1, fresh: true }, text: "slow:6000" });
+    await desk.until("started", () => desk.of("c:1").some((f) => f.t === "started"));
+    const { ANTHROPIC_BASE_URL: base, NODE_EXTRA_CA_CERTS: ca } = starts()[0]!.env;
+    const answered = new Promise<number>((resolve, reject) => {
+      httpsRequest(`${base}/v1/messages`, { ca: readFileSync(ca!), method: "POST" }, (res) => resolve(res.resume().statusCode!)).on("error", reject).end("{}");
+    });
+    const told = () => desk.frames.flatMap((f) => (f.t === "stalled" ? [f.turns] : []));
+    await desk.until("the stall", () => told().length === 2);
+    assert.deepEqual(told(), [{}, { "c:1": "unreachable" }]);
+    desk.drop();
+    await desk.until("the stall on the new link", () => told().length === 3);
+    away = false;
+    assert.equal(await answered, 200);
+    await desk.until("the end of the stall", () => told().length === 4);
+    assert.deepEqual(told().slice(2), [{ "c:1": "unreachable" }, {}]);
+  });
+
+  test("tells of a model that is away once a blip would be over, and lets its harness end the turn after a long outage", async () => {
+    const c = config();
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    const told: Record<string, string>[] = [];
+    const ends: unknown[] = [];
+    let now = 1_000_000;
+    const supervisor: Supervisor = new Supervisor(c, journal, { emit: (e: Emit) => e.t === "finished" && ends.push([e.turn, e.outcome, e.reply]), delta() {}, stalled: () => told.push(supervisor.stalls()) } as unknown as Outbound, undefined, () => now, env());
+    const after = (ms: number, stall: "unreachable" | "busy" = "unreachable") => ((now += ms), supervisor.unanswered(S1, stall));
+    try {
+      assert.equal(supervisor.unanswered(S1, "unreachable"), false);
+      supervisor.turn({ t: "turn", turn: "c:1", session: { id: S1, fresh: true }, text: "gone:300" });
+      assert.deepEqual([after(0), after(500)], [true, true]);
+      supervisor.answered(S1);
+      assert.deepEqual([after(9_000), after(1_400), told], [true, true, []]);
+      assert.deepEqual([after(100), after(5_000), after(5_000, "busy")], [true, true, true]);
+      supervisor.answered(S1);
+      assert.deepEqual(told, [{ "c:1": "unreachable" }, { "c:1": "busy" }, {}]);
+      supervisor.unanswered(S1, "unreachable", now - 5_000);
+      assert.deepEqual(told.at(-1), { "c:1": "unreachable" });
+      assert.deepEqual([after(14 * 60_000), after(60_000)], [true, false]);
+
+      supervisor.turn({ t: "turn", turn: "c:2", session: { id: S1, fresh: false }, text: "gone:300" });
+      const ended = async (count: number) => {
+        for (const deadline = Date.now() + 5_000; ends.length < count && Date.now() < deadline; ) await delay(10);
+      };
+      await ended(1);
+      assert.deepEqual([supervisor.inflight(S1), supervisor.stalls(), after(0)], ["c:2", {}, true]);
+      await ended(2);
+      assert.deepEqual(ends, [
+        ["c:1", { kind: "error", message: "The model could not be reached for too long. Send a message to go on." }, ""],
+        ["c:2", { kind: "error", message: "API Error: 503 status code (no body)" }, ""],
+      ]);
+    } finally {
+      await supervisor.shutdown();
+      journal.close();
     }
   });
 
@@ -1013,6 +1081,7 @@ describe("box against a fake Desk", () => {
       ANTHROPIC_API_KEY: null,
       ANTHROPIC_AUTH_TOKEN: null,
       ANTHROPIC_BASE_URL: null,
+      NODE_EXTRA_CA_CERTS: null,
       ANTHROPIC_MODEL: null,
       CLAUDE_CODE_OAUTH_TOKEN: "oauth-1",
       BOT_TOKEN: TOKEN,
@@ -1177,6 +1246,74 @@ describe("box against a fake Desk", () => {
       stalled.close();
     }
   });
+
+  test("a link that died without a word is noticed within 30 s of the last one, and one that answers is kept", async (t) => {
+    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await once(server, "listening");
+    let dials = 0;
+    let pings = 0;
+    let dead = false;
+    server.on("connection", (socket) => {
+      dials++;
+      socket.on("message", (data) => {
+        if (String(data) !== "ping") return socket.send(JSON.stringify({ t: "welcome", limitedUntil: null }));
+        pings++;
+        if (!dead) socket.send("pong");
+      });
+    });
+    const c = config();
+    c.desk = new URL(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    const journal = Journal.open(join(c.home, "journal.jsonl"));
+    let now = 0;
+    let welcomed = false;
+    const link = new DeskLink(c, journal, () => [], { frame: () => void (welcomed = true), opened() {} }, () => now);
+    t.after(() => (link.hangUp(), journal.close(), server.close()));
+    const until = async (check: () => boolean) => {
+      for (const deadline = Date.now() + 2_000; !check() && Date.now() < deadline; ) await delay(5);
+    };
+    const pass = async (ms: number) => ((now += ms), link.keepalive(), await delay(20));
+    link.dial();
+    await until(() => welcomed);
+    for (let i = 0; i < 6; i++) await pass(10_000);
+    assert.deepEqual([link.open, pings, dials], [true, 6, 1]);
+    dead = true;
+    await pass(10_000);
+    await pass(19_999);
+    assert.deepEqual([link.open, pings], [true, 8]);
+    await pass(1);
+    assert.equal(link.open, false);
+    link.dial();
+    await until(() => dials === 2);
+    assert.equal(dials, 2);
+  });
+
+  for (const [work, turns, dialed] of [["within 5 s while a turn waits to be heard of", ["c:1"], true], ["less and less often with nothing to say", [], false]] as const) {
+    test(`a link that stays down is dialed again ${work}`, async (t) => {
+      let dials = 0;
+      const refusing = createTcpServer((socket) => (dials++, socket.destroy()));
+      refusing.listen(0, "127.0.0.1");
+      await once(refusing, "listening");
+      const c = config();
+      c.desk = new URL(`ws://127.0.0.1:${(refusing.address() as AddressInfo).port}/`);
+      const journal = Journal.open(join(c.home, "journal.jsonl"));
+      for (const turn of turns) journal.record({ k: "accepted", turn, session: S1, at: 0 });
+      let now = 0;
+      let closed = 0;
+      const link = new DeskLink(c, journal, () => [], { frame() {}, opened() {}, closed: () => void closed++ }, () => now);
+      t.after(() => (link.hangUp(), journal.close(), refusing.close()));
+      for (let i = 1; i <= 7; i++) {
+        now += 36_000;
+        link.dial();
+        const deadline = Date.now() + 2_000;
+        while (closed < i && Date.now() < deadline) await delay(5);
+      }
+      assert.equal(dials, 7);
+      now += 5_000;
+      link.dial();
+      await delay(100);
+      assert.equal(dials, dialed ? 8 : 7);
+    });
+  }
 
   test("a machine told to sleep stays off the link while the close is still under way, and a ring then dials at once", async () => {
     const daemon = await boot();

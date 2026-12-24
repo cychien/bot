@@ -118,7 +118,9 @@ export class DeskLink implements Outbound {
       }
       if (this.hungUp) return;
       this.attempt += 1;
-      this.nextDialAt = this.now() + backoff(this.attempt);
+      const wait = backoff(this.attempt);
+      const awaited = this.journal.unfinished().length > 0 || this.journal.unacked().length > 0;
+      this.nextDialAt = this.now() + (awaited ? Math.min(wait, AWAITED_BACKOFF_MS) : wait);
     };
     socket.onerror = () => {};
   }
@@ -274,7 +276,7 @@ export class DeskLink implements Outbound {
 
   /** A frame that is not durable, if the link is open: what the bot offers (its slash commands, its models), which the
    * next open sends again, or a request the Desk repeats until it is answered. Says whether it went. */
-  sendOffer(frame: Extract<BoxFrame, { t: "retire" | "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "switched" | "forgotten" | "setup" | "setup-turn" | "file" | "rested" | "companion" }>): boolean {
+  sendOffer(frame: Extract<BoxFrame, { t: "retire" | "commands" | "models" | "library" | "synced" | "busy" | "reseed" | "view" | "switched" | "forgotten" | "setup" | "setup-turn" | "file" | "rested" | "companion" | "stalled" }>): boolean {
     if (this.open) this.send(frame);
     return this.open;
   }
@@ -285,12 +287,14 @@ export class DeskLink implements Outbound {
 }
 
 export const HANDSHAKE_MS = 10_000;
-export const PING_MS = 30_000;
+export const PING_MS = 10_000;
 export const DRAFT_MS = 100;
-export const SILENT_MS = 75_000;
+export const SILENT_MS = 30_000;
 export const CLOSING_MS = 5_000;
 export const BACKOFF_FIRST_MS = 500;
 export const BACKOFF_MAX_MS = 30_000;
+/** The longest wait while the owner waits for a turn here. */
+export const AWAITED_BACKOFF_MS = 5_000;
 
 /** 0.5 s doubling to 30 s, with jitter of a fifth either way; attempt 1 is the first retry. */
 export function backoff(attempt: number, random: () => number = Math.random): number {

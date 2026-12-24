@@ -8,6 +8,8 @@ import { createHash, randomBytes } from "node:crypto";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
+import type { Stall } from "../../chat/src/wire.ts";
+import { type ModelWatch, Unreached, through, unreached } from "./outage.ts";
 import { type Credential, type Target, type Upstream, endToEnd, identity } from "./upstream.ts";
 
 const REMEMBERED = 32;
@@ -135,16 +137,20 @@ export class ModelSockets {
   private readonly spares = new Map<string, Spare>();
   private readonly gateway: Upstream;
   private readonly credential: Credential;
+  private readonly watch: () => ModelWatch;
 
-  constructor(gateway: Upstream, credential: Credential) {
+  constructor(gateway: Upstream, credential: Credential, watch: () => ModelWatch) {
     this.gateway = gateway;
     this.credential = credential;
+    this.watch = watch;
   }
 
   async upgrade(req: IncomingMessage, downstream: Duplex, head: Buffer, target: Target): Promise<void> {
     const ask: Ask = { target, headers: req.headers };
     const key = identity(target, req.headers);
     const line: Line = { key, ask, upstream: null, doubted: false, left: null };
+    const { session } = target;
+    const unanswered = (stall: Stall, since?: number) => session !== undefined && this.watch().unanswered(session, stall, since);
     const gone = new AbortController();
     this.open.set(downstream, line);
     downstream.on("error", () => downstream.destroy());
@@ -154,14 +160,17 @@ export class ModelSockets {
       line.upstream?.socket.destroy();
     });
     try {
-      const opened = (await this.takeSpare(key, req)) ?? (await this.dial(ask, gone.signal));
+      const opened = (await this.takeSpare(key, req))
+        ?? (await through(() => this.dial(ask, gone.signal), gone.signal, (since) => unanswered("unreachable", since)));
       if (downstream.destroyed) return void opened.socket.destroy();
+      if (session !== undefined) this.watch().answered(session);
       this.remember(key, ask);
       downstream.write(greeting(opened.headers));
       if (head.length) opened.socket.write(head);
       this.join(downstream, line, opened);
     } catch (error) {
-      const status = error instanceof Refused ? error.status : 502;
+      const status = error instanceof Refused ? error.status : 503;
+      if (error instanceof Refused && (status === 429 || status >= 500)) unanswered("busy");
       downstream.end(`HTTP/1.1 ${status} Request failed\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     }
   }
@@ -313,7 +322,7 @@ export class ModelSockets {
   }
 
   private async dial({ target, headers }: Ask, signal: AbortSignal): Promise<Opened> {
-    const token = await this.credential(target.scope).catch(() => null);
+    const token = await this.credential(target.scope);
     if (!token) throw new Refused(503);
     return new Promise((resolve, reject) => {
       const offered = headers["sec-websocket-extensions"]?.includes("permessage-deflate") ? { "sec-websocket-extensions": STANDING_ALONE } : {};
@@ -322,9 +331,10 @@ export class ModelSockets {
       });
       request.on("response", (response) => {
         response.resume();
-        reject(new Refused(response.statusCode && response.statusCode >= 400 ? response.statusCode : 502));
+        const { statusCode: status = 502 } = response;
+        reject(unreached(status) ? new Unreached(`The model could not be reached (${status})`) : new Refused(status >= 400 ? status : 502));
       });
-      request.on("error", () => reject(new Refused(502)));
+      request.on("error", (error) => reject(error instanceof Unreached ? error : new Unreached(error.message)));
       request.on("upgrade", (response, socket, early) => {
         const accepted = response.statusCode === 101 && response.headers.upgrade?.toLowerCase() === "websocket" &&
           response.headers["sec-websocket-accept"] === acceptOf(String(headers["sec-websocket-key"]));
