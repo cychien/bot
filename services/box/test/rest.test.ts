@@ -40,13 +40,13 @@ describe("connections", () => {
 
   test("of one process end before a sleep, and those of no other", async () => {
     const ended: string[][] = [];
-    const listed = line(2585, FROM, TO, 780, 728) + line(25850, FROM, TO, 780, 728) + line(2585, FROM6, TO6, 900, 610);
+    const listed = line(2585, FROM, TO, 1_780, 1_728) + line(25850, FROM, TO, 1_780, 1_728) + line(2585, FROM6, TO6, 1_900, 1_010);
     await endConnections(2585, never, async () => listed, async (...connection) => void ended.push(connection));
     assert.deepEqual(ended, [[FROM, TO], [FROM6, TO6]]);
   });
 
   test("end once their last answer is in, not before", async () => {
-    const seen = [line(1, FROM, TO, 276, 276), line(1, FROM, TO, 604, 4), line(1, FROM, TO, 1_100, 500)];
+    const seen = [line(1, FROM, TO, 276, 276), line(1, FROM, TO, 904, 4), line(1, FROM, TO, 1_900, 1_000)];
     let looks = 0;
     let endedAt = 0;
     await endConnections(1, never, async () => seen[looks++]!, async () => void (endedAt = looks));
@@ -61,7 +61,7 @@ describe("connections", () => {
 
   test("stay once work comes, and where the machine cannot list them", async () => {
     const keep = async () => assert.fail("ended one");
-    await endConnections(1, AbortSignal.abort(), async () => line(1, FROM, TO, 780, 728), keep);
+    await endConnections(1, AbortSignal.abort(), async () => line(1, FROM, TO, 1_780, 1_728), keep);
     await endConnections(1, never, async () => "", keep);
     await endConnections(process.pid, never);
   });

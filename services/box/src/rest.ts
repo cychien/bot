@@ -19,7 +19,7 @@ const CLEAR_MS = 10_000;
 /** The platform looks at a machine's memory every few seconds. */
 const ROOM_MS = 5_000;
 /** Nothing sent or received on a connection for this long: whatever was asked there has its answer. */
-const QUIET_MS = 500;
+const QUIET_MS = 1_000;
 const ANSWERS_MS = 3_000;
 /** The platform lends a machine little more memory than it uses, and gives gigabytes once less than half a gigabyte is
  * left. */
