@@ -26,6 +26,8 @@ export interface BotView {
   /** Set while it waits to wake because this many of the account's bots on its computer run already (their share);
    * absent otherwise, and from a Desk built before shares. */
   waiting?: number;
+  /** Set while work waits for it and nobody there says anything. */
+  unreachable?: true;
   /** What the owner made it for; null for a project registered outside the client. */
   job: string | null;
   /** The model a new tab starts on, as the owner last picked it: null for Claude Code's default. */
@@ -371,6 +373,7 @@ export type ClientFrame =
   /** `provider`: the computer it lives on, one the Create form offered; absent from an app built before the choice.
    * `harness`: the agent its conversations start on; absent means Claude Code. */
   | { t: "make"; clientId: string; name: string; job: string; provider?: string; harness?: HarnessId; avatar?: string }
+  /** Set up again a bot whose setup failed, or ring at once for one that is `unreachable`. */
   | { t: "retry"; bot: string }
   | { t: "rename"; bot: string; name: string }
   /** The owner arranged the bot list: every bot, the first on top. */

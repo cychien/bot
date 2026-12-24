@@ -424,7 +424,7 @@ describe("chatting with a bot", () => {
     expect((await gateway().poolSeen()).filter((c) => c.op === "wake")).toHaveLength(3);
     await vi.waitFor(() => expect(phone.events().filter((e) => e.kind === "message").map((e) => [e.message.role, e.message.text])).toEqual([
       ["owner", "hi"],
-      ["note", "Could not reach brew-site. Its message waits; send another to try again."],
+      ["note", "Could not reach brew-site. Your message is safe and goes out as soon as it answers."],
     ]));
   });
 });

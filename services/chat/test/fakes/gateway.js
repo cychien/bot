@@ -21,8 +21,10 @@ const poolCalls = [];
 
 async function wakeMachine(account, bot, machine, why, warm) {
   poolCalls.push({ op: "wake", account, bot, machine, why, warm });
-  if (pool.unavailable) throw new Error("pool unavailable");
-  return pool.wake;
+  const { unavailable, wake } = pool;
+  while (pool.late) await new Promise((later) => setTimeout(later, 5));
+  if (unavailable) throw new Error("pool unavailable");
+  return wake;
 }
 
 async function placeMachine(account, bot, preferred, provider, session) {

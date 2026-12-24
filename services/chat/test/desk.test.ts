@@ -887,7 +887,7 @@ describe("waking a Sprite", () => {
     await tick(15_000);
     await tick(15_000);
     expect(await wakes()).toHaveLength(3);
-    expect(notes()).toEqual(["Could not reach brew-site. Its message waits; send another to try again."]);
+    expect(notes()).toEqual(["Could not reach brew-site. Your message is safe and goes out as soon as it answers."]);
     const back = await Box.connect();
     expect(back.turns()).toEqual([{ t: "turn", turn: t.turn, session: { id: t.session, fresh: true }, text: "hi" , choice: { model: null, effort: null } }]);
   });
@@ -902,6 +902,209 @@ describe("waking a Sprite", () => {
     await box.leave(1000, "leaving");
     for (let i = 0; i < 17; i++) await tick(4 * MIN);
     expect(await wakes()).toEqual([]);
+  });
+});
+
+describe("a bot that cannot be reached", () => {
+  const pool = () => env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void> };
+  const NO_ANSWER = { wake: { kind: "failed", message: "The bot's machine did not answer." } };
+  const ANSWERED = { wake: { kind: "waking", generation: 2 } };
+  const WAITS = "Could not reach brew-site. Your message is safe and goes out as soon as it answers.";
+  const shown = () => phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.unreachable ?? false);
+  const admitted = () => runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "admitted", generation: 2 }));
+
+  /** The seconds from now at which the bot is rung, over the next `seconds`. */
+  async function rungFor(seconds: number): Promise<number[]> {
+    const at: number[] = [];
+    for (let s = 5; s <= seconds; s += 5) {
+      const before = (await wakes()).length;
+      await tick(5_000);
+      for (let n = (await wakes()).length - before; n > 0; n--) at.push(s);
+    }
+    return at;
+  }
+
+  async function asleep(answers: unknown): Promise<Box> {
+    const box = await project();
+    await box.leave(1000, "leaving");
+    await tick(1000);
+    await pool().usePool(answers);
+    return box;
+  }
+
+  it.each([["its machine gives no answer", NO_ANSWER], ["the pool gives none", { unavailable: true }]])("is rung for as long as a message waits while %s, and gets it without another", async (_why, answers) => {
+    const box = await asleep(answers);
+    const t = await ask(box, "hi");
+    expect(await wakes()).toHaveLength(1);
+    expect(await rungFor(300)).toEqual([15, 30, 45, 105, 165, 225, 285]);
+    await pool().usePool(ANSWERED);
+    expect(await rungFor(45)).toEqual([45]);
+    const back = await Box.connect("bot-brew", { resumed: true });
+    expect(back.turns()).toEqual([{ t: "turn", turn: t.turn, session: { id: t.session, fresh: true }, text: "hi", choice: { model: null, effort: null } }]);
+    expect(await rungFor(120)).toEqual([]);
+    expect(notes()).toEqual([WAITS]);
+  });
+
+  it("is rung again when the pool's own ring, as it lets the bot out of the line, gets lost", async () => {
+    const box = await asleep(NO_ANSWER);
+    await ask(box, "hi");
+    expect(await rungFor(25)).toEqual([15]);
+    await pool().usePool({ wake: { kind: "queued", ahead: 0, behind: "cell" } });
+    expect(await rungFor(5)).toEqual([5]);
+    await pool().usePool(NO_ANSWER);
+    await tick(2_000);
+    await admitted();
+    expect(await rungFor(80)).toEqual([15, 75]);
+  });
+
+  it("gets every try of its own once its machine answers, however many rings nobody answered before", async () => {
+    const box = await asleep(NO_ANSWER);
+    await ask(box, "hi");
+    await rungFor(110);
+    await pool().usePool(ANSWERED);
+    expect(await rungFor(600)).toEqual([55, 115, 175]);
+    expect(notes()).toEqual([WAITS]);
+  });
+
+  it("says so once, where the owner waits and by the bot's name, and shows it on every device until the bot is back", async () => {
+    const box = await asleep(NO_ANSWER);
+    await phone.send({ t: "rename", bot: "brew-site", name: "Brew" });
+    const [first, second] = [await newSession(), await newSession()];
+    const t = await ask(box, "hi", first);
+    await ask(box, "and this", second);
+    await rungFor(40);
+    expect(shown()).not.toContain(true);
+    await rungFor(5);
+    const said = phone.events().filter((e) => e.kind === "message" && e.message.role === "note").map((e) => [e.message.tab, e.message.text]);
+    expect(said).toEqual([[first, "Could not reach Brew. Your message is safe and goes out as soon as it answers."]]);
+    expect(shown().at(-1)).toBe(true);
+    expect((await inbox()).items.map((item) => [item.tab, item.summary])).toEqual(said);
+    const reloaded = await device();
+    expect(reloaded.frames[0]!.bots[0]).toMatchObject({ name: "Brew", online: false, unreachable: true });
+
+    await rungFor(300);
+    expect(notes()).toHaveLength(1);
+    await pool().usePool(ANSWERED);
+    await rungFor(60);
+    expect(shown().at(-1)).toBe(true);
+    const back = await Box.connect("bot-brew", { resumed: true });
+    expect(shown().at(-1)).toBe(false);
+    expect((await inbox()).items).toEqual([]);
+    await back.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+    await back.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    expect(phone.lines("brew-site").filter(([role]) => role === "bot")).toEqual([["bot", "hello"]]);
+  });
+
+  it("is rung at once when the owner tries again, for the same message and with no second word of it", async () => {
+    const box = await asleep(ANSWERED);
+    const t = await ask(box, "hi");
+    expect(await rungFor(600)).toEqual([15, 30]);
+    expect(shown().at(-1)).toBe(true);
+    await phone.send({ t: "retry", bot: "brew-site" });
+    expect(await wakes()).toHaveLength(4);
+    expect((await wakes()).at(-1)!.warm).toEqual({ id: t.session, fresh: true });
+    expect(await rungFor(600)).toEqual([15, 30]);
+    expect(notes()).toEqual([WAITS]);
+    expect(await rows("SELECT id FROM turns")).toEqual([{ id: t.turn }]);
+
+    await phone.send({ t: "retry", bot: "brew-site" });
+    const back = await Box.connect("bot-brew", { resumed: true });
+    expect(back.turns().map((frame) => frame.turn)).toEqual([t.turn]);
+    const rung = (await wakes()).length;
+    await phone.send({ t: "retry", bot: "brew-site" });
+    expect(await wakes()).toHaveLength(rung);
+  });
+
+  it("is tried as often as at first once the owner writes again, though they know already", async () => {
+    const box = await asleep(NO_ANSWER);
+    await ask(box, "hi");
+    await rungFor(125);
+    await ask(box, "still there?");
+    expect(await wakes()).toHaveLength(6);
+    expect(await rungFor(110)).toEqual([15, 30, 45, 105]);
+    expect(notes()).toEqual([WAITS]);
+  });
+
+  it("is let be once the owner stops the message, and starts over with the next", async () => {
+    const box = await asleep(NO_ANSWER);
+    const tab = await newSession();
+    const t = await ask(box, "hi", tab);
+    await rungFor(60);
+    await phone.send({ t: "stop", bot: "brew-site", tab });
+    expect(await rows("SELECT id, state, outcome FROM turns")).toEqual([{ id: t.turn, state: "finished", outcome: '{"kind":"stopped"}' }]);
+    expect(phone.events().filter((e) => e.kind === "message").at(-1)!.message).toMatchObject({ tab, role: "bot", turn: t.turn, outcome: { kind: "stopped" } });
+    expect(shown().at(-1)).toBe(false);
+    expect((await inbox()).items).toEqual([]);
+    expect(await rungFor(300)).toEqual([]);
+
+    await ask(box, "one more", tab);
+    expect(await rungFor(40)).toEqual([15, 30]);
+    expect(notes()).toEqual([WAITS]);
+    await rungFor(5);
+    expect(notes()).toEqual([WAITS, WAITS]);
+  });
+
+  it("stays linked when an earlier ring fails only after its box came", async () => {
+    const box = await asleep({ ...NO_ANSWER, late: true });
+    const asked = ask(box, "hi");
+    await vi.waitFor(async () => expect(await wakes()).toHaveLength(1));
+    const back = Box.connect("bot-brew", { resumed: true });
+    await vi.waitFor(async () => expect(await rows("SELECT state FROM turns")).toEqual([{ state: "sent" }]));
+    await pool().usePool(NO_ANSWER);
+    await Promise.all([asked, back]);
+    expect(await rows("SELECT fenced, rings, told FROM projects")).toEqual([{ fenced: 0, rings: 0, told: null }]);
+  });
+
+  it.each([["nothing else goes on", false], ["another bot works all the while", true]])("is rung 15 s after its link drops in the middle of a reply, when %s", async (_why, busy) => {
+    const box = await project();
+    const t = await ask(box, "hi");
+    await box.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+    const other = await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });
+    await tick(5_000);
+    await box.leave(1011, "gone");
+    const at: number[] = [];
+    for (let s = 5; s <= 120; s += 5) {
+      at.push(...(await rungFor(5)).map(() => s));
+      if (busy) await other.send({ t: "busy", why: s % 10 ? ["session"] : ["session", "land"] });
+    }
+    expect(at).toEqual([15, 30, 45]);
+    expect(notes()).toEqual(["Could not reach brew-site. Its work goes on as soon as it answers."]);
+    const back = await Box.connect();
+    await back.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "hello", usage: null, at: now() });
+    expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "hello"]);
+  });
+
+  it("is not rung when its box is back by itself within 15 s of the drop", async () => {
+    const box = await project();
+    const t = await ask(box, "hi");
+    await box.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+    await box.leave(1011, "gone");
+    await tick(10_000);
+    await Box.connect();
+    expect(await rungFor(60)).toEqual([]);
+  });
+
+  it("is said to be paused, and no longer unreachable, once its account has no time left", async () => {
+    const box = await asleep(NO_ANSWER);
+    await ask(box, "hi", await newSession());
+    await rungFor(45);
+    expect((await inbox()).items.map((item) => item.summary)).toEqual([WAITS]);
+    await pool().usePool({ wake: { kind: "paused", message: "No time left this month." } });
+    await rungFor(60);
+    expect((await inbox()).items.map((item) => item.summary)).toEqual(["brew-site is paused. No time left this month."]);
+    expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot).toMatchObject({ paused: true });
+    expect(shown().at(-1)).toBe(false);
+  });
+
+  it("is not rung for a message that waits for the usage limit to end", async () => {
+    const box = await asleep(ANSWERED);
+    await runInDurableObject(desk(env), (_, state) => {
+      state.storage.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(now() + 10 * MIN));
+    });
+    await ask(box, "hi");
+    expect(await rungFor(595)).toEqual([]);
+    expect(notes()).toHaveLength(1);
+    expect(await rungFor(5)).toEqual([5]);
   });
 });
 
