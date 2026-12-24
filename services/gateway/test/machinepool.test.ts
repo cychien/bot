@@ -623,6 +623,17 @@ describe("the machine pool against Sprites", () => {
     expect(await used()).toBe(3);
   });
 
+  it("counts a routine's stretch once, though a pool that restarted at its end reports it again", async () => {
+    const start = monthOf(Date.now()).end + 24 * 3600_000;
+    vi.spyOn(Date, "now").mockReturnValue(start + 20_000);
+    const book = ledger(env as unknown as Env, DANA);
+    await danaOn("free", null, 0);
+    await book.recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: start + 3_000, toMs: start + 4_000 });
+    await book.observed("garden", 1, start, start + 7_000, true);
+    await book.observed("garden", 1, start, start + 9_000, true);
+    expect((await book.meterState(DANA, Date.now())).usedSeconds).toBe(7);
+  });
+
   it("refuses such a check when a wake would be refused too, and never to a bot whose computer is up", async () => {
     const start = monthOf(Date.now()).end + 24 * 3600_000;
     vi.spyOn(Date, "now").mockReturnValue(start);
