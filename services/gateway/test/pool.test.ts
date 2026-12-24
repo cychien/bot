@@ -384,6 +384,7 @@ describe("reports and sleep", () => {
     expect(mute(reported(waking, "a", busyReport(1), SLEEP, T + 5_000).state, T + HELLO_MS)).toEqual([]);
     const byItself = reconcile(cell([resident("a")]), { names: ["a"], running: 1, runningLimit: 2 }, SHARE, T).state;
     expect(mute(byItself, T + 10 * HELLO_MS)).toEqual([]);
+    expect(byItself.residents.get("a")).toMatchObject({ phase: "running", unattended: false });
   });
 
   it("trusts the provider's list on a suspending machine only once its suspend is long over", () => {

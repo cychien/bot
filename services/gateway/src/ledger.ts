@@ -636,11 +636,11 @@ export class Ledger extends DurableObject<Env> {
   /** Physical uptime is separate from usage: only rows predating work intervals count toward the plan, and for an
    * `unattended` stretch the seconds around its work (`AROUND_WORK_MS`). */
   async observed(bot: string, generation: number, fromMs: number, toMs: number, unattended = false): Promise<void> {
-    const { rowsWritten } = this.sql.exec(
+    this.sql.exec(
       "INSERT INTO awake (bot, generation, from_ms, to_ms, legacy) VALUES (?, ?, ?, ?, 0) ON CONFLICT (bot, generation) DO NOTHING",
       bot, generation, fromMs, toMs,
     );
-    if (unattended && rowsWritten) {
+    if (unattended) {
       const { ms } = this.sql.exec<{ ms: number }>("SELECT COALESCE(SUM(to_ms - from_ms), 0) AS ms FROM work WHERE bot = ? AND generation = ? AND to_ms IS NOT NULL", bot, generation).one();
       const around = Math.min(AROUND_WORK_MS, toMs - fromMs - ms);
       if (ms > 0 && around > 0) await this.recordWork({ bot, generation, seq: 0, fromMs: toMs - around, toMs });
