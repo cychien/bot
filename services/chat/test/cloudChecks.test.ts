@@ -61,6 +61,15 @@ describe("a check in the cloud", () => {
     expect(await cloud().try("acc:bot", program, null)).toEqual(answer);
   });
 
+  it("tells a program that Cloudflare cannot read from one that it stopped", async () => {
+    const answers = (error: Error) => {
+      const loader = { get: () => ({ getEntrypoint: () => ({ run: () => Promise.reject(error) }) }) } as unknown as WorkerLoader;
+      return new CloudChecks(loader).try("acc:bot", "() => null", none);
+    };
+    expect(await answers(new SyntaxError("Unexpected identifier 'https'"))).toEqual({ output: "SyntaxError: Unexpected identifier 'https'", error: "It does not start.", starts: false });
+    expect(await answers(new Error("Worker exceeded CPU time limit."))).toEqual({ output: "Worker exceeded CPU time limit.", error: "It was stopped.", starts: true });
+  });
+
   it("cuts a long finding", async () => {
     const { output } = await run('() => ({ found: "x".repeat(20_000) })');
     expect(output).toHaveLength(16_000);

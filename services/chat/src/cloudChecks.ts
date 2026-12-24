@@ -138,7 +138,7 @@ async function ask(worker: WorkerStub, id: string, input: CheckInput | null, lim
     if ("thrown" in ran) return { output: ran.thrown, error: ran.starts ? "It threw an error." : NO_START, starts: ran.starts };
     return { output: cut(ran.output, CHECK_OUTPUT_LIMIT), state: ran.state ?? input?.state ?? "" };
   } catch (error) {
-    return { output: startError(error, id), error: NO_START, starts: false };
+    return failed(error instanceof Error ? error : new Error(String(error)), id);
   } finally {
     stop();
     for (const stub of [entry, worker]) (stub as Partial<Disposable>)[Symbol.dispose]?.();
@@ -150,10 +150,13 @@ const parsed = (text: string): unknown => (text ? JSON.parse(text) : null);
 /** The program keeps its own line numbers. */
 const moduleOf = (program: string) => `export default (${program.trim().replace(/;$/, "")}\n);`;
 
-function startError(error: unknown, id: string): string {
-  const text = (error instanceof Error ? error.message : String(error)).replace(/^Failed to start Worker:\s*/, "").replace(/^Uncaught\s+/, "");
-  const line = new RegExp(`checks/${id}\\.js:(\\d+)`).exec(text)?.[1];
-  return cut(text.split("\n")[0]!.trim(), ERROR_CHARS) + (line ? ` (line ${line})` : "");
+/** The isolate itself failed: Cloudflare could not read the program, or stopped it for what it used. The local runtime
+ * says the first in words alone. */
+function failed({ name, message }: Error, id: string): CloudAnswer {
+  const local = /^Failed to start Worker:\s*(?:Uncaught\s+)?([\s\S]*)/.exec(message)?.[1];
+  if (local === undefined && name !== "SyntaxError") return { output: cut(message, ERROR_CHARS), error: "It was stopped.", starts: true };
+  const line = new RegExp(`checks/${id}\\.js:(\\d+)`).exec(message)?.[1];
+  return { output: cut((local ?? `${name}: ${message}`).split("\n")[0]!.trim(), ERROR_CHARS) + (line ? ` (line ${line})` : ""), error: NO_START, starts: false };
 }
 
 async function digest(text: string): Promise<string> {
