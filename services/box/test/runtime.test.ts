@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { SILENT_MS } from "../src/link.ts";
 import { MAIN, REGISTRY, tarball } from "../src/runtime/artifacts.ts";
 import type { Answer } from "../src/runtime/control.ts";
 import type { Release, Report } from "../src/runtime/release.ts";
@@ -92,6 +93,11 @@ else process.stdin.once("data", () => console.log(JSON.stringify({ type: "contro
   assert(!records.has("releases/3.json"));
 });
 
+/** Long enough to count as a sleep, and short enough that the link it had is kept. */
+const NAP_MS = SILENT_MS / 2;
+/** The launcher asks for the next session once this one ends sooner. */
+const SESSION_MARGIN_MS = 120_000;
+
 async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "harness" | "session", { onRefusal = (_port: number) => {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), "runtime-"));
   const box = join(home, ".agents/box");
@@ -110,7 +116,7 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   const target: Release = { revision: 1, box: pin, claude: null, codex: null };
   const reports: Report[] = [];
   const locator = "bkl1.test.locator";
-  let expiresAt = Date.now() + 150_000;
+  let expiresAt = Date.now() + SESSION_MARGIN_MS + NAP_MS;
   let token = mode === "session" ? `bks1.k.account.bot.1.machine.${expiresAt}.signature` : "test";
   let sessionsIssued = 0;
   let refusedAtStartup = false;
@@ -166,9 +172,9 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   const slept = join(home, "slept");
   writeFileSync(join(home, "clock.mjs"), `import { existsSync } from "node:fs";
 const clock = Date.now;
-Date.now = () => clock() + (existsSync(${JSON.stringify(slept)}) ? 60_000 : 0);
+Date.now = () => clock() + (existsSync(${JSON.stringify(slept)}) ? ${NAP_MS} : 0);
 `);
-  /** What a minute's sleep looks like from inside: every process carries on, and the clock has jumped. */
+  /** What a nap looks like from inside: every process carries on, and the clock has jumped. */
   const resume = () => writeFileSync(slept, "");
   const env = {
     NODE_OPTIONS: "--import=" + pathToFileURL(join(home, "clock.mjs")).href,
