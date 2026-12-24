@@ -190,6 +190,21 @@ describe("alert delivery", () => {
     expect((await inbox()).items[0]).toMatchObject({ kind: "alert", summary: "Alert matched: Build is ready" });
   });
 
+  it.each([true, false])("keeps a blocking question from generating another warning at completion (dismissed: %s)", async (dismiss) => {
+    const { sub } = await subscriber("https://push.example/phone");
+    await desk(env).subscribe(sub, "phone");
+    const box = await linked();
+    await holds(box, (await change("brew-site", morning({ inbox: false, alert: { when: "Order shipped" } }))).body);
+    await tick(DUE - T0);
+    const { turn, session } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: DUE });
+    const seq = await box.durable({ t: "ask", turn, question: "Which order?", options: [], multi: false });
+    if (dismiss) expect(await desk(env).cardAction(`q:${turn}:${seq}`, "bucky.resolve", { resolve: "dismissed" })).toEqual({ ok: true });
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Waiting for an order number", usage: null, at: DUE });
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(1));
+    expect((await inbox()).items).toMatchObject(dismiss ? [] : [{ kind: "question" }]);
+  });
 });
 
 describe("routines", () => {

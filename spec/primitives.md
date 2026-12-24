@@ -261,7 +261,7 @@ Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長
 
 在 Global settings 的 Notifications 開啟推播。裝置訂閱成功後會顯示「On for this device」，訂閱失敗可在原處重試。
 
-每筆新的 Needs you 都會送進 Inbox，並通知已訂閱的裝置和已連線的 Mac App，即使 owner 正在看該 session、警告在送達時就已讀，或 PR 從可自動合併改為需要 review。每筆通知都連到自己的訊息。點推播後開啟對話，將對應項目標為已讀。提問、核准與 review 仍需處理才會移出 Needs you。
+每筆新的 Needs you 都會送進 Inbox，並通知已訂閱的裝置和已連線的 Mac App，即使 owner 正在看該 session、警告在送達時就已讀，或 PR 從可自動合併改為需要 review。每筆通知都連到自己的訊息。點推播後開啟對話，將對應項目標為已讀。提問、核准與 review 仍需處理才會移出 Needs you。若不想回答或執行要求，點提問卡的「Dismiss」只會從 Inbox 和 Needs you 移除該題。卡片保留在對話並標示為 Dismissed，不會送出回覆或啟動新的 turn。
 
 一般對話、Routine 和 Trigger 的普通成功結果都不推播，即使 owner 已離開。主動停止也不推播。需要 owner 決定或補資料時，Agent 要用 `chat.ask_user`。需要 owner 採取行動且 Agent 能繼續工作時用 `chat.notify_user`。既有的提問、核准和 review 不再另發通知。
 

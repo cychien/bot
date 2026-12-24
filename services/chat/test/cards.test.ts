@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CardView, storedCard } from "../src/clientwire";
 import { desk } from "../src/desk";
 import type { BuckyAnswer } from "../src/wire";
-import { Box, call, device, fakeWorld, gateway, now, reset, rows, tick, type World, withCoding } from "./harness";
+import { Box, call, device, fakeWorld, gateway, inbox, now, reset, rows, tick, type World, withCoding } from "./harness";
 import { subscriber } from "./push";
 
 let world: World;
@@ -43,6 +43,36 @@ const press = (id: string, action: string, params: Record<string, unknown> = {})
   call(`/v1/client/cards/${encodeURIComponent(id)}`, { session: "cs_phone", method: "POST", body: JSON.stringify({ action, params }) });
 
 const READY = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", summary: "The hero is blue now.", url: "https://github.com/cychien/brew-site/pull/12" };
+
+describe("dismissing a question", () => {
+  it("clears only the selected request on every device without answering or starting a turn", async () => {
+    const { box, phone } = await working();
+    const laptop = await device();
+    const ask = { t: "ask" as const, turn: "c:c1", question: "Sign in to Todoist", options: ["已登入"], multi: false };
+    const seq = await box.durable(ask);
+    await box.durable({ ...ask, question: "Which project?", options: [] });
+    await box.durable({ t: "finished", turn: "c:c1", outcome: { kind: "done" }, reply: "Waiting for sign-in.", usage: null, at: now() });
+    const [first, other] = await shown();
+    const [remaining, login] = (await inbox("?filter=actions")).items;
+    await phone.send({ t: "inbox-read", id: login!.id, through: false });
+    const dismiss = () => press(first!.id, "bucky.resolve", { resolve: "dismissed" });
+    expect((await dismiss()).status).toBe(200);
+    await box.send({ ...ask, seq });
+    await tick(0);
+    expect(await shown()).toEqual([{ ...first, state: "closed", outcome: "Dismissed" }, other]);
+    expect((await inbox()).items).toEqual([remaining]);
+    for (const client of [phone, laptop]) {
+      expect(client.events().findLast(e => e.kind === "inbox")?.needs).toMatchObject([{ id: remaining!.id }]);
+      expect(client.events().findLast(e => e.kind === "message")?.message.card).toMatchObject({ id: first!.id, outcome: "Dismissed" });
+    }
+    await dismiss();
+    expect(await rows("SELECT id FROM turns")).toEqual([{ id: "c:c1" }]);
+    expect(await rows("SELECT text FROM chat_messages WHERE role = 'owner'")).toEqual([{ text: "make the hero blue" }]);
+    await phone.send({ t: "send", bot: "brew-site", clientId: "c2", text: "已登入" });
+    expect((await shown()).map(c => c.outcome)).toEqual(["Dismissed", "Answered"]);
+    expect((await inbox("?filter=actions")).items).toEqual([]);
+  });
+});
 
 describe("the bot's show_card", () => {
   it("pushes once when an automatic pull request changes to a review in the focused chat", async () => {
@@ -166,6 +196,7 @@ describe("the owner's buttons", () => {
     }
     expect((await press(id, "approved")).status).toBe(400);
     expect((await press(id, "bucky.resolve", { resolve: "approved" })).status).toBe(400);
+    expect((await press(id, "bucky.resolve", { resolve: "dismissed" })).status).toBe(400);
     expect((await bucky("update_card", { card: id, outcome: "approved" })).ok).toBe(false);
     expect((await shown())[0]).toMatchObject({ state: "open", data });
   });

@@ -2963,6 +2963,10 @@ export class Desk extends DurableObject<Env> {
     const outcome = String(params.resolve ?? "");
     const spec = catalog().get(card.ability)?.cards?.[card.card];
     if (!spec || !(spec.outcomes ?? []).includes(outcome)) return { error: `A ${spec?.title ?? "card"} cannot end as ${outcome}.` };
+    if (card.ability === BUILT_IN && card.card === "question" && outcome === "dismissed") {
+      this.settleCard(id, "closed", "Dismissed", now);
+      return { ok: true };
+    }
     const note = typeof params.note === "string" && params.note.trim() ? cut(params.note.trim(), 1000) : null;
     this.settleCard(id, "closed", note ? `${outcomeWords(outcome)}: ${note}` : outcomeWords(outcome), now);
     const session = row.session === null ? null : this.session(String(row.session));
