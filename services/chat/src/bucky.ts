@@ -83,6 +83,14 @@ export function connectionUrl(origin: string | undefined, bot: string, id?: stri
   return (origin ? new URL(origin).origin : "") + path + query;
 }
 
+export function requestedText(id: string, url: string): string {
+  return `Connection ${JSON.stringify(id)} waits for the owner, who enters the credential in Bot info > Connections. Share ${url} and say where in the service to get the credential, then end your turn. You carry on by yourself once they connect it, so do not ask them to tell you. Never ask for a credential in chat.`;
+}
+
+export function connectedText(id: string, name: string): string {
+  return `[bot] The owner connected ${name}. Connection ${JSON.stringify(id)} is ready. Carry on with what you asked it for.`;
+}
+
 type Catalog = { bot: string; origin?: string; githubGrants?: GithubGrant[] | null };
 
 export function connectorList(connections: Settings["connections"], key: unknown, catalog?: Catalog) {
@@ -152,6 +160,9 @@ export function listing(settings: Pick<Settings, "items" | "runs" | "connections
   if (key !== null && typeof key !== "string") return { ok: false, text: "key is a text." };
   const summary = a.summary === true && key === null;
   const access = summary || focus ? connectors.map(({ kind, key, body }) => ({ kind, key, provider: body.provider, status: body.status })) : connectors;
+  if (kind === "connector" && key !== null && access.length === 0) {
+    return { ok: false, text: `There is no connection named ${key}. When the service has an API that takes a key or token, ask the owner for one with request_connector.` };
+  }
   if (kind === "connector") return { ok: true, text: JSON.stringify(access) };
   const items = settings.items.filter((item) => (kind === null || item.kind === kind) && (key === null || item.key === key));
   if (key !== null && items.length === 0 && !(kind === null && connectors.length)) return { ok: false, text: `There is no ${kind ?? "setting"} named ${key}.` };

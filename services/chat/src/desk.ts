@@ -33,13 +33,13 @@ import { type ConversationRow, conversationMessage, readConversation, withEarlie
 import { ContextIndex, documents, workersEmbed } from "./discovery";
 import { storage } from "./storage";
 import { readBatch } from "./readBatch";
-import { API_PROVIDERS, builtIn, proposal, extendAccess, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
+import { API_PROVIDERS, builtIn, extendAccess, plainReason, proposal, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
 import { selectBindings } from "../../gateway/src/connectors/credentials";
 import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { type CodingEvent, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type ReplyTarget, type Triggered } from "../../gateway/src/connector";
-import { type Applied, changedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange } from "./bucky";
+import { type Applied, changedText, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
 import { type Automation, type AutomationRow, type BotConnection, type ScheduledRun, dueNow, runText, sendsToInbox } from "./automations";
 import { backfillInbox, inboxPage, needs, unreadCount } from "./inbox";
 import { inlineSkills, skillInput } from "./skillCommands";
@@ -1146,7 +1146,11 @@ export class Desk extends DurableObject<Env> {
 
   /** The connections a bot has, with who besides the owner may ask through each. */
   private connections(bot: string): (BotConnection & ConnectionInfo)[] {
-    return this.sql.exec("SELECT id, provider, label, can_ask, enabled, pending, proposal, expansion FROM connections WHERE bot = ? ORDER BY id", bot).toArray().map((r) => ({
+    return this.sql.exec(
+      `SELECT id, provider, label, can_ask, enabled, pending, proposal, expansion,
+         EXISTS (SELECT 1 FROM chat_messages m WHERE m.bot = connections.bot AND m.inbox = 'connection' AND m.inbox_ref = connections.id) AS waiting
+       FROM connections WHERE bot = ? ORDER BY id`, bot,
+    ).toArray().map((r) => ({
       id: String(r.id),
       provider: String(r.provider),
       label: String(r.label),
@@ -1154,6 +1158,7 @@ export class Desk extends DurableObject<Env> {
       canAsk: json<Principal[]>(r.can_ask),
       ...(r.enabled === 0 ? { enabled: false } : {}),
       ...(r.pending ? { pending: true } : {}),
+      ...(r.waiting ? { waiting: true } : {}),
       ...(r.expansion ? { expansion: json<ApiProposal>(r.expansion) } : {}),
       ...(r.proposal ? { proposal: json<NonNullable<ConnectionInfo["proposal"]>>(r.proposal) } : {}),
     }));
@@ -1165,7 +1170,13 @@ export class Desk extends DurableObject<Env> {
       const [item] = connectorList(this.connections(bot), args.provider, { bot, origin: this.env.APP_ORIGIN });
       return { ok: true, text: JSON.stringify(item) };
     }
-    const { separate = false, ...request } = args;
+    const { separate = false, replace = false, ...request } = args;
+    if (replace) {
+      const saved = this.connections(bot).find((c) => c.id === args.id && c.proposal && !c.pending && c.enabled !== false);
+      const reason = plainReason(args.reason);
+      if (!saved || !reason) return { ok: false, text: "Use replace only with the id of a connected service from list_settings and a short reason." };
+      return this.awaitConnection(bot, turn, saved.id, saved.label, reason);
+    }
     if (typeof separate !== "boolean" || (separate && args.provider !== "api")) return { ok: false, text: "Use separate only for a different account or environment." };
     const asked = proposal(request);
     if (!asked) return { ok: false, text: "Use a lowercase id, short reason and supported provider. For api give a public host and supported auth. Never include a credential." };
@@ -1185,44 +1196,69 @@ export class Desk extends DurableObject<Env> {
         if (next !== active) {
           if (!existing || match.pending) return { ok: false, text: "Use the exact id of a previously approved connection for additional credentials." };
           if (match.expansion && JSON.stringify(match.expansion.definition) !== JSON.stringify(next.definition)) return { ok: false, text: "A different request is waiting for review. Check list_settings." };
-          if (!match.expansion) {
-            this.sql.exec("UPDATE connections SET expansion = ? WHERE bot = ? AND id = ?", JSON.stringify(next), bot, id);
-            this.notifyRequest(bot, turn, id, asked.definition.host, asked.reason);
-          }
-          return { ok: true, text: `Waiting for review of additional credentials. Existing access is unchanged. Share ${connectionUrl(this.env.APP_ORIGIN, bot, id)} and check list_settings before use.` };
+          if (!match.expansion) this.sql.exec("UPDATE connections SET expansion = ? WHERE bot = ? AND id = ?", JSON.stringify(next), bot, id);
+          const { text } = this.awaitConnection(bot, turn, id, asked.definition.host, asked.reason);
+          return { ok: true, text: `Existing access is unchanged. ${text}` };
         }
+        if (match.pending) return this.awaitConnection(bot, turn, match.id, match.label, active.reason);
         const [item] = connectorList(connections, match.id, { bot, origin: this.env.APP_ORIGIN });
         return { ok: true, text: JSON.stringify(item) };
       }
     }
     if (existing && (!existing.pending || JSON.stringify(existing.proposal) !== JSON.stringify(asked))) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
+    const name = asked.definition ? asked.definition.host : API_PROVIDERS[asked.provider].name;
     if (!existing) {
       if (connections.length >= 64) return { ok: false, text: "Remove an unused connection first." };
-      const name = asked.definition ? asked.definition.host : API_PROVIDERS[asked.provider].name;
-      const now = Date.now();
-      this.sql.exec("INSERT INTO connections (bot, id, provider, label, proposal, pending, enabled, at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)", bot, id, asked.provider, name, JSON.stringify(asked), now);
-      this.notifyRequest(bot, turn, id, name, asked.reason);
+      this.sql.exec("INSERT INTO connections (bot, id, provider, label, proposal, pending, enabled, at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)", bot, id, asked.provider, name, JSON.stringify(asked), Date.now());
     }
-    return { ok: true, text: `Waiting for the owner to review in Bot info > Connections. Share ${connectionUrl(this.env.APP_ORIGIN, bot, id)} and check list_settings before using it. Never ask for a credential in chat.` };
+    return this.awaitConnection(bot, turn, id, name, asked.reason);
   }
 
-  private notifyRequest(bot: string, turn: Turn, id: string, name: string, reason: string) {
+  /** A request that still waits moves to the conversation that asks again, so the bot carries on where the owner is. A
+   * routine leaves it where it is, or each run would notify the owner. */
+  private awaitConnection(bot: string, turn: Turn, id: string, name: string, reason: string): BuckyAnswer {
+    const answer = { ok: true, text: requestedText(id, connectionUrl(this.env.APP_ORIGIN, bot, id)) };
+    const open = this.sql.exec<{ turn: string }>("SELECT turn FROM chat_messages WHERE bot = ? AND inbox = 'connection' AND inbox_ref = ?", bot, id).toArray()[0];
+    if (open && (open.turn === turn.id || this.isAutomationRun(turn))) return answer;
     const now = Date.now();
+    this.takeRequest(bot, id);
     this.discovery.invalidate(bot, id);
     this.post({ bot, session: turn.session, turn: turn.id, role: "note", inbox: "connection", inboxRef: id, text: `Review ${name} in Bot info > Connections. ${reason} Never paste a credential in chat.` }, now);
     this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
+    return answer;
   }
 
-  private connectionReviewed(bot: string, id: string) {
-    const cleared = this.sql.exec("UPDATE chat_messages SET inbox = NULL WHERE bot = ? AND inbox = 'connection' AND inbox_ref = ?", bot, id);
-    if (cleared.rowsWritten) this.inboxChanged(Date.now());
+  private takeRequest(bot: string, id: string): { message: number; session: string; turn: string } | undefined {
+    return this.sql.exec<{ message: number; session: string; turn: string }>(
+      "UPDATE chat_messages SET inbox = NULL WHERE bot = ? AND inbox = 'connection' AND inbox_ref = ? RETURNING id AS message, session, turn", bot, id,
+    ).toArray()[0];
+  }
+
+  /** Granted, the session that asked carries on by itself, behind a turn that still runs: that turn may still be writing
+   * the reply that asks for the connection. */
+  private connectionReviewed(bot: string, id: string, granted: boolean): void {
+    const request = this.takeRequest(bot, id);
+    if (!request) return;
+    const now = Date.now();
+    this.inboxChanged(now);
+    const session = granted ? this.session(request.session) : null;
+    const connection = this.connections(bot).find((c) => c.id === id);
+    if (!session || !connection) return;
+    this.post({ bot, session: session.id, role: "note", text: `Connected to ${connection.label}.` }, now);
+    const next = `connected:${request.message}`;
+    this.insertTurn({ id: next, session: session.id, project: bot, text: connectedText(id, connection.label) }, now);
+    this.sql.exec(
+      `UPDATE turns SET (origin, inbox, alert, reply_to) =
+         (SELECT coalesce(origin, id), inbox, json_remove(alert, '$.result'), reply_to FROM turns WHERE id = ?) WHERE id = ?`, request.turn, next,
+    );
+    this.dispatch(session.id, now);
   }
 
   updateAccess(bot: string, id: string, current: ApiProposal, expansion: ApiProposal | null, next: ApiProposal): boolean {
     const result = this.sql.exec("UPDATE connections SET proposal = ?, expansion = NULL WHERE bot = ? AND id = ? AND proposal = ? AND expansion IS ?",
       JSON.stringify(next), bot, id, JSON.stringify(current), expansion ? JSON.stringify(expansion) : null);
     if (!result.rowsWritten) return false;
-    if (expansion) this.connectionReviewed(bot, id);
+    if (expansion) this.connectionReviewed(bot, id, JSON.stringify(next) !== JSON.stringify(current));
     this.discovery.invalidate(bot, id);
     this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, Date.now());
     return true;
@@ -1233,7 +1269,7 @@ export class Desk extends DurableObject<Env> {
     if (op === "remove") this.sql.exec("DELETE FROM connections WHERE bot = ? AND id = ? AND proposal IS NOT NULL", bot, id);
     else if (op === "connect") this.sql.exec("UPDATE connections SET enabled = 1, pending = 0 WHERE bot = ? AND id = ? AND pending = 1", bot, id);
     else this.sql.exec("UPDATE connections SET enabled = ? WHERE bot = ? AND id = ?", enabled ? 1 : 0, bot, id);
-    if (op === "remove" || op === "connect") this.connectionReviewed(bot, id);
+    if (op === "remove" || op === "connect") this.connectionReviewed(bot, id, op === "connect");
     this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, Date.now());
   }
 
@@ -1267,8 +1303,8 @@ export class Desk extends DurableObject<Env> {
   }
 
   private isAutomationRun(turn: Turn): boolean {
-    if (turn.id.startsWith("r:")) return true;
-    if (!turn.id.startsWith("e:")) return false;
+    if (turn.origin.startsWith("r:")) return true;
+    if (!turn.origin.startsWith("e:")) return false;
     const tab = this.session(turn.session)?.tab;
     return !!tab && !!this.tab(tab)?.automation;
   }
@@ -1454,10 +1490,17 @@ export class Desk extends DurableObject<Env> {
         return { ok: false, text: "Choose approved credential names with distinct headers. Check list_settings." };
       }
       const result = await this.env.GATEWAY.callConnector(this.account(), bot as BotId, connection.id, args.operation, input as Record<string, unknown>);
-      return "error" in result ? { ok: false, text: result.error } : { ok: true, text: result.text };
+      if ("error" in result) return { ok: false, text: result.error };
+      // The saved key works after all.
+      if (connection.waiting && !connection.expansion && this.takeRequest(bot, connection.id)) {
+        const now = Date.now();
+        this.inboxChanged(now);
+        this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
+      }
+      return { ok: true, text: result.text };
     }
     if (call.tool === "show_card" || call.tool === "update_card") return this.cardTool(bot, turn, call.tool, call.args);
-    const result = this.configure(bot, request, requestedChange(call), turn.id.startsWith("c:") ? "ownerChat" : "bot");
+    const result = this.configure(bot, request, requestedChange(call), turn.origin.startsWith("c:") ? "ownerChat" : "bot");
     if (result.error) return { ok: false, text: result.error };
     const applied = this.versions.applied(result.id!)!;
     if (applied.kind === "memory") {
@@ -1465,7 +1508,7 @@ export class Desk extends DurableObject<Env> {
       if (!current || current.change !== applied.id) {
         return { ok: false, text: "Bucky Memory has changed since this request. Check list_settings and respect the latest edit or deletion." };
       }
-      if (!result.duplicate && turn.id.startsWith("c:")) {
+      if (!result.duplicate && turn.origin.startsWith("c:")) {
         const text = current.body === null ? "Removed from Memory" : "Saved to Memory";
         this.post({ bot, session: turn.session, turn: turn.id, role: "note", text }, Date.now());
       }
@@ -2530,7 +2573,7 @@ export class Desk extends DurableObject<Env> {
     const { artifacts, alert } = this.sql.exec<{ artifacts: string | null; alert: string | null }>("SELECT artifacts, alert FROM turns WHERE id = ?", turn.id).one();
     const files = artifacts ? json<AttachmentRef[]>(artifacts) : [];
     const quiet = turn.silentCompletion || (!next.reply?.trim() && files.length === 0);
-    const failed = !done && next.outcome?.kind !== "stopped" && (automation || turn.id.startsWith("c:"));
+    const failed = !done && next.outcome?.kind !== "stopped" && (automation || turn.origin.startsWith("c:"));
     const alreadyNotified = (automation || failed) && this.sql.exec<{ inbox: InboxItem["kind"] | null; card_id: string | null }>(
       "SELECT inbox, card_id FROM chat_messages WHERE bot = ? AND turn = ? AND (inbox IS NOT NULL OR card_id IS NOT NULL)", turn.project, turn.id,
     ).toArray().some(({ inbox, card_id }) => card_id?.startsWith("q:") || (inbox && needsOwner({ kind: inbox, read: false })));
@@ -2538,7 +2581,7 @@ export class Desk extends DurableObject<Env> {
     let textToPost = next.reply ?? "";
     if (failed && !inbox && !alreadyNotified) inbox = "error";
     if (automation && done && !alreadyNotified) {
-      const routine = turn.id.startsWith("r:");
+      const routine = turn.origin.startsWith("r:");
       const delivery = alert ? completeAlert(this.sql, turn.project, alert) : null;
       if (delivery?.kind === "notice") {
         this.post({ bot: turn.project, tab, session: turn.session, turn: turn.id, role: "note", inbox: "notice", text: `Could not verify “${delivery.when}”. Check this run.` }, now);
@@ -2556,8 +2599,9 @@ export class Desk extends DurableObject<Env> {
       if (reply.text.trim() !== "" || reply.attachments.length) this.written(turn.id, turn.session, reply.id, now);
       first = false;
     }
-    const archived = automation && this.archiveRun(tab, turn.queuedAt);
-    if (archived || this.isAway(tab)) this.releaseProcess(tab);
+    // The owner may be reading a run that carries on after they connected something, so its tab stays as it is.
+    const closed = automation && (turn.origin === turn.id ? this.archiveRun(tab, turn.queuedAt) : this.tab(tab)?.closedAt !== null);
+    if (closed || this.isAway(tab)) this.releaseProcess(tab);
     this.tabChanged(tab);
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     if (next.timing && frame.t === "finished") {
@@ -3789,6 +3833,7 @@ function toSession(r: Row): Session {
 function toTurn(r: Row): Turn {
   return {
     id: String(r.id),
+    origin: String(r.origin ?? r.id),
     ...(harnessId(r.harness) ? { harness: r.harness } : {}),
     ...(r.silent_completion === 1 && { silentCompletion: true }),
     ...(r.inbox != null && { inbox: r.inbox === 1 }),

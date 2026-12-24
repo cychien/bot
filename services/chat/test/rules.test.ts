@@ -33,6 +33,7 @@ const tab: Tab = { id: "t1", bot: "brew-site", title: "", main: false, current: 
 const session = (id: string, tabId = "t1"): Session => ({ id, project: "brew-site", tab: tabId, createdAt: 0, lastTurnAt: 0, fresh: false, writer: "chat", writerEpoch: 0 });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({
   id,
+  origin: id,
   session: s,
   project: "brew-site",
   text: id,

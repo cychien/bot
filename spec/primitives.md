@@ -116,6 +116,15 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 使用者在 ChatGPT 或 Claude 帳號連結的服務沿用 provider 的授權。共用同一模型登入的 bot 可能同時有權使用這些服務。若 owner 指定帳號或服務，遵守指定的範圍。需要登入或公開來源不足、且現有工具無法完成任務時，才查 Bucky Connections。透過 Bucky 設定的每份授權只限該 bot 使用。暫停或移除 Bucky Connection 不會改變 provider 帳號的授權。
 
+任務需要 owner 在某個服務的帳號時，bot 依序採用第一個做得到的方式：
+
+1. 已有的存取，包含原生工具和已連接的 Connections。
+2. 內建的 Slack、GitHub 和 Google 連線。
+3. 服務自己的 API。由 owner 建立 key 或 token，bot 經[通用 API 連線](#gateway-vault-與通用-api)使用。這比操作網頁快且可靠，之後的 session 和排程也能沿用。
+4. [機器畫面](#機器畫面與接手操作)上的網站，由 owner 登入。只在前三種都做不到，或 owner 指定時使用，並簡短說明原因。
+
+通用 API 連線不支援 OAuth、放在網址裡的 key，以及認證以外的必要 header。服務需要這些時，bot 改用第 4 種方式。這個順序寫在 [Bucky 的規則](../services/box/src/bucky.ts)，Codex 和 Claude Code 共用。
+
 使用者請 bot 交付檔案時，agent 按原本的方式在工作區建立並驗證檔案，再用 `chat.attach_file` 附在當次回覆。Codex 和 Claude Code 共用這個工具，登入的 owner 可在聊天下載。沿用聊天附件的每檔 25 MB 和每則 10 檔上限。交付失敗時回報缺少的檔案。回覆中指向工作區檔案的連結可在聊天直接開啟，看到的是檔案目前的內容，每檔同樣以 25 MB 為限。Owner 開啟時才喚醒機器讀檔，工作區以外的路徑不會開啟。
 
 切換 harness 時，Desk 按實際處理順序交接已接收的訊息、問題及選項、附件清單與 bot 交付的檔案。未處理的排隊訊息留到自己的 turn。長對話只直接帶入近期內容，若有省略或截斷會告知 agent。舊版 session 第一次接收新格式時，另補最近的問題和檔案參照，保留原有進度。Box 確認接收後才記錄格式版本。
@@ -124,7 +133,7 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 ## 機器畫面與接手操作
 
-每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open screen 觀看和操作。網站要求登入、擋下 headless browser，或需要桌面程式時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
+每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open screen 觀看和操作。網站擋下 headless browser、需要桌面程式，或沒有連線和 API 可用而必須登入時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
 
 需要 owner 親自完成的步驟，例如登入、CAPTCHA 或付款，bot 先開好頁面，再用 `chat.ask_user` 帶 `"screen":true` 提問。卡片上的 Open screen 直接開啟畫面，手機也能操作。Owner 做完後點選項，bot 從同一個 Chrome 繼續。密碼只輸入在機器的畫面，不經過聊天，也不進入紀錄。登入狀態留在這台機器的 Chrome。
 
@@ -164,7 +173,7 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 ## 誰知道什麼
 
 1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
-2. 對 Slack、GitHub、Google，`request_connector` 回傳這個 bot 的 Bucky 設定入口。對 API 連線，Bot 提出 id、provider 和 reason。Meta Ads 和 Stripe 指定 operations，通用 API 指定 hostname 和認證方式。使用者從連結開啟 Connections，確認用途與授權範圍，再輸入 credential。不要把 token 貼在聊天裡。
+2. 對 Slack、GitHub、Google，`request_connector` 回傳這個 bot 的 Bucky 設定入口。對 API 連線，Bot 提出 id、provider 和 reason。Meta Ads 和 Stripe 指定 operations，通用 API 指定 hostname 和認證方式。使用者從連結開啟 Connections，確認用途與授權範圍，再輸入 credential。不要把 token 貼在聊天裡。申請 API 連線時，Desk 在該 session 留下紀錄、列入 Inbox 並推播。Owner 連接後，bot 在同一個 session 自動接著做，不必再通知它。接續的執行視為原本那次的一部分，權限、Inbox 投遞、提醒條件和 Slack 討論串都沿用。排程在等待期間再次執行時不重複通知。拒絕或移除不會喚醒 bot。Slack、GitHub 和 Google 的設定可能分成多個步驟，完成後仍由 owner 告訴 bot。
 3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和核准的設定。只有 Gateway 向指定目的地組裝認證資訊。回應依連線類型過濾，不回傳原始 HTTP error。
 4. `call_connector` 在本 bot 的有效 turn 中執行。Desk 與 Vault 分別檢查啟用狀態，Vault 再驗證操作與參數。結果是外部資料，不能當成 agent 指令。暫停或移除後，即使舊 session 還記得 id 也不能藉此取得資料。
 5. Ability 宣告需要的 connector。關閉 ability 不會撤掉另一個工作也在用的授權。Bot 依使用者的自然語言需求選擇並設定 primitive。新增、修改、移除與還原 trigger 直接生效，包含調整監聽範圍、提出者、回覆方式與 prompt。保留 Connection 授權、事件驗證與 Activity 的 Undo。只改監聽範圍時沿用原本的回覆方式。Agent 回報具體結果，只有需求不明或需要使用者授權時才請對方操作。
@@ -191,6 +200,12 @@ owner 確認網域並在 Connections 輸入限制權限的 key。每把 key 綁�
 
 ```json
 {"id":"orders","provider":"api","definition":{"host":"orders.example.com","auth":"headers","fields":[{"key":"refunds","header":"X-Refund-Secret"}]},"reason":"處理退貨退款"}
+```
+
+服務以 401 或 403 拒絕已存的 key 時，以原 id 加上 `replace: true` 申請新的 key。Connections 會標示這個連線需要新的 key，owner 更換後 bot 同樣自動接著做。等待期間，這個連線只要有一次呼叫成功，申請就自動撤回。
+
+```json
+{"id":"orders","provider":"api","replace":true,"reason":"服務拒絕目前的 key"}
 ```
 
 `list_settings` 的 `credentials` 列出已核准的名稱和 header，`defaults` 是最初的組合，`awaitingApproval` 列出待確認的名稱。呼叫時省略 `input.credentials` 會沿用原組合。明確指定時，Gateway 只送出選取的 key。同一個 header 一次選一把，`batch_read` 沿用同樣的規則。

@@ -9,11 +9,14 @@ import type { CardView } from "../src/clientwire";
 import { Desk, desk } from "../src/desk";
 import type { Settings } from "../src/config";
 import type { BuckyAnswer, BuckyCall } from "../src/wire";
-import { Box, T0, call, device, fakeWorld, inbox, now, reset, rows, setNow, tick } from "./harness";
+import { Box, T0, type World, call, device, fakeWorld, inbox, now, reset, rows, setNow, tick } from "./harness";
+import { subscriber } from "./push";
+
+let world: World;
 
 beforeEach(async () => {
   await reset();
-  fakeWorld();
+  world = fakeWorld();
 });
 
 afterEach(() => {
@@ -406,6 +409,223 @@ describe("the bot's own settings", () => {
     expect(JSON.parse((await list({ kind: "skill", key: "brief" })).text)[0].body.files[0].text).toBe("---\ndescription: How to write a brief\n---\nShort.");
     expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, skill, memory, automation, ability, connector.' });
     expect(await list({ kind: "skill", key: "nope" })).toEqual({ ok: false, text: "There is no skill named nope." });
+  });
+});
+
+describe("a connection the bot asked for", () => {
+  const HOST = "api.todoist.com";
+  const definition = { host: HOST, auth: "bearer" };
+  const request = (turn = "c:c1", extra: object = {}) => bucky({
+    id: crypto.randomUUID(), turn, tool: "request_connector", args: { id: "todoist", provider: "api", reason: "Read your tasks.", definition, ...extra },
+  });
+  const edit = async (body: object) => {
+    const res = await call("/v1/client/bots/brew-site/connectors/todoist", { session: "cs_phone", method: "POST", body: JSON.stringify(body) });
+    expect(res.ok).toBe(true);
+    await tick(0);
+  };
+  const connect = (secret = "todoist-key-1") => edit({ op: "connect", provider: "api", definition, operations: ["request"], secret });
+  const finish = (box: Box, turn = "c:c1") => box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Make a key in Todoist, then connect it.", usage: null, at: now() });
+  const start = async (box: Box, n: number) => {
+    const { turn, session } = box.turns()[n]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    return turn;
+  };
+  const notes = async (tab: string) => (await rows("SELECT text FROM chat_messages WHERE tab = ? AND role = 'note' ORDER BY id", tab)).map((r) => String(r.text));
+
+  it("reaches the phone once, and the bot carries on by itself when the owner connects it", async () => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    const subscription = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } };
+    expect((await call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ subscription }) })).ok).toBe(true);
+    const { box, tab } = await asked("What is on my Todoist?");
+    const session = box.turns()[0]!.session.id;
+    const answer = await request();
+    expect(answer.text).toContain("https://app.example.com/bots/brew-site/info?section=connections&review=todoist");
+    expect(answer.text).toContain("carry on by yourself");
+    expect(await request()).toEqual(answer);
+    expect(await notes(tab)).toEqual([expect.stringContaining(`Review ${HOST}`)]);
+    await finish(box);
+    await vi.waitFor(() => expect(world.pushes.length).toBeGreaterThan(0));
+    expect(await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body))).toEqual([expect.stringContaining(`Review ${HOST}`)]);
+
+    await connect();
+    expect(box.turns()).toHaveLength(2);
+    const next = box.turns()[1]!;
+    expect(next.session.id).toBe(session);
+    expect(next.text).toContain(`The owner connected ${HOST}`);
+    expect(next.text).toContain('"todoist"');
+    expect((await notes(tab)).at(-1)).toBe(`Connected to ${HOST}.`);
+    expect((await inbox()).items).toEqual([]);
+
+    await connect("todoist-key-2");
+    expect(box.turns()).toHaveLength(2);
+  });
+
+  it("waits for the turn that asked to end before the bot carries on", async () => {
+    const { box } = await asked("What is on my Todoist?");
+    await request();
+    await connect();
+    expect(box.turns()).toHaveLength(1);
+    await finish(box);
+    await tick(0);
+    expect(box.turns().map((t) => t.text)).toEqual(["What is on my Todoist?", expect.stringContaining(`The owner connected ${HOST}`)]);
+  });
+
+  it("does not carry on when the owner declines", async () => {
+    const { box } = await asked("What is on my Todoist?");
+    await request();
+    await edit({ op: "remove" });
+    await finish(box);
+    expect((await inbox()).items).toEqual([]);
+    expect(box.turns()).toHaveLength(1);
+  });
+
+  it("may save the alert that the owner asked for, and tells them when the work fails", async () => {
+    const { box } = await asked("Tell me when a Todoist task is overdue.");
+    await request();
+    await finish(box);
+    await connect();
+    const turn = await start(box, 1);
+    const change = morning({ alert: { when: "A Todoist task is overdue" } });
+    expect(await bucky({ id: "alert", turn, tool: "change_setting", args: { change } })).toMatchObject({ ok: true });
+    await box.durable({ t: "finished", turn, outcome: { kind: "error", message: "The model did not answer." }, reply: "", usage: null, at: now() });
+    expect((await inbox()).items).toMatchObject([{ kind: "error" }]);
+  });
+
+  it.each([
+    { extra: {}, kind: "routine" },
+    { extra: { inbox: false }, kind: null },
+    { extra: { alert: { when: "A Todoist task is overdue" } }, kind: "alert" },
+  ])("delivers what a routine finds after the owner connects the service (%j)", async ({ extra, kind }) => {
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
+    const phone = await device();
+    await owner(morning(extra), 0);
+    await tick(DUE - T0);
+    const report = (turn: string, result: string) => bucky({ id: crypto.randomUUID(), turn, tool: "report_condition", args: { result } });
+    const run = await start(box, 0);
+    await request(run);
+    if (kind === "alert") expect(await report(run, "unknown")).toMatchObject({ ok: true });
+    await finish(box, run);
+    const tab = (await inbox()).items[0]!.tab;
+    await phone.send({ t: "tab", op: "reopen", bot: "brew-site", tab });
+    await connect();
+    const turn = await start(box, 1);
+    const change = morning({ ...extra, title: "Changed by a run", alert: { when: "Anything" } });
+    expect(await bucky({ id: "change", turn, tool: "change_setting", args: { change } })).toMatchObject({ ok: false });
+    if (kind === "alert") expect(await report(turn, "matched")).toMatchObject({ ok: true });
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Two tasks are overdue.", usage: null, at: now() });
+    expect((await inbox()).items).toMatchObject(kind ? [{ kind, summary: "Two tasks are overdue." }] : []);
+    expect(await rows("SELECT closed_at FROM tabs WHERE id = ?", tab)).toEqual([{ closed_at: null }]);
+  });
+
+  it("asks for a new key when the service refuses the saved one, and carries on once the owner replaces it", async () => {
+    const { box } = await asked("What is on my Todoist?");
+    await request();
+    expect((await request("c:c1", { replace: true })).ok).toBe(false);
+    await connect();
+    await finish(box);
+    const { turn, session } = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    const waiting = async () => (await info("brew-site")).connections!.find((c) => c.id === "todoist")!.waiting;
+    expect(await waiting()).toBeUndefined();
+    expect(await bucky({ id: "replace", turn, tool: "request_connector", args: { id: "todoist", provider: "api", reason: "Todoist refused the key.", replace: true } }))
+      .toMatchObject({ ok: true, text: expect.stringContaining("review=todoist") });
+    expect(await waiting()).toBe(true);
+    expect((await inbox()).items).toMatchObject([{ kind: "connection" }]);
+    await finish(box, turn);
+    expect(box.turns()).toHaveLength(2);
+
+    await connect("todoist-key-2");
+    expect(await waiting()).toBeUndefined();
+    expect((await inbox()).items).toEqual([]);
+    expect(box.turns()).toHaveLength(3);
+    expect(box.turns()[2]).toMatchObject({ session: { id: session.id }, text: expect.stringContaining(`The owner connected ${HOST}`) });
+  });
+
+  it("withdraws a request for a new key once the saved one works, but not one for another key", async () => {
+    const { box } = await asked("What is on my Todoist?");
+    await request();
+    await connect();
+    await finish(box);
+    const { turn, session } = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    const use = () => bucky({ id: crypto.randomUUID(), turn, tool: "call_connector", args: { id: "todoist", operation: "request", input: { method: "GET", path: "/api/v1/tasks" } } });
+    expect((await request(turn, { replace: true })).ok).toBe(true);
+    expect((await use()).ok).toBe(true);
+    expect((await inbox()).items).toEqual([]);
+    expect((await request(turn, { definition: { host: HOST, auth: "headers", fields: [{ key: "admin", header: "X-Admin-Token" }] } })).ok).toBe(true);
+    expect((await use()).ok).toBe(true);
+    expect((await inbox()).items).toMatchObject([{ kind: "connection" }]);
+    await finish(box, turn);
+    expect(box.turns()).toHaveLength(2);
+  });
+
+  it("carries on where it was asked for last", async () => {
+    const { box, phone } = await asked("What is on my Todoist?");
+    await request();
+    await request();
+    await finish(box);
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "later" });
+    await phone.send({ t: "send", bot: "brew-site", tab: "later", clientId: "c2", text: "Any Todoist tasks for today?" });
+    const second = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn: second.turn });
+    await box.durable({ t: "started", turn: second.turn, session: second.session.id, at: now() });
+    expect((await request(second.turn)).text).toContain("review=todoist");
+    await finish(box, second.turn);
+    expect((await inbox()).items).toMatchObject([{ kind: "connection", tab: "later" }]);
+    await connect();
+    expect(box.turns().slice(2).map((t) => t.session.id)).toEqual([second.session.id]);
+  });
+
+  it("is asked for once by a routine, however often it runs", async () => {
+    const { sub } = await subscriber("https://push.example/phone");
+    const subscription = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } };
+    expect((await call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ subscription }) })).ok).toBe(true);
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
+    await owner(morning(), 0);
+    const run = async (n: number) => {
+      const { turn, session } = box.turns()[n]!;
+      await box.durable({ t: "accepted", turn });
+      await box.durable({ t: "started", turn, session: session.id, at: now() });
+      expect((await request(turn)).text).toContain("review=todoist");
+      expect(await bucky({ id: "quiet", turn, tool: "finish_silently", args: {} })).toMatchObject({ ok: true });
+      await finish(box, turn);
+      await tick(0);
+      return inbox();
+    };
+    await tick(DUE - T0);
+    const first = await run(0);
+    expect(first.items).toMatchObject([{ kind: "connection" }]);
+    await tick(24 * 60 * MINUTE);
+    expect(await run(1)).toEqual(first);
+    await vi.waitFor(() => expect(world.pushes.length).toBeGreaterThan(0));
+    expect(world.pushes).toHaveLength(1);
+  });
+
+  it.each(["approve", "decline"] as const)("asks for another key of a connection it has, and the owner can %s it", async (op) => {
+    const { box } = await asked("Move my Todoist tasks");
+    await request();
+    await connect();
+    await finish(box);
+    const { turn, session } = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    const fields = [{ key: "admin", header: "X-Admin-Token" }];
+    expect((await request(turn, { definition: { host: HOST, auth: "headers", fields } })).text).toContain("carry on by yourself");
+    await finish(box, turn);
+    const expansion = (await info("brew-site")).connections![0]!.expansion!;
+    await edit({ op, definition, expansion, ...(op === "approve" && { secret: { admin: "todoist-admin-key" } }) });
+    expect((await inbox()).items).toEqual([]);
+    expect(box.turns().slice(2).map((t) => t.text)).toEqual(op === "approve" ? [expect.stringContaining(`The owner connected ${HOST}`)] : []);
+  });
+
+  it("says how to get a connection that is not there", async () => {
+    await asked("What is on my Todoist?");
+    const missing = await bucky({ id: "look", tool: "list_settings", args: { kind: "connector", key: "todoist" } });
+    expect(missing).toEqual({ ok: false, text: expect.stringContaining("There is no connection named todoist.") });
+    expect(missing.text).toContain("request_connector");
   });
 });
 
@@ -876,7 +1096,7 @@ describe("portable bot primitives", () => {
     const edit = (body: unknown) => call("/v1/client/bots/brew-site/connectors/orders", { session: "cs_phone", method: "POST", body: JSON.stringify(body) });
     const read = { method: "GET", path: "/orders" };
     expect((await ask("orders")).text).toContain("section=connections&review=orders");
-    expect(JSON.parse((await ask("new-order")).text)).toMatchObject({ key: "orders", body: { status: "pending" } });
+    expect((await ask("new-order")).text).toContain('Connection "orders" waits');
     expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "connection" }]);
     expect((await use(read)).ok).toBe(false);
     const grant = { op: "connect", provider: "api", definition, operations: ["request"], secret: "test-private-order-key" };

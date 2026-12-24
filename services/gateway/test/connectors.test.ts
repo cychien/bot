@@ -251,6 +251,17 @@ it("routes development calls only to the authenticated loopback service and neve
   expect(new Headers(init!.headers).get("x-dev-token")).toBe("demo-only");
 });
 
+it("tells the bot to ask for a new key only when the provider refuses the saved one", async () => {
+  expect(await rpc.editConnector(owner, garden, ads, { op: "connect", recipe: access, secret })).toEqual({ ok: true });
+  const sent = vi.spyOn(globalThis, "fetch");
+  const answer = (status: number) => {
+    sent.mockResolvedValueOnce(Response.json({ error: "Not allowed" }, { status }));
+    return rpc.callConnector(FOUNDER, garden, ads, "request", { method: "GET", path: "/orders" });
+  };
+  for (const status of [401, 403]) expect(await answer(status)).toEqual({ error: expect.stringMatching(`HTTP ${status}\\..*replace:true`) });
+  for (const status of [404, 500]) expect(await answer(status)).toEqual({ error: `The provider returned HTTP ${status}.` });
+});
+
 it("never uses write authority or a changed recipe for a scoped connector read", async () => {
   expect(await rpc.editConnector(owner, garden, ads, { op: "connect", recipe: access, secret })).toEqual({ ok: true });
   const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ amount: 12, apiKey: secret }));

@@ -16,7 +16,7 @@ type Row = Document & { vector: ArrayBuffer | null };
 type Search = { query: string; kind?: Kind; limit: number };
 export type Embed = (texts: string[]) => Promise<number[][]>;
 const MODEL = "@cf/baai/bge-m3";
-const REVISION = MODEL + ":3";
+const REVISION = MODEL + ":4";
 const GATEWAY = "@gateway";
 const unavailable = { ok: false, text: "Gateway operation catalog unavailable. Use tools.run with codemode.search or codemode.describe. Do not guess or execute a missing method." };
 const expired = { ok: false, text: "This turn is no longer active." };
@@ -26,6 +26,7 @@ const capabilities = new Map([
   ["slack", "Monitor new channel posts, mentions and thread replies"],
   ["google", "Gmail inbox mail, Calendar meetings, Drive files"],
   ["github", "Track repository issues, code changes, pull requests, review approvals and merge status"],
+  ["api", "The owner's account on any other service, by API key or token: tasks, notes, tables, time tracking, orders, customers, analytics"],
 ]);
 
 export function parseSearch(args: unknown): Search | null {

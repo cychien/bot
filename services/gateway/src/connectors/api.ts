@@ -110,7 +110,7 @@ export class ConnectorStore {
         if (egress !== "public" && res.status === 502 && res.headers.get("x-bucky-connector-transport") === "unavailable") {
           return { error: "The development Gateway could not connect to the provider. Try again later." };
         }
-        if (!res.ok) return { error: `The provider returned HTTP ${res.status}.` };
+        if (!res.ok) return turnedDown(res.status);
         const text = route ? await customResult(res, route, sensitive) : await apiResult(res, sensitive);
         if (!current()) return refused;
         return text ? { ok: true, text } : { error: "The response did not match the approved fields or safety limits." };
@@ -118,7 +118,7 @@ export class ConnectorStore {
       if (!endpoint) return refused;
       const auth = r.provider === "stripe" ? "Basic " + btoa(secret + ":") : "Bearer " + secret;
       const res = await fetch(endpoint.url, { headers: { authorization: auth }, redirect: "error", signal: AbortSignal.timeout(10000) });
-      if (!res.ok) return { error: `The provider returned HTTP ${res.status}. Check the connection and permissions.` };
+      if (!res.ok) return turnedDown(res.status);
       const data = await res.json<Record<string, unknown>>();
       const rows = r.provider === "stripe" ? [data] : data.data;
       if (!Array.isArray(rows)) return { error: "Unexpected provider response." };
@@ -135,6 +135,13 @@ export class ConnectorStore {
       return { error: "The connector returned no usable response." };
     }
   }
+}
+
+function turnedDown(status: number): { error: string } {
+  const key = status === 401 || status === 403
+    ? " If the saved key is the cause, call request_connector with the same id and replace:true to ask the owner for a new one."
+    : "";
+  return { error: `The provider returned HTTP ${status}.${key}` };
 }
 
 function endpointFor(provider: ApiProvider, operation: string, input: Record<string, unknown>) {

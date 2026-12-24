@@ -86,12 +86,17 @@ export function validRecipe(r: Recipe): boolean {
     object(routes) && Object.keys(routes).length === r.operations.length && r.operations.every((op) => Object.hasOwn(routes, op) && validRoute(routes[op]!));
 }
 
+export function plainReason(reason: unknown): string | null {
+  return typeof reason === "string" && reason.length <= 300 && !/https?:\/\/|[\u0000-\u001f]/i.test(reason) ? reason.trim() || null : null;
+}
+
 export function proposal(args: Record<string, unknown>): Proposal | null {
-  const { id, reason, ...recipe } = args;
-  if (typeof id !== "string" || !ID.test(id) || builtIn(id) || typeof reason !== "string" || !reason.trim() || reason.length > 300 || /https?:\/\/|[\u0000-\u001f]/i.test(reason)) return null;
+  const { id, reason: given, ...recipe } = args;
+  const reason = plainReason(given);
+  if (typeof id !== "string" || !ID.test(id) || builtIn(id) || !reason) return null;
   if (recipe.provider === "api" && recipe.operations === undefined) recipe.operations = ["request"];
   const r = recipe as Recipe;
-  return validRecipe(r) && (r.provider !== "api" || !r.definition.extra) ? { ...r, reason: reason.trim() } : null;
+  return validRecipe(r) && (r.provider !== "api" || !r.definition.extra) ? { ...r, reason } : null;
 }
 
 export type ApiProposal = Extract<Proposal, { provider: "api" }>;

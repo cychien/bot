@@ -64,6 +64,8 @@ export interface Settings {
 export interface ConnectionInfo {
   enabled?: boolean;
   pending?: boolean;
+  /** The bot asked the owner for a key and waits for it. */
+  waiting?: boolean;
   expansion?: import("../../gateway/src/connectors/recipes.ts").ApiProposal;
   proposal?: import("../../gateway/src/connectors/recipes.ts").Proposal;
   id: string;
