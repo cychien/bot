@@ -24,6 +24,7 @@ const HOUR = 60 * MINUTE;
 const DUE = T0 + 5 * MINUTE + 1123;
 const CAPS = ["config", "info", "check", "terminal", "native-start"];
 const infoPath = "/v1/client/bots/brew-site/info";
+const OPENED = { t: "focus", bot: "brew-site", opened: true };
 
 const pool = () => env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void> };
 const waking = (generation: number) => pool().usePool({ wake: { kind: "waking", generation } });
@@ -132,6 +133,38 @@ describe("what the pool hears of background work", () => {
     await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 100, rows: 30 });
     expect(phone.frames.filter((f) => f.t === "view").at(-1)).toMatchObject({ view: "terminal", reason: null });
     expect((await reports()).at(-1)).toMatchObject({ interactedAt: now() });
+  });
+
+  it.each([
+    ["a run", {}, "turn"],
+    ["a check", { check: "#!/usr/bin/env bash\ncurl -fsS https://example.com" }, "check"],
+  ])("is that a person came, once they open the conversation beside %s, and not when a device only reconnects", async (_beside, extra, reason) => {
+    await idle(routine("morning", "5-59/5 * * * *", extra));
+    const phone = await device();
+    await tick(DUE - T0);
+    expect(await busy()).toContain(reason);
+    await phone.send({ t: "focus", bot: "brew-site" });
+    expect((await reports()).at(-1)).toMatchObject({ interactedAt: null });
+    await tick(1000);
+    await phone.send(OPENED);
+    const cameAt = now();
+    expect((await reports()).at(-1)).toMatchObject({ busy: expect.arrayContaining([reason]), interactedAt: cameAt });
+    await tick(1000);
+    await phone.send(OPENED);
+    expect((await reports()).at(-1)).toMatchObject({ interactedAt: cameAt });
+  });
+
+  it("changes nothing as they open the conversation of a bot that is idle, or that works for them already", async () => {
+    await idle();
+    const phone = await device();
+    await phone.send(OPENED);
+    expect((await reports()).at(-1)).toMatchObject({ busy: [], interactedAt: null });
+    await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: "mine", text: "hi" });
+    const askedAt = now();
+    expect((await reports()).at(-1)).toMatchObject({ busy: expect.arrayContaining(["turn"]), interactedAt: askedAt });
+    await tick(1000);
+    await phone.send(OPENED);
+    expect((await reports()).at(-1)).toMatchObject({ interactedAt: askedAt });
   });
 
   it("is whether its machine may be frozen the moment it has nothing to do, as the box says", async () => {

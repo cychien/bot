@@ -896,10 +896,12 @@ export class Desk extends DurableObject<Env> {
     for (const r of shown) this.tabChanged(String(r.id));
   }
 
-  /** Whether bringing the bot's conversation in front of a person wakes its machine now, noting that it did. */
+  /** Whether bringing the bot's conversation in front of a person wakes its machine now, or keeps one that runs for
+   * routines and events alone, noting that it did. */
   private wakesOnOpening(bot: string, now: number): boolean {
     const project = this.project(bot);
-    if (!project || project.paused || !reachable(project) || this.limitedUntil(now) !== null || this.socket(project.sprite) !== null) return false;
+    if (!project || project.paused || !reachable(project) || this.limitedUntil(now) !== null) return false;
+    if (this.socket(project.sprite) !== null && !this.worksAlone(bot)) return false;
     const row = this.projectRow(bot)!;
     const openedAt = num(row.opened_at);
     if (openedAt !== null && now - openedAt < OPEN_AGAIN_MS && (num(row.interacted_at) ?? 0) <= openedAt) return false;
@@ -3417,6 +3419,11 @@ export class Desk extends DurableObject<Env> {
     const turns = this.sql.exec<{ id: TurnId }>("SELECT id FROM turns WHERE project = ? AND state != 'finished'", bot).toArray();
     if (this.asksOf(bot).length || turns.some(({ id }) => !BACKGROUND_TURN.test(id))) return "message";
     return turns.some(({ id }) => id.startsWith("r:")) || this.checks.waiting(bot) ? "automation" : "event";
+  }
+
+  /** Whether it is at work that no person waits for. */
+  private worksAlone(bot: string): boolean {
+    return (this.inFlight(bot) || this.checks.waiting(bot) > 0) && this.wakeReason(bot) !== "message";
   }
 
   private async ring(project: Project, warm: SessionRef | null, why: WakeReason = this.wakeReason(project.name)): Promise<void> {
