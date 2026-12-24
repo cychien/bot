@@ -59,6 +59,10 @@ export function activeLabel(tool: Tool): string {
     case "Edit": return `Editing ${target}`;
     case "Search": return "Searching files";
     case "WebSearch": return "Searching the web";
+    case "bucky.list_settings": return "Checking settings";
+    case "bucky.change_setting": return "Updating settings";
+    case "bucky.read_conversation": return "Reviewing this chat";
+    case "bucky.search_context": return "Looking up saved information";
     case "WebFetch": return `Reading ${tool.summary || "a page"}`;
     case "Bash": return "Running a command";
     case "Agent": return "Running an agent";
@@ -119,6 +123,14 @@ function say(key: string, n: number): string {
       return `Compacted the conversation${n === 1 ? "" : ` ${n} times`}`;
     case "chat.ask_user":
       return n === 1 ? "Asked you a question" : `Asked you ${n} questions`;
+    case "bucky.list_settings":
+      return "Checked settings";
+    case "bucky.change_setting":
+      return "Requested a settings change";
+    case "bucky.read_conversation":
+      return "Reviewed this chat";
+    case "bucky.search_context":
+      return "Looked up saved information";
     case "chat.notify_user":
       return n === 1 ? "Notified you" : `Notified you ${n} times`;
     case "chat.open_screen":

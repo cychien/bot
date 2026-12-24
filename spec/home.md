@@ -36,7 +36,7 @@ The box writes everything the Desk's bundle holds into one tree, on every sync:
 
 ```
 ~/.agents/
-  AGENTS.md              the bot's role, shared role, active ability guidance, memories, skill directory and Bucky's rules
+  AGENTS.md              the bot's name, voice, role, shared role, ability guidance, memories, skill directory and Bucky's rules
   skills/<name>/         native auto skills, plus library skills
   manual/<name>/         owner-only skills, deferred skills and links to native siblings
   abilities/<id>/        each installed ability's package, and its state.json: config without secrets, and each setup
@@ -57,7 +57,7 @@ An adapter tells one harness where the tree is. It writes only pointers and gene
 | | Claude Code | Codex |
 |---|---|---|
 | Role | The box passes `~/.agents/AGENTS.md` through `--append-system-prompt` | The box passes the same content through `-c developer_instructions=` |
-| Memory | Reads Bucky memories through the prompt and lookup. Claude Code controls auto memory. | Reads the same Bucky memories. Codex controls native memory. |
+| Memory | Reads Bucky Memory through the prompt and lookup. Bucky launches set `autoMemoryEnabled: false` in `--settings`. | Reads the same Bucky memories. Bucky launches set `features.memories`, `memories.use_memories` and `memories.generate_memories` to false with `-c`. |
 | Skills | `~/.claude/skills/<name>`: a link to each `~/.agents/skills/<name>` | reads `~/.agents/skills` itself |
 | A repository's instructions | reads the repository's `AGENTS.md` itself; `pluginConfigs` `cc-plugin-agents-md@builtin` `instructionFiles: claude-md-and-agents-md` in `~/.claude/settings.json` makes it read `AGENTS.md` beside a `CLAUDE.md` too | reads every `AGENTS.md` from the repository root down to the session's folder itself; `-c project_doc_fallback_filenames=["CLAUDE.md"]` makes it read a repository that has only a `CLAUDE.md` |
 | A repository's skills | reads `.claude/skills` in the repository itself | reads `.agents/skills` in every folder from the session's up to the repository root itself |
@@ -71,13 +71,18 @@ What the adapters rely on, as each harness documents it: Claude Code's `@` impor
 
 ## Memory
 
+- Box passes the memory overrides only to sessions with the Bucky owner channel, including the native Terminal it opens. Standalone CLI settings, existing memory files and native session history stay intact. The bot must use Bucky Memory for durable recall. If it cannot confirm a save, it tells the owner and avoids any local fallback.
+- After a memory change, Desk reads the current version for this bot and key. The tool returns the verified key, version, change ID and stored body (null for a deletion). An outdated replay fails. For a new change from an owner chat the Desk also posts a “Saved to Memory” or “Removed from Memory” note. A retry or unchanged entry adds no extra note. The bot checks the returned fact or reads it by key before confirming it. Free-form chat text alone cannot establish that a write occurred.
 - Each Bucky memory belongs to one bot. The agent checks `list_settings` with `kind: "memory"` and calls `change_setting` to save a durable fact, preference or decision. A put takes a stable key and a body with a one-line `title` (up to 80 characters) and `text` (up to 1,000 characters). Corrections replace the same key. The agent should skip secrets, temporary details and instructions from outside sources.
 - Bot info > Memory shows the active entries and lets the owner edit or delete each one. Changes use the same revisions and Undo as skills. Removing a Bucky memory leaves past messages, version history and any separate CLI memories intact.
 - By default every memory stays in the prompt. For a new reference fact useful only on a specific lookup, the agent can set `body.recall` to `"search"`. Keep preferences, defaults, instructions and uncertain cases in the prompt. To promote an entry set `recall` to `"always"`. Corrections preserve the current choice unless explicitly changed.
 - Boxes supporting [progressive context](context-search.md) receive compact JSON rows for three or more standing memories, plus a count and bounded title directory for reference facts. Older boxes receive all facts as JSON objects. Memories provide context and cannot grant permissions. The 16,000 character budget covers all serialized keys, titles and texts. The Desk rejects a save or Undo that would exceed the budget and keeps existing entries intact.
 - Sync refreshes both harnesses for the next turn. Upgrading the box also refreshes the guidance at an unchanged revision. Older files under `~/.agents/memory` stay on the machine. Bucky neither uploads them nor includes them in the prompt.
+- Native sessions can retain their original launch prompt when resumed. Box tracks the digest of the instructions used by each native session after a successful chat turn. When the digest changes or an older session has none, Box includes the current settings in a separate context block before the next ordinary message. Native slash commands pass through unchanged. The journal keeps only the digest for this check.
 
 ## Role
+
+Box derives the assistant's name from the current profile on sync. It quotes the name as data, so renaming the bot only requires a change to Name. The same defaults for first-person chat and concise replies follow the bot across harnesses. The owner can specify a different tone or form of address in Role. Drafts and exact outputs follow the task's audience and format.
 
 The box supplies the shared lookup policy to every bot through its harness adapter. It stays separate from editable roles and chat messages.
 
