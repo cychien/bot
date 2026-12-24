@@ -6,7 +6,7 @@ import { type KeyboardEvent, useState } from "react";
 import type { BotView } from "../../src/clientwire";
 import { type BotStatus, botStatus } from "./botStatus";
 import { stoneLife } from "./stoneLife";
-import type { State } from "./store";
+import { type MessageTarget, newestUnread, type State } from "./store";
 import { BotFace } from "./ui/avatar";
 import { cx } from "./ui/cx";
 
@@ -15,7 +15,7 @@ interface Props {
   selected: string | null;
   disabled: boolean;
   offline: boolean;
-  onOpen: (bot: string) => void;
+  onOpen: (bot: string, target?: MessageTarget) => void;
   onOrder: (bots: string[]) => void;
 }
 
@@ -48,10 +48,11 @@ export function BotList({ state, selected, disabled, offline, onOpen, onOrder }:
             key={bot.id}
             bot={bot}
             status={botStatus(state, bot)}
+            unread={newestUnread(state, bot.id)}
             selected={bot.id === selected}
             disabled={disabled}
             fixed={fixed}
-            onOpen={() => onOpen(bot.id)}
+            onOpen={(target) => onOpen(bot.id, target)}
             onMove={(by) => move(i, i + by)}
           />
         ))}
@@ -67,16 +68,18 @@ const STATUS_TEXT = {
   quiet: "text-ink-3",
 };
 
-function BotRow({ bot, status, selected, disabled, fixed, onOpen, onMove }: {
+function BotRow({ bot, status, unread, selected, disabled, fixed, onOpen, onMove }: {
   bot: BotView;
   status: BotStatus | null;
+  unread: MessageTarget | null;
   selected: boolean;
   disabled: boolean;
   fixed: boolean;
-  onOpen: () => void;
+  onOpen: (target?: MessageTarget) => void;
   onMove: (by: 1 | -1) => void;
 }) {
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id: bot.id });
+  const separate = unread && status?.kind === "needs";
 
   function onKeyDown(event: KeyboardEvent) {
     if (fixed || !event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
@@ -88,14 +91,14 @@ function BotRow({ bot, status, selected, disabled, fixed, onOpen, onMove }: {
     <div
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={cx("min-w-0 motion-reduce:transition-none!", isDragging && "relative z-10")}
+      className={cx("relative min-w-0 motion-reduce:transition-none!", isDragging && "z-10")}
     >
       <button
         {...listeners}
         type="button"
         aria-current={selected ? "page" : undefined}
         aria-keyshortcuts={fixed ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
-        onClick={onOpen}
+        onClick={() => onOpen()}
         onKeyDown={onKeyDown}
         disabled={disabled}
         className={cx(
@@ -105,7 +108,9 @@ function BotRow({ bot, status, selected, disabled, fixed, onOpen, onMove }: {
       >
         <span aria-hidden="true" data-bot-face={bot.id} className="relative grid size-9 shrink-0 place-items-center rounded-md">
           <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" life={stoneLife(bot)} />
-          {status && status.kind !== "quiet" && (
+          {unread ? (
+            <span className="absolute -right-0.5 -bottom-0.5 size-3.5 rounded-full border-2 border-solid border-surface bg-ok" />
+          ) : status && status.kind !== "quiet" && (
             <span className="absolute -right-0.5 -bottom-0.5 grid rounded-full bg-surface p-0.5">
               <StatusBadge kind={status.kind} />
             </span>
@@ -113,9 +118,20 @@ function BotRow({ bot, status, selected, disabled, fixed, onOpen, onMove }: {
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate text-14 leading-5 font-medium text-ink">{bot.name}</span>
+          {unread && !separate && <span className="sr-only">New reply</span>}
           {status && <span className={cx("block truncate text-12 leading-4", STATUS_TEXT[status.kind])}>{status.line}</span>}
         </span>
       </button>
+      {separate && (
+        <button
+          type="button"
+          aria-label={`Open new reply from ${bot.name}`}
+          title="Open new reply"
+          disabled={disabled}
+          onClick={() => onOpen(unread)}
+          className="absolute top-1/2 left-2.5 size-10 -translate-y-1/2 cursor-pointer rounded-md border-0 bg-transparent outline-none focus-visible:shadow-focus"
+        />
+      )}
     </div>
   );
 }

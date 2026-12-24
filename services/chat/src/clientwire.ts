@@ -124,7 +124,7 @@ export interface InboxItem {
   bot: string;
   tab: string;
   title: string;
-  kind: "routine" | "trigger" | "question" | "review" | "pull" | "approval" | "connection" | "notice" | "error" | "native";
+  kind: "routine" | "trigger" | "alert" | "question" | "review" | "pull" | "approval" | "connection" | "notice" | "error" | "native";
   summary: string;
   at: number;
   read: boolean;

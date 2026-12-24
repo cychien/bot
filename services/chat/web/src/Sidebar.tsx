@@ -5,7 +5,7 @@ import { needsInstallation } from "./notifications";
 import { PANEL_CLOSE_MS } from "./Shell";
 import type { SettingsPath } from "./SharedSettings";
 import type { LinkState } from "./socket";
-import type { State } from "./store";
+import type { MessageTarget, State } from "./store";
 import type { Setup } from "./setup";
 import { NoBots, Welcome } from "./Welcome";
 import { cx } from "./ui/cx";
@@ -27,7 +27,7 @@ export interface SidebarProps {
   /** The account has no harness yet: every page but its Welcome page is shut. */
   locked: boolean;
   onHome: () => void;
-  onOpen: (bot: string) => void;
+  onOpen: (bot: string, target?: MessageTarget) => void;
   onOrder: (bots: string[]) => void;
   onPage: (path: SettingsPath | "/inbox") => void;
   onNew: () => void;

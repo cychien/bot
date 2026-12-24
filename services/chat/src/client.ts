@@ -539,7 +539,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const done = await desk().cardAction(id, action, params);
     return "error" in done ? json(done, 400) : json(done);
   }
-  if (path === "/v1/client/push" && method === "GET") return json({ key: env.VAPID_PUBLIC_KEY ?? null });
+  if (path === "/v1/client/push" && method === "GET") return json({ key: env.VAPID_PRIVATE_KEY ? env.VAPID_PUBLIC_KEY ?? null : null });
   if (path === "/v1/client/push" && method === "POST") {
     const sub = pushSubscription((await body(request)).subscription);
     if (!sub) return json({ error: "That is not a push subscription." }, 400);

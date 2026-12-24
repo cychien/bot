@@ -55,8 +55,8 @@ const row = (automation: Automation): AutomationRow => ({ bot: "brew-site", auto
 describe("what an event may do", () => {
   it("describes Slack channels and thread scope without exposing field names", () => {
     const trigger = { on: "event", connection: "slack", event: "slack.message", place: null, from: "anyone", reply: "silent" } as const;
-    expect(describeRule({ ...trigger, filter: { channel_name: "feedback", thread: "no" } })).toBe("Anyone posts in Slack #feedback · Top-level messages only · Silent");
-    expect(describeRule({ ...trigger, filter: { thread: "yes", thread_ts: "1.2" } })).toBe("Anyone posts in Slack, where thread_ts is 1.2 · Thread replies only · Silent");
+    expect(describeRule({ ...trigger, filter: { channel_name: "feedback", thread: "no" } })).toBe("Anyone posts in Slack #feedback · Top-level messages only · No reply to source");
+    expect(describeRule({ ...trigger, filter: { thread: "yes", thread_ts: "1.2" } })).toBe("Anyone posts in Slack, where thread_ts is 1.2 · Thread replies only · No reply to source");
   });
 
   it("knows the owner, the people they allow, and everyone else", () => {

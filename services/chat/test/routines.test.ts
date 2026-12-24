@@ -1,5 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotId } from "../../gateway/src/identity";
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
 import { backfillInbox } from "../src/inbox";
@@ -55,6 +56,142 @@ async function holds(box: Box, settings: Settings): Promise<void> {
   if (!settings.synced) await box.send({ t: "synced", rev: settings.rev, ok: true, detail: null });
 }
 
+async function toolCall(turn: string, tool: string, args: object) {
+  const response = await call("/v1/box/change", {
+    method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" },
+    body: JSON.stringify({ turn, id: crypto.randomUUID(), tool, args }),
+  });
+  return response.json<{ ok: boolean; text: string }>();
+}
+
+const report = (turn: string, result: string) => toolCall(turn, "report_condition", { result });
+
+describe("alert delivery", () => {
+  it("lets the owner create, keep and remove an alert in chat", async () => {
+    const box = await linked();
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "watch", text: "Notify me when a customer wants to cancel." });
+    const { turn, session } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: T0 });
+    const save = async (change: unknown) => {
+      const result = await toolCall(turn, "change_setting", { change });
+      expect(result.ok, result.text).toBe(true);
+      return (await info("brew-site")).items.find(item => item.kind === "automation")!.body;
+    };
+    const alert = { when: "A customer wants to cancel" };
+    expect(await save(morning({ alert }))).toMatchObject({ alert: { ...alert, repeat: "change" } });
+    const patch = (body: object) => ({ op: "put", item: { kind: "automation", key: "morning", body } });
+    expect(await save(patch({ title: "Customer requests" }))).toMatchObject({ alert });
+    expect(await save(patch({ alert: null }))).not.toHaveProperty("alert");
+  });
+
+  it("delivers a one-time alert after the schedule has been removed", async () => {
+    const { sub } = await subscriber("https://push.example/phone");
+    await desk(env).subscribe(sub, "phone");
+    const box = await linked();
+    const trigger = { on: "once", inMinutes: 10 };
+    const saved = await change("brew-site", morning({ trigger, alert: { when: "Site is up" } }));
+    await holds(box, saved.body);
+    const due = saved.body.runs[0]!.nextRunAt!;
+    await tick(due - T0);
+    expect((await info("brew-site")).runs).toEqual([]);
+    const { turn, session } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: due });
+    expect((await report(turn, "matched")).ok).toBe(true);
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Site is back up.", usage: null, at: due });
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(1));
+    expect((await inbox()).items).toMatchObject([{ kind: "alert", summary: "Site is back up." }]);
+  });
+
+  it("reports a restock once across new sessions, then rearms after a confirmed change", async () => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    await desk(env).subscribe(sub, "phone");
+    const box = await linked();
+    await holds(box, (await change("brew-site", morning({ inbox: false, alert: { when: "Size M is available" } }))).body);
+    await tick(DUE - T0);
+    const results = ["clear", "matched", "matched", "unknown", "missing", "matched", "clear", "matched"];
+    for (const [i, result] of results.entries()) {
+      if (i) await tick(DAY);
+      const run = box.turns()[i]!;
+      expect(run.text).toContain("Size M is available");
+      expect(run.text).toContain("report_condition");
+      const { turn, session } = run;
+      await box.durable({ t: "accepted", turn });
+      await box.durable({ t: "started", turn, session: session.id, at: DUE + i * DAY });
+      if (result !== "missing") expect((await report(turn, result)).ok).toBe(true);
+      if (i === 1) {
+        expect((await report(turn, "matched")).ok).toBe(true);
+        expect((await report(turn, "clear")).ok).toBe(false);
+        expect((await finishSilently(turn)).ok).toBe(false);
+      }
+      await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: result === "matched" ? "Size M is in stock" : "Checked", usage: null, at: DUE + i * DAY });
+    }
+    await tick(0);
+    const items = (await inbox()).items;
+    expect(items.map(i => i.kind)).toEqual(["alert", "notice", "alert"]);
+    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "notice" }]);
+    expect(world.pushes).toHaveLength(3);
+    const messages = await Promise.all(world.pushes.map(async p => JSON.parse(await read(p.body))));
+    expect(messages.map(m => m.body)).toEqual(["Size M is in stock", expect.stringContaining("verify"), "Size M is in stock"]);
+    expect(messages[0].url).toContain(`?message=${items[2]!.id}`);
+  });
+
+  it("sends one alert per distinct matching event even when the events finish out of order", async () => {
+    const { sub } = await subscriber("https://push.example/phone");
+    await desk(env).subscribe(sub, "phone");
+    const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
+    await desk(env).connectionChanged("brew-site", { id: "slack", provider: "slack", label: "Slack" }, "slack");
+    const trigger = { on: "event", event: "slack.message", place: "C1", connection: "slack", from: "anyone", reply: "silent" };
+    const saved = await change("brew-site", morning({ trigger, alert: { when: "A customer wants to cancel" } }));
+    expect(saved.status, saved.body.error).toBe(200);
+    await holds(box, saved.body);
+    const event = {
+      id: "Ev1", bot: "brew-site" as BotId, connection: "slack", kind: "slack.message" as const, place: "C1", fields: {},
+      actor: { id: "U2", name: "Ana", isOwner: false }, text: "Can I close my account?", source: "Slack #customers", reply: null, at: T0,
+    };
+    const runs = await desk(env).trigger([event, event, { ...event, id: "Ev2" }]);
+    expect(runs.map(r => r.runs)).toEqual([1, 0, 1]);
+    await tick(0);
+    expect(box.turns()).toHaveLength(2);
+    for (const { turn, session } of box.turns().reverse()) {
+      await box.durable({ t: "accepted", turn });
+      await box.durable({ t: "started", turn, session: session.id, at: T0 });
+      expect((await report(turn, "urgent")).ok).toBe(false);
+      expect((await report(turn, "matched")).ok).toBe(true);
+      const edit = { op: "put", item: { kind: "automation", key: "morning", body: { alert: null } } };
+      expect(await toolCall(turn, "change_setting", { change: edit })).toMatchObject({ ok: false, text: expect.stringContaining("Only the owner") });
+      await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Cancellation requested", usage: null, at: T0 });
+    }
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
+    expect((await inbox()).items.map(i => i.kind)).toEqual(["alert", "alert"]);
+    expect((await inbox("?filter=actions")).items).toEqual([]);
+    expect(await rows("SELECT * FROM outbox")).toEqual([]);
+  });
+
+  it("ignores obsolete checks and keeps a one-time alert fulfilled across edits and clear results", async () => {
+    const box = await linked();
+    const alert = { when: "Build is ready", repeat: "once" };
+    const save = async (extra: object) => holds(box, (await change("brew-site", morning({ alert, ...extra }))).body);
+    await save({ alert: { when: "Tests pass" } });
+    await tick(DUE - T0);
+    for (const [i, result] of ["matched", "matched", "clear", "matched"].entries()) {
+      if (i) await tick(DAY);
+      const { turn, session } = box.turns()[i]!;
+      await box.durable({ t: "accepted", turn });
+      await box.durable({ t: "started", turn, session: session.id, at: DUE + i * DAY });
+      expect((await report(turn, result!)).ok).toBe(true);
+      if (i === 0) await save({});
+      if (i === 2) await save({ title: "Release" });
+      await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "", usage: null, at: DUE + i * DAY });
+      expect((await inbox()).items).toHaveLength(i === 0 ? 0 : 1);
+    }
+    expect((await inbox()).items[0]).toMatchObject({ kind: "alert", summary: "Alert matched: Build is ready" });
+  });
+
+});
+
 describe("routines", () => {
   it.each(["empty", "explicit", "error"])("decides completion notifications per run in a continuing session (%s)", async (mode) => {
     const { sub, read } = await subscriber("https://push.example/phone");
@@ -66,6 +203,11 @@ describe("routines", () => {
     const { turn, session } = box.turns()[0]!;
     await box.durable({ t: "accepted", turn });
     await box.durable({ t: "started", turn, session: session.id, at: DUE });
+    if (mode === "error") {
+      const phone = await device();
+      const [run] = await rows("SELECT tab FROM sessions WHERE id = ?", session.id);
+      await phone.send({ t: "focus", bot: "brew-site", tab: String(run!.tab) });
+    }
     if (mode !== "empty") expect(await finishSilently(turn)).toMatchObject({ ok: true });
     const outcome = mode === "error" ? { kind: "error" as const, message: "Connection failed" } : { kind: "done" as const };
     const reply = mode === "empty" ? "" : mode === "error" ? "Connection failed" : "No tasks today.";
@@ -73,7 +215,7 @@ describe("routines", () => {
     await tick(0);
     expect(await rows("SELECT text FROM chat_messages WHERE role = 'bot' AND turn = ?", turn)).toEqual([{ text: reply }]);
     if (mode === "error") {
-      expect((await inbox()).items).toMatchObject([{ kind: "error", summary: "Connection failed" }]);
+      expect((await inbox()).items).toMatchObject([{ kind: "error", summary: "Connection failed", read: true }]);
       await vi.waitFor(() => expect(world.pushes).toHaveLength(1));
       expect(JSON.parse(await read(world.pushes[0]!.body)).body).toBe("Connection failed");
       return;
@@ -85,8 +227,8 @@ describe("routines", () => {
     await box.durable({ t: "accepted", turn: next.turn });
     await box.durable({ t: "started", turn: next.turn, session: session.id, at: DUE + DAY });
     await box.durable({ t: "finished", turn: next.turn, outcome: { kind: "done" }, reply: "One task due.", usage: null, at: DUE + DAY });
-    await vi.waitFor(() => expect(world.pushes.length).toBeGreaterThan(0));
-    expect(await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body))).toEqual(["One task due."]);
+    await tick(0);
+    expect(world.pushes).toEqual([]);
     expect(await finishSilently(turn)).toMatchObject({ ok: false });
     expect((await inbox()).items).toMatchObject([{ kind: "routine", summary: "One task due.", read: false }]);
   });
@@ -95,7 +237,7 @@ describe("routines", () => {
     const box = await linked();
     const phone = await device("cs_phone", null, ["info"]);
     const saved = await change("brew-site", morning());
-    expect(saved.status).toBe(200);
+    expect(saved.status, saved.body.error).toBe(200);
     expect(saved.body.runs).toEqual([{ id: "morning", nextRunAt: DUE, lastRunAt: null, tab: null }]);
     await holds(box, saved.body);
 
@@ -108,6 +250,7 @@ describe("routines", () => {
 
     expect(box.turns().map((t) => t.turn)).toEqual(["c:c1", `r:brew-site:morning:${DUE}`]);
     expect(await finishSilently("c:c1")).toMatchObject({ ok: false });
+    expect((await report("c:c1", "matched")).ok).toBe(false);
     const run = box.turns()[1]!;
     expect(run.text).toBe('This is a scheduled run of your routine "Morning brief" (Dec 7, 2093, 01:05, UTC).\n\nSummarize the inbox');
     expect(run.session.id).not.toBe(box.turns()[0]!.session.id);
@@ -232,6 +375,8 @@ describe("routines", () => {
   });
 
   it("keeps a background run out of Inbox even if the settings change while it runs", async () => {
+    const { sub } = await subscriber("https://push.example/phone");
+    await desk(env).subscribe(sub, "phone");
     const box = await linked();
     await holds(box, (await change("brew-site", morning({ inbox: false }))).body);
     await tick(DUE - T0);
@@ -240,6 +385,8 @@ describe("routines", () => {
     await box.durable({ t: "started", turn, session: session.id, at: DUE });
     await holds(box, (await change("brew-site", morning({ inbox: true }))).body);
     await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Logged.", usage: null, at: DUE });
+    await tick(0);
+    expect(world.pushes).toEqual([]);
     expect((await inbox()).items).toEqual([]);
     expect(await rows("SELECT closed_at FROM tabs WHERE automation = 'morning'")).toEqual([{ closed_at: expect.any(Number) }]);
   });

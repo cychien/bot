@@ -11,6 +11,7 @@ import {
   runKey,
   runText,
   scheduleProblem,
+  sendsToInbox,
   spread,
 } from "../src/automations";
 
@@ -43,6 +44,16 @@ describe("parsing an automation", () => {
       effort: null,
       enabled: true,
     });
+  });
+
+  it("validates conditional alerts separately from quiet Inbox results", () => {
+    const monitor = routine("0 9 * * *", "UTC", "stock", { alert: { when: "  Back in stock  " } });
+    expect(monitor.alert).toEqual({ when: "Back in stock", repeat: "change" });
+    expect(sendsToInbox(monitor)).toBe(false);
+    expect(sendsToInbox({ ...monitor, inbox: true })).toBe(true);
+    for (const alert of [true, { when: " " }, { when: "x".repeat(501) }, { when: "Ready", repeat: "always" }]) {
+      expect(typeof parseAutomation("stock", { ...monitor, alert })).toBe("string");
+    }
   });
 
   it("refuses what it cannot run, saying why", () => {

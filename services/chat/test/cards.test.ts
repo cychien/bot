@@ -6,11 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CardView, storedCard } from "../src/clientwire";
 import { desk } from "../src/desk";
 import type { BuckyAnswer } from "../src/wire";
-import { Box, call, device, fakeWorld, gateway, now, reset, rows, withCoding } from "./harness";
+import { Box, call, device, fakeWorld, gateway, now, reset, rows, tick, type World, withCoding } from "./harness";
+import { subscriber } from "./push";
+
+let world: World;
 
 beforeEach(async () => {
   await reset();
-  fakeWorld();
+  world = fakeWorld();
 });
 
 afterEach(() => {
@@ -42,6 +45,23 @@ const press = (id: string, action: string, params: Record<string, unknown> = {})
 const READY = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", summary: "The hero is blue now.", url: "https://github.com/cychien/brew-site/pull/12" };
 
 describe("the bot's show_card", () => {
+  it("pushes once when an automatic pull request changes to a review in the focused chat", async () => {
+    const { phone } = await working();
+    const { sub, read } = await subscriber("https://push.example/phone");
+    await desk(env).subscribe(sub, "phone");
+    await phone.send({ t: "focus", bot: "brew-site", tab: "main:brew-site" });
+    await bucky("show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: "a".repeat(40) } });
+    const [card] = await shown();
+    expect(card?.autoMerge).toBe(true);
+    await tick(0);
+    expect(world.pushes).toEqual([]);
+    await bucky("update_card", { card: card!.id, data: { head: "b".repeat(40) } });
+    await bucky("update_card", { card: card!.id, data: { title: "New title" } });
+    await tick(0);
+    expect(world.pushes).toHaveLength(1);
+    expect(JSON.parse(await read(world.pushes[0]!.body)).body).toBe("Review cychien/brew-site#12: Make the hero blue");
+  });
+
   it("keeps automatic PRs in the conversation and All, reserving Needs you for reviews", async () => {
     await working();
     const inbox = async (query = "") => {

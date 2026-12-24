@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { type AttachmentRef, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { Front } from "./front";
@@ -225,8 +225,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     linkRef.current?.send({ t: "view", bot, tab, view, ...terminalSize(window.innerWidth, window.innerHeight - 120) });
   }
 
-  function openFromList(bot: string) {
-    const target = landing(state, bot);
+  function openFromList(bot: string, target = landing(state, bot)) {
     if (target) open(bot, false, target.tab, false, target.message);
     else open(bot);
   }
@@ -336,41 +335,31 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     return () => channel.close();
   }, []);
 
-  const latest = tabId ? state.messages[tabId]?.at(-1)?.id ?? 0 : 0;
-  const seen = tabId ? state.seen[tabId] ?? 0 : 0;
+  const chatting = !locked && bot !== null;
+  const watching = chatting && tab !== null && place?.screen === true;
+  const screenBeside = watching && roomy && !screenFull;
+  const focused = useWindowFocus();
+  const visibleTab = focused && chatting && !making && (watching ? screenBeside : wide || !place?.info) ? tabId : null;
+  const target = visibleTab && place?.tab === visibleTab ? place.message : undefined;
   useEffect(() => {
-    if (!tabId || latest <= seen) return;
-    const markSeen = () => {
-      if (document.visibilityState !== "visible") return;
-      const update = { [tabId]: latest };
-      dispatch({ kind: "seen", seen: update });
-      reads.current?.postMessage(update);
-    };
-    if (document.visibilityState === "visible") return markSeen();
-    document.addEventListener("visibilitychange", markSeen);
-    window.addEventListener("focus", markSeen);
-    return () => {
-      document.removeEventListener("visibilitychange", markSeen);
-      window.removeEventListener("focus", markSeen);
-    };
-  }, [tabId, latest, seen]);
+    if (target && link === "open") readInbox(target, false);
+  }, [target, link]);
+  const latest = visibleTab ? state.messages[visibleTab]?.at(-1)?.id ?? 0 : 0;
+  const seen = visibleTab ? state.seen[visibleTab] ?? 0 : 0;
+  useLayoutEffect(() => {
+    if (!visibleTab || latest <= seen) return;
+    const update = { [visibleTab]: latest };
+    dispatch({ kind: "seen", seen: update });
+    reads.current?.postMessage(update);
+  }, [visibleTab, latest, seen]);
 
   useEffect(() => {
-    const shown = () => (document.visibilityState === "visible" && selected !== null && tabId !== null ? { bot: selected, tab: tabId } : null);
-    const onVisible = () => front.show(shown());
-    const onReturn = () => front.show(shown(), true);
-    if (link === "open") front.show(shown());
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onReturn);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", onReturn);
-    };
-  }, [front, selected, tabId, link]);
+    if (link === "open") front.show(selected && visibleTab ? { bot: selected, tab: visibleTab } : null);
+  }, [front, selected, visibleTab, link]);
 
   useEffect(() => {
     const go = (url: string) => {
-      if (location.pathname !== url) history.pushState(null, "", url);
+      if (location.pathname + location.search !== url) history.pushState(null, "", url);
       const next = placeInPath();
       setPlace(next && { ...next, tab: next.tab ?? mainTabOf(next.bot) });
       setMaking(false);
@@ -413,9 +402,6 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     return () => { current = false; };
   }, [selected, missing]);
 
-  const chatting = !locked && bot !== null;
-  const watching = chatting && tab !== null && place?.screen === true;
-  const screenBeside = watching && roomy && !screenFull;
   const screenStays = useLinger(screenBeside, PANEL_CLOSE_MS);
   const showInfo = bot !== null && !watching && (wide ? infoOpen : place?.info === true);
   const beside = showInfo && chatting && wide;
@@ -489,10 +475,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               offline={link !== "open"}
               onBack={() => open(null)}
               onRead={readInbox}
-              onOpen={(item) => {
-                if (!item.read) readInbox(item.id, false);
-                open(item.bot, false, item.tab, false, item.id);
-              }}
+              onOpen={(item) => open(item.bot, false, item.tab, false, item.id)}
             />
           </Suspense>
         ) : page === "/library" ? (
@@ -628,6 +611,25 @@ function useWide(): boolean {
 /** Whether the screen shows one column at a time. */
 function useNarrow(): boolean {
   return useMedia("(max-width: 767px)");
+}
+
+function subscribeFocus(changed: () => void) {
+  document.addEventListener("visibilitychange", changed);
+  window.addEventListener("focus", changed);
+  window.addEventListener("blur", changed);
+  return () => {
+    document.removeEventListener("visibilitychange", changed);
+    window.removeEventListener("focus", changed);
+    window.removeEventListener("blur", changed);
+  };
+}
+
+function windowFocused() {
+  return document.visibilityState === "visible" && document.hasFocus();
+}
+
+function useWindowFocus() {
+  return useSyncExternalStore(subscribeFocus, windowFocused);
 }
 
 function useMedia(media: string): boolean {

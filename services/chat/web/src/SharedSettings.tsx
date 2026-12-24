@@ -11,7 +11,7 @@ import { Plan } from "./Plan";
 import { Skills } from "./Skills";
 import { Button, IconButton } from "./ui/button";
 import { Textarea } from "./ui/field";
-import { Group, Problem } from "./ui/panel";
+import { Group, Hint, Pill, Problem } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 
 const SCOPE = "*";
@@ -101,10 +101,23 @@ function GlobalSettings({ seq, offline, computers, onForget, notifications }: Pi
           <Skills info={info} onInfo={setInfo} offline={offline} busy={busy} apply={apply} problem={problem} />
         </>
       )}
-      {notifications.offer && (
-        <Button className="mt-5" size="sm" icon={Notification01Icon} onClick={notifications.turnOn}>Turn on notifications</Button>
+      {notifications && (
+        <Group title="Notifications" action={notifications.status === "on" && <Pill tone="connected">On for this device</Pill>}>
+          {notifications.problem && <Problem>{notifications.problem}</Problem>}
+          {notifications.status === "blocked" ? (
+            <Hint>Allow notifications for this site in your browser settings.</Hint>
+          ) : (
+            <>
+              {notifications.status !== "on" && (
+                <Button size="sm" icon={Notification01Icon} loading={notifications.status === "registering"} onClick={notifications.turnOn}>
+                  {notifications.status === "failed" ? "Try again" : "Turn on notifications"}
+                </Button>
+              )}
+              <Hint>Get a push for every Needs you item and alerts you set, even while Bucky is open. Other replies stay quiet.</Hint>
+            </>
+          )}
+        </Group>
       )}
-      {notifications.problem && <Problem>{notifications.problem}</Problem>}
     </>
   );
 }

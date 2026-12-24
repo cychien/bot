@@ -29,12 +29,10 @@ function keep(request, response) {
   return response;
 }
 
-// A push from the Desk names a bot and a line; the notification opens that bot's chat. A newer push about the same bot
-// replaces the one still showing.
 self.addEventListener("push", (event) => {
   const message = event.data ? event.data.json() : null;
   if (!message) return;
-  event.waitUntil(self.registration.showNotification(message.title, { body: message.body, tag: message.bot, data: { url: message.url }, icon: "/icon-192.png", badge: "/icon-192.png" }));
+  event.waitUntil(self.registration.showNotification(message.title, { body: message.body, tag: message.url, data: { url: message.url }, icon: "/icon-192.png", badge: "/icon-192.png" }));
 });
 
 // The chat to open is kept for the app first (src/intent.ts), because iOS may drop the message to a suspended app or

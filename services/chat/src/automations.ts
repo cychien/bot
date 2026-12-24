@@ -22,6 +22,13 @@ export type Trigger =
       reply?: "thread" | "silent";
     };
 
+export interface AlertRule {
+  when: string;
+  repeat: "change" | "each" | "once";
+}
+
+export const ALERT_LIMIT = 500;
+
 export interface Automation {
   id: string;
   title: string;
@@ -32,6 +39,7 @@ export interface Automation {
    * which for a one-time run is the conversation it was asked in. */
   conversation: "new" | "continue";
   inbox?: boolean;
+  alert?: AlertRule;
   /** Null for the bot's defaults. */
   harness: HarnessId | null;
   model: string | null;
@@ -49,7 +57,7 @@ export interface Clock {
 }
 
 export function sendsToInbox(automation: AutomationBody): boolean {
-  return automation.inbox ?? automation.trigger.on !== "event";
+  return automation.inbox ?? (!automation.alert && automation.trigger.on !== "event");
 }
 
 /** A routine or a rule is which trigger it has, never a field that could disagree with it. */
@@ -106,9 +114,19 @@ export function parseAutomation(id: string, input: unknown, clock: Clock = { now
   const trigger = parseTrigger(input.trigger, clock);
   if (typeof trigger === "string") return trigger;
   if (trigger.on === "once" && input.enabled === false) return "A one-time routine cannot be paused. Remove it instead.";
+  let alert: AlertRule | undefined;
+  if (input.alert != null) {
+    if (!object(input.alert) || typeof input.alert.when !== "string" || !input.alert.when.trim() || input.alert.when.trim().length > ALERT_LIMIT) {
+      return `Describe when to notify you in up to ${ALERT_LIMIT} characters.`;
+    }
+    const repeat = trigger.on === "once" ? "once" : input.alert.repeat ?? (trigger.on === "schedule" ? "change" : "each");
+    if (repeat !== "change" && repeat !== "each" && repeat !== "once") return "Choose change, each or once for alert frequency.";
+    alert = { when: input.alert.when.trim(), repeat };
+  }
   return {
     id,
     title,
+    ...(alert && { alert }),
     trigger,
     prompt,
     conversation: input.conversation ?? (trigger.on === "once" ? "continue" : "new"),
@@ -245,7 +263,7 @@ export function describeRule(t: Extract<Trigger, { on: "event" }>): string {
   }
   const where = t.place === null ? "" : `, in ${t.place}`;
   const filter = Object.entries(fields).map(([k, v]) => `${k} is ${v}`);
-  return `${WHO[t.from]} ${t.from === "anyone" ? one : many}${channel}${where}${filter.length ? `, where ${filter.join(" and ")}` : ""}${messages}${t.reply === "silent" ? " · Silent" : ""}`;
+  return `${WHO[t.from]} ${t.from === "anyone" ? one : many}${channel}${where}${filter.length ? `, where ${filter.join(" and ")}` : ""}${messages}${t.reply === "silent" ? " · No reply to source" : ""}`;
 }
 
 /** Why a schedule cannot run: a cron that does not parse, an unknown zone, one more often than every 5 minutes, or

@@ -7,7 +7,7 @@ import { desk } from "../src/desk";
 import { COMPUTER_SILENT_MS } from "../src/computers";
 import { type ToComputer, parseComputerFrame } from "../src/computerwire";
 import { PAIRED } from "../src/wire";
-import { APP, Box, call, device, fakeWorld, now, reset, socket, tick } from "./harness";
+import { APP, Box, call, device, fakeWorld, inbox, now, reset, socket, tick } from "./harness";
 
 const MAC = "11111111-2222-4333-8444-555555555555";
 const LAPTOP = "99999999-2222-4333-8444-555555555555";
@@ -201,15 +201,16 @@ describe("the way from a bot's machine to a computer", () => {
 });
 
 describe("what a computer is told to show", () => {
-  it("is a bot's finished work, unless a device shows that bot", async () => {
+  it("keeps ordinary replies quiet and delivers each request even when a device shows the bot", async () => {
     const box = await Box.connect("bot-brew");
     const mac = await computer({ lends: [] });
     const phone = await device();
-    const finish = async (clientId: string, reply: string) => {
+    const finish = async (clientId: string, reply: string, question?: string) => {
       await phone.send({ t: "send", bot: "brew-site", clientId, text: "go" });
       const { turn, session } = box.turns().at(-1)!;
       await box.durable({ t: "accepted", turn });
       await box.durable({ t: "started", turn, session: session.id, at: now() });
+      if (question) await box.durable({ t: "ask", turn, question, options: [], multi: false });
       await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply, usage: null, at: now() });
     };
     await phone.send({ t: "focus", bot: "brew-site" });
@@ -217,6 +218,13 @@ describe("what a computer is told to show", () => {
     expect(mac.got).toEqual([]);
     await phone.send({ t: "focus", bot: null });
     await finish("c-2", "The site is up.");
-    await vi.waitFor(() => expect(mac.got).toEqual([{ t: "notice", bot: "brew-site", title: "brew-site · go", body: "The site is up.", url: "/bots/brew-site/tabs/main%3Abrew-site" }]));
+    expect(mac.got).toEqual([]);
+    await phone.send({ t: "focus", bot: "brew-site" });
+    await finish("c-3", "Waiting for you.", "Which account?");
+    const { items } = await inbox("?filter=actions");
+    await vi.waitFor(() => expect(mac.got).toEqual([{
+      t: "notice", bot: "brew-site", title: "brew-site · go", body: "Asks: Which account?",
+      url: `/bots/brew-site/tabs/main%3Abrew-site?message=${items[0]!.id}`,
+    }]));
   });
 });
