@@ -121,6 +121,8 @@ interface Attachment {
   companion?: boolean;
   /** The box runs automations' checks (its hello's `check` cap). */
   check?: boolean;
+  /** The box's machine may be frozen the moment it has nothing to do (its hello's `freeze` cap). */
+  freeze?: boolean;
   /** No conversation had a process as the box said hello: it started anew. */
   anew?: boolean;
   synced?: number;
@@ -2968,7 +2970,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), anew: frame.hot.length === 0 });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), anew: frame.hot.length === 0 });
     this.sql.exec("UPDATE projects SET fenced = 0, came_up = 1, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -3590,6 +3592,7 @@ export class Desk extends DurableObject<Env> {
     return {
       turns, lost: lostUntil !== null && lostUntil > Date.now(), asks: this.asksOf(project.name).length, checks, box,
       interactedAt: num(row.interacted_at), answeredAt, workDueAt: this.checks.dueAt(project.name),
+      freezable: socket !== null && !!attachment(socket).freeze,
     };
   }
 

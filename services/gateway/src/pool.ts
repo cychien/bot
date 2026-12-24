@@ -391,9 +391,10 @@ export function reported(state: CellState, machine: MachineName, report: Livenes
 /** Until when bots are held for new software on its way to them. */
 export type Updating = ReadonlyMap<MachineName, number>;
 
-/** When an idle bot may sleep. With nobody there it sleeps at once: what it was awake for is done. */
+/** When an idle bot may sleep. With nobody there it sleeps at once, if it can: what it was awake for is done. */
 export function sleepsAt(r: Resident, sleep: SleepSettings, updating: Updating): number {
-  return r.unattended ? Math.max(idleAt(r), updating.get(r.machine) ?? 0) : idleAt(r) + sleep.idleTimeoutMs;
+  const at = r.unattended && r.report?.freezable ? idleAt(r) : idleAt(r) + sleep.idleTimeoutMs;
+  return r.unattended ? Math.max(at, updating.get(r.machine) ?? 0) : at;
 }
 
 /** Bots to suspend now, each to be confirmed idle at its Desk first (`MachineSink.confirmIdle`):
@@ -586,7 +587,7 @@ function withResident(state: CellState, resident: Resident): CellState {
   return { ...state, residents };
 }
 
-function idleAt(r: Resident): number {
+export function idleAt(r: Resident): number {
   return r.idleSince ?? r.since;
 }
 

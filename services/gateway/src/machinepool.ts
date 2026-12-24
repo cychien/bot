@@ -29,6 +29,7 @@ import {
   alerts,
   awake,
   hasRoomFor,
+  idleAt,
   moved,
   movesAt,
   mute,
@@ -830,13 +831,13 @@ export class MachinePool extends DurableObject<Env> {
   }
 
   /** Release, suspend, and hand the freed slot to the head of the line. */
-  private async suspendOne(cell: Cell, machine: MachineName): Promise<void> {
+  private async suspendOne(cell: Cell, machine: MachineName, waitedMs = 0): Promise<void> {
     const ref = this.refs.get(machine)!;
     const p = this.provider(cell);
     if (this.leases.delete(machine)) await p.keepAwake(ref, null).catch(() => {});
     await p.suspend(ref);
     const resident = cell.state.residents.get(machine)!;
-    await this.endStretch(resident, Date.now());
+    await this.endStretch(resident, Date.now(), waitedMs);
     const done = suspended(cell.state, machine, this.share(cell), Date.now());
     cell.state = done.state;
     this.save(cell);
@@ -846,11 +847,12 @@ export class MachinePool extends DurableObject<Env> {
   /** An eviction chosen by `admit`: the victim's slot is already promised, so a busy answer only logs. */
   private async evict(cell: Cell, machine: MachineName): Promise<void> {
     const resident = cell.state.residents.get(machine)!;
+    const waitedMs = Date.now() - idleAt(resident);
     if ((await this.confirmIdle(resident)) === "busy") {
       console.log(JSON.stringify({ event: "pool.evict_busy", machine }));
       return;
     }
-    await this.suspendOne(cell, machine);
+    await this.suspendOne(cell, machine, waitedMs);
   }
 
   /** Every bot `toSuspend` names, each confirmed idle at its Desk first. All at once, as each takes seconds. */
@@ -868,6 +870,7 @@ export class MachinePool extends DurableObject<Env> {
   /** Its Desk is not asked about a `silent` one, as it may wait for good for work that the box had taken. */
   private async sleep(cell: Cell, machine: MachineName, silent: boolean): Promise<void> {
     const resident = cell.state.residents.get(machine)!;
+    const waitedMs = Date.now() - idleAt(resident);
     if (silent) console.log(JSON.stringify({ event: "pool.silent", machine }));
     const answer = silent ? "fenced" : await this.confirmIdle(resident);
     if (cell.state.residents.get(machine) !== resident) return;
@@ -877,7 +880,7 @@ export class MachinePool extends DurableObject<Env> {
     this.save(cell);
     if (answer === "busy") return;
     try {
-      await this.suspendOne(cell, machine);
+      await this.suspendOne(cell, machine, waitedMs);
     } catch (error) {
       if (cell.state.residents.get(machine) === next) {
         cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(machine, { ...resident, idleSince: Date.now() }) };
@@ -1071,7 +1074,8 @@ export class MachinePool extends DurableObject<Env> {
     }
   }
 
-  private async endStretch(resident: Resident, at: number): Promise<void> {
+  /** `waitedMs`: how long it was held with nothing to do, which the start and stop of its work do not include. */
+  private async endStretch(resident: Resident, at: number, waitedMs = 0): Promise<void> {
     const from = this.awakeFrom.get(resident.machine);
     this.awakeFrom.delete(resident.machine);
     this.sleepAgainAt.delete(resident.machine);
@@ -1081,7 +1085,7 @@ export class MachinePool extends DurableObject<Env> {
     await usage;
     if (from === undefined || !resident.owner) return;
     await ledger(this.env, resident.owner.account)
-      .observed(resident.owner.bot, resident.generation, from, at, resident.unattended)
+      .observed(resident.owner.bot, resident.generation, from, at, resident.unattended, waitedMs)
       .catch((error: unknown) => console.log(JSON.stringify({ event: "pool.meter_failed", machine: resident.machine, message: String(error) })));
   }
 

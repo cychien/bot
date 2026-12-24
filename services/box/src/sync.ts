@@ -8,6 +8,7 @@ import type { BotBundle } from "../../chat/src/config.ts";
 import type { BoxFrame } from "../../chat/src/wire.ts";
 import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities, manualSkills } from "./abilities.ts";
 import { BUCKY_RULES } from "./bucky.ts";
+import { freshFetch } from "./freshfetch.ts";
 import { ownerOnly } from "./invocation.ts";
 import { type BotHome, MEMORY_RULES, botHome, botIdentity, writeAtomic, writeSkill } from "./home.ts";
 import { type ManualSkills, mirrorManual } from "./manual.ts";
@@ -232,7 +233,7 @@ export class ConfigSync {
   private readonly abilities: AbilityHost | null;
 
   /** `abilities` null leaves abilities off this machine, for a box that cannot run skit. */
-  constructor(paths: SyncPaths, source: { url: URL; token: string }, report: (frame: SyncedReport) => void, applied: () => void, fetcher: typeof fetch = fetch, abilities: AbilityHost | null = null) {
+  constructor(paths: SyncPaths, source: { url: URL; token: string }, report: (frame: SyncedReport) => void, applied: () => void, fetcher: typeof fetch = freshFetch, abilities: AbilityHost | null = null) {
     this.paths = paths;
     this.source = source;
     this.report = report;

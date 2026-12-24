@@ -5,6 +5,7 @@ import { open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { ATTACHMENT_MAX_BYTES, type BuckyAnswer, type DeskFrame, type TurnId } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "./config.ts";
+import { freshFetch } from "./freshfetch.ts";
 
 type Desk = Pick<BoxConfig, "desk" | "botToken" | "project">;
 type Output = { name: string; bytes: Buffer<ArrayBuffer> };
@@ -26,7 +27,7 @@ const FOR_OWNER: Record<Problem, string> = {
   missing: "There is no such file in the bot's workspace now.",
 };
 
-export async function attachFile(config: Desk, turn: TurnId, path: string, fetcher: typeof fetch = fetch): Promise<BuckyAnswer> {
+export async function attachFile(config: Desk, turn: TurnId, path: string, fetcher: typeof fetch = freshFetch): Promise<BuckyAnswer> {
   const file = await readOutput(config.project.dir, path);
   if (typeof file === "string") return { ok: false, text: FOR_AGENT[file] };
   const sent = await upload(config, { turn }, turn, file, fetcher);
@@ -36,7 +37,7 @@ export async function attachFile(config: Desk, turn: TurnId, path: string, fetch
 }
 
 /** Uploads the file the owner opened a link to, or answers why not. The path may end in the line it points at. */
-export async function sendFile(config: Desk, ask: Pick<Extract<DeskFrame, { t: "file" }>, "id" | "path">, fetcher: typeof fetch = fetch): Promise<string | null> {
+export async function sendFile(config: Desk, ask: Pick<Extract<DeskFrame, { t: "file" }>, "id" | "path">, fetcher: typeof fetch = freshFetch): Promise<string | null> {
   const place = /:\d+(?::\d+)?$/;
   let file = await readOutput(config.project.dir, ask.path);
   if (file === "missing" && place.test(ask.path)) file = await readOutput(config.project.dir, ask.path.replace(place, ""));

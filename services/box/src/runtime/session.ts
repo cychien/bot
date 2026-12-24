@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { freshFetch } from "../freshfetch.ts";
 
 export interface Delivery {
   challenge: string;
@@ -50,7 +51,7 @@ export class MachineSession {
 
   private async renew() {
     this.pending = randomBytes(32).toString("hex");
-    const res = await fetch(this.url, {
+    const res = await freshFetch(this.url, {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
       headers: { authorization: "Bearer " + this.locator, "x-bucky-challenge": this.pending },
     });

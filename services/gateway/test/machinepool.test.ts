@@ -467,7 +467,7 @@ describe("the machine pool against Sprites", () => {
     const start = monthOf(Date.now()).end + 24 * 3600_000;
     let clock: ReturnType<typeof vi.spyOn>;
     const at = (seconds: number) => void clock.mockReturnValue(start + seconds * 1000);
-    const says = (generation: Generation, seq: number, over: Partial<LivenessReport> = {}) => pool().report(who("garden"), ref("garden"), report(generation, seq, over));
+    const says = (generation: Generation, seq: number, over: Partial<LivenessReport> = {}) => pool().report(who("garden"), ref("garden"), report(generation, seq, { freezable: true, ...over }));
     const used = async () => (await ledger(env as unknown as Env).meterState(FOUNDER, Date.now())).usedSeconds;
     /** The suspend ends at `seconds`. */
     const asleep = async (seconds: number) => {
@@ -488,6 +488,23 @@ describe("the machine pool against Sprites", () => {
       at(4);
       expect(await says(1, 2, { interactedAt: start - 60_000 })).toEqual({ generation: 1, held: false });
       await asleep(7);
+      expect(await used()).toBe(7);
+    });
+
+    it("gives a box that a freeze would hurt time to close its connections, at no active time", async () => {
+      const older = { freezable: undefined };
+      await pool().wake(who("garden"), ref("garden"), "automation", null);
+      at(3);
+      await says(1, 1, { busy: ["check"], ...older });
+      at(4);
+      await says(1, 2, older);
+      at(13);
+      await runDurableObjectAlarm(pool());
+      expect(fly.status.get("bot-garden")).toBe("running");
+      at(14);
+      const sleeping = runDurableObjectAlarm(pool());
+      await asleep(17);
+      await sleeping;
       expect(await used()).toBe(7);
     });
 
@@ -543,7 +560,7 @@ describe("the machine pool against Sprites", () => {
       expect(fly.status.get("bot-garden")).toBe("running");
       await phase("current");
       await vi.waitFor(() => expect(fly.status.get("bot-garden")).toBe("suspended"));
-      expect(await used()).toBeLessThanOrEqual(11);
+      expect(await used()).toBe(1);
       await run(2, 60);
       at(120);
       await runDurableObjectAlarm(pool());

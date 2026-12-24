@@ -332,7 +332,7 @@ describe("reports and sleep", () => {
 
   it("lets a bot that woke for a routine or an event sleep as soon as its work is done, unless a person came to it", () => {
     const woken = (why: Parameters<typeof admit>[2]) => admit(cell([resident("a")]), "a", why, null, SLEEP, SHARE, T).state;
-    const says = (s: CellState, seq: number, at: number, over: Partial<LivenessReport> = {}) => reported(s, "a", { ...idleReport(1, seq), ...over }, SLEEP, at).state;
+    const says = (s: CellState, seq: number, at: number, over: Partial<LivenessReport> = {}) => reported(s, "a", { ...idleReport(1, seq), freezable: true, ...over }, SLEEP, at).state;
     const sleepsNow = (s: CellState, at: number) => toSuspend(s, SLEEP, 0, at);
     for (const [why, busy] of [["automation", ["check"]], ["automation", ["turn", "session"]], ["event", ["turn", "session"]]] as const) {
       const working = says(woken(why), 1, T + 3_000, { busy, interactedAt: T - 60_000 });
@@ -340,6 +340,8 @@ describe("reports and sleep", () => {
       expect(sleepsNow(says(working, 2, T + 4_000, { interactedAt: T - 60_000 }), T + 4_000)).toEqual(["a"]);
     }
     const wait = T + 4_000 + SLEEP.idleTimeoutMs;
+    const older = says(woken("automation"), 1, T + 4_000, { freezable: undefined });
+    expect([sleepsNow(older, wait - 1), sleepsNow(older, wait)]).toEqual([[], ["a"]]);
     const attended: Record<string, CellState> = {
       "a person woke it": says(woken("message"), 1, T + 4_000),
       "a person came while it woke": says(woken("automation"), 1, T + 4_000, { interactedAt: T + 1_000 }),
@@ -368,7 +370,7 @@ describe("reports and sleep", () => {
   });
 
   it("holds a bot with nobody there while new software is on its way to it", () => {
-    const r = resident("a", { phase: "running", generation: 1, report: idleReport(1), idleSince: T, unattended: true });
+    const r = resident("a", { phase: "running", generation: 1, report: { ...idleReport(1), freezable: true }, idleSince: T, unattended: true });
     expect(sleepsAt(r, SLEEP, new Map())).toBe(T);
     const updating = new Map([["a", T + 60_000]]);
     expect(toSuspend(cell([r]), SLEEP, 0, T + 59_999, updating)).toEqual([]);

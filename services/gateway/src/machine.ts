@@ -166,6 +166,9 @@ export interface LivenessReport {
   interactedAt: number | null;
   answeredAt?: number | null;
   workDueAt: number | null;
+  /** The machine may be frozen the moment it has nothing to do. A box from before this keeps a connection open for a few
+   * seconds that a freeze would break. */
+  freezable?: boolean;
 }
 
 /** What the pool answers a report with: whether it now holds the machine's keep-awake lease. The Desk writes a turn

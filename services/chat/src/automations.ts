@@ -433,6 +433,7 @@ function instantOf(w: Wall, zone: string): number {
 const DAY_MS = 86_400_000;
 const HORIZON_DAYS = 366 * 9;
 
+/** `date` names the day by its UTC fields. */
 export function runsOn(cron: Cron, date: Date): boolean {
   if (!cron.months.has(date.getUTCMonth() + 1)) return false;
   const day = cron.days.has(date.getUTCDate());

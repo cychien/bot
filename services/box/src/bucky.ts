@@ -46,7 +46,7 @@ function missingVersion(call: BuckyCall): boolean {
 
 /** Forward one call and return the Desk's answer. A Desk that cannot be reached is an error the model is told to
  * report, never a silent success. */
-export async function forward(desk: URL, botToken: string, call: BuckyCall, fetcher: typeof fetch = fetch): Promise<BuckyAnswer> {
+export async function forward(desk: URL, botToken: string, call: BuckyCall, fetcher: typeof fetch): Promise<BuckyAnswer> {
   if (missingVersion(call)) return { ok: false, text: "Check list_settings. Set ifVersion on change to the current item's version for edits and removals, or null for a new key." };
   try {
     const res = await fetcher(changeUrl(desk), {
