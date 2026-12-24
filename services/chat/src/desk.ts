@@ -3585,12 +3585,11 @@ export class Desk extends DurableObject<Env> {
     const box = socket !== null ? (json<string[] | null>(row.box_busy) ?? ["box"]) : [];
     // The box takes the bot's settings first, then the work that waits for them.
     if (socket && row.rev && attachment(socket).config && attachment(socket).synced !== row.rev && this.waiting(project.name)) box.push("settings");
-    const due = this.sql.exec("SELECT MIN(next_due) AS at FROM automations WHERE bot = ? AND enabled = 1", project.name).one();
     const answeredAt = Number(row.fenced) === 0 && this.inFront(project.name) ? num(row.answered_at) : null;
     const checks = socket !== null ? this.checks.waiting(project.name) : 0;
     return {
       turns, lost: lostUntil !== null && lostUntil > Date.now(), asks: this.asksOf(project.name).length, checks, box,
-      interactedAt: num(row.interacted_at), answeredAt, workDueAt: num(due.at),
+      interactedAt: num(row.interacted_at), answeredAt, workDueAt: this.checks.dueAt(project.name),
     };
   }
 

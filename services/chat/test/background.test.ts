@@ -115,6 +115,14 @@ describe("a wake for work that nobody waits for", () => {
 });
 
 describe("what the pool hears of background work", () => {
+  it("is when its computer is needed next, which a check in the cloud never does", async () => {
+    const box = await idle(routine("seats", "5-59/5 * * * *", { check: "() => null" }));
+    expect((await reports()).at(-1)!.workDueAt).toBeNull();
+    for (const change of [routine("tickets", "30 * * * *", { check: "#!/bin/sh\nls" }), routine("report", "20 * * * *")]) expect((await owner(change)).error).toBeUndefined();
+    await synced(box);
+    expect(new Date((await reports()).at(-1)!.workDueAt!).getUTCMinutes()).toBe(20);
+  });
+
   it("is that a person came, once they open a terminal beside a run", async () => {
     await idle(routine());
     const phone = await device();

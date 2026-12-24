@@ -56,6 +56,11 @@ export class Checks {
     return this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM checks c ${AUTOMATION} WHERE c.bot = ? AND ${ON_COMPUTER}`, bot).one().n;
   }
 
+  /** When a schedule needs the bot's computer next. */
+  dueAt(bot: string): number | null {
+    return this.sql.exec<{ at: number | null }>(`SELECT MIN(a.next_due) AS at FROM automations a WHERE a.bot = ? AND a.enabled = 1 AND ifnull(${ON_COMPUTER}, 1)`, bot).one().at;
+  }
+
   /** The automations with one that the cloud has yet to answer. */
   inCloud(): { bot: string; automation: string }[] {
     return this.sql.exec<{ bot: string; automation: string }>(`SELECT DISTINCT c.bot, c.automation FROM checks c ${AUTOMATION} WHERE NOT ${ON_COMPUTER}`).toArray();

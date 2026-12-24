@@ -559,6 +559,15 @@ describe("a check the bot writes", () => {
     expect((await owner(tickets({ check: "() => { throw new Error('later'); }" }))).error).toBeUndefined();
   });
 
+  it("is not saved once the owner stopped the turn that asked for it", async () => {
+    const box = await ask(CAPS);
+    const answer = change(tickets({ check: "() => scheduler.wait(500)" }));
+    await new Promise((later) => setTimeout(later, 100));
+    await box.durable({ t: "finished", turn: "c:c1", outcome: { kind: "stopped" }, reply: "", usage: null, at: now() });
+    expect(await answer).toEqual({ ok: false, text: "This turn is over, so nothing was saved." });
+    expect(await rows("SELECT id FROM automations")).toEqual([]);
+  });
+
   it("only has to start when it needs an event", async () => {
     await runInDurableObject(desk(env), (_, state) => {
       state.storage.sql.exec("INSERT INTO connections (bot, id, provider, label, can_ask, at) VALUES ('brew-site', 'slack', 'slack', 'Garden Co', '[]', 0)");
