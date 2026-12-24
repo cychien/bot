@@ -69,6 +69,7 @@ const COLUMNS = [
   ["projects", "wake", "TEXT"],
   ["projects", "answered_rings", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "lost_at", "INTEGER"],
+  ["projects", "came_up", "INTEGER NOT NULL DEFAULT 1"],
   ["projects", "interacted_at", "INTEGER"],
   ["projects", "answered_at", "INTEGER"],
   ["projects", "opened_at", "INTEGER"],

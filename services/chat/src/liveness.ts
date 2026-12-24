@@ -7,6 +7,8 @@ import type { Generation, LivenessReport } from "../../gateway/src/machine";
 export interface DeskFacts {
   /** Turns sent to the box and still in flight. */
   turns: number;
+  /** A box that nobody can reach may still work on its turns. It gets a while to come back, at no active time. */
+  lost: boolean;
   /** What a person waits for from the machine: its screen, or a file. */
   asks: number;
   checks: number;
@@ -21,7 +23,8 @@ export interface DeskFacts {
 }
 
 export function busyReasons(facts: DeskFacts): string[] {
-  return [...new Set([...(facts.turns > 0 ? ["turn"] : []), ...(facts.asks > 0 ? ["ask"] : []), ...(facts.checks > 0 ? ["check"] : []), ...facts.box])].sort();
+  const { turns, lost, asks, checks, box } = facts;
+  return [...new Set([...(turns > 0 ? ["turn"] : []), ...(lost ? ["lost"] : []), ...(asks > 0 ? ["ask"] : []), ...(checks > 0 ? ["check"] : []), ...box])].sort();
 }
 
 /** The report for the pool, or null when it would tell the pool nothing new for this generation. */

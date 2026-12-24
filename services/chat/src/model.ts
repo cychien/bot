@@ -192,11 +192,12 @@ export const DOORBELL_TRIES = 3;
 /** How often a bot is rung once its first tries went by, or while the pool holds it in line: the pool says `admitted`
  * when its turn comes, so there this only covers a lost word. */
 export const SLOW_RING_MS = 60_000;
+const HOUR_MS = 3_600_000;
 
-export function reach(connected: boolean, rangAt: number | null, limitedUntil: number | null, now: number): Reach {
+export function reach(connected: boolean, rangAt: number | null, limitedUntil: number | null, now: number, againMs = RING_AGAIN_MS): Reach {
   if (limitedUntil !== null && limitedUntil > now) return { kind: "limited", until: limitedUntil };
   if (connected) return { kind: "send" };
-  return { kind: "ring", ringAgain: rangAt === null || now - rangAt >= RING_AGAIN_MS };
+  return { kind: "ring", ringAgain: rangAt === null || now - rangAt >= againMs };
 }
 
 /** A bot that something waits for while its box has no link, as the Desk rings for it. */
@@ -215,16 +216,22 @@ export interface Ringing {
   told: "unreachable" | "paused" | null;
 }
 
+/** How long a bot that was rung is let be. A ring that its machine answers holds that awake at its host's cost, so once
+ * its owner knows that the box says nothing, it is tried after an hour, then two, and in the end once a day. */
+export function ringEvery({ answered, told }: Pick<Ringing, "answered" | "told">): number {
+  if (told !== "unreachable" || answered < DOORBELL_TRIES) return RING_AGAIN_MS;
+  return Math.min(24, 2 ** (answered - DOORBELL_TRIES)) * HOUR_MS;
+}
+
 /** What comes next for it, `at` null for a first ring: another ring, word to its owner, or both. Null once only its
- * owner can start it again. A ring that nobody answers costs nothing, so those go on for as long as the work waits. An
- * answered one holds a machine awake at its host's cost, so a box that says nothing gets DOORBELL_TRIES of them. */
+ * owner can start it again. A ring that nobody answers costs nothing, so those go on for as long as the work waits. */
 export function nextRing(bot: Ringing): { at: number | null; ring: boolean; tell: boolean } | null {
   if (bot.told === "paused") return null;
   const silent = !bot.inLine && bot.answered >= DOORBELL_TRIES;
+  if (silent && !bot.work) return null;
   const tell = bot.work && bot.told === null && !bot.inLine && (silent || bot.rings >= DOORBELL_TRIES);
-  if (silent && !tell) return null;
-  const slow = bot.inLine || (bot.rings > DOORBELL_TRIES && !tell);
-  return { at: bot.rangAt === null ? null : bot.rangAt + (slow ? SLOW_RING_MS : RING_AGAIN_MS), ring: !silent, tell };
+  const slow = bot.inLine || (!silent && !tell && bot.rings > DOORBELL_TRIES);
+  return { at: bot.rangAt === null ? null : bot.rangAt + (slow ? SLOW_RING_MS : ringEvery(bot)), ring: !(silent && tell), tell };
 }
 
 /** The turn after a durable frame from its box. Monotonic by RANK: a frame that would move a turn back or sideways (a

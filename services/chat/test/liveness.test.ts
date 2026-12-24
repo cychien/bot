@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { confirmIdle, interacted, livenessReport } from "../src/liveness";
 
-const idle = { turns: 0, asks: 0, checks: 0, box: [], interactedAt: null, answeredAt: null, workDueAt: null };
+const idle = { turns: 0, lost: false, asks: 0, checks: 0, box: [], interactedAt: null, answeredAt: null, workDueAt: null };
 
 describe("the Desk's liveness report", () => {
   it("merges the Desk's turns with the box's own reasons, sorted, and counts seq on", () => {
     expect(livenessReport({ ...idle, turns: 2, box: ["session", "land"] }, 3, null)).toEqual({ generation: 3, seq: 1, busy: ["land", "session", "turn"], interactedAt: null, answeredAt: null, workDueAt: null });
+  });
+
+  it("names the turns of a box that is lost apart from work, as that alone is active time", () => {
+    expect(livenessReport({ ...idle, lost: true }, 3, null)).toMatchObject({ busy: ["lost"] });
   });
 
   it("says nothing new as nothing, and a new generation as a report", () => {
