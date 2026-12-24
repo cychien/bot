@@ -12,7 +12,7 @@ import type { CardView } from "../../src/clientwire";
 import { cardAction, explain } from "./api";
 import { pickedOptions } from "./cardAnswer";
 import { CheckIcon, GitMergeIcon, GitPullRequestIcon } from "@hugeicons/core-free-icons";
-import { ButtonAnchor } from "./ui/button";
+import { Button, ButtonAnchor } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
 import { Checkbox } from "./ui/field";
@@ -132,9 +132,9 @@ const { registry } = defineRegistry(catalog, {
         </a>
       ) : null,
     Button: ({ props, emit }) => (
-      <button className={props.tone === "primary" ? "primary" : props.tone === "danger" ? "primary danger" : "quiet"} disabled={props.disabled === true} onClick={() => emit("press")}>
+      <Button variant={props.tone === "primary" || props.tone === "danger" ? props.tone : "secondary"} size="sm" disabled={props.disabled === true} onClick={() => emit("press")}>
         {shown(props.label)}
-      </button>
+      </Button>
     ),
     TextInput: ({ props, bindings }) => {
       const [value, setValue] = useBoundProp<string>(props.value as string | undefined, bindings?.value);
@@ -227,9 +227,9 @@ const { registry } = defineRegistry(catalog, {
               {o}
             </label>
           ))}
-          <button className="primary" disabled={picked.length === 0 || answer !== null} onClick={() => emit("choose")}>
+          <Button variant="primary" size="sm" className="self-end" disabled={picked.length === 0 || answer !== null} onClick={() => emit("choose")}>
             Send
-          </button>
+          </Button>
         </div>
       );
     },
