@@ -134,6 +134,16 @@ describe("what the pool hears of background work", () => {
     expect((await reports()).at(-1)).toMatchObject({ interactedAt: now() });
   });
 
+  it("is whether its machine may be frozen the moment it has nothing to do, as the box says", async () => {
+    await waking(1);
+    for (const [caps, freezable] of [[CAPS, undefined], [[...CAPS, "freeze"], true]] as const) {
+      const box = await Box.connect("bot-brew", { caps: [...caps] });
+      await box.send({ t: "busy", why: [] });
+      expect((await reports()).at(-1)).toMatchObject({ busy: [] });
+      expect((await reports()).at(-1)!.freezable).toBe(freezable);
+    }
+  });
+
   it("is nothing before the box is there, as a machine with nothing to do goes right back to sleep", async () => {
     await asleep(routine(), routine("other", "6 * * * *"));
     const before = (await reports()).length;

@@ -34,22 +34,36 @@ function machine({ available = 750, used = 870, files = 0, mapped = 0, lateMs = 
 }
 
 describe("connections", () => {
-  const listed = [
-    '0      0        172.16.8.206:58228    172.66.0.218:443   users:(("node",pid=2585,fd=23))',
-    '0      0        172.16.8.206:58230    172.66.0.218:443   users:(("node",pid=25850,fd=23))',
-    '0      0   [2605:4c40::2]:40312 [2606:4700::1111]:443   users:(("node",pid=2585,fd=31))',
-    "",
-  ].join("\n");
+  const line = (pid: number, from: string, to: string, lastsnd: number, lastrcv: number) =>
+    `0      0      ${from}    ${to} users:(("node-MainThread",pid=${pid},fd=21)) cubic wscale:13,7 rto:208 rtt:6.612/10.834 busy:44ms lastsnd:${lastsnd} lastrcv:${lastrcv} lastack:${lastrcv} pacing_rate 33584872bps minrtt:1.305\n`;
+  const [FROM, TO, FROM6, TO6] = ["172.16.8.206:58228", "172.66.0.218:443", "[2605:4c40::2]:40312", "[2606:4700::1111]:443"];
 
   test("of one process end before a sleep, and those of no other", async () => {
     const ended: string[][] = [];
-    await endConnections(2585, async () => listed, async (...connection) => void ended.push(connection));
-    assert.deepEqual(ended, [["172.16.8.206:58228", "172.66.0.218:443"], ["[2605:4c40::2]:40312", "[2606:4700::1111]:443"]]);
+    const listed = line(2585, FROM, TO, 780, 728) + line(25850, FROM, TO, 780, 728) + line(2585, FROM6, TO6, 900, 610);
+    await endConnections(2585, never, async () => listed, async (...connection) => void ended.push(connection));
+    assert.deepEqual(ended, [[FROM, TO], [FROM6, TO6]]);
   });
 
-  test("stay where the machine cannot list them", async () => {
-    await endConnections(process.pid, async () => "", async () => assert.fail("ended one"));
-    await endConnections(process.pid);
+  test("end once their last answer is in, not before", async () => {
+    const seen = [line(1, FROM, TO, 276, 276), line(1, FROM, TO, 604, 4), line(1, FROM, TO, 1_100, 500)];
+    let looks = 0;
+    let endedAt = 0;
+    await endConnections(1, never, async () => seen[looks++]!, async () => void (endedAt = looks));
+    assert.deepEqual([looks, endedAt], [3, 3]);
+  });
+
+  test("stay while something still comes in, which holds the sleep only for a while", async () => {
+    const from = Date.now();
+    await endConnections(1, never, async () => line(1, FROM, TO, 9_000, 3), async () => assert.fail("ended a download"));
+    assert(Date.now() - from < 4_000);
+  });
+
+  test("stay once work comes, and where the machine cannot list them", async () => {
+    const keep = async () => assert.fail("ended one");
+    await endConnections(1, AbortSignal.abort(), async () => line(1, FROM, TO, 780, 728), keep);
+    await endConnections(1, never, async () => "", keep);
+    await endConnections(process.pid, never);
   });
 });
 

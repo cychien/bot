@@ -18,6 +18,9 @@ const DROP_MS = 5_000;
 const CLEAR_MS = 10_000;
 /** The platform looks at a machine's memory every few seconds. */
 const ROOM_MS = 5_000;
+/** Nothing sent or received on a connection for this long: whatever was asked there has its answer. */
+const QUIET_MS = 500;
+const ANSWERS_MS = 3_000;
 /** The platform lends a machine little more memory than it uses, and gives gigabytes once less than half a gigabyte is
  * left. */
 const SCARCE_MB = 440;
@@ -118,17 +121,23 @@ export async function readBack(reads: readonly string[], certificates = CERTIFIC
 }
 
 const connections = () =>
-  new Promise<string>((done) => void execFile("ss", ["-Htnp", "state", "established", "( dport = :443 )"], { timeout: DROP_MS }, (_error, listed) => done(listed)));
+  new Promise<string>((done) => void execFile("ss", ["-HtnpiO", "state", "established", "( dport = :443 )"], { timeout: DROP_MS }, (_error, listed) => done(listed)));
 const endConnection = (from: string, to: string) => run("sudo", ["-n", "ss", "-K", "-tn", "src", from, "dst", to], DROP_MS);
 
-/** Ends the connections that the process `pid` leaves open to other machines: after a long sleep, whatever it asks first
- * on one would fail. For a launcher from before `freshFetch`, as no release replaces the launcher. */
-export async function endConnections(pid: number, list = connections, end = endConnection): Promise<void> {
-  const open = (await list()).split("\n").filter((line) => line.includes(`pid=${pid},`));
-  await Promise.all(open.map((line) => {
-    const [, , from, to] = line.trim().split(/\s+/);
-    return end(from!, to!);
-  }));
+/** Lets the process `pid` finish what it asks other machines, then ends the connections it leaves open: after a long sleep,
+ * whatever it asks first on one would fail. For a launcher from before `freshFetch`, as no release replaces the launcher. */
+export async function endConnections(pid: number, signal: AbortSignal, list = connections, end = endConnection): Promise<void> {
+  const until = Date.now() + ANSWERS_MS;
+  while (!signal.aborted) {
+    const open = (await list()).split("\n").filter((line) => line.includes(`pid=${pid},`));
+    const quiet = open.filter((line) => ["lastsnd", "lastrcv"].every((last) => Number(line.split(` ${last}:`)[1]?.split(" ")[0] ?? QUIET_MS) >= QUIET_MS));
+    await Promise.all(quiet.map((line) => {
+      const [, , from, to] = line.trim().split(/\s+/);
+      return end(from!, to!);
+    }));
+    if (quiet.length === open.length || Date.now() >= until) return;
+    await delay(LOOK_MS);
+  }
 }
 
 export interface Harnesses {

@@ -214,7 +214,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     await desktop.rest().catch((error) => console.error("box: desktop:", error));
     await getReady(supervisor, signal);
     if (!signal.aborted) await gatewayAuth?.leave();
-    if (!signal.aborted && retire) await endConnections(process.ppid);
+    if (retire) await endConnections(process.ppid, signal);
     resting = null;
     link.sendOffer({ t: "rested", ...((await mayRestart(supervisor.pids())) ? { restartable: true } : {}) });
   };
