@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import type { AbilityView, FieldView, StepView } from "../../src/abilities";
 import type { ConfigValue } from "../../src/abilityFormat";
 import type { Change, Settings } from "../../src/config";
+import type { Apply } from "./api";
 import { type AbilityReturn, settingsSteps } from "./abilitySettings";
 import { APPS, type ConnectionAccounts, ConnectionTitle, useConnectionSetup } from "./Connections";
 import { abilityImage } from "./rowImages";
@@ -23,14 +24,14 @@ interface AbilityDialogProps {
   enabled: boolean;
   offline: boolean;
   busy: boolean;
-  problem: string | null;
-  apply: (change: Change) => Promise<boolean>;
+  apply: Apply;
 }
 
-export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, accounts, enabled, offline, busy, problem, apply }: AbilityDialogProps) {
+export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, accounts, enabled, offline, busy, apply }: AbilityDialogProps) {
   const form = useId();
   const bot = info.scope;
   const [draft, setDraft] = useState<Record<string, ConfigValue>>(resume?.draft ?? {});
+  const [problem, setProblem] = useState<string | null>(null);
   const values = ability.config?.values ?? {};
   const changed = Object.keys(draft).some((key) => JSON.stringify(draft[key]) !== JSON.stringify(values[key] ?? null));
   const steps = settingsSteps(ability);
@@ -44,14 +45,23 @@ export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, ac
 
   function close() {
     setDraft({});
+    setProblem(null);
     setup.back();
     onClose();
   }
 
+  async function submit(change: Change) {
+    setProblem(null);
+    const refused = await apply(change);
+    if (refused === null) return true;
+    setProblem(refused);
+    return false;
+  }
+
+  const put = (config: Record<string, ConfigValue>) => submit({ op: "put", item: { kind: "ability", key: ability.id, body: { version: ability.latest, config } } });
+
   async function save() {
-    if (disabled || !changed) return;
-    const body = { version: ability.latest, config: { ...values, ...draft } };
-    if (await apply({ op: "put", item: { kind: "ability", key: ability.id, body } })) close();
+    if (!disabled && changed && (await put({ ...values, ...draft }))) close();
   }
 
   function connection(step: StepView) {
@@ -99,7 +109,7 @@ export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, ac
       footer={app ? null : (
         <>
           <Button variant="danger-ghost" className="-ml-3 mr-auto" disabled={disabled} aria-label={`Remove ${ability.name}`} onClick={async () => {
-            if (await apply({ op: "remove", kind: "ability", key: ability.id })) close();
+            if (await submit({ op: "remove", kind: "ability", key: ability.id })) close();
           }}>Remove</Button>
           {changed ? (
             <>
@@ -117,7 +127,7 @@ export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, ac
           {enabled && ability.installed !== ability.latest && (
             <div className="flex items-center gap-3 text-13 text-ink-2">
               <span className="flex-1">Version {ability.latest} is available. You have {ability.installed}.</span>
-              <Button size="sm" disabled={disabled} onClick={() => void apply({ op: "put", item: { kind: "ability", key: ability.id, body: { version: ability.latest, config: values } } })}>Update</Button>
+              <Button size="sm" disabled={disabled} onClick={() => void put(values)}>Update</Button>
             </div>
           )}
           {steps.length > 0 && (

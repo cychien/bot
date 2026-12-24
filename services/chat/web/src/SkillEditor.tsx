@@ -1,6 +1,7 @@
 import { Delete02Icon, File01Icon, FileCodeIcon, FileUploadIcon, Folder01Icon, PencilEdit02Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { type ChangeEvent, lazy, Suspense, useEffect, useId, useRef, useState } from "react";
 import type { Change, Item } from "../../src/config";
+import type { Apply } from "./api";
 import { MAX_SKILL_FILES, parseSkill, SKILL_NAME, type SkillFile } from "../../src/skill";
 import { editableSkillFiles, filePathProblem, supportingFiles } from "./skillImport";
 import { Button, IconButton } from "./ui/button";
@@ -20,8 +21,7 @@ type Props = {
   skills: Extract<Item, { kind: "skill" }>[];
   busy: boolean;
   offline: boolean;
-  error: string | null;
-  apply: (change: Change) => Promise<boolean>;
+  apply: Apply;
   onClose: () => void;
 };
 
@@ -31,7 +31,7 @@ function sameFiles(a: SkillFile[], b: SkillFile[]) {
   return a.length === b.length && a.every((file, i) => file.path === b[i].path && file.text === b[i].text);
 }
 
-export function SkillEditor({ initial, skills, busy, offline, error, apply, onClose }: Props) {
+export function SkillEditor({ initial, skills, busy, offline, apply, onClose }: Props) {
   const id = useId();
   const upload = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(initial.key);
@@ -40,7 +40,6 @@ export function SkillEditor({ initial, skills, busy, offline, error, apply, onCl
   const [action, setAction] = useState<Action | null>(null);
   const [reading, setReading] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
   const [language, setLanguage] = useState("");
   const visible = editableSkillFiles(files);
   const current = visible.find(file => file.path === path)!;
@@ -66,7 +65,6 @@ export function SkillEditor({ initial, skills, busy, offline, error, apply, onCl
 
   function update(next: SkillFile[], active = path) {
     setProblem(null);
-    setFailed(false);
     setFiles(next);
     select(active);
   }
@@ -100,9 +98,9 @@ export function SkillEditor({ initial, skills, busy, offline, error, apply, onCl
 
   async function submit(change: Change) {
     setProblem(null);
-    setFailed(false);
-    if (await apply(change)) onClose();
-    else setFailed(true);
+    const refused = await apply(change);
+    if (refused === null) onClose();
+    else setProblem(refused);
   }
 
   function save() {
@@ -123,7 +121,6 @@ export function SkillEditor({ initial, skills, busy, offline, error, apply, onCl
     if (action === "discard") onClose();
   }
 
-  const message = problem ?? (failed ? error || "Could not save. Check the connection and try again." : null);
   const addFiles = (
     <>
       <IconButton icon={FileUploadIcon} label="Upload files" disabled={locked || full} onClick={() => upload.current?.click()} className="max-sm:size-8" />
@@ -215,7 +212,7 @@ export function SkillEditor({ initial, skills, busy, offline, error, apply, onCl
         </div>
         {full && <span className="text-12 text-ink-3">This skill has reached the {MAX_SKILL_FILES}-file limit.</span>}
         {stale && <p role="alert" className="m-0 text-13 text-bad">This skill changed elsewhere. Copy any edits you want to keep, then reopen the skill.</p>}
-        {message && <p role="alert" className="m-0 text-13 text-bad [overflow-wrap:anywhere]">{message}</p>}
+        {problem && <p role="alert" className="m-0 text-13 text-bad [overflow-wrap:anywhere]">{problem}</p>}
       </form>
       {(action === "add" || action === "rename") && (
         <FilePathDialog

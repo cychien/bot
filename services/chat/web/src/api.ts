@@ -156,6 +156,10 @@ export function botInfo(scope: string): Promise<Settings> {
   return call("GET", `/v1/client/bots/${encodeURIComponent(scope)}/info`);
 }
 
+/** Saves a change, or says why it was refused, for whoever asked for it to show. */
+export type Apply = (change: Change) => Promise<string | null>;
+export const COULD_NOT_SAVE = "Could not save. Check the connection and try again.";
+
 export function changeInfo(scope: string, base: number, change: Change): Promise<Settings> {
   return call("POST", `/v1/client/bots/${encodeURIComponent(scope)}/info`, { request: crypto.randomUUID(), base, change });
 }

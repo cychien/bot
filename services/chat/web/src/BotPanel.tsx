@@ -11,7 +11,7 @@ import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } f
 import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire";
 import type { Change, Profile, Settings, Version } from "../../src/config";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
-import { ApiError, botInfo, changeInfo, plan } from "./api";
+import { ApiError, type Apply, botInfo, changeInfo, COULD_NOT_SAVE, plan } from "./api";
 import { RETURN_KEY, returningAbility } from "./abilitySettings";
 import { Automations } from "./Automations";
 import { connectionLink, Connections } from "./Connections";
@@ -128,20 +128,22 @@ export function BotPanel(props: BotPanelProps) {
     setInfo(current => current && (current.rev > next.rev || (stale && current.rev === next.rev)) ? current : next);
   }
 
-  async function apply(change: Change): Promise<boolean> {
-    if (!info) return false;
+  async function apply(change: Change): Promise<string | null> {
+    if (!info) return COULD_NOT_SAVE;
     setBusy(true);
     setProblem(null);
     try {
       receive(await changeInfo(bot.id, info.rev, change));
-      return true;
+      return null;
     } catch (error) {
-      setProblem(error instanceof ApiError ? error.message : "Could not save. Check the connection and try again.");
-      return false;
+      return error instanceof ApiError ? error.message : COULD_NOT_SAVE;
     } finally {
       setBusy(false);
     }
   }
+
+  /** A switch has no room for bad news, so the page shows it. */
+  const toggle = async (change: Change) => setProblem(await apply(change));
 
   return (
     <section aria-label={`About ${bot.name}`} className="flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
@@ -181,20 +183,20 @@ export function BotPanel(props: BotPanelProps) {
         ) : section === "about" ? (
           <About {...props} info={info} busy={busy} apply={apply} />
         ) : section === "automations" ? (
-          <Automations bot={bot.id} info={info} offline={offline} busy={busy} error={problem} apply={apply} onOpenSession={props.onOpenSession} />
+          <Automations bot={bot.id} info={info} offline={offline} busy={busy} apply={apply} onToggle={toggle} onOpenSession={props.onOpenSession} />
         ) : section === "connections" ? (
           <Connections bot={bot.id} info={info} offline={offline} onInfo={receive} link={link} />
         ) : section === "memory" ? (
-          <Memory info={info} offline={offline} busy={busy} problem={problem} apply={apply} />
+          <Memory info={info} offline={offline} busy={busy} apply={apply} />
         ) : (
-          <Skills info={info} onInfo={receive} resume={resume} offline={offline} busy={busy} apply={apply} problem={problem} />
+          <Skills info={info} onInfo={receive} resume={resume} offline={offline} busy={busy} apply={apply} onToggle={toggle} />
         )}
       </div>
     </section>
   );
 }
 
-function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (change: Change) => Promise<boolean> }) {
+function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: Apply }) {
   const { bot, working, offline, info, busy, apply, onHarness, onAvatar, onDelete } = props;
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -280,10 +282,12 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: (c
         onClose={() => setEditing(false)}
         onSave={async (next, harness, picture) => {
           const changed = next.name !== profile.name || next.job !== profile.job;
-          if (changed && !(await apply({ op: "put", item: { kind: "profile", key: "", body: next } }))) return;
-          if (harness !== bot.harness && !onHarness(harness)) return;
+          const refused = changed ? await apply({ op: "put", item: { kind: "profile", key: "", body: next } }) : null;
+          if (refused !== null) return refused;
+          if (harness !== bot.harness && !onHarness(harness)) return COULD_NOT_SAVE;
           if (picture) onAvatar(picture.image);
           setEditing(false);
+          return null;
         }}
       />
       <Dialog
@@ -388,7 +392,8 @@ function EditBot({
   busy: boolean;
   offline: boolean;
   onClose: () => void;
-  onSave: (profile: Profile, harness: HarnessId, picture: { image: string | null } | null) => Promise<void>;
+  /** Says why it was refused, or null once it is saved. */
+  onSave: (profile: Profile, harness: HarnessId, picture: { image: string | null } | null) => Promise<string | null>;
 }) {
   const id = useId();
   const [draft, setDraft] = useState(profile);
@@ -396,9 +401,11 @@ function EditBot({
   const blocked = offline || !draft.name.trim() || agent.blocked;
   const [picture, setPicture] = useState<{ image: string | null } | null>(null);
   const [pictureProblem, setPictureProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    setProblem(null);
     setDraft(profile);
     setPicture(null);
     setPictureProblem(null);
@@ -427,7 +434,8 @@ function EditBot({
         onSubmit={(e) => {
           e.preventDefault();
           if (busy || blocked || !agent.value) return;
-          void onSave({ name: draft.name.trim(), job: draft.job.trim() }, agent.value, picture);
+          setProblem(null);
+          void onSave({ name: draft.name.trim(), job: draft.job.trim() }, agent.value, picture).then(setProblem);
         }}
       >
         <div className="flex items-end gap-3.5">
@@ -439,6 +447,7 @@ function EditBot({
         {pictureProblem && <p className="m-0 text-12 text-bad">{pictureProblem}</p>}
         <RoleField value={draft.job} onChange={(job) => setDraft({ ...draft, job })} />
         <DefaultAgentField agent={agent} disabled={busy || offline} hint="New sessions start with this agent." />
+        {problem && <Problem>{problem}</Problem>}
       </form>
     </Dialog>
   );

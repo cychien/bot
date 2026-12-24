@@ -1,6 +1,7 @@
 import { Delete02Icon, MoreHorizontalIcon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 import type { Change, Item, Settings } from "../../src/config";
+import type { Apply } from "./api";
 import { MEMORY_TEXT_LIMIT, MEMORY_TITLE_LIMIT } from "../../src/wire";
 import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
@@ -14,15 +15,14 @@ type Props = {
   info: Settings;
   offline: boolean;
   busy: boolean;
-  problem: string | null;
-  apply: (change: Change) => Promise<boolean>;
+  apply: Apply;
 };
 
-export function Memory({ info, offline, busy, problem, apply }: Props) {
+export function Memory({ info, offline, busy, apply }: Props) {
   const id = useId();
   const [selected, setSelected] = useState<Entry | null>(null);
   const [draft, setDraft] = useState({ title: "", text: "", deleting: false });
-  const [failed, setFailed] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const recent = new Map(info.history.filter((v) => v.kind === "memory").reverse().map((v) => [v.key, v.id]));
   const entries = info.items.filter((i) => i.kind === "memory").sort((a, b) => (recent.get(b.key) ?? 0) - (recent.get(a.key) ?? 0));
   const original = selected?.body;
@@ -35,7 +35,7 @@ export function Memory({ info, offline, busy, problem, apply }: Props) {
   const disabled = offline || busy || stale || (!deleting && (!title || !text || unchanged));
 
   function open(entry: Entry, mode: "edit" | "delete") {
-    setFailed(false);
+    setProblem(null);
     setDraft({ ...entry.body, deleting: mode === "delete" });
     setSelected(entry);
   }
@@ -43,12 +43,12 @@ export function Memory({ info, offline, busy, problem, apply }: Props) {
   async function submit() {
     if (!selected || disabled) return;
     const { key } = selected;
-    setFailed(false);
-    const saved = await apply(deleting
+    setProblem(null);
+    const refused = await apply(deleting
       ? { op: "remove", kind: "memory", key }
       : { op: "put", item: { kind: "memory", key, body: { ...selected.body, title, text } } });
-    if (saved) setSelected(null);
-    else setFailed(true);
+    if (refused === null) setSelected(null);
+    else setProblem(refused);
   }
 
   return (
@@ -107,7 +107,7 @@ export function Memory({ info, offline, busy, problem, apply }: Props) {
             </>
           )}
           {stale ? <Problem>This memory changed. Close this window to see the latest version.</Problem>
-            : failed && problem ? <Problem>{problem}</Problem> : null}
+            : problem && <Problem>{problem}</Problem>}
         </form>
       </Dialog>
     </Group>
