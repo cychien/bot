@@ -157,9 +157,10 @@ export type DeskFrame =
   /** The answer to the box's `companion`: the Companion to dial, or null when no computer that lends it is there. */
   | { t: "companion-link"; wants: Lent; ticket: string | null };
 
-/** What an owner can lend their bots from the computer in front of them: its internet connection. */
+/** What an owner can lend their bots from the computer in front of them: its internet connection, and a Chrome for each
+ * bot that runs there. */
 export type Lent = (typeof LENT)[number];
-const LENT = ["network"] as const;
+const LENT = ["network", "chrome"] as const;
 
 /** One message said in a terminal, as the harness's transcript has it. `id` is the harness's own. */
 export interface BackfillMessage {
@@ -382,8 +383,9 @@ export type BoxFrame =
   /** Not durable: whether this Sprite holds the library at `commit` now; `detail` says why not. */
   | { t: "library"; commit: string; ok: boolean; detail: string | null }
   /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push.
-   * `context` is what the owner needs to know to answer, in Markdown. */
-  | { t: "ask"; seq: number; turn: TurnId; question: string; context?: string; options: string[]; multi: boolean; screen?: true }
+   * `context` is what the owner needs to know to answer, in Markdown. What they have to do first waits on the bot's
+   * `screen`, or in its `chrome` on their own computer. */
+  | { t: "ask"; seq: number; turn: TurnId; question: string; context?: string; options: string[]; multi: boolean; screen?: true; chrome?: true }
   /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
   | { t: "notify"; seq: number; turn: TurnId; text: string }
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
@@ -937,7 +939,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!Array.isArray(f.options) || f.options.length > OPTIONS_LIMIT || !f.options.every((o) => typeof o === "string" && o.trim() !== "")) return null;
       const options = (f.options as string[]).map((o) => cut(o, OPTION_LIMIT));
       const context = typeof f.context === "string" && f.context.trim() !== "" ? { context: cut(f.context, CONTEXT_LIMIT) } : {};
-      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), ...context, options, multi: f.multi, ...(f.screen === true ? { screen: true } : {}) };
+      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), ...context, options, multi: f.multi, ...(f.screen === true ? { screen: true } : {}), ...(f.chrome === true ? { chrome: true } : {}) };
     }
     case "notify":
       if (!count(f.seq) || !id(f.turn) || typeof f.text !== "string" || f.text.trim() === "") return null;

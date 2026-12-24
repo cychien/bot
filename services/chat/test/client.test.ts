@@ -1161,6 +1161,17 @@ describe("a look at a bot's screen", () => {
     const cards = phone.events().flatMap((f) => (f.kind === "message" && f.message.card ? [f.message.card] : []));
     expect(cards.at(-1)).toMatchObject({ card: "question", data: { question: "Sign in to GitHub.", options: ["Done"], multi: false, screen: true } });
   });
+
+  it("is not where a question leads that waits in Chrome on the owner's computer", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["screen"] });
+    const phone = await device("cs_phone");
+    await phone.send({ t: "send", bot: "brew-site", clientId: "forum", text: "Any news for me on Dcard?" });
+    const { turn } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "ask", turn, question: "Sign in to Dcard.", options: ["Done"], multi: false, chrome: true });
+    const cards = phone.events().flatMap((f) => (f.kind === "message" && f.message.card ? [f.message.card] : []));
+    expect(cards.at(-1)?.data).toEqual({ question: "Sign in to Dcard.", options: ["Done"], multi: false, chrome: true });
+  });
 });
 
 describe("a link to a file of the workspace", () => {

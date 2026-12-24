@@ -20,9 +20,18 @@ export interface Notice {
   url: string;
 }
 
+/** The bot whose machine wants something. */
+export interface Caller {
+  /** What this computer keeps for the bot goes by it. No other bot ever has it, not even a later one of the same name. */
+  key: string;
+  /** What the owner's devices know it by. */
+  id: string;
+  name: string;
+}
+
 export type ToComputer =
-  /** A bot's machine wants to reach this computer: dial the Companion at `ticket`. */
-  | { t: "companion"; ticket: string }
+  /** A bot's machine wants what this computer lends: dial the Companion at `ticket`. */
+  | { t: "companion"; ticket: string; wants: Lent; bot: Caller }
   | ({ t: "notice" } & Notice)
   /** The owner had this computer forgotten from another device. It lends nothing until they turn that on again. */
   | { t: "forgotten" };

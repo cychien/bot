@@ -1295,13 +1295,14 @@ export class Desk extends DurableObject<Env> {
   /** A bot's machine wants to reach the owner's computer: both are told to dial the same Companion. */
   private async companionLink(sprite: string, ws: WebSocket, wants: Lent): Promise<void> {
     const lender = this.computers.lender(wants, Date.now());
-    if (!lender || !(await this.clientServed(lender, Date.now()))) {
+    const project = this.projectOfSprite(sprite);
+    if (!lender || !project || !(await this.clientServed(lender, Date.now()))) {
       this.send(ws, { t: "companion-link", wants, ticket: null });
       return this.lentChanged();
     }
     const ticket = newCompanionTicket();
     await companion(this.env, ticket).open({ account: this.account(), sprite });
-    tellComputer(lender, { t: "companion", ticket });
+    tellComputer(lender, { t: "companion", ticket, wants, bot: { key: `${project.name}-${project.createdAt.toString(36)}`, id: project.name, name: project.label ?? project.name } });
     this.send(ws, { t: "companion-link", wants, ticket });
   }
 
@@ -2548,7 +2549,7 @@ export class Desk extends DurableObject<Env> {
       id: `q:${frame.turn}:${frame.seq}`,
       ability: BUILT_IN,
       card: "question",
-      data: { question: frame.question, ...(frame.context ? { context: frame.context } : {}), options: frame.options, multi: frame.multi, ...(frame.screen ? { screen: true } : {}) },
+      data: { question: frame.question, ...(frame.context ? { context: frame.context } : {}), options: frame.options, multi: frame.multi, ...(frame.screen ? { screen: true } : {}), ...(frame.chrome ? { chrome: true } : {}) },
       state: "open",
       outcome: null,
     };
@@ -3608,6 +3609,7 @@ function toProject(r: Row): Project {
   return {
     name: String(r.name),
     sprite: String(r.sprite),
+    createdAt: Number(r.created_at),
     lastActivityAt: num(r.last_activity_at),
     label: r.label === null || r.label === undefined ? null : String(r.label),
     job: r.job === null || r.job === undefined ? null : String(r.job),
