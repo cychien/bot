@@ -2,6 +2,7 @@
 // It decides nothing about the work. It opens, feeds, and ends sessions through their harness, and reports each turn's
 // life to the Desk as durable frames through the journal.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { type BoxTiming, type DeskFrame, HARNESS_NAMES, type HarnessId, type Locale, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type TurnId, locale } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
 import type { MachineAuth } from "./machineauth.ts";
@@ -15,7 +16,7 @@ import { withHandoff } from "./harness/handoff.ts";
 import { withInformation } from "./harness/information.ts";
 import { route } from "./harness/route.ts";
 import { homedir } from "node:os";
-import { type BotHome, botHome } from "./home.ts";
+import { type BotHome, botHome, sessionInstructions, withCurrentSettings } from "./home.ts";
 import { withSkillCommand } from "./manual.ts";
 import { largeOf, readAhead } from "./readahead.ts";
 import { TurnReply } from "./reply.ts";
@@ -42,6 +43,7 @@ interface Hot {
   process: HarnessSession;
   ready: boolean;
   used: boolean;
+  settings?: { digest: string; update: string; turn?: TurnId };
   timing?: BoxTiming & { receivedAt: number };
   inflight: TurnId | null;
   /** What the turn in flight has told the owner so far. */
@@ -432,7 +434,11 @@ export class Supervisor {
     hot.reply = new TurnReply();
     const message = frame.content ?? frame.text;
     const content = frame.turn.startsWith("c:") ? withSkillCommand(message, this.home, hot.process.harness) : message;
-    const input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
+    let input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
+    if (hot.settings && !(typeof input === "string" && input.startsWith("/"))) {
+      hot.settings.turn = frame.turn;
+      if (hot.settings.update) input = withCurrentSettings(input, hot.settings.update);
+    }
     hot.process.send({ turn: frame.turn, content: input, choice: frame.choice ?? null });
   }
 
@@ -446,6 +452,12 @@ export class Supervisor {
     this.makeRoom();
     const hot = { session: session.id, ref: session, ready: false, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, released: false, gone: false } as Omit<Hot, "process"> as Hot;
     const native = this.journal.native(session.id, harness);
+    // Native resumes can replay the original prompt even when the launch arguments changed.
+    const instructions = this.owner && sessionInstructions(this.home);
+    if (instructions) {
+      const digest = createHash("sha256").update(instructions).digest("hex");
+      if (digest !== this.journal.instructionsDigest(session.id, harness)) hot.settings = { digest, update: resume ? instructions : "" };
+    }
     this.ahead(this.harnesses.get(harness)!, false);
     hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
     this.hot.set(session.id, hot);
@@ -503,6 +515,12 @@ export class Supervisor {
   /** A turn's result: send it (its durable frame is the journal's record of the finish), and give the process the next
    * waiting turn. */
   private settle(hot: Hot, event: Extract<HarnessEvent, { t: "finished" }>): void {
+    if (hot.settings?.turn === event.turn && event.outcome.kind === "done") {
+      const harness = hot.process.harness;
+      const native = this.journal.native(hot.session, harness);
+      if (native) this.journal.record({ k: "native", session: hot.session, harness, native, at: event.at, instructionsDigest: hot.settings.digest });
+      delete hot.settings;
+    }
     const finished = { ...event, reply: hot.reply.whole(event.reply, event.outcome.kind !== "done") };
     if (hot.process.closing) hot.ending ??= "reap";
     if (hot.timing && hot.inflight === finished.turn) {

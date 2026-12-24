@@ -62,6 +62,44 @@ async function asked(text: string) {
 }
 
 describe("the bot's own settings", () => {
+  it("does not confirm a retried save after the owner has removed that memory", async () => {
+    await asked("Remember the weekly report prefix.");
+    const item = { kind: "memory", key: "reports", body: { title: "Reports", text: "Prefix: BX-912." } };
+    const save = { id: "remember", tool: "change_setting" as const, args: { change: { op: "put", item, ifVersion: null } } };
+    expect((await bucky(save)).ok).toBe(true);
+    const saved = await info("brew-site");
+    await owner({ op: "remove", kind: "memory", key: item.key }, saved.rev);
+    const replay = await bucky(save);
+    expect(replay.ok).toBe(false);
+    expect(replay.text).not.toContain("BX-912");
+    expect((await info("brew-site")).items).not.toContainEqual(item);
+  });
+
+  it("shows a receipt only for a committed chat memory and verifies the live value on repeats and corrections", async () => {
+    const { tab } = await asked("以後週報要加前綴。");
+    const key = "weekly-prefix";
+    const save = (id: string, ifVersion: number | null, body: object) => bucky({
+      id, tool: "change_setting", args: { change: { op: "put", ifVersion, item: { kind: "memory", key, body } } },
+    });
+    const notes = () => rows("SELECT tab, text FROM chat_messages WHERE role = 'note' AND turn = 'c:c1' ORDER BY id");
+    const first = { title: "Reports", text: "Prefix: BX-912." };
+    expect((await save("invalid", null, {})).ok).toBe(false);
+    expect(await notes()).toEqual([]);
+    const wrote = await save("new", null, first);
+    expect(JSON.parse(wrote.text)).toMatchObject({ verified: "Bucky Memory", key, version: 1, body: first });
+    expect(await save("new", null, first)).toEqual(wrote);
+    expect(JSON.parse((await save("same", 1, first)).text)).toMatchObject({ unchanged: true, version: 1, body: first });
+    expect((await save("conflict", null, first)).ok).toBe(false);
+    expect(await notes()).toEqual([{ tab, text: "Saved to Memory" }]);
+    const patch = { text: "Prefix: AB-213." };
+    const edited = await save("correct", 1, patch);
+    expect(JSON.parse(edited.text)).toMatchObject({ version: 2, body: { ...first, ...patch } });
+    expect((await save("new", null, first)).ok).toBe(false);
+    const removed = await bucky({ id: "forget", tool: "change_setting", args: { change: { op: "remove", kind: "memory", key, ifVersion: 2 } } });
+    expect(JSON.parse(removed.text)).toMatchObject({ key, version: 3, body: null });
+    expect((await notes()).map(n => n.text)).toEqual(["Saved to Memory", "Saved to Memory", "Removed from Memory"]);
+  });
+
   it("syncs only this bot's live memories through tool calls, owner edits, deletion and Undo", async () => {
     const { box } = await asked("Remember that I prefer short reports.");
     await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });

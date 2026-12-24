@@ -102,13 +102,15 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 
 開關的界線是下一次授權檢查、下一個排程或事件，或下一個讀入設定的 turn。停用無法收回已送出的請求，也不會抹除模型已讀過的文字、聊天紀錄、原生 CLI 既有的 context 或機器上由第三方 setup 安裝的軟體。正在運行的 turn 可用 Stop 中止。持有原生 terminal 的使用者可能要退出並重新進入 terminal 才會載入新的 CLI 設定。
 
-每個 bot 只有一個 Role，包含工作內容、語氣和行為規則。Box 依序將 bot 的 Role、帳戶的 Shared Role、啟用中的 ability instructions、常駐記憶、參考資料提示、skill 目錄，以及 Bucky 的規則寫入 bot home 的 AGENTS.md。Claude Code 和 Codex adapter 載入同一份 AGENTS.md、memory 與 skills。每個帳戶都有自己的 Shared scope，部署者電腦上的私人規則不會被分發給其他帳戶。同名 bot skill 優先，暫停該 skill 會遮蔽同名 Shared skill。另行安裝的 library 檔案由原 library 管理。
+每個 bot 的 Name 決定它怎麼介紹自己，Role 定義工作內容、語氣和行為規則。Box 依序將名字和預設說話方式、bot 的 Role、帳戶的 Shared Role、啟用中的 ability instructions、記憶、skill 目錄，以及 Bucky 的規則寫入 bot home 的 AGENTS.md。Claude Code 和 Codex adapter 載入同一份 AGENTS.md、memory 與 skills。每個帳戶都有自己的 Shared scope，部署者電腦上的私人規則不會被分發給其他帳戶。同名 bot skill 優先，暫停該 skill 會遮蔽同名 Shared skill。另行安裝的 library 檔案由原 library 管理。
 
 ## 原生工具與 Bucky Connections
 
 查詢公開資訊時，Codex 和 Claude Code 優先使用原生搜尋、公開網頁或免登入的 API。單一來源失敗時，改查其他可靠的公開來源。能回答就直接回覆，不查詢或申請 Connections，也不提示待審的授權。公開查詢不得包含私人資料。
 
-讀取公開網頁可以直接從 bot 的機器連線。Codex 和 Claude Code 自行決定原生工具、模型預設值、plugins 和記憶。Bucky 補上 MCP tools 和 bot 設定，不在使用者訊息前加入 connector 清單，也不改寫回覆裡的網址。長回覆可分成多筆訊息保存，串接後保留原文。
+讀取公開網頁可以直接從 bot 的機器連線。Codex 和 Claude Code 自行決定原生工具、模型預設值和 plugins。Bucky 補上 MCP tools 和 bot 設定，不在使用者訊息前加入 connector 清單，也不改寫回覆裡的網址。長回覆可分成多筆訊息保存，串接後保留原文。
+
+Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 自動記憶，不修改原生設定檔。跨對話的偏好存入該 bot 的 [Bucky Memory](home.md#memory)。Desk 寫入後核對目前版本，回傳實際內容讓 bot 確認。聊天中的「Saved to Memory」由 Desk 於新變更生效時顯示。失敗、重送或內容相同都不會重複顯示。若無法確認儲存，bot 應說明限制，不得改存本機檔案。
 
 使用 Gateway 管理模型登入時，[model proxy](../services/gateway/src/modelproxy.ts) 依 provider API 範圍轉送，無須逐一登記工具名稱。Codex 的原生搜尋、Apps 和 plugin 目錄沿用 ChatGPT 登入。部分請求沒有附帶驗證，這些請求經 [Box 的本機 HTTPS 服務](../services/box/src/modelbridge.ts) 帶上該 bot 的身分，Gateway 驗證後才使用模型憑證。
 

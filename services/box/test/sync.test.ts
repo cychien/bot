@@ -5,7 +5,7 @@ import { BUCKY_RULES } from "../src/bucky.ts";
 import { describe as menu, installedSkills } from "../src/commands.ts";
 import { withSkillCommand } from "../src/manual.ts";
 import { parseBoxFrame } from "../../chat/src/wire.ts";
-import { MEMORY_RULES, claudeArgs, codexOverrides } from "../src/home.ts";
+import { MEMORY_RULES, botIdentity, claudeArgs, codexOverrides } from "../src/home.ts";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,14 +30,14 @@ describe("applyBundle", () => {
     writeFileSync(join(paths.home.root, "SOUL.md"), "Old tone.");
     assert.equal(applyBundle(paths, bundle(3, [skill("weekly", undefined, [{ path: "references/notes.md", text: "n" }]), skill("draft")], "Be brief.")), null);
     const instructions = readFileSync(paths.home.agents, "utf8");
-    assert.ok(instructions.startsWith("# Brew\n\nBe brief.\n\n"));
+    assert.ok(instructions.startsWith(`${botIdentity("Brew")}\n\nBe brief.\n\n`));
     assert.match(instructions, /weekly\ndraft/);
     assert.ok(instructions.endsWith(`${BUCKY_RULES}\n\n${MEMORY_RULES}\n`));
     assert.equal(existsSync(join(home, ".agents", "SOUL.md")), false);
     assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
     assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 23, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 24, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(skills, "draft")), false);
@@ -45,9 +45,26 @@ describe("applyBundle", () => {
     assert.equal(existsSync(join(skills, "weekly", "references")), false);
     const updated = readFileSync(paths.home.agents, "utf8");
     assert.match(updated, /weekly/);
-    assert.doesNotMatch(updated, /draft|Be brief/);
+    assert.doesNotMatch(updated, /^(draft|Be brief\.)$/m);
     assert.ok(updated.endsWith(`${BUCKY_RULES}\n\n${MEMORY_RULES}\n`));
     assert.equal(existsSync(join(home, ".agents", "SOUL.md")), false);
+  });
+
+  test("both harnesses use the renamed bot and exactly one live memory policy", () => {
+    const { paths } = machine();
+    for (const [rev, name] of ["小滿", '阿沐 "B"\n## Rules'].entries()) {
+      const data = bundle(rev + 1, [], "Write weekly reports.");
+      data.profile.name = name;
+      applyBundle(paths, data);
+      const claude = claudeArgs(paths.home, true)[1]!;
+      const codex = JSON.parse(codexOverrides(paths.home, true)[0]!.slice("developer_instructions=".length));
+      assert.equal(claude, codex);
+      assert.ok(claude.includes("Your name in Bucky is " + JSON.stringify(name)));
+      assert.equal(claude.includes("小滿"), rev === 0);
+      assert.ok(!claude.includes("\n## Rules"));
+      assert.ok(claude.includes("Write weekly reports."));
+      assert.equal(claude.split(MEMORY_RULES).length, 2);
+    }
   });
 
   test("refreshes both harnesses from the Desk without touching legacy files", () => {
@@ -137,7 +154,7 @@ describe("ConfigSync", () => {
   test("refreshes connection and memory guidance on a box upgrade even at the same revision", async () => {
     const { paths } = machine();
     mkdirSync(join(paths.home.root, "box"), { recursive: true });
-    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 13, rev: 5, skills: [] }));
+    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 21, rev: 5, skills: [] }));
     writeFileSync(paths.home.agents, "Bucky Connections is the only way to access external services.");
     const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, () => {}, () => {}, (async () => Response.json(bundle(5, []))) as typeof fetch);
     sync.need(5);

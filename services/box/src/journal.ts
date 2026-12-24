@@ -5,6 +5,12 @@
 import { closeSync, existsSync, fsync, fsyncSync, ftruncateSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import type { DurableBoxFrame, HarnessId, SessionId, TurnId } from "../../chat/src/wire.ts";
 
+interface NativeSession {
+  native: string;
+  at: number;
+  instructionsDigest?: string;
+}
+
 export type Entry =
   /** Written before the message goes to Claude Code's stdin. */
   | { k: "accepted"; turn: TurnId; session: SessionId; at: number }
@@ -17,7 +23,7 @@ export type Entry =
   | { k: "session"; session: SessionId; at: number; harness?: HarnessId }
   /** A harness's own session of a conversation on this machine: a Codex thread, or a Claude Code session the
    * conversation moved to after it started elsewhere. The newest per (session, harness) wins. */
-  | { k: "native"; session: SessionId; harness: HarnessId; native: string; at: number }
+  | ({ k: "native"; session: SessionId; harness: HarnessId } & NativeSession)
   | { k: "frame"; frame: DurableBoxFrame }
   | { k: "acked"; seq: number }
   | TerminalEntry;
@@ -54,7 +60,7 @@ export class Journal {
   private fd: number;
   private readonly turns = new Map<TurnId, TurnRecord>();
   private readonly sessions = new Map<SessionId, { at: number; harness: HarnessId }>();
-  private readonly natives = new Map<SessionId, Map<HarnessId, { native: string; at: number }>>();
+  private readonly natives = new Map<SessionId, Map<HarnessId, NativeSession>>();
   private readonly frames = new Map<number, DurableBoxFrame>();
   private readonly terminals = new Map<SessionId, TerminalEntry>();
   private acked = 0;
@@ -105,6 +111,10 @@ export class Journal {
   /** The harness's own id for a session on `harness`, or null. */
   native(session: SessionId, harness: HarnessId): string | null {
     return this.natives.get(session)?.get(harness)?.native ?? null;
+  }
+
+  instructionsDigest(session: SessionId, harness: HarnessId): string | undefined {
+    return this.natives.get(session)?.get(harness)?.instructionsDigest;
   }
 
   /** The harnesses this machine holds a native session of `session` on. */
@@ -172,8 +182,8 @@ export class Journal {
       ...[...this.sessions].map(([session, { at, harness }]): Entry => ({ k: "session", session, at, ...(harness === "claude" ? {} : { harness }) })),
       ...[...this.natives].flatMap(([session, byHarness]) =>
         [...byHarness]
-          .filter(([harness, n]) => !(harness === "claude" && n.native === session && this.sessions.get(session)?.harness === "claude"))
-          .map(([harness, n]): Entry => ({ k: "native", session, harness, native: n.native, at: n.at })),
+          .filter(([harness, n]) => n.instructionsDigest || !(harness === "claude" && n.native === session && this.sessions.get(session)?.harness === "claude"))
+          .map(([harness, n]): Entry => ({ k: "native", session, harness, ...n })),
       ),
       ...kept.flatMap(([turn, r]): Entry[] => [
         { k: "accepted", turn, session: r.session, at: r.acceptedAt },
@@ -206,9 +216,9 @@ export class Journal {
     if (r) this.turns.set(turn, { ...r, state: "finished", finishedAt: at });
   }
 
-  private setNative(session: SessionId, harness: HarnessId, native: string, at: number): void {
-    const byHarness = this.natives.get(session) ?? new Map<HarnessId, { native: string; at: number }>();
-    byHarness.set(harness, { native, at });
+  private setNative(session: SessionId, harness: HarnessId, native: string, at: number, instructionsDigest?: string): void {
+    const byHarness = this.natives.get(session) ?? new Map<HarnessId, NativeSession>();
+    byHarness.set(harness, { native, at, instructionsDigest });
     this.natives.set(session, byHarness);
   }
 
@@ -226,7 +236,7 @@ export class Journal {
         if ((entry.harness ?? "claude") === "claude") this.setNative(entry.session, "claude", entry.session, entry.at);
         return;
       case "native":
-        this.setNative(entry.session, entry.harness, entry.native, entry.at);
+        this.setNative(entry.session, entry.harness, entry.native, entry.at, entry.instructionsDigest);
         return;
       case "frame":
         if (entry.frame.t === "steered") {

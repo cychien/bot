@@ -250,6 +250,8 @@ describe("a process as the client reads it", () => {
     expect(activeLabel(tool("Read", "settings.ts"))).toBe("Reading settings.ts");
     expect(activeLabel(tool("Bash", "npm test"))).toBe("Running a command");
     expect(activeLabel(tool("WebSearch", "query"))).toBe("Searching the web");
+    expect(activeLabel(tool("bucky.list_settings"))).toBe("Checking settings");
+    expect(phrase([tool("bucky.change_setting", "", true)])).toBe("Requested a settings change");
     expect(running([tool("Bash", "ls", null), { kind: "text", text: "Done" }])).toBeNull();
   });
 

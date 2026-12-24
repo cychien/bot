@@ -4,7 +4,7 @@ import { parseBotChange, type Applied } from "./bucky";
 import { Dependencies, type Dependency, tracksDependencies } from "./dependencies";
 import { type Skill, type SkillFile, frontmatter, parseSkill } from "./skill";
 import { COMMAND_DESCRIPTION_LIMIT, cut } from "./wire";
-import { bundle, memoryContext, MEMORY_CONTEXT_LIMIT, parseChange, type Item, type Profile, type Settings, type Version } from "./config";
+import { bundle, memoryContext, MEMORY_CONTEXT_LIMIT, parseChange, type Item, type Memory, type Profile, type Settings, type Version } from "./config";
 
 interface Stored extends Record<string, SqlStorageValue> {
   id: number;
@@ -109,6 +109,13 @@ export class Versions {
   skill(bot: string, key: string): Skill | undefined {
     const body = this.newest(bot, "skill", key)?.body ?? this.newest("*", "skill", key)?.body;
     return body ? JSON.parse(body) : undefined;
+  }
+
+  currentMemory(bot: string, key: string) {
+    const row = this.newest(bot, "memory", key);
+    if (!row) return null;
+    const body: Memory | null = row.body === null ? null : JSON.parse(row.body);
+    return { key, version: row.version, change: row.id, body };
   }
 
   forAgent(bot: string, includeShared = false) {

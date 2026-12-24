@@ -9,7 +9,7 @@ import type { BoxFrame } from "../../chat/src/wire.ts";
 import { type AbilityHost, type AbilityRecord, NO_ABILITIES, applyAbilities, manualSkills } from "./abilities.ts";
 import { BUCKY_RULES } from "./bucky.ts";
 import { ownerOnly } from "./invocation.ts";
-import { type BotHome, MEMORY_RULES, botHome, writeAtomic, writeSkill } from "./home.ts";
+import { type BotHome, MEMORY_RULES, botHome, botIdentity, writeAtomic, writeSkill } from "./home.ts";
 import { type ManualSkills, mirrorManual } from "./manual.ts";
 
 export type SyncedReport = Extract<BoxFrame, { t: "synced" }>;
@@ -24,7 +24,7 @@ export interface SyncPaths {
   oldRules: string;
 }
 
-const HOME_VERSION = 23;
+const HOME_VERSION = 24;
 const NATIVE_SKILL_LIMIT = 128;
 const NATIVE_DESCRIPTION_LIMIT = 12_000;
 
@@ -174,7 +174,7 @@ export function applyBundle(paths: SyncPaths, bundle: BotBundle): string | null 
     rmSync(join(paths.home.skills, name), { recursive: true, force: true });
     rmSync(join(paths.claudeSkills, name), { recursive: true, force: true });
   }
-  const instructions = [`# ${bundle.profile.name}`, bundle.instructions, skillDirectory(installed, deferred), BUCKY_RULES, MEMORY_RULES].filter(Boolean).join("\n\n");
+  const instructions = [botIdentity(bundle.profile.name), bundle.instructions, skillDirectory(installed, deferred), BUCKY_RULES, MEMORY_RULES].filter(Boolean).join("\n\n");
   writeAtomic(paths.home.agents, `${instructions}\n`);
   rmSync(join(paths.home.root, "SOUL.md"), { force: true });
   mirrorManual(paths.home, manual, packaged);
