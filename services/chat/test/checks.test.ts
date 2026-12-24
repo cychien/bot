@@ -552,7 +552,7 @@ describe("a check the bot writes", () => {
 
   it("is not saved when it does not start, as one written for a shell without saying so", async () => {
     await ask(CAPS);
-    const refused = { ok: false, text: expect.stringMatching(/^Nothing was saved, as it does not start: SyntaxError: .+ \(line 1\)\. A check is one JavaScript function for the cloud, .+, or a script for the bot's computer whose first line names its interpreter, such as #!\/usr\/bin\/env bash\.$/) };
+    const refused = { ok: false, text: expect.stringMatching(/^The check does not start: SyntaxError: .+ \(line 1\)\. Nothing was saved\. A check is one JavaScript function for the cloud, .+, or a script for the bot's computer whose first line names its interpreter, such as #!\/usr\/bin\/env bash\.$/) };
     expect(await change(tickets({ check: "curl -s https://web.test/ | grep seats" }))).toEqual(refused);
     expect(await rows("SELECT id FROM automations")).toEqual([]);
     expect((await owner(tickets({ check: "curl -s https://web.test/ | grep seats" }))).error).toEqual(refused.text);

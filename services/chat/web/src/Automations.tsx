@@ -73,7 +73,7 @@ export function Automations({ bot, info, offline, busy, error, apply, onOpenSess
   const saved = draft?.key ? automations.find((r) => r.key === draft.key)?.body : undefined;
   const runOf = (key: string | null | undefined) => info.runs.find((r) => r.id === key);
   const tie = saved?.trigger.on === "schedule" ? tieOf(saved, runOf(draft?.key)) : null;
-  const usage = draft && !draft.paused ? expectedUsage({ trigger: triggerOf(draft), prompt: draft.prompt.trim(), check: draft.check.trim() }, runOf(draft.key)?.tookMs) : null;
+  const usage = draft ? expectedUsage({ trigger: triggerOf(draft), prompt: draft.prompt.trim(), check: draft.check.trim() }, runOf(draft.key)?.tookMs) : null;
 
   function clearProblem() {
     setInvalid(null);

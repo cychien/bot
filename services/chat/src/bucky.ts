@@ -289,11 +289,11 @@ function cut(text: string): string {
 
 type Failed = Extract<CloudAnswer, { error: string }>;
 
-const failure = ({ error, output }: Failed) => `it${[error, output].filter(Boolean).map((said) => said.replace(/\.$/, "")).join(": ").slice(2)}.`;
+const failure = ({ error, output }: Failed, what = "it") => `${what}${[error, output].filter(Boolean).map((said) => said.replace(/\.$/, "")).join(": ").slice(2)}.`;
 
 /** Why a check for the cloud is not saved. A bot whose guide is from before these writes every check for a shell. */
 export const cloudCheckProblem = (tried: Failed): string =>
-  `Nothing was saved, as ${failure(tried)} A check is one JavaScript function for the cloud, async ({ state }) => ({ found, state }), or a script for the bot's computer whose first line names its interpreter, such as #!/usr/bin/env bash.`;
+  `${failure(tried, "The check")} Nothing was saved. A check is one JavaScript function for the cloud, async ({ state }) => ({ found, state }), or a script for the bot's computer whose first line names its interpreter, such as #!/usr/bin/env bash.`;
 
 function triedText(tried: CloudAnswer | null): string {
   if (!tried) return "";
