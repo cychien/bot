@@ -1,6 +1,7 @@
+import { canonical } from "../../gateway/src/util";
 import { type ComposerOffers, type SetupReport, type Installed, abilityViews, activeManifest, catalog, composerFor } from "./abilities";
 import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, automationProblems, nextDue } from "./automations";
-import { parseBotChange, type Applied } from "./bucky";
+import { parseBotChange, type Applied, type Workplace } from "./bucky";
 import { Dependencies, type Dependency, tracksDependencies } from "./dependencies";
 import { type Skill, type SkillFile, frontmatter, parseSkill } from "./skill";
 import { COMMAND_DESCRIPTION_LIMIT, cut } from "./wire";
@@ -101,8 +102,13 @@ export class Versions {
   }
 
   private runs(scope: string): AutomationRun[] {
-    return this.sql.exec("SELECT id, next_due, last_run_at, tab FROM automations WHERE bot = ? ORDER BY id", scope).toArray().map((row): AutomationRun => ({
-      id: String(row.id), nextRunAt: row.next_due === null ? null : Number(row.next_due), lastRunAt: row.last_run_at === null ? null : Number(row.last_run_at), tab: row.tab === null ? null : String(row.tab),
+    return this.sql.exec<{ id: string; next_due: number | null; last_run_at: number | null; tab: string | null; chat: string | null; chat_title: string | null; checked_at: number | null; check_error: string | null }>(
+      `SELECT a.id, a.next_due, a.last_run_at, a.tab, c.id AS chat, c.title AS chat_title, a.checked_at, a.check_error
+       FROM automations a LEFT JOIN tabs c ON c.id = json_extract(a.body, '$.chat') AND c.bot = a.bot WHERE a.bot = ? ORDER BY a.id`, scope,
+    ).toArray().map((row): AutomationRun => ({
+      id: row.id, nextRunAt: row.next_due, lastRunAt: row.last_run_at, tab: row.tab,
+      ...(row.chat !== null && { chat: { tab: row.chat, title: row.chat_title ?? "" } }),
+      ...(row.checked_at !== null && { check: { at: row.checked_at, error: row.check_error } }),
     }));
   }
 
@@ -173,7 +179,7 @@ export class Versions {
     return bundle(this.snapshot("*")!, { scope: bot, items: own.items, rev: Number(own.project.rev) }, progressive);
   }
 
-  apply(scope: string, request: string, input: unknown, source: ConfigSource, base?: number): ConfigOutcome {
+  apply(scope: string, request: string, input: unknown, source: ConfigSource, base?: number, workplace?: Workplace): ConfigOutcome {
     if (!request || request.length > 100) return { error: "Invalid request id." };
     const author = source === "user" ? "user" : "bot";
     return this.storage.transactionSync(() => {
@@ -187,7 +193,7 @@ export class Versions {
       }
       const at = Date.now();
       const clock = { now: at, timezone: this.timezone() };
-      const change = author === "bot" ? parseBotChange(scope, input, current.items, clock) : parseChange(scope, input, clock);
+      const change = author === "bot" ? parseBotChange(scope, input, current.items, clock, workplace) : parseChange(scope, input, clock);
       if (typeof change === "string") return { error: change };
       const target = change.op === "undo"
         ? this.sql.exec<Stored>("SELECT * FROM config_versions WHERE id = ? AND scope = ? AND state = 'applied'", change.id, scope).toArray()[0]
@@ -213,7 +219,7 @@ export class Versions {
       if (author === "bot" && change.op === "put" && change.item.kind === "ability" && change.item.body.enabled === false) return { error: "Only the owner can pause an ability." };
       if (author === "bot" && change.op === "put") {
         const item = change.item;
-        const content = item.kind === "automation" ? [item.body.prompt] : item.kind === "skill" ? item.body.files.map((f) => f.text) : [];
+        const content = item.kind === "automation" ? [item.body.prompt, item.body.check ?? ""] : item.kind === "skill" ? item.body.files.map((f) => f.text) : [];
         if (content.some((text) => /sprite-env\s+connectors\b|fly\.io\/dashboard\/[^/\s]+\/sprites\/connectors\b/i.test(text))) {
           return { error: "Use Bucky Connections. Check list_settings with kind connector for this bot's setup URL." };
         }
@@ -230,6 +236,18 @@ export class Versions {
           } else if (trigger.event === "slack.message") {
             trigger.reply = "silent";
           }
+        }
+      }
+      if (change.op === "put" && change.item.kind === "automation") {
+        const next = change.item.body;
+        const previous = latest?.body ? automationOf(key, latest.body) : undefined;
+        if (next.conversation === "continue" && next.trigger.on === "schedule" && !(previous?.conversation === "continue" && previous.trigger.on === "schedule")) {
+          return { error: author === "bot" ? GROWS : "A recurring routine no longer keeps one conversation across its runs. Reload this page and save it again." };
+        }
+        if (next.conversation === "linked") {
+          const chat = next.chat ?? previous?.chat;
+          if (chat) next.chat = chat;
+          else next.conversation = "new";
         }
       }
       if (kind === "profile" && !latest) {
@@ -253,7 +271,10 @@ export class Versions {
       }
       if (kind === "automation" && source === "bot") {
         const monitored = (value?: string | null) => value && automationOf(key, value).alert;
-        if (monitored(latest?.body) || monitored(body)) return { error: "Only the owner can set or change an alert in chat or Bot info." };
+        const mends = workplace?.mends === key;
+        if ((monitored(latest?.body) || monitored(body)) && !(mends && onlyCheckDiffers(latest?.body, body))) {
+          return { error: mends ? "It has an alert, so this run may only replace its check. Keep everything else." : "Only the owner can set or change an alert in chat or Bot info." };
+        }
       }
       const dependsOn: Dependency[] = dependencies ? JSON.parse(dependencies) : [];
       const connections = kind === "automation" || dependsOn.some(ref => ref.kind === "connector") ? this.connections(scope) : [];
@@ -463,25 +484,41 @@ export class Versions {
   }
 
   /** The live row follows the automation's current version: written with it, so the two never disagree. Running it
-   * keeps its conversation and last run across edits. */
+   * keeps its conversation and last run across edits, and its check's state while the check stays as it is. Checks that
+   * wait go on under the new version, unless it is paused, set for another time, or set off by something else now. */
   private automationChanged(bot: string, id: string, body: string | null, at: number) {
     if (body === null) {
-      this.sql.exec("DELETE FROM automations WHERE bot = ? AND id = ?", bot, id);
+      for (const [table, column] of [["automations", "id"], ["checks", "automation"]]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ? AND ${column} = ?`, bot, id);
       return;
     }
     const automation: Automation = { id, ...(JSON.parse(body) as AutomationBody) };
     const trigger = automation.trigger;
+    const event = trigger.on === "event";
+    const over = !automation.enabled || trigger.on === "once";
+    this.sql.exec("DELETE FROM checks WHERE bot = ? AND automation = ? AND (? OR (event IS NOT NULL) != ?)", bot, id, over ? 1 : 0, event ? 1 : 0);
+    this.sql.exec("UPDATE checks SET sent = 0 WHERE bot = ? AND automation = ?", bot, id);
+    const kept = (column: string) => `${column} = CASE WHEN json_extract(body, '$.check') IS json_extract(excluded.body, '$.check') THEN ${column} END`;
     this.sql.exec(
       `INSERT INTO automations (id, bot, enabled, trigger_on, connection, event, body, next_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (bot, id) DO UPDATE SET enabled = excluded.enabled, trigger_on = excluded.trigger_on, connection = excluded.connection,
          event = excluded.event, body = excluded.body, next_due = excluded.next_due,
          alert_state = CASE WHEN json_extract(automations.body, '$.alert') IS json_extract(excluded.body, '$.alert')
-                            THEN automations.alert_state END`,
+                            THEN automations.alert_state END,
+         check_edition = check_edition + (json_extract(body, '$.check') IS NOT json_extract(excluded.body, '$.check')),
+         ${["check_state", "checked_at", "check_error", "check_told_at"].map(kept).join(", ")}`,
       id, bot, automation.enabled ? 1 : 0, trigger.on, trigger.on === "event" ? trigger.connection : null, trigger.on === "event" ? trigger.event : null,
       JSON.stringify(automation), nextDue(bot, automation, at),
     );
   }
 }
+
+function onlyCheckDiffers(before: string | null | undefined, after: string | null): boolean {
+  if (!before || !after) return false;
+  const [a, b] = [before, after].map((body) => JSON.parse(body) as AutomationBody);
+  return !!b!.check && canonical({ ...a, check: null }) === canonical({ ...b, check: null });
+}
+
+const GROWS = "A recurring routine cannot keep one conversation, which would grow with every run. Use conversation 'here' to start each run from this chat and post its result back, or 'new' for runs apart from it.";
 
 type ToggleBody = { enabled?: boolean; title?: string };
 

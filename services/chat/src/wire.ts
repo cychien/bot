@@ -50,6 +50,8 @@ export interface SessionRef {
  * HANDOFF_BUDGET_CHARS from the oldest end and counts what it cut in `omitted`. */
 export interface Handoff {
   kind: "seed" | "delta";
+  /** The end of another conversation, which this one belongs to and goes on beside: to know, not to carry on. */
+  beside?: true;
   messages: HandoffMessage[];
   omitted: number;
   truncated?: true;
@@ -60,7 +62,7 @@ export interface HandoffMessage {
   role: "owner" | "bot";
   text: string;
   at: number;
-  /** The harness that wrote a bot message; null for the owner's. */
+  /** The harness that wrote a bot message; null for the owner's, and for one no harness wrote. */
   via: HarnessId | null;
 }
 
@@ -79,6 +81,13 @@ export interface Information {
 
 export const INFORMATION_LIMIT = 32_000;
 export const INFORMATION_PER_TURN = 8;
+
+/** A check is a program the bot wrote for one of its automations. The most characters it may be, print, and leave in its
+ * state file for the next time. */
+export const CHECK_LIMIT = 16_000;
+export const CHECK_OUTPUT_LIMIT = 16_000;
+export const CHECK_STATE_LIMIT = 16_000;
+const CHECK_ERROR_LIMIT = 600;
 
 /** A file the owner attached, kept in the chat Worker's bucket under `att/<bot>/` (another account's `files/<account>/<bot>/`), which the box downloads with its own
  * bot token before it runs the turn. */
@@ -146,6 +155,9 @@ export type DeskFrame =
   /** Look at an ability's setup on this machine: find its targets, judge its steps, and answer with `setup`. `run` runs
    * every step that can run now, for `target` alone when it names one. Sent only to a box with the `setup` cap. */
   | { t: "setup"; ability: string; target: string | null; run: boolean }
+  /** Run an automation's check: `script`, with the `state` it left last time and, for a rule, the event that set it off.
+   * Sent only to a box with the `check` cap, and again after each hello until `checked` answers `id`. */
+  | { t: "check"; id: string; script: string; state: string; event?: string; timezone?: string }
   /** The owner opened a link to a file of the workspace: upload the file for ask `id`, or answer `file` with why not.
    * Sent only to a box with the `files` cap. */
   | { t: "file"; id: string; path: string }
@@ -304,8 +316,8 @@ function boxTiming(value: unknown): BoxTiming | null {
   return { process: t.process, intakeMs, startedMs, firstTextMs, firstToolMs, completeMs };
 }
 
-/** What keeps a box at work: a session's turn or background task, the land drain, a library or settings sync. */
-export const BUSY_REASONS = ["session", "land", "library", "settings"] as const;
+/** What keeps a box at work: a session's turn or background task, the land drain, a library or settings sync, a check. */
+export const BUSY_REASONS = ["session", "land", "library", "settings", "check"] as const;
 export type BusyReason = (typeof BUSY_REASONS)[number];
 
 /** Why the model of a turn does not answer: nothing gets through to it, or it takes no more requests for now. */
@@ -404,6 +416,10 @@ export type BoxFrame =
   | { t: "setup"; ability: string; report: SetupReport }
   /** Not durable: why this machine cannot send the file ask `id` wants. */
   | { t: "file"; id: string; error: string }
+  /** Not durable: what check `id` printed, and the state it left for the next time. One that failed left none: `error`
+   * says how in the box's own words, and `output` is the end of what it printed, its errors last. */
+  | { t: "checked"; id: string; output: string; state: string; error?: undefined }
+  | { t: "checked"; id: string; output: string; error: string }
   /** A setup step only the bot can do: open a tab titled `title` and run `text` there as a turn. */
   | { t: "setup-turn"; ability: string; step: string; target: string | null; title: string; text: string };
 
@@ -615,8 +631,9 @@ function finite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+/** `text` within `limit`, never ending in half a character: a model's API refuses one. */
 export function cut(text: string, limit: number): string {
-  return text.length <= limit ? text : text.slice(0, limit - 1) + "…";
+  return text.length <= limit ? text : text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
 }
 
 /** Whether `reply` shows a text step's words as a passage of its own, whole or as far as the wire clipped them. */
@@ -694,6 +711,7 @@ function handoff(value: unknown): Handoff | null {
   }
   return {
     kind: v.kind, messages, omitted: v.omitted,
+    ...(v.beside === true ? { beside: true } : {}),
     ...(v.truncated === true ? { truncated: true } : {}),
     ...(typeof v.references === "string" && v.references ? { references: cut(v.references, HANDOFF_BUDGET_CHARS) } : {}),
   };
@@ -818,6 +836,9 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return id(f.id) && typeof f.path === "string" && f.path !== "" && f.path.length <= PATH_LIMIT ? { t: "file", id: f.id, path: f.path } : null;
     case "setup":
       return abilityId(f.ability) && (f.target === null || target(f.target)) && typeof f.run === "boolean" ? { t: "setup", ability: f.ability, target: f.target, run: f.run } : null;
+    case "check":
+      if (!id(f.id) || typeof f.script !== "string" || f.script === "" || typeof f.state !== "string" || !(f.event === undefined || typeof f.event === "string")) return null;
+      return { t: "check", id: f.id, script: f.script, state: f.state, ...(f.event === undefined ? {} : { event: f.event }), ...(typeof f.timezone === "string" ? { timezone: f.timezone } : {}) };
     case "attach": {
       const session = sessionRef(f.session);
       const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
@@ -861,7 +882,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),
@@ -879,6 +900,12 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return id(f.turn) ? { t: "reseed", turn: f.turn } : null;
     case "file":
       return id(f.id) && typeof f.error === "string" ? { t: "file", id: f.id, error: cut(f.error, TEXT_LIMIT) } : null;
+    case "checked": {
+      if (!id(f.id) || typeof f.output !== "string") return null;
+      const answer = { t: "checked" as const, id: f.id, output: cut(f.output, CHECK_OUTPUT_LIMIT) };
+      if (typeof f.error === "string" && f.error !== "") return { ...answer, error: cut(f.error, CHECK_ERROR_LIMIT) };
+      return f.error === undefined && typeof f.state === "string" && f.state.length <= CHECK_STATE_LIMIT ? { ...answer, state: f.state } : null;
+    }
     case "forgotten":
       return Array.isArray(f.turns) && f.turns.length <= OPEN_TURNS_LIMIT && f.turns.every(id) ? { t: "forgotten", turns: f.turns as TurnId[] } : null;
     case "switched":

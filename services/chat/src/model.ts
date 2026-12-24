@@ -90,6 +90,8 @@ export interface Turn {
   harness?: HarnessId;
   silentCompletion?: boolean;
   inbox?: boolean;
+  /** The chat its routine belongs to, which is told this turn's reply too. */
+  reportTo?: TabId;
   id: TurnId;
   /** The turn whose work this one does: itself, or the one that asked for the connection it carries on after. */
   origin: TurnId;

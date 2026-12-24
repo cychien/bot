@@ -70,7 +70,7 @@ export function inboxPage(sql: SqlStorage, before: number, actions: boolean): In
   const limit = 40;
   const filter = actions ? `AND ${NEEDS_OWNER}` : "";
   const rows = sql.exec<Entry>(
-    `SELECT m.id, m.bot, m.tab, t.title, m.inbox AS kind, substr(m.text,1,1200) AS text, m.card, m.outcome, m.at, m.inbox_read
+    `SELECT m.id, m.bot, m.tab, coalesce(json_extract(m.run, '$.title'), t.title) AS title, m.inbox AS kind, substr(m.text,1,1200) AS text, m.card, m.outcome, m.at, m.inbox_read
      FROM chat_messages m JOIN tabs t ON m.tab = t.id AND m.bot = t.bot
      WHERE m.inbox IS NOT NULL AND m.id < ? ${filter} ORDER BY m.id DESC LIMIT ?`,
     before, limit + 1,

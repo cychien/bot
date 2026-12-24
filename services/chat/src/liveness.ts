@@ -9,6 +9,7 @@ export interface DeskFacts {
   turns: number;
   /** What a person waits for from the machine: its screen, or a file. */
   asks: number;
+  checks: number;
   /** The box's last `busy` frame while its link is open (`box` for a linked box that sends none); empty once closed. */
   box: readonly string[];
   /** The last time a person interacted with the bot. */
@@ -20,7 +21,7 @@ export interface DeskFacts {
 }
 
 export function busyReasons(facts: DeskFacts): string[] {
-  return [...new Set([...(facts.turns > 0 ? ["turn"] : []), ...(facts.asks > 0 ? ["ask"] : []), ...facts.box])].sort();
+  return [...new Set([...(facts.turns > 0 ? ["turn"] : []), ...(facts.asks > 0 ? ["ask"] : []), ...(facts.checks > 0 ? ["check"] : []), ...facts.box])].sort();
 }
 
 /** The report for the pool, or null when it would tell the pool nothing new for this generation. */

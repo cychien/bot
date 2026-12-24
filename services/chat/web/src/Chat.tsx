@@ -2,8 +2,10 @@ import { Tabs } from "@base-ui/react/tabs";
 import {
   ArrowDown02Icon,
   ArrowLeft01Icon,
+  ArrowRight01Icon,
   ArrowUp02Icon,
   Cancel01Icon,
+  Clock01Icon,
   ComputerIcon, ComputerTerminal01Icon,
   HistoryIcon,
   InformationCircleIcon,
@@ -439,7 +441,7 @@ function Conversation(props: Props) {
   }, []);
 
   const latest = messages.at(-1);
-  const latestConversationMessage = messages.findLast((m) => m.role === "bot" || m.role === "owner");
+  const latestConversationMessage = messages.findLast((m) => (m.role === "bot" && !m.run) || m.role === "owner");
   useLayoutEffect(() => {
     if (!scroll.current.following && latest?.role && latest.role !== "owner") setNewContent(true);
   }, [latest?.id, latest?.role, latest?.text]);
@@ -506,11 +508,11 @@ function Conversation(props: Props) {
   // A sent message and a finished turn keep the row they began in, so neither is drawn anew when it is saved.
   const drawn = new Set<string>();
   const unread = link === "offline" ? undefined : messages.findLast((m) => m.role === "owner" && m.turn !== null && props.unread.has(m.turn));
-  const rows = (earlier ? [earlier, ...messages] : messages).map((m) => {
+  const rows = (earlier ? [earlier, ...messages] : messages).map((m, i, all) => {
     const turn = m.role === "bot" && m.turn && !drawn.has(m.turn) ? m.turn : null;
     if (turn) drawn.add(turn);
     const key = turn ? `turn:${turn}` : m.clientId ?? m.id;
-    const line =
+    const reply =
       m.role === "bot" ? (
         <BotReply key={key} turn={m.turn} reveal={m.turn === reveal?.turn ? reveal : undefined} process={m.process} text={m.text} outcome={m.outcome} attachments={m.attachments} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
       ) : m.role === "owner" ? (
@@ -518,6 +520,12 @@ function Conversation(props: Props) {
       ) : (
         <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
+    const line = m.run && m.run.tab !== all[i - 1]?.run?.tab ? (
+      <div key={key} className="flex min-w-0 flex-col gap-1.5">
+        <RunLink title={m.run.title} onOpen={() => props.onOpenTab(m.run!.tab)} />
+        {reply}
+      </div>
+    ) : reply;
     return m.id === props.targetMessage ? (
       <div key={key} ref={target} className="flex min-w-0 flex-col rounded-md">
         {line}
@@ -727,6 +735,21 @@ function saidAfter(card: MessageView, messages: MessageView[], pending: Pending[
   return messages.find((m) => m.role === "owner" && m.id > card.id)?.text ?? pending.find((p) => !p.failed)?.text ?? null;
 }
 
+function RunLink({ title, onOpen }: { title: string; onOpen: () => void }) {
+  return (
+    <button
+      type="button"
+      title="Open this run"
+      onClick={onOpen}
+      className="m-0 -ml-1 flex min-h-6.5 max-w-full cursor-pointer items-center gap-1.75 self-start rounded-sm border-0 bg-transparent px-1 py-0 font-sans text-14 leading-normal text-ink-3 outline-none hover:text-ink-2 focus-visible:shadow-focus pointer-coarse:min-h-9"
+    >
+      <Icon icon={Clock01Icon} size={15} className="shrink-0" />
+      <span className="truncate">{title}</span>
+      <Icon icon={ArrowRight01Icon} size={14} className="shrink-0" />
+    </button>
+  );
+}
+
 const SENDING_SHOWN_MS = 400;
 /** A bot between two steps reads a message at once. */
 const UNREAD_SHOWN_MS = 2_000;
@@ -790,16 +813,18 @@ const BotReply = memo(function BotReply({ turn, process, text, status, halted, s
   return (
     <article ref={row} className="flex min-w-0 flex-col gap-1.5">
       {/* Words move from the reply into the steps when a tool follows them, so each part gives its room back gradually. */}
-      <div>
-        <Fold open={turn !== null && (process !== null || (streaming && (!text || halted !== undefined)))}>
-          {() => turn && (
-            <div className={cx((streaming || text) && "pb-1.5")}>
-              <Process turn={turn} process={process} status={status} halted={halted} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} onRetry={onRetry} />
-            </div>
-          )}
-        </Fold>
-        <Fold open={!!text}>{() => <ReplyText streaming={streaming} reveal={reveal}>{text}</ReplyText>}</Fold>
-      </div>
+      {(turn !== null || text) && (
+        <div>
+          <Fold open={turn !== null && (process !== null || (streaming && (!text || halted !== undefined)))}>
+            {() => turn && (
+              <div className={cx((streaming || text) && "pb-1.5")}>
+                <Process turn={turn} process={process} status={status} halted={halted} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} onRetry={onRetry} />
+              </div>
+            )}
+          </Fold>
+          <Fold open={!!text}>{() => <ReplyText streaming={streaming} reveal={reveal}>{text}</ReplyText>}</Fold>
+        </div>
+      )}
       <Attachments items={attachments} />
       {note && <p className={cx("m-0 text-13 [overflow-wrap:anywhere]", outcome?.kind === "stopped" || outcome?.kind === "native-required" ? "text-ink-3" : "text-bad")}>{note}</p>}
       {outcome?.nativeUnavailable && <p className="m-0 text-13 text-ink-3">This session requested an interaction that chat couldn’t handle.</p>}

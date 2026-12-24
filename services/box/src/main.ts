@@ -18,6 +18,7 @@ import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
 import { LandDrain } from "./land.ts";
 import { preparePackages, spawnRun } from "./abilities.ts";
+import { Checks } from "./checks.ts";
 import { botHome } from "./home.ts";
 import { Setup, type SetupAsk, setupSummary } from "./setup.ts";
 import { LibrarySync, LibraryWatch } from "./library.ts";
@@ -194,6 +195,15 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     void ownerChrome.look();
   };
   visits.waiting = (site) => screens.waits(site);
+  const checks = new Checks({
+    cwd: config.project.dir,
+    env: async () => {
+      await gatewayAuth?.ready();
+      return { ...env, BOT_GATEWAY_URL: client.gateway.href.replace(/\/$/, ""), BOT_TOKEN: client.botToken, ...gatewayAuth?.current()?.git };
+    },
+    answer: (answer) => link.sendOffer(answer),
+    changed: () => queueMicrotask(reportBusy),
+  });
   let resting: AbortController | null = null;
   const rest = async () => {
     if (resting) return;
@@ -245,6 +255,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "library") library.sync(frame.commit);
       else if (frame.t === "sync") settings.need(frame.rev);
       else if (frame.t === "file") void track(sendFile(config, frame)).then((error) => error !== null && link.sendOffer({ t: "file", id: frame.id, error }));
+      else if (frame.t === "check") void track(checks.run(frame)).catch((error) => console.error(`box: check ${frame.id}:`, error));
       else if (frame.t === "setup") void checkSetup(frame.ability, { run: frame.run, target: frame.target });
       else if (frame.t === "welcome") {
         rangAt = Date.now();
@@ -398,7 +409,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   }
   if (retire) process.on("message", command);
   function reportBusy(): boolean {
-    const why = busyWhy({ session: supervisor.busy() || terminals.busy() || screens.busy(), land: land.busy(), library: library.busy(), settings: settings.busy() });
+    const why = busyWhy({ session: supervisor.busy() || terminals.busy() || screens.busy(), land: land.busy(), library: library.busy(), settings: settings.busy(), check: checks.busy() });
     if (!sameWhy(toldWhy, why) && link.sendOffer({ t: "busy", why })) toldWhy = why;
     return why.length > 0;
   }
@@ -469,6 +480,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       detours.close();
       ownerChrome.close();
       companion.close();
+      checks.close();
       await Promise.all([terminals.shutdown(), supervisor.shutdown(), drained]);
       gatewayAuth?.close();
       journal.compact();

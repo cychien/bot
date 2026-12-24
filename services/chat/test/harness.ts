@@ -176,7 +176,7 @@ export async function reset(): Promise<void> {
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "native_messages", "automations", "connections", "bot_storage", "context_documents", "context_catalog", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars", "computers"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "native_messages", "automations", "connections", "bot_storage", "context_documents", "context_catalog", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars", "computers", "checks"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
     state.storage.sql.exec("DELETE FROM message_terms");
@@ -211,6 +211,14 @@ export async function inbox(query = ""): Promise<InboxPage> {
   const response = await call(`/v1/client/inbox${query}`, { session: "cs_phone" });
   if (!response.ok) throw new Error(await response.text());
   return response.json();
+}
+
+/** Makes a recurring routine one from before `linked`: it keeps one conversation across its runs. */
+export async function keepsOneConversation(bot: string, id: string): Promise<void> {
+  await runInDurableObject(desk(env), (_, state) => {
+    state.storage.sql.exec("UPDATE automations SET body = json_set(body, '$.conversation', 'continue') WHERE bot = ? AND id = ?", bot, id);
+    state.storage.sql.exec("UPDATE config_versions SET body = json_set(body, '$.conversation', 'continue') WHERE scope = ? AND kind = 'automation' AND key = ?", bot, id);
+  });
 }
 
 export async function finishSilently(turn: string) {

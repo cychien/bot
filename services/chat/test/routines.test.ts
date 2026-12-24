@@ -4,7 +4,7 @@ import type { BotId } from "../../gateway/src/identity";
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
 import { backfillInbox } from "../src/inbox";
-import { Box, T0, call, device, fakeWorld, finishSilently, inbox, reset, rows, setNow, tick, type World } from "./harness";
+import { Box, T0, call, device, fakeWorld, finishSilently, inbox, keepsOneConversation, reset, rows, setNow, tick, type World } from "./harness";
 import { subscriber } from "./push";
 
 let world: World;
@@ -54,6 +54,12 @@ async function linked(): Promise<Box> {
 
 async function holds(box: Box, settings: Settings): Promise<void> {
   if (!settings.synced) await box.send({ t: "synced", rev: settings.rev, ok: true, detail: null });
+}
+
+async function continuing(box: Box): Promise<void> {
+  const { body } = await change("brew-site", morning());
+  await keepsOneConversation("brew-site", "morning");
+  await holds(box, body);
 }
 
 async function toolCall(turn: string, tool: string, args: object) {
@@ -213,7 +219,7 @@ describe("routines", () => {
     const subscription = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } };
     expect((await call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ subscription }) })).ok).toBe(true);
     const box = await linked();
-    await holds(box, (await change("brew-site", morning({ conversation: "continue" }))).body);
+    await continuing(box);
     await tick(DUE - T0);
     const { turn, session } = box.turns()[0]!;
     await box.durable({ t: "accepted", turn });
@@ -315,7 +321,7 @@ describe("routines", () => {
   it("archives the next scheduled run in a continuing session after yesterday's follow-up", async () => {
     const box = await linked();
     const phone = await device();
-    await holds(box, (await change("brew-site", morning({ conversation: "continue" }))).body);
+    await continuing(box);
     async function finish(reply: string, at: number) {
       const { turn, session } = box.turns().at(-1)!;
       await box.durable({ t: "accepted", turn });
@@ -338,7 +344,7 @@ describe("routines", () => {
   it("keeps each summary in a continuing conversation, including on a fresh device, and reads only the clicked result", async () => {
     const box = await linked();
     const phone = await device();
-    await holds(box, (await change("brew-site", morning({ conversation: "continue" }))).body);
+    await continuing(box);
     for (let day = 0; day < 2; day++) {
       await tick(day ? DAY : DUE - T0);
       const { turn, session } = box.turns().at(-1)!;
@@ -420,7 +426,7 @@ describe("routines", () => {
 
   it("carries a continuing routine's conversation from run to run", async () => {
     const box = await linked();
-    await holds(box, (await change("brew-site", morning({ conversation: "continue" }))).body);
+    await continuing(box);
     await tick(DUE - T0);
     await tick(DAY);
     const runs = await rows("SELECT turns.id, sessions.tab FROM turns JOIN sessions ON sessions.id = turns.session WHERE turns.id LIKE 'r:%' ORDER BY turns.queued_at");

@@ -6,10 +6,12 @@
 //                      can never leak into another turn's handoff ahead of its own turn.
 //   through            each harness's native session of the conversation has consumed the log through this position.
 //                      It moves only across consumed inputs, and never past a position it did not consume.
+//   result             a run beside the conversation wrote it here, so no harness of the conversation knows it. It gets
+//                      its position as the next turn goes out, whose handoff then brings it.
 //
 // Switching harness is then one question: what has the target not consumed? Nothing is converted between harness
 // formats, and switching back costs only the difference. Every rule here is pure; desk.ts applies what they return.
-import { type BackfillMessage, DEFAULT_MODEL, type Handoff, type HandoffMessage, type HarnessId, type ModelOption } from "./wire";
+import { type BackfillMessage, DEFAULT_MODEL, type Handoff, type HandoffMessage, type HarnessId, type ModelOption, cut } from "./wire";
 
 /** One row of `harness_sessions`. */
 export interface HarnessSession {
@@ -30,10 +32,15 @@ export interface LogMessage {
   text: string;
   at: number;
   via: HarnessId | null;
+  /** A routine's run that went on beside this conversation wrote it. */
+  result?: boolean;
 }
 
 /** How many of a conversation's newest messages a seed is read from. */
 export const SEED_MESSAGES = 200;
+/** However often a routine reports, its chat's context grows by no more than this between two of the owner's messages. */
+export const RESULTS_CARRIED = 5;
+export const RESULT_CHARS = 4_000;
 export const CONTEXT_VERSION = 1;
 
 /** What the next turn on a harness carries, and the last position it covers (stored on the turn).
@@ -43,8 +50,8 @@ export const CONTEXT_VERSION = 1;
  *   otherwise                                                         -> null, the common case
  *
  * `log` is the session's consumed messages after `held.through`, or its newest SEED_MESSAGES when held is null, oldest
- * first. Whole messages, the newest kept, within `budget` characters; `omitted` counts the rest. The newest message is
- * kept even alone over the budget, cut to it. */
+ * first. Whole messages, the newest kept, within `budget` characters and RESULTS_CARRIED results; `omitted` counts the
+ * rest. The newest message is kept even alone over the budget, cut to it. */
 export function prepareTurn(held: HarnessSession | null, log: readonly LogMessage[], budget: number, reseed = false): { handoff: Handoff | null; through: number } {
   const seed = held === null || reseed;
   const unseen = seed ? log : log.filter((m) => m.contextSeq > held.through);
@@ -52,18 +59,21 @@ export function prepareTurn(held: HarnessSession | null, log: readonly LogMessag
   if (unseen.length === 0 && !reseed) return { handoff: null, through };
   const kept: HandoffMessage[] = [];
   let left = budget;
+  let results = 0;
   let truncated = false;
   for (let i = unseen.length - 1; i >= 0; i--) {
     const m = unseen[i]!;
-    if (m.text.length > left) {
+    if (m.result && ++results > RESULTS_CARRIED) continue;
+    const text = m.result && m.text.length > RESULT_CHARS ? `${cut(m.text, RESULT_CHARS)} (bucky.read_conversation has the rest)` : m.text;
+    if (text.length > left) {
       if (kept.length === 0) {
         truncated = true;
-        kept.push({ ...handoffMessage(m), text: m.text.slice(0, budget).replace(/[\uD800-\uDBFF]$/, "") });
+        kept.push({ ...handoffMessage(m), text: text.slice(0, budget).replace(/[\uD800-\uDBFF]$/, "") });
       }
       break;
     }
-    kept.push(handoffMessage(m));
-    left -= m.text.length;
+    kept.push({ ...handoffMessage(m), text });
+    left -= text.length;
   }
   kept.reverse();
   const omitted = through - (seed ? 0 : held.through) - kept.length;

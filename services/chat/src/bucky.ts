@@ -49,11 +49,32 @@ function revisedBody(previous: Item, edits: Record<string, unknown>) {
   return { ...body, trigger: { ...trigger, ...patch } };
 }
 
+/** Where a bot makes a change. `mends`: the automation whose failing check this run is there to repair. */
+export interface Workplace {
+  chat: string | null;
+  checks: boolean;
+  mends?: string | null;
+}
+
+/** A recurring routine made in a chat belongs to that chat. One whose kind of trigger changes starts over. */
+function conversationFor(edits: Record<string, unknown>, trigger: unknown, previous: AutomationBody | undefined, chat: string | null): { conversation?: unknown; chat?: string } | string {
+  const on = object(trigger) ? trigger.on : undefined;
+  const asked = edits.conversation;
+  if (asked === "here") {
+    if (on === "once") return { conversation: "continue" };
+    return chat === null ? "There is no chat with the owner here to keep it in. Use 'new'." : { conversation: "linked", chat };
+  }
+  const same = previous?.trigger.on === on;
+  if (asked === undefined && !same) return on === "schedule" && chat !== null ? { conversation: "linked", chat } : {};
+  return { conversation: asked ?? previous?.conversation, chat: (same ? previous?.chat : undefined) ?? chat ?? undefined };
+}
+
 const normalized = (text: string) => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 
 function overlaps(a: Item, b: Item): boolean {
   if (a.kind === "automation" && b.kind === "automation") {
-    return normalized(a.body.title) === normalized(b.body.title) || normalized(a.body.prompt) === normalized(b.body.prompt);
+    const work = ({ prompt, check }: AutomationBody) => normalized(prompt || check!);
+    return normalized(a.body.title) === normalized(b.body.title) || work(a.body) === work(b.body);
   }
   if (a.kind === "memory" && b.kind === "memory") {
     return normalized(a.body.title) === normalized(b.body.title) || normalized(a.body.text) === normalized(b.body.text);
@@ -61,7 +82,7 @@ function overlaps(a: Item, b: Item): boolean {
   return a.kind === "skill" && b.kind === "skill" && normalized(a.body.description) === normalized(b.body.description);
 }
 
-export function parseBotChange(scope: string, input: unknown, items: Item[], clock?: Clock): Change | string {
+export function parseBotChange(scope: string, input: unknown, items: Item[], clock?: Clock, at: Workplace = { chat: null, checks: true }): Change | string {
   if (!object(input) || input.op !== "put" || !object(input.item) || !object(input.item.body)) return parseChange(scope, input, clock);
   const { kind, key, body } = input.item;
   if (typeof key !== "string") return "Use a text key from list_settings.";
@@ -69,9 +90,20 @@ export function parseBotChange(scope: string, input: unknown, items: Item[], clo
   if (!previous && typeof input.ifVersion === "number") return "This setting no longer exists. Check list_settings before making any changes.";
   if ("dependsOn" in input.item || "dependsOn" in body) return "Put dependsOn on change, alongside item.";
   const linksOnly = input.dependsOn !== undefined && !Object.keys(body).length;
-  const revised = previous ? (linksOnly ? previous.body : revisedBody(previous, body)) : body;
+  let revised = (previous ? (linksOnly ? previous.body : revisedBody(previous, body)) : body) as Record<string, unknown>;
+  const routine = previous?.kind === "automation" ? previous.body : undefined;
+  let chat: string | undefined;
+  if (kind === "automation") {
+    const goes = conversationFor(body, revised.trigger, routine, at.chat);
+    if (typeof goes === "string") return goes;
+    revised = { ...revised, conversation: goes.conversation };
+    chat = goes.chat;
+    if (revised.check && revised.check !== routine?.check && !at.checks) return "This bot's computer cannot run checks yet. It can once its software is updated. Save this without one.";
+  }
   const change = parseChange(scope, { ...input, item: { kind, key, body: revised } }, clock);
-  if (typeof change === "string" || change.op !== "put" || previous || input.separate === true) return change;
+  if (typeof change === "string" || change.op !== "put") return change;
+  if (change.item.kind === "automation" && change.item.body.conversation === "linked") change.item.body.chat = chat;
+  if (previous || input.separate === true) return change;
   const matches = items.filter(i => overlaps(i, change.item)).map(i => i.key);
   if (!matches.length) return change;
   return `Similar ${kind} settings exist: ${matches.join(", ")}. Check list_settings. Reuse the existing key for the same task. Only retry with separate: true on the change if the owner wants both.`;
@@ -184,17 +216,22 @@ export function listing(settings: Pick<Settings, "items" | "runs" | "connections
       const cards = Object.fromEntries(Object.entries(m.cards ?? {}).map(([id, card]) => [id, { title: card.title, data: card.data }]));
       return { ...item, summary: m.summary, cards, skills: m.skills, connectors: m.requires.connectors ?? [] };
     }
-    if (item.kind === "automation") return { ...item, ...graph.describe(item), nextRun: nextRun(settings.runs, item.key) };
+    if (item.kind === "automation") {
+      const { chat: _, ...body } = item.body;
+      const run = settings.runs.find((r) => r.id === item.key);
+      return {
+        ...item, body, ...graph.describe(item), nextRun: instant(run?.nextRunAt),
+        ...(run?.chat && { chat: run.chat.title }),
+        ...(run?.check && { lastCheck: { at: instant(run.check.at), ...(run.check.error && { failed: run.check.error }) } }),
+      };
+    }
     if (item.kind === "memory") return { ...item, ...graph.describe(item) };
     return item;
   });
   return { ok: true, text: JSON.stringify(kind === null ? [...shown, ...access] : shown) };
 }
 
-function nextRun(runs: AutomationRun[], id: string): string | null {
-  const at = runs.find((r) => r.id === id)?.nextRunAt;
-  return at == null ? null : new Date(at).toISOString();
-}
+const instant = (at: number | null | undefined): string | null => (at == null ? null : new Date(at).toISOString());
 
 /** One applied version beside the body it replaced. */
 export interface Applied {
@@ -223,7 +260,7 @@ export function summarize(v: Applied): { title: string; detail: string } {
 function detailOf(kind: Item["kind"], body: unknown): string {
   if (kind === "automation") {
     const a = body as AutomationBody;
-    return `${describeTrigger(a.trigger)}${a.enabled ? "" : " · Paused"}\n${a.trigger.on === "event" && a.trigger.from !== "owner" ? a.prompt : cut(a.prompt)}`;
+    return `${describeTrigger(a.trigger)}${a.enabled ? "" : " · Paused"}\n${a.trigger.on === "event" && a.trigger.from !== "owner" ? a.prompt : cut(a.prompt || a.check!)}`;
   }
   if (kind === "skill") return cut((body as { description: string }).description);
   if (kind === "ability") return `Version ${(body as AbilityBody).version}`;
@@ -239,8 +276,11 @@ function cut(text: string): string {
 }
 
 /** What the bot is told once its change is applied. */
-export function changedText(v: Applied, nextRunAt: number | null): string {
-  const trigger = (v.body as AutomationBody | null)?.trigger;
-  const next = nextRunAt === null || trigger?.on === "event" || !trigger ? "" : ` It runs next at ${localTime(nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
-  return `Done: ${summarize(v).title} (change ${v.id}).${next}`;
+export function changedText(v: Applied, run?: AutomationRun, here: string | null = null): string {
+  const automation = v.kind === "automation" ? (v.body as AutomationBody | null) : null;
+  const trigger = automation?.trigger;
+  const next = run?.nextRunAt == null || trigger?.on === "event" || !trigger ? "" : ` It runs next at ${localTime(run.nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
+  const chat = run?.chat && ` Each run starts from the latest of ${run.chat.tab === here ? "this chat" : `the chat "${run.chat.title}"`} and posts its result back there.`;
+  const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it prints something" : `what it prints is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
+  return `Done: ${summarize(v).title} (change ${v.id}).${next}${chat ?? ""}${check}`;
 }

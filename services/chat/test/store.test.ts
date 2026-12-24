@@ -192,6 +192,15 @@ describe("tabs in the client", () => {
     expect(newestUnread(state, "brew")).toEqual({ tab: "run", message: 3 });
   });
 
+  it("counts a result that a routine posted in a chat as that chat's new reply", () => {
+    const a = tab("a");
+    let state = reduce(snapshot([a], [message(1, "a")]), { kind: "seen", seen: { a: 1 } });
+    const run = { automation: "daily", title: "Daily", tab: "run" };
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(2, "a", { turn: null, run }) } });
+    expect(markOf(state, a)).toBe("unread");
+    expect(newestUnread(state, "brew")).toEqual({ tab: "a", message: 2 });
+  });
+
   it("marks a live reply on a device that has not opened that session, without marking its old history", () => {
     const a = tab("a");
     let state = snapshot([a], [message(1, "a")]);

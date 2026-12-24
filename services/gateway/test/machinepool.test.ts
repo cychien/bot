@@ -463,6 +463,19 @@ describe("the machine pool against Sprites", () => {
     expect(await ledger(env as unknown as Env).awakeSeconds(start, now)).toEqual([{ bot: "garden", seconds: 38 }]);
   });
 
+  it("meters an automation's check like a turn, and none of the time around it", async () => {
+    const start = monthOf(Date.now()).end + 24 * 3600_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    await pool().wake(who("garden"), ref("garden"), "automation", null);
+    await pool().report(who("garden"), ref("garden"), report(1, 1, { busy: ["settings"] }));
+    clock.mockReturnValue(start + 2_000);
+    expect(await pool().report(who("garden"), ref("garden"), report(1, 2, { busy: ["check"] }))).toEqual({ generation: 1, held: true });
+    clock.mockReturnValue(start + 5_000);
+    await pool().report(who("garden"), ref("garden"), report(1, 3));
+    clock.mockReturnValue(start + 60_000);
+    expect(await ledger(env as unknown as Env).meterState(FOUNDER, Date.now())).toMatchObject({ usedSeconds: 3, runningSeconds: 0 });
+  });
+
   it("stays awake for a minute after an answer still in front, at no active time, and sleeps as soon as the person leaves", async () => {
     const start = monthOf(Date.now()).end + 24 * 3600_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);

@@ -61,7 +61,7 @@ describe("parsing an automation", () => {
     expect(parseAutomation("Morning", { title: "M", prompt: "p", trigger: schedule })).toBe("Use up to 40 lowercase letters, numbers and dashes for a routine's id.");
     expect(parseAutomation("m", { title: "", prompt: "p", trigger: schedule })).toBe("Give it a name of up to 80 characters.");
     expect(parseAutomation("m", { title: "M", prompt: " ", trigger: schedule })).toBe("Say what it does, in up to 16,000 characters.");
-    expect(parseAutomation("m", { title: "M", prompt: "p", trigger: schedule, conversation: "fork" })).toBe('Choose "new" or "continue" for its conversation.');
+    expect(parseAutomation("m", { title: "M", prompt: "p", trigger: schedule, conversation: "fork" })).toBe('Choose "here" or "new" for its conversation.');
     expect(parseAutomation("m", { title: "M", prompt: "p", trigger: schedule, harness: "gemini" })).toBe("Choose an agent: claude or codex.");
     expect(parseAutomation("m", { title: "M", prompt: "p", trigger: schedule, enabled: "yes" })).toBe("Say whether it is on with true or false.");
     expect(parseAutomation("m", { title: "M", prompt: "p" })).toBe("Say when it runs: a schedule, one time, or an event.");

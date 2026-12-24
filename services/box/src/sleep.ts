@@ -8,6 +8,7 @@ export interface Doing {
   land: boolean;
   library: boolean;
   settings: boolean;
+  check: boolean;
 }
 
 export function busyWhy(doing: Doing): BusyReason[] {
@@ -16,6 +17,7 @@ export function busyWhy(doing: Doing): BusyReason[] {
   if (doing.land) why.push("land");
   if (doing.library) why.push("library");
   if (doing.settings) why.push("settings");
+  if (doing.check) why.push("check");
   return why;
 }
 
