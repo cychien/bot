@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { WebSocketServer } from "ws";
-import { ClaudeHarness } from "../src/harness/claude.ts";
-import { CodexHarness } from "../src/harness/codex.ts";
+import { Journal } from "../src/journal.ts";
+import { Supervisor } from "../src/supervisor.ts";
+import { claudeProjectDir } from "../src/harness/transcripts.ts";
 import { GatewayAuth } from "../src/machineauth.ts";
+import { applyBundle, syncPaths } from "../src/sync.ts";
+import { bundle } from "../../chat/src/config.ts";
 
 const accountId = randomUUID();
 const claudeModel = "claude-sonnet-4-6";
@@ -42,28 +45,47 @@ function codexStream(ws) {
   ]) ws.send(JSON.stringify(event));
 }
 
-async function reply(harness, machine, model) {
+async function reply(config, env, auth, session, model) {
   const { resolve, reject, promise } = Promise.withResolvers();
-  const timer = setTimeout(() => reject(new Error(harness.id + " did not finish")), 25_000);
-  const spec = { session: { id: randomUUID(), fresh: true, harness: harness.id }, resume: false, native: null, choice: { model, effort: null }, owner: null, machine };
-  const session = harness.open(spec, event => {
+  const timer = setTimeout(() => reject(new Error(session.harness + " did not finish")), 25_000);
+  const journal = Journal.open(join(env.HOME, "journal.jsonl"));
+  const supervisor = new Supervisor(config, journal, { emit(event) {
     if (event.t === "finished") resolve(event);
-    if (event.t === "exited") reject(new Error(harness.id + " exited early"));
-  });
+  } }, undefined, Date.now, env);
+  supervisor.offer({ url: config.gateway.origin, secret: "test" });
+  supervisor.useMachineAuth(() => auth.current());
   try {
-    session.send({ turn: "one", content: "今天永和氣溫", choice: null });
+    supervisor.turn({ t: "turn", session, turn: "c:" + randomUUID(), text: "今天永和氣溫", choice: { model, effort: null } });
     const event = await promise;
     assert.equal(event.outcome.kind, "done", JSON.stringify(event.outcome));
+    assert.ok(journal.native(session.id, session.harness));
     return event.reply;
   } finally {
     clearTimeout(timer);
-    await session.close("now");
+    await supervisor.shutdown();
+    journal.compact();
+    journal.close();
   }
 }
 
-test("installed CLIs use Box routing, native search and streaming with a synthetic provider", async t => {
+test("installed CLIs share Bucky identity and memory while keeping native search and streaming", async t => {
   const home = mkdtempSync(join(tmpdir(), "box-native-"));
   const paths = new Set();
+  const requests = new Map();
+  const prefix = randomUUID();
+  const localOnly = randomUUID();
+  const claudeMemory = join(claudeProjectDir(join(home, ".claude"), home), "memory");
+  const codexMemory = join(home, ".codex", "memories");
+  for (const dir of [claudeMemory, codexMemory]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(claudeMemory, "MEMORY.md"), localOnly);
+  writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ autoMemoryEnabled: true }));
+  writeFileSync(join(codexMemory, "memory_summary.md"), localOnly);
+  writeFileSync(join(home, ".codex", "config.toml"), "[features]\nmemories = true\n");
+  const data = bundle({ items: [] }, { scope: "brew", rev: 1, items: [
+    { kind: "profile", key: "", body: { name: "小滿", job: "Write weekly reports." } },
+    { kind: "memory", key: "prefix", body: { title: "Report prefix", text: prefix } },
+  ] });
+  applyBundle(syncPaths(home, join(home, ".agents", "box")), data);
   let liveSearch = false;
   const server = createServer((req, res) => {
     const path = req.url.split("?")[0];
@@ -73,7 +95,14 @@ test("installed CLIs use Box routing, native search and streaming with a synthet
       leases: { expiresAt: Date.now() + 300_000, anthropic: "fake-claude", openai: "fake-openai", git: "fake-git", tools: "fake-tools", logs: "fake-logs" },
       claude: { env: { ANTHROPIC_API_KEY: "fake-key" } }, codex: { env: {}, config: {}, chatgpt: { accountId, planType: "plus" } }, git: {},
     });
-    if (path === "/model/anthropic/v1/messages" && req.headers.authorization === "Bearer fake-claude") return claudeStream(res);
+    if (path === "/model/anthropic/v1/messages" && req.headers.authorization === "Bearer fake-claude") {
+      let body = "";
+      req.setEncoding("utf8").on("data", chunk => body += chunk).on("end", () => {
+        requests.set("claude", body);
+        claudeStream(res);
+      });
+      return;
+    }
     if (path.endsWith("/wham/accounts/check")) return json({ accounts: [{ id: accountId, plan_type: "plus",
       workspace_backend_origin: "NO_CONSTRAINT", account_routing_override: "NO_CONSTRAINT", is_deactivated: false, structure: "personal" }],
       default_account_id: accountId, account_ordering: [accountId] });
@@ -84,6 +113,7 @@ test("installed CLIs use Box routing, native search and streaming with a synthet
   sockets.on("connection", (ws, req) => {
     if (req.headers.authorization !== "Bearer fake-openai" || !req.url.startsWith("/model/chatgpt/backend-api/codex/responses")) return ws.close();
     ws.on("message", body => {
+      requests.set("codex", body.toString());
       const { tools } = JSON.parse(body);
       liveSearch ||= tools?.some(tool => tool.type === "web_search" && tool.external_web_access !== false);
       codexStream(ws);
@@ -101,12 +131,35 @@ test("installed CLIs use Box routing, native search and streaming with a synthet
     rmSync(home, { recursive: true, force: true });
   });
   await auth.ready();
-  const config = auth.client({ project: { dir: home }, claude: "claude", codex: "codex", modelAuth: { kind: "gateway" } });
+  const config = auth.client({ project: { dir: home }, claude: "claude", codex: "codex", modelAuth: { kind: "gateway" }, hold: { stuckS: 1800 } });
   const env = { PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
-  const codex = new CodexHarness(config, undefined, Date.now, env);
-  const claude = new ClaudeHarness(config, undefined, Date.now, env);
-  assert.equal(await reply(codex, auth.current(), codexModel), "Codex via WebSocket");
+  const codex = { id: randomUUID(), fresh: true, harness: "codex" };
+  const claude = { id: randomUUID(), fresh: true, harness: "claude" };
+  assert.equal(await reply(config, env, auth, codex, codexModel), "Codex via WebSocket");
   assert.equal(liveSearch, true);
   assert(paths.has("/model/chatgpt/backend-api/ps/mcp"));
-  assert.equal(await reply(claude, auth.current(), claudeModel), "Claude via SSE");
+  assert.equal(await reply(config, env, auth, claude, claudeModel), "Claude via SSE");
+  for (const harness of ["codex", "claude"]) {
+    const request = requests.get(harness);
+    assert.ok(request.includes("小滿"), harness + " missing the bot name");
+    assert.ok(request.includes(prefix), harness + " missing the Bucky memory");
+    assert.ok(!request.includes(localOnly), harness + " injected a local memory");
+    assert.ok(request.includes("Only say you saved"), harness + " missing the confirmation rule");
+  }
+  const next = randomUUID();
+  applyBundle(syncPaths(home, join(home, ".agents", "box")), bundle({ items: [] }, { scope: "brew", rev: 2, items: [
+    { kind: "profile", key: "", body: { name: "小禾", job: "Write daily reports." } },
+    { kind: "memory", key: "prefix", body: { title: "Report prefix", text: next } },
+  ] }));
+  for (const session of [codex, claude]) {
+    for (const changed of [true, false]) {
+      requests.delete(session.harness);
+      await reply(config, env, auth, { ...session, fresh: false }, session === codex ? codexModel : claudeModel);
+      const request = JSON.parse(requests.get(session.harness));
+      const last = JSON.stringify((request.input ?? request.messages).at(-1));
+      assert.ok(last.includes("今天永和氣溫"));
+      for (const value of ["小禾", next, "Write daily reports."]) assert.equal(last.includes(value), changed, session.harness);
+      for (const value of ["小滿", prefix, localOnly]) assert.ok(!last.includes(value));
+    }
+  }
 });

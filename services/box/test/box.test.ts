@@ -1437,6 +1437,40 @@ describe("a conversation's harness", () => {
     }
   }
 
+  for (const harness of ["claude", "codex"] as const) test(`a legacy ${harness} chat receives changed settings once across restarts`, async () => {
+    const c = config();
+    const path = join(c.home, "journal.jsonl");
+    const turn = async (text: string, fresh = false) => {
+      const journal = Journal.open(path);
+      const seen = recorder();
+      const supervisor = new Supervisor(c, journal, seen.out, undefined, undefined, env());
+      supervisor.offer({ url: "http://127.0.0.1:9", secret: "test" });
+      try {
+        const session = { id: S1, fresh, harness };
+        supervisor.warm(session);
+        supervisor.turn({ t: "turn", turn: "c:" + randomUUID(), session, text });
+        await until("the reply", () => seen.frames.some(f => f.t === "finished"));
+        return seen.frames.find(f => f.t === "finished")!.reply!;
+      } finally {
+        await supervisor.shutdown();
+        journal.compact();
+        journal.close();
+      }
+    };
+    await turn("Hi", true);
+    mkdirSync(join(root, ".agents"));
+    const file = join(root, ".agents", "AGENTS.md");
+    writeFileSync(file, "Name: 小滿");
+    assert.doesNotMatch(await turn("/help"), /小滿/);
+    assert.match(await turn("你是誰？"), /小滿[\s\S]*你是誰？/);
+    assert.doesNotMatch(await turn("Hi"), /小滿/);
+    writeFileSync(file, "Name: 小禾");
+    const updated = await turn("你是誰？");
+    assert.match(updated, /小禾/);
+    assert.doesNotMatch(updated, /小滿/);
+    assert.doesNotMatch(readFileSync(path, "utf8"), /小滿|小禾/);
+  });
+
   test("gives a conversation to the owner's terminal only between replies, ends its process first, and opens none until it comes back", async t => {
     const c = config();
     const journal = Journal.open(join(c.home, "journal.jsonl"));

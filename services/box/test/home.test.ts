@@ -60,7 +60,17 @@ describe("adapters", () => {
       assert.match(instructions, /specific to this bot and separate from account-level access/);
       assert.match(instructions, /Never borrow another bot's grant/);
       assert.match(instructions, /bucky storage/);
+      assert.match(instructions, /Only say you saved/);
     }
+  });
+
+  test("isolates automatic memory only for launches managed by Bucky", () => {
+    const h = botHome(home("# Brew"));
+    const settings = (bucky: boolean) => JSON.parse(claudeArgs(h, bucky).at(-1)!);
+    assert.deepEqual(settings(true), { ...settings(false), autoMemoryEnabled: false });
+    const memories = (bucky: boolean) => codexOverrides(h, bucky).filter(arg => /^(features\.memories|memories\.)/.test(arg));
+    assert.deepEqual(memories(false), []);
+    assert.deepEqual(memories(true), ["features.memories=false", "memories.use_memories=false", "memories.generate_memories=false"]);
   });
 
   test("leaves installed skills to the native discovery mechanisms", () => {
