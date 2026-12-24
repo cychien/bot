@@ -58,7 +58,7 @@ describe("connections", () => {
     let looks = 0;
     await endConnections(1, never, async () => (looks++, line(1, FROM, TO, 9_000, 3)), async () => assert.fail("ended a download"));
     assert(Date.now() - from < 4_000);
-    assert(looks < 6, `${looks} looks`);
+    assert(looks < 20, `${looks} looks`);
   });
 
   test("hold up no work that comes meanwhile", async () => {

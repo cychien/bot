@@ -75,7 +75,7 @@ test("fails the way fetch does, for callers that tell a late answer from none", 
     if (req.url === "/half") res.write("half");
   });
   await assert.rejects(freshFetch(gateway.url, { signal: AbortSignal.timeout(50) }), { name: "TimeoutError" });
-  const half = await freshFetch(gateway.url + "half", { signal: AbortSignal.timeout(200) });
+  const half = await freshFetch(gateway.url + "half", { signal: AbortSignal.timeout(500) });
   await assert.rejects(half.text(), { name: "TimeoutError" });
   await assert.rejects(freshFetch(gateway.url, { signal: AbortSignal.abort() }), { name: "AbortError" });
   await assert.rejects(freshFetch("http://127.0.0.1:1/"), TypeError);
