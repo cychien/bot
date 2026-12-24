@@ -816,6 +816,7 @@ class Template(Harness):
             (control("sprite get bot-template"), None),
             (control(f"sprite create bot-template --input-json '{TEMPLATE_JSON}'"), None),
             (control("sprite get bot-template"), None),
+            (control("sprite keep-awake bot-template --for 30m"), None),
             ([*SCP, str(SPRITES / "remote.py"), "bot-template--default--acme@sprites.dev:/tmp/sprites-remote.py"], None),
             (self.tstep("keep"), None),
             (self.tstep("claude", "--tools", urls["tools"]), None),

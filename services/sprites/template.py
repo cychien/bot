@@ -24,6 +24,7 @@ SPRITE = "bot-template"
 DEV_SPRITE = "bot-template-dev"
 TEMPLATE_CONFIG = {**project.IDLE, "max_cpus": 8, "max_ram_gb": 8, "max_disk_gb": 100}
 CODEX_VERSION = "0.179.0"
+BUILD_AWAKE = "30m"
 # The Sprite is built on again and again, and `skit install` only ever adds to what is selected.
 SKIT_UNINSTALL = '[ ! -f "$HOME/.agents/skit/state.json" ] || exec python3 "$HOME/.agents/skit/source/skit/skit.py" uninstall'
 CHECKPOINT = re.compile(r"t([0-9]+)")
@@ -40,6 +41,8 @@ class Template:
         step = self.projects.remote
         self.say(f"{self.sprite}: the Sprite")
         self.projects.ensure_sprite(self.sprite, config=TEMPLATE_CONFIG)
+        # The platform may suspend a Sprite while a step says nothing over SSH, which ends that step.
+        self.sprites.control("keeping the template awake", "sprite", "keep-awake", self.sprite, "--for", BUILD_AWAKE)
         self.sprites.upload("uploading the provisioning steps", self.sprite, project.HERE / "remote.py", project.REMOTE)
         step("keeping the provisioning steps", self.sprite, "keep")
         self.say(f"{self.sprite}: Claude Code configuration and skit, with nothing selected")
