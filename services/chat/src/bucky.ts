@@ -1,14 +1,15 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { ownerOnly } from "../../box/src/invocation";
-import { type AutomationBody, type AutomationRun, type Clock, describeTrigger, localTime } from "./automations";
+import { type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, localTime, onComputer } from "./automations";
+import type { CloudAnswer } from "./cloudChecks";
 import { EVENT_KINDS, type GithubGrant } from "../../gateway/src/connector";
 import { allBindings, bindings } from "../../gateway/src/connectors/credentials";
 import { API_PROVIDERS, BUILT_INS, builtIn, readAllowed, type Proposal } from "../../gateway/src/connectors/recipes";
 import { abilityTitle, activeManifest } from "./abilities";
 import { parseChange, type AbilityBody, type Change, type Item, type Profile, type Settings } from "./config";
 import { Dependencies } from "./dependencies";
-import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool } from "./wire";
+import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool, CHECK_LIMIT } from "./wire";
 
 const KINDS: Item["kind"][] = ["profile", "skill", "memory", "automation", "ability"];
 const DETAIL_LIMIT = 280;
@@ -47,6 +48,15 @@ function revisedBody(previous: Item, edits: Record<string, unknown>) {
     if (patch.event !== undefined && patch.event !== trigger.event) return body;
   }
   return { ...body, trigger: { ...trigger, ...patch } };
+}
+
+/** The JavaScript that a change gives an automation to check with, and what it says of the trigger. */
+export function cloudCheckIn(change: unknown): { key: string; check: string; trigger: Partial<Trigger> } | null {
+  if (!object(change) || change.op !== "put" || !object(change.item) || change.item.kind !== "automation" || !object(change.item.body)) return null;
+  const { key, body } = change.item;
+  const check = typeof body.check === "string" ? body.check.trim() : "";
+  if (typeof key !== "string" || !check || check.length > CHECK_LIMIT || onComputer(check)) return null;
+  return { key, check, trigger: object(body.trigger) ? (body.trigger as Partial<Trigger>) : {} };
 }
 
 /** Where a bot makes a change. `mends`: the automation whose failing check this run is there to repair. */
@@ -98,7 +108,8 @@ export function parseBotChange(scope: string, input: unknown, items: Item[], clo
     if (typeof goes === "string") return goes;
     revised = { ...revised, conversation: goes.conversation };
     chat = goes.chat;
-    if (revised.check && revised.check !== routine?.check && !at.checks) return "This bot's computer cannot run checks yet. It can once its software is updated. Save this without one.";
+    const { check } = revised;
+    if (!at.checks && typeof check === "string" && onComputer(check.trim()) && check !== routine?.check) return "This bot's computer cannot run scripts as checks yet. It can once its software is updated. Use JavaScript, or save this without one.";
   }
   const change = parseChange(scope, { ...input, item: { kind, key, body: revised } }, clock);
   if (typeof change === "string" || change.op !== "put") return change;
@@ -275,12 +286,26 @@ function cut(text: string): string {
   return text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT - 1).trimEnd()}…` : text;
 }
 
-/** What the bot is told once its change is applied. */
-export function changedText(v: Applied, run?: AutomationRun, here: string | null = null): string {
+type Failed = Extract<CloudAnswer, { error: string }>;
+
+const failure = ({ error, output }: Failed) => `it${[error, output].filter(Boolean).map((said) => said.replace(/\.$/, "")).join(": ").slice(2)}.`;
+
+/** Why a check for the cloud is not saved. A bot whose guide is from before these writes every check for a shell. */
+export const cloudCheckProblem = (tried: Failed): string =>
+  `Nothing was saved, as ${failure(tried)} A check is one JavaScript function for the cloud, async ({ state }) => ({ found, state }), or a script for the bot's computer whose first line names its interpreter, such as #!/usr/bin/env bash.`;
+
+function triedText(tried: CloudAnswer | null): string {
+  if (!tried) return "";
+  if (tried.error === undefined) return tried.output ? ` Tried just now, it found: ${cut(tried.output)}` : " Tried just now, it found nothing.";
+  return ` Tried just now, ${failure(tried)} Repair it now, unless it only failed in passing. For a site that turns the cloud away use a script for this computer instead.`;
+}
+
+/** What the bot is told once its change is applied. `tried`: what its new check for the cloud did just before. */
+export function changedText(v: Applied, run?: AutomationRun, here: string | null = null, tried: CloudAnswer | null = null): string {
   const automation = v.kind === "automation" ? (v.body as AutomationBody | null) : null;
   const trigger = automation?.trigger;
   const next = run?.nextRunAt == null || trigger?.on === "event" || !trigger ? "" : ` It runs next at ${localTime(run.nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
   const chat = run?.chat && ` Each run starts from the latest of ${run.chat.tab === here ? "this chat" : `the chat "${run.chat.title}"`} and posts its result back there.`;
-  const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it prints something" : `what it prints is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
-  return `Done: ${summarize(v).title} (change ${v.id}).${next}${chat ?? ""}${check}`;
+  const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it finds something" : `what it finds is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
+  return `Done: ${summarize(v).title} (change ${v.id}).${next}${chat ?? ""}${check}${triedText(tried)}`;
 }

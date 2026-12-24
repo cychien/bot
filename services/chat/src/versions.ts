@@ -320,6 +320,20 @@ export class Versions {
     });
   }
 
+  /** A check with no interpreter named was a bash script, and is JavaScript from now on. */
+  nameInterpreters(): void {
+    this.storage.transactionSync(() => {
+      for (const [table, automations] of [["automations", ""], ["config_versions", "kind = 'automation' AND"]]) {
+        const rows = this.sql.exec<{ row: number; body: string }>(`SELECT rowid AS row, body FROM ${table} WHERE ${automations} json_extract(body, '$.check') NOT LIKE '#!%'`).toArray();
+        for (const { row, body } of rows) {
+          const automation = JSON.parse(body) as AutomationBody;
+          this.sql.exec(`UPDATE ${table} SET body = ? WHERE rowid = ?`, JSON.stringify({ ...automation, check: `#!/usr/bin/env bash\n${automation.check}` }), row);
+        }
+      }
+      this.sql.exec("INSERT INTO settings (key, value) VALUES ('checks_in_cloud', '1')");
+    });
+  }
+
   retireInlineAbilities(at: number): void {
     this.storage.transactionSync(() => {
       const retired = this.sql.exec<{ scope: string; key: string; version: number; body: string }>(

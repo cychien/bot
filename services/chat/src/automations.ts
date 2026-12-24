@@ -34,9 +34,9 @@ export interface Automation {
   id: string;
   title: string;
   trigger: Trigger;
-  /** What the bot is told to do, in the account's own words. Empty only when what its check prints is all it is for. */
+  /** What the bot is told to do, in the account's own words. Empty only when what its check finds is all it is for. */
   prompt: string;
-  /** A program the bot's computer runs first, each time: the bot runs only once it prints something. */
+  /** A program that runs first, each time: the bot runs only once it finds something. `onComputer` says where. */
   check?: string;
   /** `new`: every run is a conversation of its own. `linked`: so is each of these, but it starts from `chat` and reports
    * back there. `continue`: one conversation across runs, which for a one-time run is the chat it was asked in. */
@@ -53,6 +53,10 @@ export interface Automation {
 }
 
 export type AutomationBody = Omit<Automation, "id">;
+
+/** A script names its interpreter, and runs on the bot's computer. Any other check is JavaScript for the cloud, which
+ * needs no computer awake. */
+export const onComputer = (check: string): boolean => check.startsWith("#!");
 
 /** What a trigger's times are read against. */
 export interface Clock {
@@ -137,7 +141,7 @@ export function parseAutomation(id: string, input: unknown, clock: Clock = { now
     }
     const repeat = trigger.on === "once" ? "once" : input.alert.repeat ?? (trigger.on === "schedule" ? "change" : "each");
     if (repeat !== "change" && repeat !== "each" && repeat !== "once") return "Choose change, each or once for alert frequency.";
-    // What a check prints is new already, and no run comes in between to say that the condition cleared.
+    // What a check finds is new already, and no run comes in between to say that the condition cleared.
     alert = { when: input.alert.when.trim(), repeat: check && repeat === "change" ? "each" : repeat };
   }
   return {
@@ -547,14 +551,14 @@ export function runText(run: Pick<ScheduledRun, "automation" | "due" | "missed">
   return `${lead.filter(Boolean).join(" ")}\n\n${prompt || NO_PROMPT}`;
 }
 
-export const NO_PROMPT = "It has no instructions of its own: what its check prints is its whole result.";
+export const NO_PROMPT = "It has no instructions of its own: what its check finds is its whole result.";
 
-/** What the check printed can quote others, so it goes apart from this, as information (`checkInfo`). */
+/** What the check found can quote others, so it goes apart from this, as information (`checkInfo`). */
 export function checkText(check: CheckResult): string {
-  if (check.error === undefined) return "Its check found something: what it printed is attached as information.";
-  const printed = check.output ? "What it printed is attached as information." : "It printed nothing.";
-  const repair = check.repair ? " Then find out why it failed, repair the check with change_setting and try it on this computer. Change nothing if it only failed in passing." : "";
-  return `Its check failed. ${check.error} ${printed} Do its work yourself this time, without the check.${repair}`;
+  if (check.error === undefined) return "Its check found something, which is attached as information.";
+  const said = check.output ? " What it said is attached as information." : "";
+  const repair = check.repair ? " Then find out why it failed, try a repaired check and save it with change_setting. Change nothing if it only failed in passing." : "";
+  return `Its check failed. ${check.error}${said} Do its work yourself this time, without the check.${repair}`;
 }
 
 export function checkInfo(title: string, check: CheckResult): Information[] {

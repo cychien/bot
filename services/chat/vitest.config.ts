@@ -4,6 +4,12 @@ import { defineConfig } from "vitest/config";
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
+/** The web that checks in the cloud see: a page saying who asked for it, or the status that its path names. */
+const web = (request: Request) => {
+  const status = Number(/^\/(\d{3})$/.exec(new URL(request.url).pathname)?.[1] ?? 200);
+  return new Response(`${request.url} for ${request.headers.get("user-agent")}`, { status });
+};
+
 export default defineConfig({
   // Above test/harness.ts settle()'s 10 s, so a slow Desk fails with settle's own message, not an opaque timeout.
   // scripts/ holds node tools with their own node:test specs, which run outside the Workers runtime.
@@ -13,6 +19,7 @@ export default defineConfig({
       remoteBindings: false,
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        outboundService: web,
         ai: { binding: "OFFLINE_AI" },
         // Every var the specs rely on, so a local .dev.vars (wrangler dev) cannot change what they see.
         bindings: {

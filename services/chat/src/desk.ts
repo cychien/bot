@@ -39,9 +39,10 @@ import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { type CodingEvent, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type ReplyTarget, type Triggered } from "../../gateway/src/connector";
-import { type Applied, type Workplace, changedText, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
-import { type Automation, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, checkInfo, dateText, dueNow, runText, sendsToInbox } from "./automations";
-import { Checks, type WaitingCheck } from "./checks";
+import { type Applied, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
+import { type Automation, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, checkInfo, dateText, dueNow, onComputer, runText, sendsToInbox } from "./automations";
+import { type Answer, Checks, type WaitingCheck, askId } from "./checks";
+import { type CloudAnswer, CloudChecks } from "./cloudChecks";
 import { backfillInbox, inboxPage, needs, unreadCount } from "./inbox";
 import { inlineSkills, skillInput } from "./skillCommands";
 import { migrateDesk } from "./tables";
@@ -183,6 +184,8 @@ export const OWNER = FOUNDER;
 /** A box pings every 10 s, an older one every 30 s; a link silent this long is a suspended or dead Sprite whose socket
  * never closed, so the Desk drops it and rings the doorbell for the turns it held. */
 export const BOX_SILENT_MS = 45_000;
+/** Past any check in the cloud, so one that still waits by then was lost with the Desk that ran it. */
+const LOOK_AGAIN_MS = 90_000;
 /** How long a machine is held for the turns its box had when its link went: past most outages of its network. */
 const LOST_MS = 10 * 60_000;
 /** The turns that routines, events and merges start, which no person waits for. */
@@ -293,6 +296,9 @@ export class Desk extends DurableObject<Env> {
   private readonly sql: SqlStorage;
   private readonly versions: Versions;
   private readonly checks: Checks;
+  private readonly cloudChecks: CloudChecks;
+  /** The checks that run in the cloud now. */
+  private readonly looking = new Set<string>();
   private readonly computers: Computers;
   private readonly discovery: ContextIndex;
   /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
@@ -317,6 +323,7 @@ export class Desk extends DurableObject<Env> {
     migrateDesk(this.sql);
     if (this.setting("context_positions") === null) this.giveContextPositions();
     this.checks = new Checks(this.sql);
+    this.cloudChecks = new CloudChecks(env.READ_LOADER);
     this.computers = new Computers(ctx);
     this.discovery = new ContextIndex(ctx, env.CONTEXT_AI ? workersEmbed(env.CONTEXT_AI) : undefined, () => env.GATEWAY.operations());
     this.versions = new Versions(ctx.storage, (bot) => this.connections(bot), () => this.ownerSignIns(), () => this.setting("agent_timezone"));
@@ -325,6 +332,7 @@ export class Desk extends DurableObject<Env> {
     }
     if (this.setting("catalog_only") === null) this.versions.retireInlineAbilities(Date.now());
     if (this.setting("direct_rules") === null) this.versions.retireRuleApprovals();
+    if (this.setting("checks_in_cloud") === null) this.versions.nameInterpreters();
     if (this.setting("inbox_migrated") === null) {
       this.ctx.storage.transactionSync(() => {
         backfillInbox(this.sql);
@@ -1087,6 +1095,24 @@ export class Desk extends DurableObject<Env> {
     return result;
   }
 
+  /** The owner's own change, from a device. */
+  async save(scope: string, request: string, change: unknown, base?: number): Promise<ConfigOutcome> {
+    const tried = await this.tryCheck(scope, change, false);
+    return tried?.error !== undefined && !tried.starts ? { error: cloudCheckProblem(tried) } : this.configure(scope, request, change, "user", base);
+  }
+
+  /** What a new check for the cloud does, before it is saved. Null when `change` brings none. Without `look`, or for one
+   * that needs an event, it only has to start. */
+  private async tryCheck(bot: string, change: unknown, look: boolean): Promise<CloudAnswer | null> {
+    const given = cloudCheckIn(change);
+    if (!given) return null;
+    const [row] = this.sql.exec<{ body: string }>("SELECT body FROM automations WHERE bot = ? AND id = ?", bot, given.key).toArray();
+    const saved = row && (JSON.parse(row.body) as Automation);
+    if (saved?.check === given.check) return null;
+    const { on = "schedule", timezone = this.ownerTimezone() }: { on?: string; timezone?: string } = { ...saved?.trigger, ...given.trigger };
+    return this.cloudChecks.try(`${this.account()}:${bot}`, given.check, look && on !== "event" ? { state: "", timezone } : null);
+  }
+
   /** The gateway finished attaching a bot's connection, or removed it. Who may ask survives a reconnect. */
   async connectionChanged(bot: string, connection: ConnectionView | null, id: string): Promise<void> {
     const now = Date.now();
@@ -1532,11 +1558,14 @@ export class Desk extends DurableObject<Env> {
       return { ok: true, text: result.text };
     }
     if (call.tool === "show_card" || call.tool === "update_card") return this.cardTool(bot, turn, call.tool, call.args);
+    const change = requestedChange(call);
+    const tried = await this.tryCheck(bot, change, true);
+    if (tried?.error !== undefined && !tried.starts) return { ok: false, text: cloudCheckProblem(tried) };
+    if (tried && this.turn(turn.id)?.state === "finished") return { ok: false, text: "This turn is over, so nothing was saved." };
     const here = this.chatOf(turn);
     const tab = this.session(turn.session)?.tab ?? null;
     const box = this.socket(this.project(bot)!.sprite);
     const workplace = { chat: here, checks: !!box && !!attachment(box).check, mends: this.mends(turn) };
-    const change = requestedChange(call);
     const result = this.configure(bot, request, change, turn.origin.startsWith("c:") ? "ownerChat" : "bot", undefined, workplace);
     if (result.error) return { ok: false, text: result.error };
     const applied = this.versions.applied(result.id!)!;
@@ -1556,7 +1585,7 @@ export class Desk extends DurableObject<Env> {
     // A one-time routine answers where it was asked for, or asked to come to.
     const moves = (change as { item?: { body?: { conversation?: unknown } } } | null)?.item?.body?.conversation === "here";
     this.sql.exec("UPDATE automations SET tab = CASE WHEN ? THEN ? ELSE coalesce(tab, ?) END WHERE bot = ? AND id = ? AND trigger_on = 'once'", moves ? 1 : 0, tab, tab, bot, applied.key);
-    return { ok: true, text: changedText(applied, this.versions.settings(bot)!.runs.find((r) => r.id === applied.key), here) };
+    return { ok: true, text: changedText(applied, this.versions.settings(bot)!.runs.find((r) => r.id === applied.key), here, tried) };
   }
 
   private recordActivity(bot: string, ability: string, id: string, text: string, at: number): void {
@@ -2420,6 +2449,7 @@ export class Desk extends DurableObject<Env> {
       if (next.tell) this.tellUnreachable(project, now);
       if (next.ring) this.ringForWork(project, now);
     }
+    for (const { bot, automation } of this.checksInCloud()) this.runChecks(bot, now, automation);
     this.sql.exec("DELETE FROM land_events WHERE at < ?", now - LAND_EVENT_TTL_MS);
     this.sql.exec("DELETE FROM events WHERE at < ?", now - EVENT_TTL_MS);
     this.sql.exec("UPDATE turns SET steps = '[]' WHERE finished_at < ? AND steps != '[]'", now - TRANSCRIPT_TTL_MS);
@@ -2562,7 +2592,10 @@ export class Desk extends DurableObject<Env> {
       if (ask && ask.bot === this.projectOfSprite(sprite)?.name) ask.settle({ error: frame.error });
       return;
     }
-    if (frame.t === "checked") return this.checked(sprite, frame, now);
+    if (frame.t === "checked") {
+      const project = this.projectOfSprite(sprite);
+      return project ? this.checked(project, frame.id, frame, now) : undefined;
+    }
     if (frame.t === "ask" || frame.t === "notify") {
       this.needsOwner(sprite, frame, now);
       return this.send(ws, { t: "ack", seq: frame.seq });
@@ -3519,6 +3552,12 @@ export class Desk extends DurableObject<Env> {
     this.botChanged(name);
   }
 
+  /** The account has awake time after all: what waited for that goes on. */
+  private timeAgain(name: string): void {
+    const paused = this.sql.exec("UPDATE projects SET told = NULL, rings = 0, answered_rings = 0 WHERE name = ? AND told = 'paused'", name);
+    if (paused.rowsWritten) this.botChanged(name);
+  }
+
   /** Whether a device has the bot, or one `tab` of it, in front of a person now. */
   private inFront(bot: string, tab?: TabId): boolean {
     return this.links(CLIENT_TAG).some((ws) => {
@@ -3678,8 +3717,14 @@ export class Desk extends DurableObject<Env> {
       const socket = this.socket(project.sprite);
       if (socket && this.waiting(project.name)) due.push(this.heard(socket) + BOX_SILENT_MS);
     }
+    if (this.checksInCloud().length) due.push(now + LOOK_AGAIN_MS);
     if (due.length === 0) await this.ctx.storage.deleteAlarm();
     else await this.ctx.storage.setAlarm(Math.max(now, Math.min(...due)));
+  }
+
+  /** Those that wait for nothing but to run. */
+  private checksInCloud(): ReturnType<Checks["inCloud"]> {
+    return this.checks.inCloud().filter(({ bot }) => this.project(bot)?.paused === false);
   }
 
   private setting(key: string): string | null {
@@ -3814,6 +3859,10 @@ export class Desk extends DurableObject<Env> {
           this.checkOver(project, check, null, now);
           continue;
         }
+        if (!onComputer(check.automation.check)) {
+          this.ctx.waitUntil(this.look(project.name as BotId, check));
+          break;
+        }
         if (only !== undefined && check.sent > 0) break;
         if (!ws) {
           asleep = true;
@@ -3832,11 +3881,31 @@ export class Desk extends DurableObject<Env> {
     if (r.kind === "ring" && r.ringAgain) this.ringNow(project, null, now);
   }
 
-  private checked(sprite: string, frame: Extract<BoxFrame, { t: "checked" }>, now: number): void {
-    const project = this.projectOfSprite(sprite);
-    const check = project && this.checks.asked(project.name, frame);
-    if (!project || !check) return;
-    this.checkOver(project, check, frame, now);
+  /** Runs a check in the cloud, which counts a second of the account's hours. */
+  private async look(bot: BotId, check: WaitingCheck): Promise<void> {
+    const id = askId(check);
+    if (this.looking.has(id)) return;
+    this.looking.add(id);
+    try {
+      const permit = await this.env.GATEWAY.countCheck(this.account(), bot).catch(() => null);
+      if (permit?.ok === false) return this.paused(bot, permit.message);
+      if (permit) this.timeAgain(bot);
+      const input = this.checks.look(check);
+      const { automation } = check;
+      const answer = "problem" in input ? { output: "", error: input.problem }
+        : await this.cloudChecks.run(`${this.account()}:${bot}`, { ...this.checks.programs(bot), [automation.id]: automation.check! }, automation.id, input);
+      const project = this.project(bot);
+      if (project) this.checked(project, id, answer, Date.now());
+    } finally {
+      this.looking.delete(id);
+      await this.reschedule();
+    }
+  }
+
+  private checked(project: Project, id: string, answer: Answer, now: number): void {
+    const check = this.checks.asked(project.name, id);
+    if (!check) return;
+    this.checkOver(project, check, answer, now);
     this.runChecks(project.name, now, check.automation.id);
     this.liveness(project.name);
   }
