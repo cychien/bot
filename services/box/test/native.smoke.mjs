@@ -53,7 +53,7 @@ async function reply(config, env, auth, session, model) {
     if (event.t === "finished") resolve(event);
   } }, undefined, Date.now, env);
   supervisor.offer({ url: config.gateway.origin, secret: "test" });
-  supervisor.useMachineAuth(() => auth.current());
+  supervisor.useMachineAuth(session => auth.current(session));
   try {
     supervisor.turn({ t: "turn", session, turn: "c:" + randomUUID(), text: "今天永和氣溫", choice: { model, effort: null } });
     const event = await promise;
@@ -68,10 +68,81 @@ async function reply(config, env, auth, session, model) {
   }
 }
 
-test("installed CLIs share Bucky identity and memory while keeping native search and streaming", async t => {
+function newHome(t) {
   const home = mkdtempSync(join(tmpdir(), "box-native-"));
-  const paths = new Set();
-  const requests = new Map();
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  return home;
+}
+
+function installed(auth, home) {
+  return {
+    config: auth.client({ project: { dir: home }, claude: "claude", codex: "codex", modelAuth: { kind: "gateway" }, hold: { stuckS: 1800 } }),
+    env: { PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
+  };
+}
+
+/** A gateway that answers for both models, with nothing getting through to it while it is `away`. */
+async function standIn(t) {
+  const models = { gateway: null, paths: new Set(), requests: new Map(), liveSearch: false, away: false };
+  const server = createServer((req, res) => {
+    if (models.away) return req.socket.destroy();
+    const path = req.url.split("?")[0];
+    models.paths.add(path);
+    const json = value => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (path === "/v1/machine/auth") return json({
+      leases: { expiresAt: Date.now() + 300_000, anthropic: "fake-claude", openai: "fake-openai", git: "fake-git", tools: "fake-tools", logs: "fake-logs" },
+      claude: { env: { ANTHROPIC_API_KEY: "fake-key" } }, codex: { env: {}, config: {}, chatgpt: { accountId, planType: "plus" } }, git: {},
+    });
+    if (path === "/model/anthropic/v1/messages" && req.headers.authorization === "Bearer fake-claude") {
+      let body = "";
+      req.setEncoding("utf8").on("data", chunk => body += chunk).on("end", () => {
+        models.requests.set("claude", body);
+        claudeStream(res);
+      });
+      return;
+    }
+    if (path.endsWith("/wham/accounts/check")) return json({ accounts: [{ id: accountId, plan_type: "plus",
+      workspace_backend_origin: "NO_CONSTRAINT", account_routing_override: "NO_CONSTRAINT", is_deactivated: false, structure: "personal" }],
+      default_account_id: accountId, account_ordering: [accountId] });
+    if (path.endsWith("/codex/models")) return json({ models: [] });
+    res.writeHead(404).end();
+  });
+  const sockets = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => models.away ? socket.destroy() : sockets.handleUpgrade(req, socket, head, ws => sockets.emit("connection", ws, req)));
+  sockets.on("connection", (ws, req) => {
+    if (req.headers.authorization !== "Bearer fake-openai" || !req.url.startsWith("/model/chatgpt/backend-api/codex/responses")) return ws.close();
+    ws.on("message", body => {
+      models.requests.set("codex", body.toString());
+      const { tools } = JSON.parse(body);
+      models.liveSearch ||= tools?.some(tool => tool.type === "web_search" && tool.external_web_access !== false);
+      codexStream(ws);
+    });
+  });
+  models.leave = () => {
+    models.away = true;
+    for (const ws of sockets.clients) ws.terminate();
+    server.closeAllConnections();
+  };
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  models.gateway = new URL("http://127.0.0.1:" + server.address().port);
+  t.after(() => {
+    sockets.close();
+    server.closeAllConnections();
+    server.close();
+  });
+  return models;
+}
+
+async function signIn(t, { gateway }) {
+  const auth = await GatewayAuth.start(gateway, "bk1.test", { tools: new URL("/mcp", gateway), telemetry: new URL("/logs", gateway) });
+  t.after(() => auth.close());
+  await auth.ready();
+  return auth;
+}
+
+test("installed CLIs share Bucky identity and memory while keeping native search and streaming", async t => {
+  const home = newHome(t);
   const prefix = randomUUID();
   const localOnly = randomUUID();
   const claudeMemory = join(claudeProjectDir(join(home, ".claude"), home), "memory");
@@ -86,57 +157,14 @@ test("installed CLIs share Bucky identity and memory while keeping native search
     { kind: "memory", key: "prefix", body: { title: "Report prefix", text: prefix } },
   ] });
   applyBundle(syncPaths(home, join(home, ".agents", "box")), data);
-  let liveSearch = false;
-  const server = createServer((req, res) => {
-    const path = req.url.split("?")[0];
-    paths.add(path);
-    const json = value => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
-    if (path === "/v1/machine/auth") return json({
-      leases: { expiresAt: Date.now() + 300_000, anthropic: "fake-claude", openai: "fake-openai", git: "fake-git", tools: "fake-tools", logs: "fake-logs" },
-      claude: { env: { ANTHROPIC_API_KEY: "fake-key" } }, codex: { env: {}, config: {}, chatgpt: { accountId, planType: "plus" } }, git: {},
-    });
-    if (path === "/model/anthropic/v1/messages" && req.headers.authorization === "Bearer fake-claude") {
-      let body = "";
-      req.setEncoding("utf8").on("data", chunk => body += chunk).on("end", () => {
-        requests.set("claude", body);
-        claudeStream(res);
-      });
-      return;
-    }
-    if (path.endsWith("/wham/accounts/check")) return json({ accounts: [{ id: accountId, plan_type: "plus",
-      workspace_backend_origin: "NO_CONSTRAINT", account_routing_override: "NO_CONSTRAINT", is_deactivated: false, structure: "personal" }],
-      default_account_id: accountId, account_ordering: [accountId] });
-    if (path.endsWith("/codex/models")) return json({ models: [] });
-    res.writeHead(404).end();
-  });
-  const sockets = new WebSocketServer({ server });
-  sockets.on("connection", (ws, req) => {
-    if (req.headers.authorization !== "Bearer fake-openai" || !req.url.startsWith("/model/chatgpt/backend-api/codex/responses")) return ws.close();
-    ws.on("message", body => {
-      requests.set("codex", body.toString());
-      const { tools } = JSON.parse(body);
-      liveSearch ||= tools?.some(tool => tool.type === "web_search" && tool.external_web_access !== false);
-      codexStream(ws);
-    });
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const gateway = new URL("http://127.0.0.1:" + server.address().port);
-  const auth = await GatewayAuth.start(gateway, "bk1.test", { tools: new URL("/mcp", gateway), telemetry: new URL("/logs", gateway) });
-  t.after(() => {
-    auth.close();
-    sockets.close();
-    server.closeAllConnections();
-    server.close();
-    rmSync(home, { recursive: true, force: true });
-  });
-  await auth.ready();
-  const config = auth.client({ project: { dir: home }, claude: "claude", codex: "codex", modelAuth: { kind: "gateway" }, hold: { stuckS: 1800 } });
-  const env = { PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude"), DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" };
+  const models = await standIn(t);
+  const { paths, requests } = models;
+  const auth = await signIn(t, models);
+  const { config, env } = installed(auth, home);
   const codex = { id: randomUUID(), fresh: true, harness: "codex" };
   const claude = { id: randomUUID(), fresh: true, harness: "claude" };
   assert.equal(await reply(config, env, auth, codex, codexModel), "Codex via WebSocket");
-  assert.equal(liveSearch, true);
+  assert.equal(models.liveSearch, true);
   assert(paths.has("/model/chatgpt/backend-api/ps/mcp"));
   assert.equal(await reply(config, env, auth, claude, claudeModel), "Claude via SSE");
   for (const harness of ["codex", "claude"]) {
@@ -162,4 +190,42 @@ test("installed CLIs share Bucky identity and memory while keeping native search
       for (const value of ["小滿", prefix, localOnly]) assert.ok(!last.includes(value));
     }
   }
+});
+
+test("a turn of either CLI waits out a network that is away for longer than one try of theirs, and says so meanwhile", async t => {
+  const AWAY_MS = 18_000;
+  await Promise.all([["codex", codexModel, "Codex via WebSocket"], ["claude", claudeModel, "Claude via SSE"]].map(async ([harness, model, said]) => {
+    const models = await standIn(t);
+    const auth = await signIn(t, models);
+    const home = newHome(t);
+    const { config, env } = installed(auth, home);
+    const journal = Journal.open(join(home, "journal.jsonl"));
+    const finished = [];
+    const told = [];
+    const supervisor = new Supervisor(config, journal, { emit: event => event.t === "finished" && finished.push(event), delta() {}, stalled: () => told.push(Object.values(supervisor.stalls())[0] ?? null) }, undefined, Date.now, env);
+    supervisor.offer({ url: models.gateway.origin, secret: "test" });
+    supervisor.useMachineAuth(session => auth.current(session));
+    auth.watch = supervisor;
+    const session = { id: randomUUID(), harness };
+    const turn = async (fresh, limitMs) => {
+      const nth = finished.length;
+      const started = Date.now();
+      supervisor.turn({ t: "turn", session: { ...session, fresh }, turn: "c:" + randomUUID(), text: "今天永和氣溫", choice: { model, effort: null } });
+      while (finished.length === nth && Date.now() - started < limitMs) await new Promise(resolve => setTimeout(resolve, 50));
+      assert.deepEqual([finished[nth]?.outcome, finished[nth]?.reply], [{ kind: "done" }, said], harness);
+      return Date.now() - started;
+    };
+    try {
+      await turn(true, 20_000);
+      models.leave();
+      setTimeout(() => models.away = false, AWAY_MS);
+      const took = await turn(false, AWAY_MS + 30_000);
+      t.diagnostic(`${harness}: ${took} ms with the network away for ${AWAY_MS}, told ${told}`);
+      assert.ok(took >= AWAY_MS && took < AWAY_MS + 8_000, `${harness} took ${took} ms`);
+      assert.deepEqual(told, ["unreachable", null], harness);
+    } finally {
+      await supervisor.shutdown();
+      journal.close();
+    }
+  }));
 });

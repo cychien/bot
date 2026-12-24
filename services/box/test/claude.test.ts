@@ -259,6 +259,7 @@ describe("reading stream-json", () => {
       { type: "assistant", content: [{ type: "text", text: "hi" }, { type: "tool_use", id: "tu1", name: "Bash", input: { command: "ls" } }], subagent: false },
     );
     assert.equal((parseLine('{"type":"assistant","parent_tool_use_id":"tu9","message":{"content":[]}}') as { subagent: boolean }).subagent, true);
+    assert.equal(parseLine('{"type":"assistant","error":"server_error","is_api_error_message":true,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 503"}]}}'), null);
     // The lifecycle a real claude 2.1.286 printed for a background shell and a background subagent.
     assert.deepEqual(parseLine('{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b1","task_type":"local_bash","description":"sleep 12"},{"task_id":"a1","task_type":"local_agent"}]}'), { type: "tasks", tasks: ["b1", "a1"] });
     assert.deepEqual(parseLine('{"type":"system","subtype":"background_tasks_changed","tasks":[]}'), { type: "tasks", tasks: [] });

@@ -6,12 +6,23 @@ Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責
 
 - 既有對話從 Chat 開啟時，Terminal 接管同一個 native session。Desk 以 writer epoch 約束並行寫入，Box 關閉 Chat 程序後才啟動 TUI。回 Chat 時，Box 在終止 TUI 後匯回該 session 可讀的訊息。
 - Chat 遇到尚未支援的 host request 時會回覆協定錯誤，讓 agent 自行決定能否換方法。若 harness 完成並給出答覆，保留答覆和狀態，在 Chat 標示曾有互動無法處理。發生錯誤或中斷時也保留原始狀態。若 harness 回報完成卻沒有答覆，Chat 和 Inbox 會提供原生接續入口。Bucky 不代替使用者批准，也不自動重送可能已生效的操作。
-- 使用者在執行中補充指令時，Desk 僅向支援 steering 的 Box 提議合併佇列首筆。Box 檢查目前 session 的能力。只有收到對應的確認，Desk 才會把該訊息記到執行中的 harness。未確認的訊息仍在佇列，稍後照常送出。
+- 使用者在執行中補充指令時，Desk 僅向支援 steering 的 Box 提議合併佇列首筆。Box 檢查目前 session 的能力。只有收到對應的確認，Desk 才會把該訊息記到執行中的 harness。未確認的訊息仍在佇列，稍後照常送出。Harness 只在兩個步驟之間讀新訊息，所以等超過 2 秒的訊息會在下方註明 bot 還沒讀，讀了就消失。
 - 回覆以 owner 在原生 CLI 會看到的內容為準。Harness 結束回合時只交出最後一則訊息。若它在繼續工作前已給出完整回答，Box 會把那段回答一併放進回覆。
 - 按 Stop 時，Box 先請 harness 自行中斷，2 秒內沒有回應就強制結束。中斷後程序一律換新，Box 立刻為同一個 session 開好下一個，owner 接著寫訊息時不用等它啟動。已寫出的內容留在回覆，也留在該 session 的原生紀錄，下一則訊息可以接著做。
 - Subagent 的工具操作列為過程，它說的話不算 bot 的回覆。Adapter 不認得的工作類型以 harness 自己的名稱顯示。這些規則寫在 [harness 合約](../services/box/src/harness/harness.ts)，每個 harness 都要通過 `services/box/test/harness-contract.test.ts`。
 - 空白對話可直接開原生 TUI。既有對話也可從 Session actions 開一個 separate native session。它們使用相同 bot 的工作目錄與 harness。獨立 session 的檔案留在 workspace，對話由 harness 管理。目前原生啟動缺少跨 harness 的 session identity 回傳協定，因此不從多份 native transcript 猜測要接哪一條。
 - 可自行配置的 Box 可在本機 `config.json` 設定 `modelAuth: { "kind": "native" }`。CLI 使用該執行環境的原生 provider 設定與憑證，Codex Chat 也沿用原生的 sandbox 與 approval 設定。此方式適用於已能註冊的隔離 Box。使用短效 machine session 的代管環境仍走 Gateway。
+
+### 網路中斷時
+
+斷線難免，owner 要隨時知道工作有沒有在繼續，網路一回來就接著做。訊息會經過三段連線，每一段各自偵測、恢復，並在回覆那一列說明。短暫的中斷不顯示。
+
+- **Bot 到模型** 兩個 harness 的模型請求都經過 box 的 bridge，所以由 box 重試（[outage.ts](../services/box/src/outage.ts)），不為各個 harness 另寫一套。Harness 自己重試時間隔會越拉越長，遇到帶 `retry-after` 的錯誤頁還會整整等一分鐘，次數用完就結束回合。Box 每次最多隔 5 秒再試，harness 只覺得這次回答比較慢。連不到、502、504 和 Cloudflare 的 52x 算中斷。模型自己回的 429、500、503、529 原樣交給 harness。
+- **等待有上限** 一個請求最多扣住 4 分鐘，比兩個 harness 願意等的時間短：Claude Code 304 秒，Codex 超過 5 分鐘。同一次中斷滿 15 分鐘後就把錯誤交給 harness，由它結束回合，因為 machine 醒著等也要花錢。這時對話裡寫的是模型太久連不到，請 owner 再傳訊息繼續，而不是 harness 的原始錯誤。
+- **只替 Chat 的 session 重試** Box 給每個 session 的 process 自己的模型網址，才知道是誰的模型沒有回應。Terminal 裡的 CLI 會自己說明正在重試，錯誤照原樣交給它。
+- **Bot 到 Desk** 還有回合沒交代完時，box 最多隔 5 秒重連。無聲斷掉的連線靠 ping 發現：box 每 10 秒一次，30 秒沒聽到回應就重連，Desk 則在 45 秒沒聽到 box 時放棄這條連線。進行中的回合若斷線超過 3 秒，畫面顯示 Reconnecting，敲不到 machine 才改成 Waiting for 和 Try again。
+- **Owner 的裝置到 Desk** 睡過或換過網路的 socket 看起來仍是開著的。頁面在前景時每 15 秒 ping 一次，回到前景和送出訊息時也會，5 秒沒有回應就重連。剛連上時最多等 60 秒，因為第一個回應可能帶著所有對話，慢的網路要傳一陣子。離線時可以繼續寫，恢復後自動送出，中途關掉 app 再打開也一樣，Desk 以 client id 確保每則只收一次。
+- **Stop 會記到回合結束** Box 連不上時先記著，連回後的第一件事就是停止那個回合。Box 還沒收到的訊息若已被 Stop，就不再送出。
 
 新增 harness 時，先接通原生執行與明確的 session 生命週期，再增加結構化 UI。若新 harness 提供 [ACP](https://agentclientprotocol.com/protocol/v1/initialization)，可用協定的 capability negotiation 避免重做共通事件。協定未涵蓋的操作仍可走 Terminal。Bucky 目前支援接入 Codex 與 Claude Code。個人主機註冊、第三種 harness 的接入，以及獨立 native session 的可驗證匯入仍需整合。Gateway 的外送路徑與 provider 的帳號授權也會影響可用功能。
 
@@ -33,7 +44,7 @@ Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責
 | 一般網頁、公開 API、公開 Git | CLI 或 shell 直接連線。失敗時先嘗試其他公開來源。登入或特定資料源有必要時才考慮 Connection |
 | Bucky GitHub、其他 Connections | 使用 `bucky://github.com/OWNER/REPO.git` 或 Bucky tools。Gateway 在實際操作時檢查該 bot 的 grant、資源與權限。舊的私有 clone 可執行 `git remote set-url origin bucky://github.com/OWNER/REPO.git`。Coding 發 PR 會在這次操作指定授權的 remote |
 | 代管身分 | 啟用 `MACHINE_SESSIONS=1` 的新 bot 僅保存簽名 locator。Gateway 以 MachinePool 內的歸屬和位置為準，透過已登記的私人 doorbell 交付 15 分鐘的 machine session。發起要求的 HTTP 回應沒有 token。launcher 比對一次性 challenge，以 IPC 更新 Box，Desk 再驗證同一個 bot。睡過期限的 machine 一醒來就換新，不等 doorbell |
-| CLI 子程序 | 持有本機隨機身分。Box 在請求送出時加入最長 5 分鐘的 OpenAI、Anthropic、Git、MCP、OTLP 或 preview 憑證，期限不超過 machine session。接近到期時並行請求共用一次續期。模型回應照常串流，不重送推論 |
+| CLI 子程序 | 持有本機隨機身分。Box 在請求送出時加入最長 5 分鐘的 OpenAI、Anthropic、Git、MCP、OTLP 或 preview 憑證，期限不超過 machine session。接近到期時並行請求共用一次續期。模型回應照常串流。只有沒得到回應的推論才會重送，見[網路中斷時](#網路中斷時) |
 
 **安全範圍** 仍須把整台 machine 視為同一信任邊界。惡意程式可讀 workspace、呼叫當前身分有權使用的工具、把讀到的資料送上網，也可能竊取同權限程序的短期身分。隔離 bot、縮短 token 壽命與將 provider secret 存在 Vault 能降低風險。它們無法保證已授權資料不會外洩。過期檢查針對新請求與重新驗證，既有串流不會在到期秒數被強制中斷。
 

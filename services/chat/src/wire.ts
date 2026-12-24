@@ -308,6 +308,10 @@ function boxTiming(value: unknown): BoxTiming | null {
 export const BUSY_REASONS = ["session", "land", "library", "settings"] as const;
 export type BusyReason = (typeof BUSY_REASONS)[number];
 
+/** Why the model of a turn does not answer: nothing gets through to it, or it takes no more requests for now. */
+export const STALLS = ["unreachable", "busy"] as const;
+export type Stall = (typeof STALLS)[number];
+
 export const STEP_STATES = ["done", "todo", "running", "failed", "waiting", "skipped"] as const;
 export type StepState = (typeof STEP_STATES)[number];
 
@@ -362,6 +366,9 @@ export type BoxFrame =
   | { t: "progress"; turn: TurnId; steps: Step[] }
   /** Not durable: the reply being written, the whole of the current assistant message so far, at most every 100 ms. */
   | { t: "delta"; turn: TurnId; text: string }
+  /** Not durable: every turn whose model does not answer now, sent on each change and link open. Its machine goes on
+   * asking by itself. */
+  | { t: "stalled"; turns: Record<TurnId, Stall> }
   | { t: "finished"; seq: number; turn: TurnId; outcome: Outcome; reply: string; usage: TurnUsage | null; at: number; timing?: BoxTiming }
   /** The box closes the link on purpose (its hold policy), so the Desk rings the doorbell next time instead of waiting. */
   | { t: "leaving" }
@@ -902,6 +909,11 @@ export function parseBoxFrame(data: string): BoxFrame | null {
     }
     case "delta":
       return id(f.turn) && typeof f.text === "string" ? { t: "delta", turn: f.turn, text: f.text } : null;
+    case "stalled": {
+      const turns = object(f.turns);
+      const known = turns && Object.entries(turns).every(([turn, stall]) => id(turn) && (STALLS as readonly unknown[]).includes(stall));
+      return known ? { t: "stalled", turns: turns as Record<TurnId, Stall> } : null;
+    }
     case "finished": {
       const o = outcome(f.outcome);
       const u = usage(f.usage);

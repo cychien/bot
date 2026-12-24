@@ -26,6 +26,18 @@ export function useLinger(on: boolean, ms: number): boolean {
   return on || held;
 }
 
+/** True once `on` has held for `ms`. */
+export function useLasting(on: boolean, ms: number): boolean {
+  const [lasted, setLasted] = useState(false);
+  if (!on && lasted) setLasted(false);
+  useEffect(() => {
+    if (!on) return;
+    const timer = window.setTimeout(() => setLasted(true), ms);
+    return () => window.clearTimeout(timer);
+  }, [on, ms]);
+  return on && lasted;
+}
+
 interface SmoothHeightProps {
   readonly open?: boolean;
   readonly duration?: number;

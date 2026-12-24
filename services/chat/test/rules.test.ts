@@ -461,6 +461,11 @@ describe("wire", () => {
     expect(parseBoxFrame('{"t":"rested","restartable":"yes"}')).toEqual({ t: "rested" });
   });
 
+  it("a box's stalled turns parse whole, or not at all", () => {
+    for (const turns of [{}, { "c:1": "unreachable", "c:2": "busy" }]) expect(parseBoxFrame(JSON.stringify({ t: "stalled", turns }))).toEqual({ t: "stalled", turns });
+    for (const turns of [undefined, null, [], { "c:1": "asleep" }, { "": "busy" }]) expect(parseBoxFrame(JSON.stringify({ t: "stalled", turns })), String(turns)).toBeNull();
+  });
+
   it("a welcome's open turns and a box's forgotten answer parse, a lost interrupt keeps its reason, and junk is dropped or null", () => {
     expect(parseDeskFrame(JSON.stringify({ t: "welcome", limitedUntil: null, open: ["c:1", 7, "c:2"] }))).toEqual({ t: "welcome", limitedUntil: null, open: ["c:1", "c:2"] });
     expect(parseDeskFrame(JSON.stringify({ t: "welcome", limitedUntil: 5 }))).toEqual({ t: "welcome", limitedUntil: 5 });

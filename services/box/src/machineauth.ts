@@ -1,7 +1,8 @@
-import type { HarnessId } from "../../chat/src/wire.ts";
+import type { HarnessId, SessionId } from "../../chat/src/wire.ts";
 import type { MachineAuth, RuntimeLeases, RuntimeScope } from "../../gateway/src/modelauth.ts";
 import type { BoxConfig } from "./config.ts";
 import { modelBridge } from "./modelbridge.ts";
+import { type ModelWatch, Unreached } from "./outage.ts";
 
 export type { MachineAuth };
 
@@ -17,6 +18,8 @@ export class GatewayAuth {
 
   private at = 0;
   private asking: Promise<void> | null = null;
+  private unreached = false;
+  watch: ModelWatch = { unanswered: () => false, answered: () => {} };
 
   private readonly gateway: URL;
   private readonly readToken: () => string;
@@ -32,7 +35,7 @@ export class GatewayAuth {
 
   static async start(gateway: URL, token: string | (() => string), services?: Pick<BoxConfig, "tools" | "telemetry">): Promise<GatewayAuth> {
     const auth = new GatewayAuth(gateway, token);
-    auth.bridge = await modelBridge(gateway, scope => auth.credential(scope), services);
+    auth.bridge = await modelBridge(gateway, scope => auth.credential(scope), () => auth.watch, services);
     return auth;
   }
 
@@ -41,12 +44,15 @@ export class GatewayAuth {
     return { ...config, ...this.bridge.client };
   }
 
+  /** Null when the gateway refuses this machine one, `Unreached` when it could not be asked. */
   private async credential(scope: RuntimeScope | "legacy"): Promise<string | null> {
     const token = this.readToken();
     if (scope === "legacy") return token.startsWith("sg_") ? token : null;
     if (token.startsWith("sg_")) return token;
     if (!this.leases || this.leases.expiresAt <= this.now() + 30_000) await this.refresh();
-    return this.leases && this.leases.expiresAt > this.now() ? this.leases[scope] : null;
+    if (this.leases && this.leases.expiresAt > this.now()) return this.leases[scope];
+    if (this.unreached) throw new Unreached("The gateway could not be reached");
+    return null;
   }
 
   /** The machine is about to sleep: leaves its model sockets where they stay open. */
@@ -71,8 +77,10 @@ export class GatewayAuth {
     this.held = null;
   }
 
-  current(): MachineAuth | null {
-    return this.held;
+  /** The machine's sign-in, with model addresses of its own for the process of `session`. */
+  current(session?: SessionId): MachineAuth | null {
+    if (!this.held || !this.bridge || session === undefined) return this.held;
+    return this.bridge.forSession(this.held, session);
   }
 
   async ready(harness?: HarnessId): Promise<void> {
@@ -95,8 +103,10 @@ export class GatewayAuth {
         redirect: "error",
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
+      const refused = response.status === 401 || response.status === 403;
+      this.unreached = !response.ok && !refused;
       if (!response.ok) {
-        if (response.status === 401 || response.status === 403) {
+        if (refused) {
           if (token !== this.readToken()) return this.ask();
           this.leases = undefined;
           this.held = null;
@@ -109,6 +119,7 @@ export class GatewayAuth {
       this.held = this.bridge?.forMachine(machine) ?? machine;
       this.at = this.now();
     } catch (error) {
+      this.unreached = true;
       console.error(`box: cannot reach the gateway for this machine's model sign-in: ${(error as Error).message}`);
     }
   }

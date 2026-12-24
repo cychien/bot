@@ -3,7 +3,7 @@
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
 import type { DispatchTiming } from "./latency";
 import { PROCESS_SHOWN, type Process, fold } from "./clientwire";
-import { type HarnessId, type Outcome, type TurnFrame, type SessionId, type Step, type TurnId, type TurnUsage, showsStep } from "./wire";
+import { type HarnessId, type Outcome, type Stall, type TurnFrame, type SessionId, type Step, type TurnId, type TurnUsage, showsStep } from "./wire";
 
 /** One bot: one chat in the client, and one Sprite that holds its repositories and runs its Claude Code sessions. A
  * bot made in the client is a row from the start; a Sprite services/sprites provisioned becomes one on its box's first
@@ -105,6 +105,8 @@ export interface Turn {
   finishedAt: number | null;
   /** The last few steps, newest last, shown while the turn runs. */
   steps: readonly Step[];
+  stalled?: Stall;
+  stopping?: true;
 }
 
 export type TabId = string;

@@ -4,7 +4,8 @@
 // FAKE_CLAUDE_STATE, so --resume works only for a session it started, and a lock file per session there stands for the
 // owner's terminal holding it. Every start is logged to FAKE_CLAUDE_LOG with its argv and the credentials it saw.
 //
-// Messages: "slow:<ms>" waits before answering, "die" exits mid-turn, "limit" answers with the usage-limit error,
+// Messages: "slow:<ms>" waits before answering, "gone:<ms>" waits and then says its model does not answer, as a real
+// claude 2.1.358 words it, "die" exits mid-turn, "limit" answers with the usage-limit error,
 // "tool" uses a tool first, "bg:<ms>" and "bgsentinel:<ms>" start a background shell (a sentinel's, for the second) that
 // runs <ms>, then start a turn of their own when it ends, with the task events a real claude 2.1.286 printed,
 // "stream:<n>" streams its reply as n partial chunks 30 ms apart, "ask:<question>" asks the
@@ -37,7 +38,7 @@ appendFileSync(
     args,
     cwd: process.cwd(),
     env: Object.fromEntries(
-      ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "BOT_TOKEN", "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"].map((k) => [k, process.env[k] ?? null]),
+      ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "NODE_EXTRA_CA_CERTS", "ANTHROPIC_MODEL", "CLAUDE_CODE_OAUTH_TOKEN", "BOT_TOKEN", "CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"].map((k) => [k, process.env[k] ?? null]),
     ),
   }) + "\n",
 );
@@ -184,6 +185,12 @@ async function work(message) {
   }
   if (text === "wait-until-stopped" || text === "deaf") return new Promise(() => {});
   if (text.startsWith("slow:")) await new Promise((r) => setTimeout(r, Number(text.slice(5))));
+  if (text.startsWith("gone:")) {
+    await new Promise((r) => setTimeout(r, Number(text.slice(5))));
+    const words = "API Error: 503 status code (no body)";
+    out({ type: "assistant", error: "server_error", is_api_error_message: true, message: { model: "<synthetic>", content: [{ type: "text", text: words }] } });
+    return result(words, true);
+  }
   if (text === "limit") return result("You've hit your limit · resets 3pm (UTC)", true);
   if (text === "tool") {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status\ngit log" } }] } });

@@ -1,13 +1,13 @@
 // The client's state as frames arrive: messages per tab, the tab bar's marks, and a cache saved before tabs.
 import { describe, expect, it } from "vitest";
-import type { BotView, MessageView, Need, ServerFrame, TabView } from "../src/clientwire";
+import type { BotView, MessageView, Need, ServerFrame, TabView, TurnView } from "../src/clientwire";
 import type { AbilityView } from "../src/abilities";
 import type { Settings, Version } from "../src/config";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../src/sessionLimits";
 import { TEXT_LIMIT, cut } from "../src/wire";
 import { abilityUses } from "../web/src/abilityUses";
 import { activitySummary, change, describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, cacheChanges, type SavedState, type State, conversationOf, conversationStarted, landing, liveReply, liveTurn, markOf, markElsewhere, newestUnread, openTabs, recentSessions, reduce, runningCount, saved as stored, tabLayout } from "../web/src/store";
+import { EMPTY, cacheChanges, type SavedState, type State, conversationOf, conversationStarted, landing, liveReply, liveTurn, markOf, markElsewhere, newestUnread, openTabs, recentSessions, reduce, runningCount, saved as stored, tabLayout, unreadBy } from "../web/src/store";
 import { botStatus } from "../web/src/botStatus";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
@@ -251,7 +251,7 @@ describe("tabs in the client", () => {
 
   it("says of a bot only what the owner should know, the most urgent first", () => {
     const brew = { id: "brew", name: "Brew", state: "ready", online: true } as BotView;
-    const say = (state: State, bot: Partial<BotView> = {}) => botStatus(state, { ...brew, ...bot });
+    const say = (state: State, bot: Partial<BotView> = {}, lost = false) => botStatus(state, { ...brew, ...bot }, lost);
     const quiet = reduce(snapshot([tab("a"), tab("b")], [message(1, "a"), message(2, "b")]), { kind: "seen", seen: { a: 1, b: 2 } });
     expect(say(quiet)).toBeNull();
     const replied = reduce(quiet, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(3, "a") } });
@@ -268,6 +268,27 @@ describe("tabs in the client", () => {
     expect(say(waiting([asked, { ...asked, id: 8, kind: "error" }]))).toEqual({ kind: "needs", line: "2 things need you" });
     expect(say(waiting([{ ...asked, bot: "seo" }]))).toEqual({ kind: "working", line: "Working…" });
     expect(say(quiet, { state: "failed" })).toEqual({ kind: "needs", line: "Setup failed" });
+
+    const turn = (tab: string, over: Partial<TurnView> = {}): Parameters<typeof reduce>[1] => ({ kind: "frame", frame: { t: "event", seq: 3, kind: "turn", turn: { id: `c:${tab}`, bot: "brew", tab, state: "started", steps: [], ...over } } });
+    const reconnecting = { kind: "quiet", line: "Reconnecting…" };
+    const begun = reduce(working, turn("b", { stalled: "unreachable" }));
+    expect(say(begun)).toEqual(reconnecting);
+    expect(say(reduce(begun, turn("a")))).toEqual({ kind: "working", line: "Working…" });
+    expect(say(reduce(begun, turn("b", { stalled: "busy" })))).toEqual({ kind: "working", line: "Working…" });
+    expect(say(reduce(working, turn("b")), { online: false }, true)).toEqual(reconnecting);
+    expect(say(reduce(working, turn("b", { state: "queued" })), { online: false }, true)).toEqual({ kind: "working", line: "Working…" });
+    expect(say(begun, { online: false, unreachable: true }, true)).toEqual({ kind: "quiet", line: "Can’t reach it" });
+  });
+
+  it("knows which messages the running turn has not read: none while nothing runs, nor once they are read", () => {
+    const at = (state: State, id: string, over: Partial<TurnView>) => reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "turn", turn: { id, bot: "brew", tab: "a", state: "queued", steps: [], ...over } } });
+    const quiet = snapshot([tab("a"), tab("b")], []);
+    const waiting = at(at(quiet, "c:1", {}), "c:2", {});
+    expect([...unreadBy(waiting, "a")]).toEqual([]);
+    const running = at(at(waiting, "c:1", { state: "started" }), "c:3", { tab: "b" });
+    expect([...unreadBy(running, "a")]).toEqual(["c:2"]);
+    expect([...unreadBy(running, "b")]).toEqual([]);
+    expect([...unreadBy(at(running, "c:2", { state: "finished" }), "a")]).toEqual([]);
   });
 
   it("marks a tab that needs the owner, then one that runs, waits, or said something the owner has not seen", () => {
@@ -322,7 +343,14 @@ describe("tabs in the client", () => {
     const pending = { clientId: "m1", bot: "brew", tab: "a", text: "hi", attachments: [], at: 0, failed: null };
     const layouts = { brew: { open: ["a"], active: "a" } };
     const old = { ...EMPTY, seq: 4, layouts, pending: [pending], tabs: [tab("a")], messages: { a: [message(1, "a")] } } as unknown as SavedState;
-    expect(reduce(EMPTY, { kind: "restore", state: { ...old, seen: { a: 1 } } })).toEqual({ ...EMPTY, layouts, seen: { a: 1 }, pending: [{ ...pending, failed: "Not sent: the app closed first." }] });
+    expect(reduce(EMPTY, { kind: "restore", state: { ...old, seen: { a: 1 } } })).toEqual({ ...EMPTY, layouts, seen: { a: 1 }, pending: [pending] });
+  });
+
+  it("still has what waits to be sent, and what was refused, once the app is opened again", () => {
+    const waits = { clientId: "m1", bot: "brew", tab: "a", text: "written offline", attachments: [], at: 0, failed: null };
+    const refused = { ...waits, clientId: "m2", failed: "That tab is closed; reopen it to write in it." };
+    const kept = stored({ ...snapshot([tab("a")], []), pending: [waits, refused] });
+    expect(reduce(EMPTY, { kind: "restore", state: kept }).pending).toEqual([waits, refused]);
   });
 
   it("requests a snapshot for cached bots missing their avatar seeds without dropping local tabs", () => {

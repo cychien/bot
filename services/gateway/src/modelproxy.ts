@@ -241,7 +241,8 @@ async function forwardModel(request: Request, env: Env, ctx: ExecutionContext, c
   let response: Response;
   try {
     response = await fetch(upstream);
-  } catch {
+  } catch (error) {
+    console.warn(JSON.stringify({ "event.name": "gateway.model_unreached", route, ms: Date.now() - dispatched, message: (error as Error).message }));
     return providerError(route, 502, `${MODEL_UPSTREAM[route]} did not answer.`);
   }
   const record = (status: number) =>

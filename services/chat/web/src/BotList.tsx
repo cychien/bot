@@ -4,11 +4,13 @@ import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } 
 import { CSS } from "@dnd-kit/utilities";
 import { type KeyboardEvent, useState } from "react";
 import type { BotView } from "../../src/clientwire";
-import { type BotStatus, botStatus } from "./botStatus";
+import { botStatus } from "./botStatus";
+import { LOST_AFTER_MS } from "./progress";
 import { stoneLife } from "./stoneLife";
 import { type MessageTarget, newestUnread, type State } from "./store";
 import { BotFace } from "./ui/avatar";
 import { cx } from "./ui/cx";
+import { useLasting } from "./ui/motion";
 
 interface Props {
   state: State;
@@ -47,8 +49,7 @@ export function BotList({ state, selected, disabled, offline, onOpen, onOrder }:
           <BotRow
             key={bot.id}
             bot={bot}
-            status={botStatus(state, bot)}
-            unread={newestUnread(state, bot.id)}
+            state={state}
             selected={bot.id === selected}
             disabled={disabled}
             fixed={fixed}
@@ -68,10 +69,9 @@ const STATUS_TEXT = {
   quiet: "text-ink-3",
 };
 
-function BotRow({ bot, status, unread, selected, disabled, fixed, onOpen, onMove }: {
+function BotRow({ bot, state, selected, disabled, fixed, onOpen, onMove }: {
   bot: BotView;
-  status: BotStatus | null;
-  unread: MessageTarget | null;
+  state: State;
   selected: boolean;
   disabled: boolean;
   fixed: boolean;
@@ -79,6 +79,8 @@ function BotRow({ bot, status, unread, selected, disabled, fixed, onOpen, onMove
   onMove: (by: 1 | -1) => void;
 }) {
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id: bot.id });
+  const status = botStatus(state, bot, useLasting(!bot.online, LOST_AFTER_MS));
+  const unread = newestUnread(state, bot.id);
   const separate = unread && status?.kind === "needs";
 
   function onKeyDown(event: KeyboardEvent) {

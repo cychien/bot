@@ -106,10 +106,6 @@ export function saved(state: State): SavedState {
   return { ...state, format: FORMAT, seen: {}, messages, complete, live };
 }
 
-function unsent(p: Pending): Pending {
-  return { ...p, failed: p.failed ?? "Not sent: the app closed first." };
-}
-
 function without<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
   const { [key]: _, ...rest } = value;
   return rest;
@@ -270,7 +266,7 @@ export function reduce(state: State, action: Action): State {
       // as deltas are never logged. Of a state in an older shape only what the server does not have is kept.
       if (action.state.format !== FORMAT) {
         const { layouts = {}, pending = [], seen = {} } = action.state;
-        return { ...state, layouts, pending: pending.map(unsent), seen: mergeSeen(seen, state.seen) };
+        return { ...state, layouts, pending, seen: mergeSeen(seen, state.seen) };
       }
       return {
         ...without(action.state, "format"),
@@ -283,7 +279,6 @@ export function reduce(state: State, action: Action): State {
         computers: [],
         infoSeq: {},
         live: Object.fromEntries(Object.entries(action.state.live ?? {}).map(([id, live]) => [id, { ...live, draft: "" }])),
-        pending: action.state.pending.map(unsent),
       };
     case "pending":
       return { ...state, pending: [...state.pending.filter((p) => p.clientId !== action.pending.clientId), action.pending] };
@@ -377,6 +372,18 @@ function frame(state: State, f: ServerFrame): State {
 export function liveTurn(state: State, tab: string): Live | null {
   const turns = Object.values(state.live).filter((l) => l.turn.tab === tab);
   return turns.findLast(l => l.turn.state === "started") ?? turns.findLast(l => l.turn.state !== "queued") ?? turns.at(-1) ?? null;
+}
+
+/** Whether the bot has begun the turn, so nothing but a broken link keeps it quiet. */
+export function taken({ state }: TurnView): boolean {
+  return state === "accepted" || state === "started";
+}
+
+/** The owner's messages the running turn has not read, each by the turn it becomes if it never is. */
+export function unreadBy(state: State, tab: string): ReadonlySet<string> {
+  const live = liveTurn(state, tab);
+  if (!live || !taken(live.turn)) return new Set();
+  return new Set(Object.values(state.live).flatMap(({ turn }) => (turn.tab === tab && turn.state === "queued" ? [turn.id] : [])));
 }
 
 /** The question of this conversation that still waits for the owner: a message of theirs answers every open one. */

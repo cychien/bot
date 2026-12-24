@@ -277,6 +277,8 @@ export function parseLine(line: string): StreamMessage | null {
     return results.length ? { type: "results", results } : null;
   }
   if (m.type === "assistant") {
+    // Claude Code's own words on a request that failed, which the result repeats when they end the turn.
+    if (m.is_api_error_message === true) return null;
     const content = object(m.message)?.content;
     if (!Array.isArray(content)) return null;
     const blocks: ContentBlock[] = [];
@@ -362,7 +364,8 @@ export function resultOutcome(text: string, isError: boolean, subtype: string, n
  *   compacting                       -> progress (a step of its own), and started when no replay said so yet: a command
  *                                       of Claude Code's own is only echoed once it ran
  *   printed                          -> kept, for a result that says nothing
- *   result                           -> finished { resultOutcome, reply: result or printed, usage: turnUsage(before, after) };
+ *   result                           -> finished { resultOutcome, reply: result or printed, none with an error, whose
+ *                                       outcome has its words, usage: turnUsage(before, after) };
  *                                       turn cleared */
 export function translate(message: StreamMessage, reading: Reading, session: string, now: number): { emits: Emit[]; reading: Reading } {
   const turn = reading.turn;
@@ -416,7 +419,8 @@ export function translate(message: StreamMessage, reading: Reading, session: str
       if (turn === null) return { emits: [], reading: next };
       const outcome = resultOutcome(message.result, message.isError, message.subtype, now);
       const usage = turnUsage(reading.totals, after, message.durationMs);
-      return { emits: [{ t: "finished", turn, outcome, reply: message.result || reading.printed, usage, at: now }], reading: next };
+      const reply = outcome.kind === "error" ? "" : message.result || reading.printed;
+      return { emits: [{ t: "finished", turn, outcome, reply, usage, at: now }], reading: next };
     }
   }
 }

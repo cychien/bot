@@ -3,9 +3,10 @@
 // life to the Desk as durable frames through the journal.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { type BoxTiming, type DeskFrame, HARNESS_NAMES, type HarnessId, type Locale, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type TurnId, locale } from "../../chat/src/wire.ts";
+import { type BoxTiming, type DeskFrame, HARNESS_NAMES, type HarnessId, type Locale, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type Stall, type TurnId, locale } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
 import type { MachineAuth } from "./machineauth.ts";
+import type { ModelWatch } from "./outage.ts";
 import { AuthError, type Emit, NO_CHOICE } from "./claude.ts";
 import type { UserBlock } from "./attachments.ts";
 import type { BoxConfig } from "./config.ts";
@@ -31,6 +32,8 @@ export interface Outbound {
   models?(models: ModelOption[], harness: HarnessId): void;
   /** A turn needs the conversation seeded on its harness: the Desk sends it again with one. */
   reseed?(turn: TurnId): void;
+  /** `stalls` says something else than before. */
+  stalled?(): void;
 }
 
 /** A turn from the Desk, with its attachments already turned into content blocks when it had any. */
@@ -46,6 +49,9 @@ interface Hot {
   settings?: { digest: string; update: string; turn?: TurnId };
   timing?: BoxTiming & { receivedAt: number };
   inflight: TurnId | null;
+  /** Since when its model has not answered the turn in flight, and why, once that is worth telling. */
+  silentSince: number | null;
+  stall: Stall | null;
   /** What the turn in flight has told the owner so far. */
   reply: TurnReply;
   waiting: TurnFrame[];
@@ -71,9 +77,14 @@ export const HOT_LIMIT = 6;
 /** Conversations whose process outlasts the idle seconds before a sleep. Each one more makes every wake slower: a
  * machine takes a second or two longer to resume for each GB its processes hold. */
 const RESTING = 2;
+/** A model that is back sooner was never missed. */
+const BLIP_MS = 1_500;
+/** Its machine costs money while it waits, so after this long the harness hears of the outage and ends the turn. */
+const LONGEST_OUTAGE_MS = 15 * 60_000;
+const MODEL_AWAY = "The model could not be reached for too long. Send a message to go on.";
 const SURPLUS_IDLE_MS = 5_000;
 
-export class Supervisor {
+export class Supervisor implements ModelWatch {
   private readonly hot = new Map<SessionId, Hot>();
   /** Sessions the owner's terminal holds: nothing here opens a process for them until released. */
   private readonly held = new Set<SessionId>();
@@ -87,7 +98,7 @@ export class Supervisor {
   private readonly ahead: (harness: Harness, runs: boolean) => void;
   private quietSince: number;
   private owner: OwnerChannel | null = null;
-  private machine: () => MachineAuth | null = () => null;
+  private machine: (session?: SessionId) => MachineAuth | null = () => null;
   private readonly home: BotHome;
 
   constructor(
@@ -241,8 +252,34 @@ export class Supervisor {
   }
 
   /** Where every process started from now on gets the gateway's placeholders, when the box runs on the gateway. */
-  useMachineAuth(source: () => MachineAuth | null): void {
+  useMachineAuth(source: (session?: SessionId) => MachineAuth | null): void {
     this.machine = source;
+  }
+
+  unanswered(session: SessionId, stall: Stall, since = this.now()): boolean {
+    const hot = this.hot.get(session);
+    if (!hot) return false;
+    hot.silentSince ??= since;
+    const lasted = this.now() - hot.silentSince;
+    if (lasted >= BLIP_MS) this.setStall(hot, stall);
+    return lasted < LONGEST_OUTAGE_MS;
+  }
+
+  answered(session: SessionId): void {
+    const hot = this.hot.get(session);
+    if (!hot) return;
+    hot.silentSince = null;
+    this.setStall(hot, null);
+  }
+
+  private setStall(hot: Hot, stall: Stall | null): void {
+    if (hot.stall === stall) return;
+    hot.stall = stall;
+    if (hot.inflight !== null) this.out.stalled?.();
+  }
+
+  stalls(): Record<TurnId, Stall> {
+    return Object.fromEntries([...this.hot.values()].flatMap(({ inflight, stall }) => (inflight !== null && stall ? [[inflight, stall]] : [])));
   }
 
   /** The turn `session`'s process is on, or null. */
@@ -431,6 +468,8 @@ export class Supervisor {
     this.record(hot, frame.turn, now);
     this.out.emit({ t: "accepted", turn: frame.turn });
     hot.inflight = frame.turn;
+    hot.silentSince = null;
+    hot.stall = null;
     hot.reply = new TurnReply();
     const message = frame.content ?? frame.text;
     const content = frame.turn.startsWith("c:") ? withSkillCommand(message, this.home, hot.process.harness) : message;
@@ -450,7 +489,7 @@ export class Supervisor {
 
   private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const hot = { session: session.id, ref: session, ready: false, used: false, inflight: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, released: false, gone: false } as Omit<Hot, "process"> as Hot;
+    const hot = { session: session.id, ref: session, ready: false, used: false, inflight: null, silentSince: null, stall: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, released: false, gone: false } as Omit<Hot, "process"> as Hot;
     const native = this.journal.native(session.id, harness);
     // Native resumes can replay the original prompt even when the launch arguments changed.
     const instructions = this.owner && sessionInstructions(this.home);
@@ -459,7 +498,7 @@ export class Supervisor {
       if (digest !== this.journal.instructionsDigest(session.id, harness)) hot.settings = { digest, update: resume ? instructions : "" };
     }
     this.ahead(this.harnesses.get(harness)!, false);
-    hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine() }, (event) => this.heard(hot, event));
+    hot.process = this.harnesses.get(harness)!.open({ session, resume, native, choice, owner: this.owner, machine: this.machine(session.id) }, (event) => this.heard(hot, event));
     this.hot.set(session.id, hot);
     return hot;
   }
@@ -521,7 +560,8 @@ export class Supervisor {
       if (native) this.journal.record({ k: "native", session: hot.session, harness, native, at: event.at, instructionsDigest: hot.settings.digest });
       delete hot.settings;
     }
-    const finished = { ...event, reply: hot.reply.whole(event.reply, event.outcome.kind !== "done") };
+    const outcome = event.outcome.kind === "error" && hot.stall === "unreachable" ? { ...event.outcome, message: MODEL_AWAY } : event.outcome;
+    const finished = { ...event, outcome, reply: hot.reply.whole(event.reply, outcome.kind !== "done") };
     if (hot.process.closing) hot.ending ??= "reap";
     if (hot.timing && hot.inflight === finished.turn) {
       const { receivedAt, ...timing } = hot.timing;

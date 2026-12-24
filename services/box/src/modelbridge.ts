@@ -7,10 +7,12 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import type { SessionId } from "../../chat/src/wire.ts";
 import type { MachineAuth } from "../../gateway/src/modelauth.ts";
 import type { BoxConfig } from "./config.ts";
 import { type Answer, Lookups } from "./lookups.ts";
 import { ModelSockets } from "./modelsockets.ts";
+import { type ModelWatch, Unreached, through, unreached } from "./outage.ts";
 import { type Credential, type Scope, type Target, Upstream, endToEnd, identity } from "./upstream.ts";
 
 const LEGACY_PATH = /^\/v1\/(?:status|operations|(?:tickets|grants)\/[tg]_[A-Za-z0-9_-]+|grants(?:\/current(?:\/end)?)?|github\/(?:installation-token|setup-token|deploy-secrets|preview-boot))$/;
@@ -45,13 +47,15 @@ const LOOKUP_WAIT_MS = 15_000;
 const INTRODUCTIONS = new Set(["initialize", "tools/list"]);
 /** Longer than any request for an introduction. */
 const CONNECT_LIMIT = 16 * 1024;
+/** What a harness asks for again by itself when nothing got through, so the box may too. */
+const INFERENCE = /^\/model\/(?:anthropic\/v1\/messages|(?:openai\/v1|chatgpt\/backend-api\/codex)\/responses(?:\/compact)?)$/;
 
-async function whole(incoming: IncomingMessage): Promise<Buffer> {
+async function whole(incoming: IncomingMessage, limit = LOOKUP_LIMIT): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of incoming) {
     size += chunk.length;
-    if (size > LOOKUP_LIMIT) throw new Error("The answer is too long");
+    if (size > limit) throw new Error("The answer is too long");
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -108,22 +112,49 @@ async function toTools(req: IncomingMessage, res: ServerResponse, target: Target
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ ...answer, id }));
 }
 
+function relay(res: ServerResponse, incoming: IncomingMessage) {
+  const status = incoming.statusCode ?? 502;
+  if (status >= 300 && status < 400 && status !== 304) {
+    incoming.resume();
+    return res.writeHead(502).end();
+  }
+  res.writeHead(status, endToEnd(incoming.headers));
+  incoming.on("error", () => res.destroy());
+  incoming.pipe(res);
+}
+
+async function toModel(req: IncomingMessage, res: ServerResponse, target: Target, session: SessionId, credential: Credential, gateway: Upstream, watch: ModelWatch) {
+  const sent = await whole(req, Infinity);
+  const gone = new AbortController();
+  res.on("close", () => gone.abort());
+  const ask = async () => {
+    const token = await credential(target.scope);
+    if (!token) return null;
+    const headers = { ...endToEnd(req.headers), authorization: "Bearer " + token };
+    const incoming = await new Promise<IncomingMessage>((resolve, reject) => {
+      gateway.request(target.url, { method: req.method, headers, signal: gone.signal }, resolve)
+        .on("error", (error) => reject(error instanceof Unreached ? error : new Unreached(error.message))).end(sent);
+    });
+    if (!unreached(incoming.statusCode)) return incoming;
+    incoming.resume();
+    throw new Unreached(`The model could not be reached (${incoming.statusCode})`);
+  };
+  const incoming = await through(ask, gone.signal, (since) => watch.unanswered(session, "unreachable", since)).catch(() => null);
+  if (res.destroyed) return;
+  if (!incoming) return res.writeHead(503).end();
+  const status = incoming.statusCode!;
+  if (status === 429 || status >= 500) watch.unanswered(session, "busy");
+  else watch.answered(session);
+  relay(res, incoming);
+}
+
 async function forward(req: IncomingMessage, res: ServerResponse, target: Target, credential: Credential, gateway: Upstream, sent?: Buffer) {
   const token = await credential(target.scope).catch(() => null);
   if (res.destroyed) return;
   if (!token) return res.writeHead(503).end();
   const headers = endToEnd(req.headers);
   headers.authorization = "Bearer " + token;
-  const upstream = gateway.request(target.url, { method: req.method, headers }, incoming => {
-    const status = incoming.statusCode ?? 502;
-    if (status >= 300 && status < 400 && status !== 304) {
-      incoming.resume();
-      return res.writeHead(502).end();
-    }
-    res.writeHead(status, endToEnd(incoming.headers));
-    incoming.on("error", () => res.destroy());
-    incoming.pipe(res);
-  });
+  const upstream = gateway.request(target.url, { method: req.method, headers }, incoming => relay(res, incoming));
   upstream.on("error", () => {
     if (!res.headersSent) res.writeHead(502).end();
     else res.destroy();
@@ -141,13 +172,13 @@ function codexAccountPlaceholderJwt(login: NonNullable<NonNullable<MachineAuth["
   return part({ alg: "none", typ: "JWT" }) + "." + part(claims) + ".bucky";
 }
 
-export async function modelBridge(gateway: URL, credential: Credential, services?: Pick<BoxConfig, "tools" | "telemetry">) {
+export async function modelBridge(gateway: URL, credential: Credential, watch: () => ModelWatch, services?: Pick<BoxConfig, "tools" | "telemetry">) {
   const dir = mkdtempSync(join(tmpdir(), "box-model-"));
   const cert = join(dir, "localhost.pem");
   const mount = "/" + randomBytes(24).toString("hex");
   const token = "local-" + randomBytes(32).toString("hex");
   const upstream = new Upstream();
-  const sockets = new ModelSockets(upstream, credential);
+  const sockets = new ModelSockets(upstream, credential, watch);
   const lookups = new Lookups();
   const introductions = new Lookups(Date.now, ({ status, body }) => status === 200 && rpc(body).result !== undefined);
   let models: Server | undefined;
@@ -168,9 +199,9 @@ export async function modelBridge(gateway: URL, credential: Credential, services
   let modelHost = "";
   const modelTarget = (req: IncomingMessage): Target | null => {
     if (req.headers.host !== modelHost || req.headers.origin !== undefined || !req.url?.startsWith(mount + "/")) return null;
-    const path = req.url.slice(mount.length);
+    const [, of, path = ""] = /^(?:\/of\/([\w-]+))?(\/.*)$/.exec(req.url.slice(mount.length)) ?? [];
     if (!validPath(path) || !/^\/(?:anthropic|openai|chatgpt\/backend-api)\//.test(path)) return null;
-    return { url: new URL("/model" + path, gateway), scope: path.startsWith("/anthropic/") ? "anthropic" : "openai" };
+    return { url: new URL("/model" + path, gateway), scope: path.startsWith("/anthropic/") ? "anthropic" : "openai", ...(of && { session: Buffer.from(of, "base64url").toString() }) };
   };
   const local = httpServer((req, res) => {
     const path = req.url ?? "";
@@ -192,7 +223,10 @@ export async function modelBridge(gateway: URL, credential: Credential, services
         return void lookups.get(identity(target, req.headers), req.socket, () => lookUp(req, target, credential, upstream))
           .then(({ status, headers, body }) => res.writeHead(status, headers).end(body), () => res.writeHead(502).end());
       }
-      void forward(req, res, target, credential, upstream).catch(() => res.destroy());
+      const asked = target.session !== undefined && req.method === "POST" && INFERENCE.test(target.url.pathname)
+        ? toModel(req, res, target, target.session, credential, upstream, watch())
+        : forward(req, res, target, credential, upstream);
+      void asked.catch(() => res.destroy());
     });
     models.on("upgrade", (req, socket, head) => {
       const target = modelTarget(req);
@@ -240,6 +274,10 @@ export async function modelBridge(gateway: URL, credential: Credential, services
         GIT_CONFIG_KEY_1: "http." + origin + "/git/.extraHeader", GIT_CONFIG_VALUE_1: "Authorization: Bearer " + token,
       };
       return { claude, codex, git };
+    },
+    /** `machine` with model addresses of the session's own, so the box knows whose model does not answer. */
+    forSession(machine: MachineAuth, session: SessionId): MachineAuth {
+      return JSON.parse(JSON.stringify(machine).replaceAll(base, `${base}/of/${Buffer.from(session).toString("base64url")}`));
     },
   };
 }

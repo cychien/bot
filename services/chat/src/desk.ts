@@ -85,7 +85,7 @@ import { COMPUTERS_TABLE, type ComputerLink, Computers, isComputer, send as tell
 import { parseComputerFrame } from "./computerwire";
 import { newScreenTicket, screen } from "./screen";
 import { newTicket, terminal } from "./terminal";
-import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type Lent, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, locale, parseBoxFrame } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type Lent, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Stall, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, locale, parseBoxFrame } from "./wire";
 import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
@@ -176,9 +176,9 @@ const CLIENT_TAG = "client";
 /** The one owner today; the Desk's name carries it, so a second owner gets a separate Desk with no data to move. */
 export const OWNER = FOUNDER;
 
-/** A box pings every 30 s and drops a link it heard nothing on for 75 s; a link silent this long is a suspended or dead
- * Sprite whose socket never closed, so the Desk drops it too and rings the doorbell for the turns it held. */
-export const BOX_SILENT_MS = 90_000;
+/** A box pings every 10 s, an older one every 30 s; a link silent this long is a suspended or dead Sprite whose socket
+ * never closed, so the Desk drops it and rings the doorbell for the turns it held. */
+export const BOX_SILENT_MS = 45_000;
 /** A revoked bot token stops being served within this long. */
 export const TOKEN_RECHECK_MS = 5 * 60_000;
 /** How long a device may stay away and still catch up event by event instead of from a snapshot. */
@@ -696,10 +696,17 @@ export class Desk extends DurableObject<Env> {
     if (!project || !tab || tab.bot !== project.name) return;
     const running = this.runningSessions(project.name, tab.id);
     if (running.length === 0) this.stopWaiting(tab, now);
+    for (const session of running) this.rememberStop(session);
     const socket = this.socket(project.sprite);
     if (!socket) return;
     if (tab.main) this.send(socket, { t: "land-stop" });
     for (const session of running) this.send(socket, { t: "stop", session });
+  }
+
+  /** Kept until the turn ends, for a box whose link is down, or dead before anyone knows (`deliver`). */
+  private rememberStop(session: SessionId): void {
+    const stopped = this.sql.exec<{ id: string }>("UPDATE turns SET stopping = 1 WHERE session = ? AND state NOT IN ('queued', 'finished') AND stopping = 0 RETURNING id", session).toArray();
+    for (const { id } of stopped) this.turnChanged(id);
   }
 
   private stopWaiting(tab: Tab, now: number): void {
@@ -707,8 +714,12 @@ export class Desk extends DurableObject<Env> {
       .exec("SELECT turns.* FROM turns JOIN sessions ON sessions.id = turns.session WHERE sessions.tab = ? AND turns.state = 'queued' ORDER BY turns.queued_at, turns.rowid", tab.id)
       .toArray()
       .map(toTurn);
-    for (const turn of waiting) this.advanceTurn(turn, { t: "finished", seq: 0, turn: turn.id, outcome: { kind: "stopped" }, reply: "", usage: null, at: now }, now);
+    for (const turn of waiting) this.stopTurn(turn, now);
     this.workDropped(tab.bot, now);
+  }
+
+  private stopTurn(turn: Turn, now: number): void {
+    this.advanceTurn(turn, { t: "finished", seq: 0, turn: turn.id, outcome: { kind: "stopped" }, reply: "", usage: null, at: now }, now);
   }
 
   private archiveRun(tab: TabId, queuedAt = 0): boolean {
@@ -2488,6 +2499,7 @@ export class Desk extends DurableObject<Env> {
     }
     const project = this.projectOfSprite(sprite);
     if (frame.t === "started" && frame.own) this.own(project, frame, now);
+    if (frame.t === "stalled") return project ? this.stalled(project.name, frame.turns) : undefined;
     const turn = this.turn(frame.turn);
     if (frame.t === "progress") {
       if (project && turn && turn.project === project.name && turn.state === "started") {
@@ -2508,6 +2520,14 @@ export class Desk extends DurableObject<Env> {
     if (project && turn && frame.t === "finished") {
       this.dispatchWaiting(project.name, now);
       this.standBy(project.name);
+    }
+  }
+
+  private stalled(bot: string, stalls: Record<TurnId, Stall>): void {
+    for (const turn of this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished'", bot).toArray().map(toTurn)) {
+      if (stalls[turn.id] === turn.stalled) continue;
+      this.sql.exec("UPDATE turns SET stalled = ? WHERE id = ?", stalls[turn.id] ?? null, turn.id);
+      this.turnChanged(turn.id);
     }
   }
 
@@ -2897,7 +2917,12 @@ export class Desk extends DurableObject<Env> {
     const rev = Number(this.projectRow(project)?.rev);
     if (p && rev && attachment(ws).synced !== rev) return this.syncConfig(p);
     if (p) this.deliverTerminals(p, ws, Date.now());
-    const open = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
+    const openTurns = () => this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
+    for (const t of openTurns().filter((t) => t.stopping)) {
+      this.send(ws, { t: "stop", session: t.session });
+      if (t.state === "sent") this.stopTurn(t, Date.now());
+    }
+    const open = openTurns();
     if (attachment(ws).steer) {
       for (const active of open) {
         if (active.state !== "started") continue;
@@ -3849,6 +3874,8 @@ function toTurn(r: Row): Turn {
     startedAt: num(r.started_at),
     finishedAt: num(r.finished_at),
     steps: json<Step[]>(r.steps),
+    ...(r.stalled ? { stalled: String(r.stalled) as Stall } : {}),
+    ...(r.stopping === 1 && { stopping: true }),
   };
 }
 
@@ -3986,7 +4013,10 @@ function toMessageView(r: Row): MessageView {
 }
 
 function turnView(turn: Turn, tab: TabId): TurnView {
-  return { id: turn.id, bot: turn.project, tab, state: turn.state, startedAt: turn.startedAt ?? undefined, steps: fold([], turn.steps) };
+  return {
+    id: turn.id, bot: turn.project, tab, state: turn.state, startedAt: turn.startedAt ?? undefined, steps: fold([], turn.steps),
+    ...(turn.stalled && { stalled: turn.stalled }), ...(turn.stopping && { stopping: turn.stopping }),
+  };
 }
 
 /** A bot still being made or deleted has no box to wake: its messages wait for the hello that makes it ready. */

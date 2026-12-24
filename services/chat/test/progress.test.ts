@@ -6,9 +6,9 @@ import { progressOf } from "../web/src/progress";
 const bot = { id: "brew", name: "Brew", state: "ready", online: false, paused: false } as BotView;
 const step = { kind: "tool", id: "s1", name: "Read" } as unknown as TurnView["steps"][number];
 
-function says(over: Partial<BotView>, state: TurnView["state"] = "queued", { running = 0, steps = false, writing = false } = {}) {
-  const turn = { id: "c:1", bot: "brew", tab: "t", state, steps: [] } as TurnView;
-  return progressOf({ ...bot, ...over }, { turn, steps: steps ? [step] : [] }, running, writing);
+function says(over: Partial<BotView>, state: TurnView["state"] = "queued", { running = 0, steps = false, writing = false, offline = false, lost = false, ...more }: { running?: number; steps?: boolean; writing?: boolean; offline?: boolean; lost?: boolean } & Pick<Partial<TurnView>, "stalled" | "stopping"> = {}) {
+  const turn = { id: "c:1", bot: "brew", tab: "t", state, ...more, steps: [] } as TurnView;
+  return progressOf({ ...bot, ...over }, { turn, steps: steps ? [step] : [] }, running, writing, { offline, lost });
 }
 
 describe("an unfinished turn's row", () => {
@@ -25,6 +25,29 @@ describe("an unfinished turn's row", () => {
     expect(says({ unreachable: true }, "queued", { running: 4 })).toEqual(halted);
     expect(says({ unreachable: true }, "started", { steps: true, writing: true })).toEqual(halted);
     expect(says({ unreachable: true, online: true })).toEqual({ status: "Thinking" });
+  });
+
+  it("says it reconnects while the bot has the turn and no way to its model or to here, whatever it did last", () => {
+    const reconnecting = { status: "Reconnecting", halted: "reconnecting" };
+    for (const state of ["accepted", "started"] as const) {
+      expect(says({ online: true }, state, { stalled: "unreachable" })).toEqual(reconnecting);
+      expect(says({}, state, { lost: true, steps: true, writing: true })).toEqual(reconnecting);
+    }
+    expect(says({ online: true }, "started", { stalled: "busy", steps: true })).toEqual({ status: "The model is busy, trying again", halted: "busy" });
+    expect(says({ unreachable: true }, "started", { lost: true, stalled: "unreachable" })).toEqual({ status: "Waiting for Brew", halted: "unreachable" });
+    expect(says({}, "queued", { lost: true })).toEqual({ status: "Thinking" });
+    expect(says({}, "sent", { lost: true })).toEqual({ status: "Thinking" });
+  });
+
+  it("tells a device without a network that the work goes on without it, if any does", () => {
+    expect(says({ online: true }, "started", { offline: true, writing: true })).toEqual({ status: "You’re offline. Brew keeps working", halted: "offline" });
+    expect(says({ unreachable: true }, "queued", { offline: true })).toEqual({ status: "You’re offline", halted: "offline" });
+  });
+
+  it("shows a Stop at once, and what it waits for when the bot cannot hear of it", () => {
+    expect(says({ online: true }, "started", { stopping: true, writing: true, stalled: "unreachable" })).toEqual({ status: "Stopping" });
+    expect(says({}, "started", { stopping: true })).toEqual({ status: "Stopping once Brew is back", halted: "reconnecting" });
+    expect(says({ unreachable: true }, "started", { stopping: true, lost: true })).toEqual({ status: "Stopping once Brew is back", halted: "unreachable" });
   });
 
   it("keeps the words for what a message waits for otherwise", () => {

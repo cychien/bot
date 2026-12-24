@@ -259,6 +259,19 @@ describe("the model proxy", () => {
     expect(sent).toEqual([]);
   });
 
+  it("says that a provider cannot be reached, and logs why", async () => {
+    const token = await bot("cutoff");
+    await vault(env, account).putModelLogin(account, { provider: "anthropic", kind: "api-key", key: ANTHROPIC }, "key");
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    answer = () => {
+      throw new Error("Network connection lost.");
+    };
+    const lost = await message(token);
+    expect([lost.status, lost.headers.get("retry-after")]).toEqual([502, null]);
+    expect(await lost.json()).toEqual({ type: "error", error: { type: "api_error", message: expect.stringContaining("did not answer") } });
+    expect(warned.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([{ "event.name": "gateway.model_unreached", route: "anthropic", ms: expect.any(Number), message: "Network connection lost." }]);
+  });
+
   it("never follows a redirect, and marks a login the provider refuses until it works again", async () => {
     const token = await bot("redirected");
     const box = vault(env, account);
