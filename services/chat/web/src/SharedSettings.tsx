@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from "react";
 import type { BotView } from "../../src/clientwire";
 import type { ComputerView } from "../../src/computerwire";
 import type { Change, Settings } from "../../src/config";
-import { ApiError, botInfo, changeInfo } from "./api";
+import { ApiError, botInfo, changeInfo, COULD_NOT_SAVE } from "./api";
 import { Computers } from "./Computers";
 import { ModelSignIns } from "./ModelSignIns";
 import type { useNotifications } from "./notifications";
@@ -65,19 +65,25 @@ function GlobalSettings({ seq, offline, computers, onForget, notifications }: Pi
     };
   }, [seq]);
 
-  async function apply(change: Change): Promise<boolean> {
-    if (!info || offline || busy) return false;
+  async function apply(change: Change): Promise<string | null> {
+    if (!info || offline || busy) return COULD_NOT_SAVE;
     setBusy(true);
     setProblem(null);
     try {
       setInfo(await changeInfo(SCOPE, info.rev, change));
-      return true;
+      return null;
     } catch (error) {
-      setProblem(error instanceof ApiError ? error.message : "Could not save. Check the connection and try again.");
-      return false;
+      return error instanceof ApiError ? error.message : COULD_NOT_SAVE;
     } finally {
       setBusy(false);
     }
+  }
+
+  /** For a control with no room for bad news: the page shows it. */
+  async function applyHere(change: Change): Promise<boolean> {
+    const refused = await apply(change);
+    setProblem(refused);
+    return refused === null;
   }
 
   const items = info?.items ?? [];
@@ -96,9 +102,9 @@ function GlobalSettings({ seq, offline, computers, onForget, notifications }: Pi
           <GlobalInstructions
             value={instructions}
             disabled={offline || busy}
-            onSave={(text) => apply({ op: "put", item: { kind: "role", key: "", body: { text } } })}
+            onSave={(text) => applyHere({ op: "put", item: { kind: "role", key: "", body: { text } } })}
           />
-          <Skills info={info} onInfo={setInfo} offline={offline} busy={busy} apply={apply} problem={problem} />
+          <Skills info={info} onInfo={setInfo} offline={offline} busy={busy} apply={apply} onToggle={applyHere} />
         </>
       )}
       {notifications && (

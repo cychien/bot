@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { useSessionPages } from "./sessionPages";
 import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
+import type { Apply } from "./api";
 import { ALERT_LIMIT, type AlertRule, type AutomationBody, type AutomationRun, describeRule, describeSchedule, localTime, onceAt, sendsToInbox } from "../../src/automations";
 import { expectedUsage } from "../../src/usage";
 import { CHECK_LIMIT } from "../../src/wire";
@@ -47,21 +48,18 @@ const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** The bot's automations: routines that run on a schedule or once, and rules that someone else's event sets off. The owner
  * makes and edits routines here; the bot makes rules, and the owner pauses or removes them here. */
-export function Automations({ bot, info, offline, busy, error, apply, onOpenSession }: {
+export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenSession }: {
   bot: string;
   info: Settings;
   offline: boolean;
   busy: boolean;
-  /** Why the last change did not go through. */
-  error: string | null;
-  apply: (change: Change) => Promise<boolean>;
+  apply: Apply;
+  onToggle: (change: Change) => void;
   onOpenSession: (tab: TabView) => void;
 }) {
   const [rule, setRule] = useState<Routine | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [invalid, setInvalid] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  const problem = invalid ?? (failed ? error : null);
+  const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
   const automations = info.items.filter((i): i is Routine => i.kind === "automation");
   const once = automations.flatMap((r) => (r.body.trigger.on === "once" ? [{ routine: r, at: onceAt(r.body.trigger) }] : [])).sort((a, b) => a.at - b.at);
@@ -75,15 +73,10 @@ export function Automations({ bot, info, offline, busy, error, apply, onOpenSess
   const tie = saved?.trigger.on === "schedule" ? tieOf(saved, runOf(draft?.key)) : null;
   const usage = draft ? expectedUsage({ trigger: triggerOf(draft), prompt: draft.prompt.trim(), check: draft.check.trim() }, runOf(draft.key)?.tookMs) : null;
 
-  function clearProblem() {
-    setInvalid(null);
-    setFailed(false);
-  }
-
   async function save() {
     if (!draft) return;
     const trigger = triggerOf(draft);
-    if (trigger.on === "once" && onceAt(trigger) <= Date.now()) return setInvalid("That time has passed. Choose a later one.");
+    if (trigger.on === "once" && onceAt(trigger) <= Date.now()) return setProblem("That time has passed. Choose a later one.");
     const key = draft.key ?? freshKey(draft.title, new Set(automations.map((i) => i.key)));
     const body: AutomationBody = {
       title: draft.title,
@@ -103,17 +96,18 @@ export function Automations({ bot, info, offline, busy, error, apply, onOpenSess
   }
 
   async function act(change: Change, close: () => void) {
-    clearProblem();
-    if (await apply(change)) close();
-    else setFailed(true);
+    setProblem(null);
+    const refused = await apply(change);
+    if (refused === null) close();
+    else setProblem(refused);
   }
 
   function edit(r: Routine) {
-    clearProblem();
+    setProblem(null);
     setDraft(draftOf(r));
   }
 
-  const toggle = (r: Routine, on: boolean) => void apply({ op: "put", item: { kind: "automation", key: r.key, body: { ...r.body, enabled: on } } });
+  const toggle = (r: Routine, on: boolean) => onToggle({ op: "put", item: { kind: "automation", key: r.key, body: { ...r.body, enabled: on } } });
 
   return (
     <>
@@ -126,7 +120,7 @@ export function Automations({ bot, info, offline, busy, error, apply, onOpenSess
             label="New routine"
             disabled={offline}
             onClick={() => {
-              clearProblem();
+              setProblem(null);
               setDraft(blank());
             }}
           />
@@ -169,7 +163,7 @@ export function Automations({ bot, info, offline, busy, error, apply, onOpenSess
                 trail={<AlertIndicator rule={r.body.alert} />}
                 {...detailOf(r, describeRule(r.body.trigger), runOf(r.key))}
                 onClick={() => {
-                  clearProblem();
+                  setProblem(null);
                   setRule(r);
                 }}
                 actions={<Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />}

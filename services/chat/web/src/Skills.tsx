@@ -1,6 +1,7 @@
 import { FileUploadIcon, FileZipIcon, Folder02Icon, FolderOpenIcon } from "@hugeicons/core-free-icons";
 import { type ChangeEvent, useRef, useState } from "react";
 import type { Change, Item, Settings } from "../../src/config";
+import type { Apply } from "./api";
 import { AbilityDialog } from "./Abilities";
 import { abilityDetail, type AbilityReturn } from "./abilitySettings";
 import { APPS, useConnectionAccounts } from "./Connections";
@@ -14,13 +15,13 @@ import { Dialog } from "./ui/dialog";
 import { Menu, MenuItem } from "./ui/menu";
 import { CHIP, Empty, Group, List, Pill, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 
-type Props = { info: Settings; onInfo: (next: Settings) => void; resume?: AbilityReturn | null; problem: string | null; offline: boolean; busy: boolean; apply: (change: Change) => Promise<boolean> };
+type Props = { info: Settings; onInfo: (next: Settings) => void; resume?: AbilityReturn | null; offline: boolean; busy: boolean; apply: Apply; onToggle: (change: Change) => void };
 type OwnSkill = Extract<Item, { kind: "skill" }>;
 type OwnAbility = Extract<Item, { kind: "ability" }>;
 
 const NEW_SKILL = "---\nname: \ndescription: \n---\n\n";
 
-function Abilities({ info, onInfo, resume, problem, offline, busy, apply }: Props) {
+function Abilities({ info, onInfo, resume, offline, busy, apply, onToggle }: Props) {
   const [open, setOpen] = useState<string | null>(resume?.ability ?? null);
   const [browsing, setBrowsing] = useState(false);
   const [installing, setInstalling] = useState<string | null>(null);
@@ -37,9 +38,9 @@ function Abilities({ info, onInfo, resume, problem, offline, busy, apply }: Prop
   async function install(id: string, version: string) {
     setFailed(false);
     setInstalling(id);
-    const saved = await apply({ op: "put", item: { kind: "ability", key: id, body: { version } } });
+    const refused = await apply({ op: "put", item: { kind: "ability", key: id, body: { version } } });
     setInstalling(null);
-    if (saved) {
+    if (refused === null) {
       setBrowsing(false);
       setOpen(id);
     } else setFailed(true);
@@ -69,7 +70,7 @@ function Abilities({ info, onInfo, resume, problem, offline, busy, apply }: Prop
                   title={a.name}
                   detail={enabled ? abilityDetail(a, accounts.nextStep) : "Paused"}
                   onClick={() => setOpen(a.id)}
-                  actions={<Toggle on={enabled} label={`Enable ${a.name}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...item, body: { ...item.body, enabled } } })} />}
+                  actions={<Toggle on={enabled} label={`Enable ${a.name}`} disabled={offline || busy} onChange={(enabled) => onToggle({ op: "put", item: { ...item, body: { ...item.body, enabled } } })} />}
                 />
                 <AbilityDialog
                   open={open === a.id}
@@ -82,7 +83,6 @@ function Abilities({ info, onInfo, resume, problem, offline, busy, apply }: Prop
                   enabled={enabled}
                   offline={offline}
                   busy={busy}
-                  problem={problem}
                   apply={apply}
                 />
               </div>
@@ -117,7 +117,7 @@ function Abilities({ info, onInfo, resume, problem, offline, busy, apply }: Prop
 }
 
 export function Skills(props: Props) {
-  const { info, offline, busy, apply } = props;
+  const { info, offline, busy, apply, onToggle } = props;
   const shared = info.scope === "*";
   const [editing, setEditing] = useState<SkillDraft | null>(null);
   const [importing, setImporting] = useState(false);
@@ -181,7 +181,7 @@ export function Skills(props: Props) {
                 detail={s.body.enabled === false ? "Paused" : s.body.description}
                 disabled={locked}
                 onClick={() => setEditing({ key: s.key, mode: "edit", files: s.body.files })}
-                actions={<Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => void apply({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />}
+                actions={<Toggle on={s.body.enabled !== false} label={`Enable ${s.key}`} disabled={offline || busy} onChange={(enabled) => onToggle({ op: "put", item: { ...s, body: { ...s.body, enabled } } })} />}
               />
             ))}
             {uses.map((u) => {
@@ -199,7 +199,7 @@ export function Skills(props: Props) {
         )}
       </Group>
       {editing && (
-        <SkillEditor initial={editing} skills={skills} offline={offline} busy={busy} apply={apply} error={props.problem} onClose={() => setEditing(null)} />
+        <SkillEditor initial={editing} skills={skills} offline={offline} busy={busy} apply={apply} onClose={() => setEditing(null)} />
       )}
     </>
   );
