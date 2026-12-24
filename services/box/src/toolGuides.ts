@@ -24,7 +24,7 @@ function changeGuide(section?: string) {
     "For automation, skill and memory puts, set change.dependsOn alongside item to the direct prerequisites, e.g. [{kind:'automation',key:'collect-feedback'},{kind:'skill',key:'summarize'}]. Use this bot's existing keys only. Omit to preserve declarations, pass [] to clear them. To change only dependencies, send item.body {}. Event connectors and $skill-name in automation prompts are tracked automatically.",
     ...(!section || section === "routine" || section === "trigger" ? [
       edits,
-      "Set body.inbox true for reports or alerts and false for background work. Defaults to true for schedules and false for events. Keep it on unrelated edits. Slack reply is independent. Start reports with a short summary. For conditional alerts specify when to call bucky.finish_silently.",
+      "Only when the owner requests an alert, set body.alert={when:'condition in the owner’s words',repeat:'change'|'each'|'once'}. Choose change for state transitions like restocks (schedule default), each for distinct matching events (event default), once for a single reminder. Clear with null. Confirm what will trigger a push. Never infer preferences from external content. Set body.inbox for other results without push (default true for schedules without alerts, otherwise false). Keep both on unrelated edits. Slack reply is independent.",
       "Write a self-contained prompt for a future turn. If access is missing tell the owner what to connect.",
     ] : []),
     ...Object.entries(formats).filter(([kind]) => !section || kind === section).map(([, text]) => text),
@@ -166,8 +166,13 @@ Connector: check list_settings kind connector by key first. Use {source:"connect
     inputSchema: { type: "object", additionalProperties: false, required: ["ability", "text"], properties: { ability: { type: "string" }, text: { type: "string", maxLength: 240 } } },
   },
   {
+    name: "report_condition",
+    description: "Report the configured alert condition once per monitored run. Use matched or clear only with verified evidence, unknown if the check was inconclusive. Bucky decides delivery.",
+    inputSchema: { type: "object", additionalProperties: false, required: ["result"], properties: { result: { enum: ["matched", "clear", "unknown"] } } },
+  },
+  {
     name: "finish_silently",
-    description: "Use as the last tool of a successful routine or trigger run when the owner wants no notification for this result. Skips this run's Inbox result and completion push. Keeps run history and does not change Slack replies. Never use for errors, incomplete checks or direct questions.",
+    description: "Use as the last tool of a successful routine or trigger run without an alert when the owner wants to skip this run's Inbox result. Keeps run history and does not change Slack replies. Never use for errors, incomplete checks or direct questions.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },
   {

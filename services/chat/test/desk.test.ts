@@ -285,8 +285,8 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "handoff_through", "steer_target", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox"]);
-      expect(sql.exec("SELECT id, session, state, silent_completion FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent", silent_completion: 0 }]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "handoff_through", "steer_target", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert"]);
+      expect(sql.exec("SELECT id, session, state, silent_completion, alert FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent", silent_completion: 0, alert: null }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
   });

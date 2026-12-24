@@ -37,6 +37,14 @@ export function inboxPage(actions: boolean, before?: number): Promise<InboxPage>
   return call("GET", `/v1/client/inbox?${query}`);
 }
 
+export function pushKey(): Promise<{ key: string | null }> {
+  return call("GET", "/v1/client/push");
+}
+
+export function registerPush(subscription: PushSubscriptionJSON): Promise<void> {
+  return call("POST", "/v1/client/push", { subscription });
+}
+
 export function chatHistory(bot: string, tab: string, limit: number, before?: number): Promise<{ messages: MessageView[] }> {
   const query = new URLSearchParams({ tab, limit: String(limit) });
   if (before) query.set("before", String(before));

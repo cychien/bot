@@ -19,7 +19,7 @@
         "screen": { "type": "toggle", "required": false },
         "chrome": { "type": "toggle", "required": false }
       },
-      "outcomes": ["answered"],
+      "outcomes": ["answered", "dismissed"],
       "view": {
         "root": "card",
         "elements": {
@@ -39,10 +39,12 @@
           "choices": {
             "type": "Choices",
             "props": { "options": { "$state": "/data/options" }, "multi": { "$state": "/data/multi" }, "value": { "$bindState": "/ui/answer" } },
-            "visible": { "$state": "/data/options" },
+            "visible": [{ "$state": "/data/options" }, { "$state": "/card/outcome", "neq": "Dismissed" }],
             "on": { "choose": { "action": "bucky.send", "params": { "send": { "$state": "/ui/answer" } } } }
           },
-          "hint": { "type": "Text", "props": { "text": "Or type your own answer below.", "tone": "muted" }, "visible": { "$state": "/card/open" } }
+          "hint": { "type": "Row", "props": { "align": "between" }, "children": ["reply-hint", "dismiss"], "visible": { "$state": "/card/open" } },
+          "reply-hint": { "type": "Text", "props": { "text": "Type a reply below.", "tone": "muted" } },
+          "dismiss": { "type": "Button", "props": { "label": "Dismiss" }, "on": { "press": { "action": "bucky.resolve", "params": { "resolve": "dismissed" } } } }
         }
       }
     },

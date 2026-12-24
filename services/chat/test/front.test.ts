@@ -33,7 +33,9 @@ describe("the conversation in front of a person", () => {
     front.show(A);
     front.show(A);
     expect(last()).toEqual({ t: "focus", ...A });
-    front.show(A, true);
+    front.show(null);
+    expect(last()).toEqual({ t: "focus", bot: null, tab: null });
+    front.show(A);
     expect(last()).toEqual({ t: "focus", ...A, opened: true });
   });
 

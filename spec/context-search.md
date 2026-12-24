@@ -18,7 +18,7 @@ Box 把搜尋規則寫入每個 bot home 的共用 instructions。Claude Code �
 | Memory | 既有記憶、偏好、預設值和不確定的項目都保留 key、title、text。三筆以上使用 JSON 陣列。新增只供查詢的背景事實時，agent 可設定 `body.recall` 為 `"search"`。只預載總數及 800 字元內可完整列出的標題。依標題和語意搜全文。所有記憶合計仍受 16,000 字元上限保護 |
 | Connectors | 需要 Bucky Connections 時再用工具查詢。Desk 送出的 turn 不附連線清單。可查名稱、用途、操作、事件和狀態。執行前核對即時授權 |
 | Routines、triggers、abilities | 搜尋已啟用項目的用途、prompt、事件或排程，以及安裝的 ability 摘要與 card 名稱。執行時完整保留原任務和事件邊界。修改前另查含暫停項目的清單 |
-| Bucky MCP | 常駐 `search_context`、`list_settings`、`change_setting`、`finish_silently`、`execute`。其他九個工具保留名稱，按需取得說明和 schema |
+| Bucky MCP | 常駐 `search_context`、`list_settings`、`change_setting`、`finish_silently`、`execute`。其他工具保留名稱，按需取得說明和 schema |
 | Storage | 只在明確指定 `kind: "storage"` 時搜尋本 bot 紀錄。向量使用 key 及 JSON 前 1,200 個字元，文字比對使用完整 JSON。用 `storage` 的 get 取回完整版本。統計、去重和期間報告用 `batch_read` 自動翻頁或用 list 逐頁核對 |
 | Gateway | 由 `GatewayRpc.operations()` 提供公開的 operation 清單，查詢時才把符合的名稱、Code Mode 路徑、價格及參數交給 agent。帳戶的授權和實際執行留在 Gateway |
 | chat MCP、tools MCP、repository、skit | 提問、推播、付費核准和 sandbox 規則保留。各 CLI 繼續負責 repo 和 skit 的原生發現，Box 不上傳這些私人檔案 |

@@ -129,7 +129,7 @@ test("execute preserves the original session, tool and arguments and refuses ext
     const reply = await buckyAnswer(message, S, () => "c:turn-1", async call => (sent.push(call), { ok: true, text: "OK" }));
     return (reply as { result: { isError?: boolean } }).result.isError;
   };
-  const tools = ["request_connector", "call_connector", "storage", "batch_read", "log_activity", "show_card", "update_card", "setup", "undo_change"];
+  const tools = ["request_connector", "call_connector", "storage", "batch_read", "log_activity", "report_condition", "show_card", "update_card", "setup", "undo_change"];
   for (const tool of tools) {
     const args = { key: "a/b" };
     assert.equal(await run({ tool, args }), undefined);

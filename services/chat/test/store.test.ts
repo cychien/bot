@@ -7,7 +7,7 @@ import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../src/sessionLimits";
 import { TEXT_LIMIT, cut } from "../src/wire";
 import { abilityUses } from "../web/src/abilityUses";
 import { activitySummary, change, describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, cacheChanges, type SavedState, type State, conversationOf, conversationStarted, landing, liveReply, liveTurn, markOf, markElsewhere, openTabs, recentSessions, reduce, runningCount, saved as stored, tabLayout } from "../web/src/store";
+import { EMPTY, cacheChanges, type SavedState, type State, conversationOf, conversationStarted, landing, liveReply, liveTurn, markOf, markElsewhere, newestUnread, openTabs, recentSessions, reduce, runningCount, saved as stored, tabLayout } from "../web/src/store";
 import { botStatus } from "../web/src/botStatus";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
@@ -186,8 +186,41 @@ describe("tabs in the client", () => {
     let state = reduce(snapshot([run], [message(1, "run")]), { kind: "seen", seen: { run: 1 } });
     state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(2, "run", { turn: "r:brew:daily:1" }) } });
     expect(markOf(state, run)).toBeNull();
+    expect(newestUnread(state, "brew")).toBeNull();
     state = reduce(state, { kind: "frame", frame: { t: "event", seq: 3, kind: "message", message: message(3, "run", { turn: "c:1" }) } });
     expect(markOf(state, run)).toBe("unread");
+    expect(newestUnread(state, "brew")).toEqual({ tab: "run", message: 3 });
+  });
+
+  it("marks a live reply on a device that has not opened that session, without marking its old history", () => {
+    const a = tab("a");
+    let state = snapshot([a], [message(1, "a")]);
+    expect(newestUnread(state, "brew")).toBeNull();
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(2, "a") } });
+    expect(newestUnread(state, "brew")).toEqual({ tab: "a", message: 2 });
+    expect(markOf(state, a)).toBe("unread");
+    state = reduce(state, { kind: "seen", seen: { a: 2 } });
+    expect(newestUnread(state, "brew")).toBeNull();
+  });
+
+  it("targets the latest unread reply even while another session works or needs attention", () => {
+    const a = tab("a", { running: true });
+    let state = snapshot([a, tab("b"), tab("c")], [
+      message(1, "b"), message(2, "a"), message(3, "b", { role: "owner" }),
+      message(4, "b", { role: "note" }), message(5, "b", { text: "", outcome: { kind: "done" } }),
+      message(6, "c", { text: "", outcome: { kind: "stopped" } }),
+      message(7, "c", { role: "card" }),
+    ]);
+    state = reduce(state, { kind: "seen", seen: { a: 0, b: 0, c: 0 } });
+    const needs = [{ id: 7, bot: "brew", tab: "c", kind: "question" as const }];
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "inbox", unread: 1, needs } });
+    expect(landing(state, "brew")).toEqual({ tab: "c", message: 7 });
+    expect(newestUnread(state, "brew")).toEqual({ tab: "a", message: 2 });
+    expect(markOf(state, a)).toBe("running");
+    state = reduce(state, { kind: "seen", seen: { a: 2 } });
+    expect(newestUnread(state, "brew")).toEqual({ tab: "b", message: 1 });
+    state = reduce(state, { kind: "seen", seen: { b: 5 } });
+    expect(newestUnread(state, "brew")).toBeNull();
   });
 
   it("opens a bot on what needs the owner, then on the newest reply not seen, then where they left it", () => {
@@ -195,10 +228,11 @@ describe("tabs in the client", () => {
     expect(landing(quiet, "brew")).toBeNull();
     let state = reduce(quiet, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(4, "b") } });
     state = reduce(state, { kind: "frame", frame: { t: "event", seq: 3, kind: "message", message: message(5, "a") } });
-    expect(landing(state, "brew")).toEqual({ tab: "a" });
-    expect(landing(reduce(state, { kind: "seen", seen: { a: 5 } }), "brew")).toEqual({ tab: "b" });
+    expect(landing(state, "brew")).toEqual({ tab: "a", message: 5 });
+    expect(landing(reduce(state, { kind: "seen", seen: { a: 5 } }), "brew")).toEqual({ tab: "b", message: 4 });
     state = reduce(state, { kind: "frame", frame: { t: "event", seq: 4, kind: "inbox", unread: 1, needs: [{ id: 9, bot: "brew", tab: "closed-run", kind: "question" }] } });
     expect(landing(state, "brew")).toEqual({ tab: "closed-run", message: 9 });
+    expect(newestUnread(state, "brew")).toEqual({ tab: "a", message: 5 });
     expect(landing(state, "seo")).toBeNull();
   });
 

@@ -14,6 +14,7 @@
 // One object, because one owner sends a few messages an hour and every path above touches the same few rows: a second
 // object would add a hop to every event for no concurrency anyone needs. Every link is a hibernatable WebSocket, so an
 // idle month costs no duration.
+import { checkInstructions, completeAlert, queueAlert, reportCondition } from "./alerts";
 import { TurnLatency, type DispatchTiming } from "./latency";
 import type { LatencyRecord } from "../../telemetry/src/contract";
 import { clientDevice, resolveBot } from "../../gateway/src/principal";
@@ -25,6 +26,7 @@ import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
 import { DEFAULT_SKILLS } from "./defaultSkills";
 import { cardData, catalog, hostFeature } from "./abilities";
 import { BUILT_IN } from "./abilityFormat";
+import { cardLine } from "./catalog";
 import { catchUpSearch, forgetMessages } from "./messageSearch";
 import { LISTED, type SessionList, sessionCursor, sessionLine, separateConversations, sessionPage, snapshotTabs } from "./sessions";
 import { type ConversationRow, conversationMessage, readConversation, withEarlierReferences } from "./conversation";
@@ -44,7 +46,7 @@ import { inlineSkills, skillInput } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { arranged, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isWarning, type LibrarySync, type Need, NEEDS_OWNER, WARNING_KINDS, type SessionPage, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
+import { arranged, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isWarning, type LibrarySync, type Need, needsOwner, NEEDS_OWNER, WARNING_KINDS, type SessionPage, type TabView, tabTitle, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -1024,6 +1026,7 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE tabs SET closed_at = NULL WHERE id = ?", home.id);
       this.tabChanged(home.id);
     }
+    if (inbox === "alert" || (inbox && needsOwner({ kind: inbox, read: false }))) this.pushInbox(view);
     return view;
   }
 
@@ -1419,10 +1422,14 @@ export class Desk extends DurableObject<Env> {
       if (call.tool === "list_settings") return this.discovery.listOperations(args, active);
       return this.discovery.search(bot, args, () => this.searchDocuments(bot), active);
     }
+    if (call.tool === "report_condition") return reportCondition(this.sql, turn.id, args.result);
     if (call.tool === "finish_silently") {
+      if (this.sql.exec("SELECT 1 FROM turns WHERE id = ? AND alert IS NOT NULL", turn.id).toArray().length) {
+        return { ok: false, text: "Use report_condition for this monitored run." };
+      }
       if (!this.isAutomationRun(turn)) return { ok: false, text: "Only a routine or trigger run can finish silently." };
       this.sql.exec("UPDATE turns SET silent_completion = 1 WHERE id = ?", turn.id);
-      return { ok: true, text: "This run will skip its Inbox result and completion push on success. End the turn now." };
+      return { ok: true, text: "This run will skip its Inbox result on success. End the turn now." };
     }
     if (call.tool === "storage") {
       return this.ctx.storage.transactionSync(() => storage(this.sql, bot, args, request));
@@ -2520,21 +2527,31 @@ export class Desk extends DurableObject<Env> {
     }
     const automation = this.isAutomationRun(turn);
     const done = next.outcome?.kind === "done";
-    const saved = this.sql.exec<{ artifacts: string | null }>("SELECT artifacts FROM turns WHERE id = ?", turn.id).toArray()[0]?.artifacts;
-    const files = saved ? json<AttachmentRef[]>(saved) : [];
-    const quiet = done && (turn.silentCompletion || (automation && !next.reply?.trim() && files.length === 0));
-    const alreadyAsked = done && this.sql.exec(
-      "SELECT 1 FROM chat_messages WHERE bot = ? AND turn = ? AND inbox IN ('question', 'review', 'connection') LIMIT 1", turn.project, turn.id,
-    ).toArray().length > 0;
-    const routine = turn.id.startsWith("r:");
+    const { artifacts, alert } = this.sql.exec<{ artifacts: string | null; alert: string | null }>("SELECT artifacts, alert FROM turns WHERE id = ?", turn.id).one();
+    const files = artifacts ? json<AttachmentRef[]>(artifacts) : [];
+    const quiet = turn.silentCompletion || (!next.reply?.trim() && files.length === 0);
+    const failed = !done && next.outcome?.kind !== "stopped" && (automation || turn.id.startsWith("c:"));
+    const alreadyNotified = (automation || failed) && this.sql.exec<{ inbox: InboxItem["kind"] | null; card_id: string | null }>(
+      "SELECT inbox, card_id FROM chat_messages WHERE bot = ? AND turn = ? AND (inbox IS NOT NULL OR card_id IS NOT NULL)", turn.project, turn.id,
+    ).toArray().some(({ inbox, card_id }) => card_id?.startsWith("q:") || (inbox && needsOwner({ kind: inbox, read: false })));
     let inbox: InboxItem["kind"] | null = next.outcome?.kind === "native-required" ? "native" : null;
-    if (inbox === null && automation && !quiet && !alreadyAsked) {
-      if (!done && next.outcome?.kind !== "stopped") inbox = "error";
-      const seen = this.inFront(turn.project, tab) && this.tab(tab)?.automation === null;
-      if (done && !seen && (turn.inbox ?? routine)) inbox = routine ? "routine" : "trigger";
+    let textToPost = next.reply ?? "";
+    if (failed && !inbox && !alreadyNotified) inbox = "error";
+    if (automation && done && !alreadyNotified) {
+      const routine = turn.id.startsWith("r:");
+      const delivery = alert ? completeAlert(this.sql, turn.project, alert) : null;
+      if (delivery?.kind === "notice") {
+        this.post({ bot: turn.project, tab, session: turn.session, turn: turn.id, role: "note", inbox: "notice", text: `Could not verify “${delivery.when}”. Check this run.` }, now);
+      } else if (delivery?.kind === "alert") {
+        inbox = "alert";
+        if (!textToPost.trim()) textToPost = `Alert matched: ${delivery.when}`;
+      } else if (!quiet && (turn.inbox ?? routine)) {
+        const seen = this.inFront(turn.project, tab) && this.tab(tab)?.automation === null;
+        if (!seen) inbox = routine ? "routine" : "trigger";
+      }
     }
     let first = true;
-    for (const text of messageParts(next.reply ?? "")) {
+    for (const text of messageParts(textToPost)) {
       const reply = this.post({ bot: turn.project, tab, session: turn.session, role: "bot", text, turn: turn.id, outcome: next.outcome, process: first ? process : null, inbox: first ? inbox : null, attachments: first ? files : undefined }, now);
       if (reply.text.trim() !== "" || reply.attachments.length) this.written(turn.id, turn.session, reply.id, now);
       first = false;
@@ -2542,7 +2559,6 @@ export class Desk extends DurableObject<Env> {
     const archived = automation && this.archiveRun(tab, turn.queuedAt);
     if (archived || this.isAway(tab)) this.releaseProcess(tab);
     this.tabChanged(tab);
-    if (!quiet && !alreadyAsked && (!archived || routine || !done)) this.notify(turn.project, finishedLine(next.reply ?? "", next.outcome!), tab);
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     if (next.timing && frame.t === "finished") {
       const project = this.project(next.project);
@@ -2563,7 +2579,6 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "notify") {
       const note = this.post({ bot: project.name, session: turn.session, turn: turn.id, role: "note", inbox: "notice", text: frame.text }, now);
       this.written(turn.id, turn.session, note.id, now);
-      this.notify(project.name, frame.text, note.tab);
       return;
     }
     const card: CardView = {
@@ -2576,7 +2591,6 @@ export class Desk extends DurableObject<Env> {
     };
     const asked = this.post({ bot: project.name, session: turn.session, turn: turn.id, role: "card", card }, now);
     this.written(turn.id, turn.session, asked.id, now);
-    this.notify(project.name, `Asks: ${frame.question.split("\n")[0]}`, asked.tab);
   }
 
   /** The owner's message in a tab answers every question the bot left open in that tab. */
@@ -2867,9 +2881,9 @@ export class Desk extends DurableObject<Env> {
     const project = session ? this.project(session.project) : this.projectOfSprite(notice.machine);
     if (!project) return;
     const line = askedLine(notice);
-    const shownIn = this.post({ bot: project.name, session: session?.id ?? null, role: "note", inbox: "approval", text: line }, now);
+    const turn = session && this.openTurnsOf(session.id).find(t => t.state !== "queued");
+    const shownIn = this.post({ bot: project.name, session: session?.id, turn: turn?.id, role: "note", inbox: "approval", text: line }, now);
     this.sql.exec("INSERT OR REPLACE INTO asks (id, bot, session, message, decided, at) VALUES (?, ?, ?, ?, 0, ?)", id, project.name, session?.id ?? null, shownIn.id, now);
-    this.notify(project.name, line.split("\n")[0]!, shownIn.tab);
   }
 
   private async classifyPull(bot: string, card: CardView): Promise<void> {
@@ -2900,8 +2914,7 @@ export class Desk extends DurableObject<Env> {
         if (!live || live.state === "finished" || !this.versions.abilities(bot).includes(ability)) return { ok: false, text: "This Coding turn has ended." };
         this.closePullCards(bot, String(data.repo), Number(data.number), "Updated", now);
       }
-      const shown = this.post({ bot, session: turn.session, turn: turn.id, role: "card", card }, now);
-      if (cardInbox(card) !== "pull") this.notify(bot, `${m.name}: ${spec.title}`, shown.tab);
+      this.post({ bot, session: turn.session, turn: turn.id, role: "card", card }, now);
       return { ok: true, text: `Shown as card ${card.id}. Change it with update_card; close it with an outcome: ${(spec.outcomes ?? []).join(", ") || "none"}.` };
     }
     const id = String(a.card ?? "");
@@ -2912,22 +2925,23 @@ export class Desk extends DurableObject<Env> {
     if (card.state !== "open") return { ok: false, text: `Card ${id} is closed already.` };
     const spec = catalog().get(card.ability)?.cards?.[card.card];
     if (!spec) return { ok: false, text: `Card ${id} is of a card its ability no longer has.` };
+    const outcome = a.outcome === undefined ? null : String(a.outcome);
+    if (outcome !== null && !(spec.outcomes ?? []).includes(outcome)) return { ok: false, text: `${outcome} is not one of this card's outcomes: ${(spec.outcomes ?? []).join(", ") || "none"}.` };
     if (a.data !== undefined) {
       const data = cardData(spec.data, { ...card.data, ...(a.data && typeof a.data === "object" ? (a.data as object) : {}) });
       if (typeof data === "string") return { ok: false, text: data };
       const next = { ...card, data };
       if (card.ability === "coding" && card.card === "change-ready") await this.classifyPull(bot, next);
       const updated = JSON.stringify(next);
-      const result = this.sql.exec("UPDATE chat_messages SET card = ?, inbox = ? WHERE id = ? AND card = ?", updated, cardInbox(next), row.id, row.card);
+      const inbox = cardInbox(next);
+      const result = this.sql.exec("UPDATE chat_messages SET card = ?, inbox = ? WHERE id = ? AND card = ?", updated, inbox, row.id, row.card);
       if (!result.rowsWritten) return { ok: false, text: "That card has changed. Check the latest card." };
-      this.event(bot, { kind: "message", message: toMessageView({ ...row, card: updated }) }, now);
-      if (row.inbox) this.inboxChanged(now);
+      const message = toMessageView({ ...row, card: updated });
+      this.event(bot, { kind: "message", message }, now);
+      if (row.inbox || inbox) this.inboxChanged(now);
+      if (inbox === "review" && row.inbox !== inbox && outcome === null) this.pushInbox(message);
     }
-    if (a.outcome !== undefined) {
-      const outcome = String(a.outcome);
-      if (!(spec.outcomes ?? []).includes(outcome)) return { ok: false, text: `${outcome} is not one of this card's outcomes: ${(spec.outcomes ?? []).join(", ") || "none"}.` };
-      this.settleCard(id, "closed", outcomeWords(outcome), now);
-    }
+    if (outcome !== null) this.settleCard(id, "closed", outcomeWords(outcome), now);
     return { ok: true, text: `Card ${id} updated.` };
   }
 
@@ -2949,6 +2963,10 @@ export class Desk extends DurableObject<Env> {
     const outcome = String(params.resolve ?? "");
     const spec = catalog().get(card.ability)?.cards?.[card.card];
     if (!spec || !(spec.outcomes ?? []).includes(outcome)) return { error: `A ${spec?.title ?? "card"} cannot end as ${outcome}.` };
+    if (card.ability === BUILT_IN && card.card === "question" && outcome === "dismissed") {
+      this.settleCard(id, "closed", "Dismissed", now);
+      return { ok: true };
+    }
     const note = typeof params.note === "string" && params.note.trim() ? cut(params.note.trim(), 1000) : null;
     this.settleCard(id, "closed", note ? `${outcomeWords(outcome)}: ${note}` : outcomeWords(outcome), now);
     const session = row.session === null ? null : this.session(String(row.session));
@@ -3030,10 +3048,19 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM push_subs WHERE endpoint = ?", endpoint);
   }
 
-  /** A push to every subscription, and a word to every computer's app, unless a device shows the tab it is about; `tab`
-   * defaults to the bot's main tab. */
-  private notify(bot: string, line: string, tabId: TabId = mainTab(bot)): void {
-    if (this.inFront(bot, tabId)) return;
+  private pushInbox({ bot, tab, id, text, card, outcome }: MessageView): void {
+    let line = text.trim().split("\n", 1)[0]!;
+    if (card) {
+      const { repo, number } = card.data;
+      const label = card.card === "question" ? "Asks" : repo && number ? `Review ${repo}#${number}` : "Review";
+      line = `${label}: ${cardLine(card)}`;
+    } else if (outcome) {
+      line = finishedLine(text, outcome);
+    }
+    this.push(bot, tab, line, id);
+  }
+
+  private push(bot: string, tabId: TabId, line: string, messageId: number): void {
     const project = this.project(bot);
     const tab = this.tab(tabId);
     const name = project?.label ?? bot;
@@ -3041,7 +3068,7 @@ export class Desk extends DurableObject<Env> {
       bot,
       title: tab?.title ? `${name} · ${tab.title}` : name,
       body: cut(line.replace(/\s+/g, " ").trim(), 160),
-      url: tab ? `/bots/${encodeURIComponent(bot)}/tabs/${encodeURIComponent(tab.id)}` : `/bots/${encodeURIComponent(bot)}`,
+      url: `/bots/${encodeURIComponent(bot)}/tabs/${encodeURIComponent(tabId)}?message=${messageId}`,
     };
     this.computers.tell(message, Date.now());
     const vapid = this.vapid();
@@ -3087,7 +3114,6 @@ export class Desk extends DurableObject<Env> {
       if (event.type === "blocked") {
         const line = `${pr} · ${event.reason}`;
         this.post({ bot, session: null, role: "note", inbox: "notice", text: line }, now);
-        this.notify(bot, line);
       }
       return true;
     }
@@ -3123,7 +3149,6 @@ export class Desk extends DurableObject<Env> {
         if (bot && r.state === "parked") {
           const line = `${r.repo}#${r.number} is parked and needs you`;
           this.post({ bot, role: "note", inbox: "notice", text: line }, now);
-          this.notify(bot, line);
         }
         continue;
       }
@@ -3150,7 +3175,6 @@ export class Desk extends DurableObject<Env> {
         outcome: null,
       };
       this.post({ bot: String(project.name), role: "card", card }, now);
-      this.notify(String(project.name), `Review ${r.repo}#${r.number}: ${r.title}`);
     }
   }
 
@@ -3607,7 +3631,9 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, bot);
     this.post({ bot, session: p.session.id, role: "note", text: note }, now);
-    this.insertTurn({ id: turn.id, session: p.session.id, project: bot, text: turn.text, inbox: automation ? sendsToInbox(automation) : undefined }, now, turn.info);
+    const text = automation?.alert ? `${turn.text}\n\n${checkInstructions(automation.alert.when)}` : turn.text;
+    this.insertTurn({ id: turn.id, session: p.session.id, project: bot, text, inbox: automation ? sendsToInbox(automation) : undefined }, now, turn.info);
+    if (automation?.alert) queueAlert(this.sql, bot, automation, turn.id);
     if (turn.replyTo) this.sql.exec("UPDATE turns SET reply_to = ? WHERE id = ?", JSON.stringify(turn.replyTo), turn.id);
     if (automation) this.sql.exec("UPDATE automations SET last_run_at = ?, tab = ? WHERE bot = ? AND id = ?", now, tab.id, bot, automation.id);
     return { tab: tab.id, session: p.session.id };

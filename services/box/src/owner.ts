@@ -41,7 +41,7 @@ export const TOOLS = [
   {
     name: "notify_user",
     description:
-      "Send the owner an Inbox item, a chat note and a push notification, and keep working. Use it when the owner needs to act while you continue, such as reviewing a pull request, signing in or paying. Skip progress updates and duplicate requests already shown as questions or cards.",
+      "Send the owner an Inbox item, a chat note and a push notification, and keep working. Use it when the owner needs to act while you continue, such as reviewing a pull request, signing in or paying. Never use for progress, completion, monitoring results or requests already shown as questions or cards.",
     inputSchema: {
       type: "object",
       properties: { message: { type: "string", description: "What the owner needs to do, in one or two sentences." } },

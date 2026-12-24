@@ -249,7 +249,7 @@ What a button does, in an action, a card, or a setup step. Exactly one key:
 | `{ "skill": "<name>", "input": "<text>"? }` | Starts a manual skill of this ability: asks its `ask` unless `input` is given, then sends `/<name> <input>`. |
 | `{ "command": "<id>", ...params }` | Runs one of the ability's commands on the bot's machine, with its parameters beside `command`. On a card, its result is written to the card's state (below). |
 | `{ "open": "<url>" }` | Opens an `https` link. |
-| `{ "resolve": "<outcome>", "note": "<text>"? }` | Closes the card it is on with that outcome, and tells the bot (below). |
+| `{ "resolve": "<outcome>", "note": "<text>"? }` | Closes the card with that outcome. See Closing a card for delivery. |
 | `{ "undo": <version> }` | Takes back one change to the bot's settings. Only Bucky's own ability (below) may use it. |
 
 Text in an effect may contain `{path}` placeholders, filled from the card's state when it runs, such as `{data.number}` or `{config.review}`.
@@ -288,7 +288,7 @@ A card belongs to the tab it was shown in, appears on every device, and sends th
 
 ### Closing a card
 
-A `resolve` effect closes the card with an outcome. Bucky then tells the bot, like any decision: a session still waiting on the card sees the outcome at once, and an idle one gets a turn that says "<card title>: <outcome>" with the card's id and `note`. A card left open stays open; the bot can close it with `update_card` and `{ "card": "<id>", "outcome": "..." }`.
+A `resolve` effect closes the card with an outcome. Dismissing a built-in question clears it from the owner's Inbox and Needs you on every device without sending the bot a message. For other outcomes, a session still waiting on the card sees the decision at once, and an idle one gets a turn that says "<card title>: <outcome>" with the card's id and `note`. A card left open stays open; the bot can close it with `update_card` and `{ "card": "<id>", "outcome": "..." }`.
 
 ## Views
 
@@ -361,7 +361,7 @@ Every card in the chat is an ability's card. What Bucky shows on its own comes f
 
 | Card | Data | Replaces |
 |---|---|---|
-| `question` | `question`, `context` (longtext), `options` (list), `multi` (toggle), `screen` (toggle) | the question card: the options as `Choices`, whose pick it `send`s; any other answer is the owner's next message. With `screen`, it has a button that opens the bot's screen, where the owner does what it asks |
+| `question` | `question`, `context` (longtext), `options` (list), `multi` (toggle), `screen` (toggle) | the question card: the options as `Choices`, whose pick it `send`s. The owner can also type a reply or dismiss just this question without sending anything or resuming the bot. With `screen`, it has a button that opens the bot's screen, where the owner does what it asks |
 | `change` | `title`, `detail`, `version` (number), `pending` (legacy toggle) | Legacy cards stay in storage for compatibility. Chat hides them. Changes apply directly and the owner can undo them in Bot info > Activity. |
 
 The pull request review card becomes Coding's `change-ready`. Paid calls and run budgets have no card: the gateway's own approve page, reached from its notification, is where the owner decides them.

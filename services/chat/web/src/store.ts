@@ -125,7 +125,7 @@ export function cacheChanges(previous: State | null, state: State) {
 export function mergeSeen(current: State["seen"], incoming: State["seen"]): State["seen"] {
   let next = current;
   for (const [tab, id] of Object.entries(incoming)) {
-    if (id <= (current[tab] ?? 0)) continue;
+    if (id <= (current[tab] ?? -1)) continue;
     if (next === current) next = { ...current };
     next[tab] = id;
   }
@@ -163,7 +163,10 @@ function withMessage(state: State, message: MessageView): State {
   const kept = (state.messages[message.tab] ?? []).filter((m) => !card || m.card?.id !== card || m.id === message.id);
   const messages = { ...state.messages, [message.tab]: merge(kept, [message]) };
   const pending = message.clientId ? state.pending.filter((p) => p.clientId !== message.clientId) : state.pending;
-  return { ...state, messages, pending };
+  const previous = kept.at(-1)?.id ?? 0;
+  const firstReply = message.role === "bot" && state.seen[message.tab] === undefined && message.id > previous;
+  const seen = firstReply ? { ...state.seen, [message.tab]: previous } : state.seen;
+  return { ...state, messages, pending, seen };
 }
 
 function withTurn(state: State, turn: TurnView): State {
@@ -411,16 +414,24 @@ export function markElsewhere(state: State, bot: string): "needs" | "unread" | n
   return marks.includes("needs") ? "needs" : marks.includes("unread") ? "unread" : null;
 }
 
-/** Where a bot opens when the owner picks it: on what needs them, else on the newest reply they have not seen; null for
- * where they left it. */
-export function landing(state: State, bot: string): { tab: string; message?: number } | null {
+export interface MessageTarget {
+  tab: string;
+  message: number;
+}
+
+export function newestUnread(state: State, bot: string): MessageTarget | null {
+  let newest: MessageTarget | null = null;
+  for (const tab of state.tabs) {
+    if (tab.bot !== bot || tab.closedAt !== null || !inHistory(state, tab)) continue;
+    const reply = unreadReply(state, tab);
+    if (reply && (!newest || reply.id > newest.message)) newest = { tab: tab.id, message: reply.id };
+  }
+  return newest;
+}
+
+export function landing(state: State, bot: string): MessageTarget | null {
   const need = state.needs.find((n) => n.bot === bot);
-  if (need) return { tab: need.tab, message: need.id };
-  const lastId = (t: TabView) => state.messages[t.id]?.at(-1)?.id ?? 0;
-  const [replied] = openTabs(state, bot)
-    .filter((t) => inHistory(state, t) && hasNews(state, t))
-    .sort((a, b) => lastId(b) - lastId(a));
-  return replied ? { tab: replied.id } : null;
+  return need ? { tab: need.tab, message: need.id } : newestUnread(state, bot);
 }
 
 /** What a session's mark says, the loudest first: it needs the owner, it works, it waits for a slot, or it answered
@@ -431,15 +442,19 @@ export function markOf(state: State, tab: TabView): Mark {
   if (state.needs.some((need) => need.tab === tab.id)) return "needs";
   if (tab.running) return "running";
   if (tab.queued) return "queued";
-  return hasNews(state, tab) ? "unread" : null;
+  return unreadReply(state, tab) ? "unread" : null;
 }
 
-/** Whether the bot answered in a tab since this device showed it. An automation's result is the Inbox's to tell. */
-function hasNews(state: State, { id, automation }: TabView): boolean {
+function unreadReply(state: State, { id, automation }: TabView): MessageView | undefined {
   const seen = state.seen[id];
-  if (seen === undefined) return false;
-  const last = state.messages[id]?.findLast((m) => m.role !== "owner" && visibleInChat(m) && !(automation && m.turn && /^[re]:/.test(m.turn)));
-  return last !== undefined && last.id > seen;
+  const messages = state.messages[id];
+  if (seen === undefined || !messages || (messages.at(-1)?.id ?? 0) <= seen) return;
+  return messages.findLast((m) => {
+    if (m.id <= seen || m.role === "owner" || m.role === "note" || !visibleInChat(m)) return false;
+    if (automation && m.turn && /^[re]:/.test(m.turn)) return false;
+    if (m.outcome?.kind === "stopped" || (m.outcome?.kind === "done" && !m.text.trim() && !m.attachments.length)) return false;
+    return !state.needs.some((need) => need.id === m.id);
+  });
 }
 
 /** How many of a bot's tabs run now. */

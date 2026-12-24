@@ -251,6 +251,10 @@ export class Versions {
           if (restored.version !== catalog().get(key)?.version) return { error: `${catalog().get(key)?.name ?? key} runs its newest version. Remove it to take it off.` };
         }
       }
+      if (kind === "automation" && source === "bot") {
+        const monitored = (value?: string | null) => value && automationOf(key, value).alert;
+        if (monitored(latest?.body) || monitored(body)) return { error: "Only the owner can set or change an alert in chat or Bot info." };
+      }
       const dependsOn: Dependency[] = dependencies ? JSON.parse(dependencies) : [];
       const connections = kind === "automation" || dependsOn.some(ref => ref.kind === "connector") ? this.connections(scope) : [];
       if (scope !== "*" && tracksDependencies(kind)) {
@@ -470,7 +474,9 @@ export class Versions {
     this.sql.exec(
       `INSERT INTO automations (id, bot, enabled, trigger_on, connection, event, body, next_due) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (bot, id) DO UPDATE SET enabled = excluded.enabled, trigger_on = excluded.trigger_on, connection = excluded.connection,
-         event = excluded.event, body = excluded.body, next_due = excluded.next_due`,
+         event = excluded.event, body = excluded.body, next_due = excluded.next_due,
+         alert_state = CASE WHEN json_extract(automations.body, '$.alert') IS json_extract(excluded.body, '$.alert')
+                            THEN automations.alert_state END`,
       id, bot, automation.enabled ? 1 : 0, trigger.on, trigger.on === "event" ? trigger.connection : null, trigger.on === "event" ? trigger.event : null,
       JSON.stringify(automation), nextDue(bot, automation, at),
     );

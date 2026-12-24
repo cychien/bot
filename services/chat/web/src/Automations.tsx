@@ -1,9 +1,9 @@
-import { HistoryIcon } from "@hugeicons/core-free-icons";
+import { HistoryIcon, Notification01Icon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 import { useSessionPages } from "./sessionPages";
 import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
-import { type AutomationBody, describeRule, describeSchedule, localTime, onceAt, sendsToInbox } from "../../src/automations";
+import { ALERT_LIMIT, type AlertRule, type AutomationBody, describeRule, describeSchedule, localTime, onceAt, sendsToInbox } from "../../src/automations";
 import { comes } from "./ago";
 import { AddButton, Button } from "./ui/button";
 import { DatePicker } from "./ui/date-picker";
@@ -29,7 +29,8 @@ interface Draft {
   timezone: string;
   prompt: string;
   continues: boolean;
-  inbox: boolean;
+  inbox?: boolean;
+  alert?: AlertRule;
   paused: boolean;
 }
 
@@ -50,7 +51,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
   apply: (change: Change) => Promise<boolean>;
   onOpenSession: (tab: TabView) => void;
 }) {
-  const [selected, setSelected] = useState<string | null>(null);
+  const [rule, setRule] = useState<Routine | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
@@ -59,7 +60,6 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
   const scheduled = automations.filter((r) => r.body.trigger.on === "schedule");
   const rules = automations.filter((r) => r.body.trigger.on === "event");
 
-  const rule = rules.find((r) => r.key === selected);
   const trigger = rule?.body.trigger;
   const ruleOpen = !!rule && trigger?.on === "event";
 
@@ -75,6 +75,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
       trigger,
       conversation: draft.continues ? "continue" : "new",
       inbox: draft.inbox,
+      alert: draft.alert,
       harness: existing?.harness ?? null,
       model: existing?.model ?? null,
       effort: existing?.effort ?? null,
@@ -118,7 +119,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
         ) : (
           <List>
             {once.map(({ routine: r, at }) => (
-              <Row key={r.key} lead={<RowIcon kind="routine" />} title={r.body.title} detail={`Once · ${comes(at, Date.now())}`} onClick={() => edit(r)} disabled={offline} />
+              <Row key={r.key} lead={<RowIcon kind="routine" />} title={r.body.title} trail={<AlertIndicator rule={r.body.alert} />} detail={`Once · ${comes(at, Date.now())}`} onClick={() => edit(r)} disabled={offline} />
             ))}
             {scheduled.map((r) => {
               const trigger = r.body.trigger as Schedule;
@@ -128,6 +129,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
                   key={r.key}
                   lead={<RowIcon kind="routine" />}
                   title={r.body.title}
+                  trail={<AlertIndicator rule={r.body.alert} />}
                   detail={trigger.timezone === HERE ? schedule : `${schedule} · ${trigger.timezone}`}
                   onClick={() => edit(r)}
                   disabled={offline}
@@ -146,10 +148,11 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
                 key={r.key}
                 lead={<RowIcon kind="trigger" />}
                 title={r.body.title}
+                trail={<AlertIndicator rule={r.body.alert} />}
                 detail={describeRule(r.body.trigger)}
                 onClick={() => {
                   setProblem(null);
-                  setSelected(r.key);
+                  setRule(r);
                 }}
                 actions={<Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />}
               />
@@ -169,7 +172,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
 
       <Dialog
         open={ruleOpen}
-        onOpenChange={(open) => !open && setSelected(null)}
+        onOpenChange={(open) => !open && setRule(null)}
         title={rule?.body.title}
         description={ruleOpen && <span className="mt-1.5 block">{describeRule(trigger)}</span>}
         width={520}
@@ -177,10 +180,14 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
           ruleOpen && (
             <>
               <Button variant="danger-ghost" className="mr-auto" disabled={offline || busy} onClick={async () => {
-                if (await apply({ op: "remove", kind: "automation", key: rule.key })) setSelected(null);
+                if (await apply({ op: "remove", kind: "automation", key: rule.key })) setRule(null);
                 else setProblem("Could not remove this trigger. Please try again.");
               }}>Remove</Button>
-              <Button variant="primary" onClick={() => setSelected(null)}>Done</Button>
+              <Button variant="ghost" onClick={() => setRule(null)}>Cancel</Button>
+              <Button variant="primary" loading={busy} disabled={offline} onClick={async () => {
+                if (await apply({ op: "put", item: rule })) setRule(null);
+                else setProblem("Could not save this trigger. Please try again.");
+              }}>Save</Button>
             </>
           )
         }
@@ -191,21 +198,17 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
               <h3 className="m-0 mb-2 text-13 font-medium">How it works</h3>
               <p className="m-0 max-h-[42dvh] overflow-y-auto overscroll-contain rounded-field bg-subtle p-3 text-13 leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{rule.body.prompt}</p>
             </div>
+            <AlertField value={rule.body.alert} event onChange={alert => setRule({ ...rule, body: { ...rule.body, alert } })} />
             <div className="flex items-center justify-between gap-3 text-14">
-              Send results to Inbox
-              <Toggle label="Send results to Inbox" on={sendsToInbox(rule.body)} disabled={offline || busy} onChange={async (inbox) => {
-                setProblem(null);
-                if (!await apply({ op: "put", item: { kind: "automation", key: rule.key, body: { ...rule.body, inbox } } })) setProblem("Could not update Inbox delivery. Please try again.");
-              }} />
+              {rule.body.alert ? "Send other results to Inbox" : "Send results to Inbox"}
+              <Toggle label="Send results to Inbox" on={sendsToInbox(rule.body)} disabled={offline || busy}
+                onChange={inbox => setRule({ ...rule, body: { ...rule.body, inbox } })} />
             </div>
             {trigger.connection === "slack" && (
               <div className="flex items-center justify-between gap-3 text-14">
                 Reply in Slack threads
-                <Toggle label="Reply in Slack threads" on={trigger.reply !== "silent"} disabled={offline || busy} onChange={async (on) => {
-                  setProblem(null);
-                  const body: AutomationBody = { ...rule.body, trigger: { ...trigger, reply: on ? "thread" : "silent" } };
-                  if (!await apply({ op: "put", item: { kind: "automation", key: rule.key, body } })) setProblem("Could not update replies. Please try again.");
-                }} />
+                <Toggle label="Reply in Slack threads" on={trigger.reply !== "silent"} disabled={offline || busy}
+                  onChange={on => setRule({ ...rule, body: { ...rule.body, trigger: { ...trigger, reply: on ? "thread" : "silent" } } })} />
               </div>
             )}
             {problem && <Problem>{problem}</Problem>}
@@ -305,9 +308,10 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
                 onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
               />
             </Field>
+            <AlertField value={draft.alert} once={draft.frequency === "once"} onChange={alert => setDraft({ ...draft, alert })} />
             <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
-              <Checkbox className="mt-1" checked={draft.inbox} onChange={(e) => setDraft({ ...draft, inbox: e.target.checked })} />
-              <span>Send results to Inbox</span>
+              <Checkbox className="mt-1" checked={draft.inbox ?? !draft.alert} onChange={(e) => setDraft({ ...draft, inbox: e.target.checked })} />
+              <span>{draft.alert ? "Send other results to Inbox" : "Send results to Inbox"}</span>
             </label>
             {draft.frequency !== "once" && (
               <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
@@ -339,12 +343,59 @@ function momentOf(at: number): Pick<Draft, "date" | "time"> {
   return { date: local.slice(0, 10), time: local.slice(11, 16) };
 }
 
+function AlertIndicator({ rule }: { rule?: AlertRule }) {
+  if (!rule) return null;
+  return (
+    <span className="flex text-ink-2" title={rule.when} role="img" aria-label={`Notify me when ${rule.when}`}>
+      <Icon icon={Notification01Icon} size={16} />
+    </span>
+  );
+}
+
+function AlertField({ value, event, once, onChange }: {
+  value?: AlertRule;
+  event?: boolean;
+  once?: boolean;
+  onChange: (value?: AlertRule) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="grid gap-2">
+      <Field label="Notify me when" htmlFor={id}>
+        <Input
+          id={id}
+          maxLength={ALERT_LIMIT}
+          value={value?.when ?? ""}
+          placeholder={event ? "A customer asks to cancel" : "The item is back in stock"}
+          onChange={e => onChange(e.target.value.trim() ? { when: e.target.value, repeat: value?.repeat ?? (event ? "each" : "change") } : undefined)}
+        />
+      </Field>
+      {value && !once && (
+        <Select<AlertRule["repeat"]>
+          label="Alert frequency"
+          value={value.repeat}
+          onChange={repeat => onChange({ ...value, repeat })}
+          options={[
+            { value: "change", label: "When it becomes true" },
+            { value: "each", label: "Every matching " + (event ? "event" : "run") },
+            { value: "once", label: "Only once" },
+          ]}
+        />
+      )}
+      <p className="m-0 text-12 leading-relaxed text-ink-3">
+        {value ? "Matches and Needs you go to Inbox and send a push to subscribed devices." : "Optional. Leave blank to get push notifications only for Needs you."}
+        {!once && value?.repeat === "change" && " The condition must clear before another alert."}
+      </p>
+    </div>
+  );
+}
+
 function blank(): Draft {
-  return { key: null, title: "", frequency: "day", date: "", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: false, inbox: true, paused: false };
+  return { key: null, title: "", frequency: "day", date: "", time: "09:00", weekday: "1", minute: "0", cron: "0 9 * * *", timezone: HERE, prompt: "", continues: false, paused: false };
 }
 
 function draftOf(routine: Routine): Draft {
-  const own = { ...blank(), key: routine.key, title: routine.body.title, prompt: routine.body.prompt, continues: routine.body.conversation === "continue", inbox: sendsToInbox(routine.body), paused: !routine.body.enabled };
+  const own = { ...blank(), key: routine.key, title: routine.body.title, prompt: routine.body.prompt, continues: routine.body.conversation === "continue", inbox: routine.body.inbox, alert: routine.body.alert, paused: !routine.body.enabled };
   if (routine.body.trigger.on === "once") return { ...own, frequency: "once", ...momentOf(onceAt(routine.body.trigger)) };
   const trigger = routine.body.trigger as Schedule;
   const base = { ...own, cron: trigger.cron, timezone: trigger.timezone };

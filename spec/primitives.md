@@ -245,25 +245,43 @@ Owner 需確認網域屬於服務供應商，並提供限縮權限的 key。Gate
 
 Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 的結果與待處理項目，按時間由新到舊排列。每筆顯示來源 bot，未讀數和「Mark all as read」涵蓋所有 bot。Routine 和 Trigger 在背景跑完會自動關閉 session，執行紀錄可從 Bot info 的 Run history 開啟。如果 owner 在這次執行期間加入或開啟新對話、正在使用 terminal，或還有其他 turn 執行中，就保留 session。過去的追問不影響下一次執行。
 
-用「Send results to Inbox」或 automation 的 `body.inbox` 控制成功結果的投遞。Routine 預設開啟，Trigger 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會標為已讀並定位到原 session 的該則訊息。沿用同一 session 的多次執行各有一筆結果。
+用「Send results to Inbox」或 automation 的 `body.inbox` 控制一般成功結果的投遞。無提醒條件的 Routine 預設開啟，Trigger 和設有提醒條件的 Routine 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會標為已讀並定位到原 session 的該則訊息。沿用同一 session 的多次執行各有一筆結果。
 
-任何對話的提問、核准、連線權限請求和 review 都會出現在 Needs you，已讀後仍保留到處理完。主動通知和自動執行失敗也會進 Inbox，未讀期間列在 Needs you。這些項目不受 `body.inbox` 影響。
+任何對話的提問、核准、連線權限請求和 review 都會出現在 Needs you，已讀後仍保留到處理完。需要 owner 採取行動的通知、直接交辦或自動執行失敗和需要在 native terminal 繼續的提醒也會進 Inbox，未讀期間列在 Needs you。這些項目不受 `body.inbox` 影響。
 
-App 只用三種顏色提示，sidebar、session tab、History 和 Inbox 的意思相同：
+Sidebar、session tab、History 和 Inbox 共用三種提示顏色。
 
-- 桃紅：需要 owner 處理，也就是 Needs you 的項目。Sidebar 的 bot 會寫出原因。Inbox 的數字只計算這些項目。
-- 黃色：工作中。
-- 綠色：有新內容可看，不急。Bot 回覆 owner 後，在對應的 session tab 和 History 顯示，開啟後消失，sidebar 不顯示。Routine 和 Trigger 的結果只在 Inbox 顯示綠點。
+- 桃紅色表示 Needs you。Sidebar 的 bot 會寫出原因。Inbox 的數字只計算這些項目。
+- 黃色表示工作中。
+- 綠色表示有新內容可看。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。Routine 和 Trigger 的成功結果只在 Inbox 顯示綠點。
 
-其餘時候 sidebar 只顯示 bot 名稱。點擊 bot 會依序開啟需要處理的那則訊息、最新的未讀回覆所在的 session，都沒有才回到上次的位置。
+點有綠點的 bot 會定位到最新的未讀回覆。開啟後只清除該 session 的未讀，還有其他未讀回覆時綠點會保留。如果同一個 bot 也有 Needs you，點頭像或綠點開未讀，點名稱或桃紅色說明開待辦。工作中收到新回覆時，頭像顯示綠點，文字繼續顯示工作狀態。沒有待辦或未讀時，點 bot 回到上次的位置。
 
 Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長按再拖，鍵盤用 Alt 加上下鍵。順序存在帳號，所有裝置一致。Bot 的活動和改名都不改變位置，新 bot 排在最後。主動通知和執行失敗在 owner 打開該 session 時就算已讀，不必再到 Inbox 點一次。
 
-推播用於需要處理的項目、對 owner 訊息的回覆，以及送進 Inbox 的 Routine 結果。Owner 正在看那個 session 時不推播。PR 合併或可自動合併時不推播。同一次執行已經提問或請求 review，完成時不再推播。
+在 Global settings 的 Notifications 開啟推播。裝置訂閱成功後會顯示「On for this device」，訂閱失敗可在原處重試。
 
-Routine 或 Trigger 若只在特定情況需要通知，Agent 應在 prompt 寫明條件。確認查詢成功且本次不需提醒時，最後呼叫 `bucky.finish_silently`，再結束本次執行。當次成功完成的 Inbox 結果和 Bucky 推播會一起略過，回覆為空時亦同。執行紀錄照常保留，沿用同一個 session 的下一次執行會重新判斷。
+每筆新的 Needs you 都會送進 Inbox，並通知已訂閱的裝置和已連線的 Mac App，即使 owner 正在看該 session、警告在送達時就已讀，或 PR 從可自動合併改為需要 review。每筆通知都連到自己的訊息。點推播後開啟對話，將對應項目標為已讀。提問、核准與 review 仍需處理才會移出 Needs you。若不想回答或執行要求，點提問卡的「Dismiss」只會從 Inbox 和 Needs you 移除該題。卡片保留在對話並標示為 Dismissed，不會送出回覆或啟動新的 turn。
 
-直接對話和 Slack 直接提問不能使用這個工具。錯誤、中斷、提問和主動通知維持原有流程。Slack 是否回覆來源頻道仍由 `trigger.reply` 控制。
+一般對話、Routine 和 Trigger 的普通成功結果都不推播，即使 owner 已離開。主動停止也不推播。需要 owner 決定或補資料時，Agent 要用 `chat.ask_user`。需要 owner 採取行動且 Agent 能繼續工作時用 `chat.notify_user`。既有的提問、核准和 review 不再另發通知。
+
+### 條件提醒
+
+單次 Routine 開始執行後會移除排程，該次執行會保留提醒條件。
+
+在 Bot info 的 Automations 打開 Routine 或 Trigger，填入「Notify me when」，或在直接對話中請 Agent 設定。Agent 應回覆具體條件和頻率。只有 owner 和直接受 owner 指示的對話能設定或更改這類 automation，背景執行不能自行改寫。留空或傳入 `body.alert: null` 可移除提醒。
+
+`body.alert.when` 用自然語言描述在意的條件，例如「M 號有貨」或「客戶有取消合約的意思」。命中時會進 Inbox 並推播，標為 Alert，無須處理的提醒不列入 Needs you。這與一般報告的 `body.inbox` 和 Slack 的 `trigger.reply` 分開設定。頻率由 `body.alert.repeat` 決定。
+
+| 頻率 | 行為 |
+| --- | --- |
+| `change` | Routine 預設。第一次確認成立時提醒。要先確認條件不成立，再次成立才會再提醒。 |
+| `each` | Trigger 預設。每次命中都提醒。來源重送同一事件只執行一次。 |
+| `once` | 只在首次命中時提醒一次。其後仍會執行，新的 Needs you 仍會通知。 |
+
+Agent 在每次監控結束前透過 `bucky.execute` 呼叫 `report_condition`，根據可驗證的資料回報 `matched`、`clear` 或 `unknown`。最終回覆開頭交代發現和證據。Desk 依據儲存在 automation 的狀態決定是否通知，跨 session 有效。修改條件或頻率會重設狀態，舊條件尚在執行的結果不會觸發新提醒。
+
+無法驗證或執行成功卻漏報結果時，連續發生只送一次檢查失敗提醒。這不會解除先前的命中狀態。若已向 owner 提出阻塞要求，結束時不重複提醒。未設定條件的 Routine 和 Trigger 仍可用 `bucky.finish_silently` 略過當次成功結果的 Inbox 投遞。所有執行均保留紀錄。
 
 ## Slack 收集與跨 machine 資料
 

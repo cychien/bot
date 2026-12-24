@@ -1306,7 +1306,7 @@ describe("push", () => {
     expect((await call("/v1/client/push", { method: "POST", body: "{}" })).status).toBe(401);
   });
 
-  it("pushes a finished turn to every subscription unless a device shows that bot, and forgets a subscription that is gone", async () => {
+  it("keeps ordinary replies quiet and delivers Needs you to every active subscription", async () => {
     const phoneSub = await subscriber("https://push.example/phone");
     const goneSub = await subscriber("https://push.example/gone/old-mac");
     await subscribe(phoneSub.sub);
@@ -1323,12 +1323,63 @@ describe("push", () => {
     await focus(phone, null);
     await phone.send({ t: "send", bot: "brew-site", clientId: "m2", text: "and again" });
     await finishTurn(box, 2);
+    await tick(0);
+    expect(world.pushes).toEqual([]);
+    await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "reports", priceUsd: 1, detail: "", approveUrl: "https://gw/t_1" });
     await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
     const toPhone = world.pushes.find((p) => p.endpoint === phoneSub.sub.endpoint)!;
-    expect(JSON.parse(await phoneSub.read(toPhone.body))).toEqual({ bot: "brew-site", title: "brew-site · make it blue", body: "Done with turn 2: the hero is blue now.", url: "/bots/brew-site/tabs/main%3Abrew-site" });
+    expect(JSON.parse(await phoneSub.read(toPhone.body))).toEqual({ bot: "brew-site", title: "brew-site · make it blue", body: "Needs your OK: reports · $1.00", url: `/bots/brew-site/tabs/main%3Abrew-site?message=${(await inbox()).items[0]!.id}` });
     expect([toPhone.headers.get("content-encoding"), toPhone.headers.get("ttl"), toPhone.headers.get("urgency")]).toEqual(["aes128gcm", "3600", "high"]);
     expect(toPhone.headers.get("authorization")).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${env.VAPID_PUBLIC_KEY}$`));
     await vi.waitFor(async () => expect(await rows("SELECT endpoint FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone" }]));
+  });
+
+  it.each(["approval", "notice", "native", "error"] as const)("pushes a focused %s once without a second push at completion", async (kind) => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    await subscribe(sub);
+    const box = await Box.connect();
+    const phone = await device();
+    await focus(phone, "brew-site");
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "Check the report" });
+    const { turn, session } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    if (kind === "error") {
+      await box.durable({ t: "finished", turn, outcome: { kind: "interrupted", lost: true }, reply: "", usage: null, at: now() });
+    } else if (kind === "native") {
+      await box.durable({ t: "finished", turn, outcome: { kind: "native-required" }, reply: "", usage: null, at: now() });
+    } else {
+      if (kind === "approval") {
+        await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: session.id, operation: "reports", priceUsd: 1, detail: "", approveUrl: "https://gw/t_1" });
+      } else {
+        await box.durable({ t: "notify", turn, text: "Check the report." });
+      }
+      await focus(phone, null);
+      await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Waiting for you.", usage: null, at: now() });
+    }
+    const { items } = await inbox();
+    expect(items).toMatchObject([{ kind }]);
+    await tick(0);
+    expect(world.pushes).toHaveLength(1);
+    expect(JSON.parse(await read(world.pushes[0]!.body)).url).toBe(`/bots/brew-site/tabs/main%3Abrew-site?message=${items[0]!.id}`);
+  });
+
+  it("keeps replies quiet even when another session is in focus", async () => {
+    const { sub } = await subscriber("https://push.example/phone");
+    await subscribe(sub);
+    const box = await Box.connect();
+    const phone = await device();
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "other" });
+    await focus(phone, "brew-site", "other");
+    for (const [id, kind, reply] of [["a", "done", " "], ["b", "stopped", ""], ["c", "done", "Ready!"]] as const) {
+      await phone.send({ t: "send", bot: "brew-site", clientId: id, text: "Check the report" });
+      const turn = `c:${id}`;
+      await box.durable({ t: "accepted", turn });
+      await box.durable({ t: "finished", turn, outcome: { kind }, reply, usage: null, at: now() });
+    }
+    await tick(0);
+    expect(world.pushes).toEqual([]);
+    expect((await inbox()).items).toEqual([]);
   });
 
   it("moves an approval still waiting below the bot's latest words when the bot asks for it again, and pushes it again", async () => {
@@ -1343,7 +1394,7 @@ describe("push", () => {
     await desk(env).notice(ticket);
     const asked = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && String(f.message.text).startsWith("Needs your OK"));
     await vi.waitFor(() => expect(asked(laptop.frames)).toHaveLength(2));
-    await vi.waitFor(() => expect(world.pushes.filter((p) => p.endpoint === sub.endpoint)).toHaveLength(3));
+    await vi.waitFor(() => expect(world.pushes.filter((p) => p.endpoint === sub.endpoint)).toHaveLength(2));
     const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { id: number; role: string; text: string }[] }>();
     expect(history.messages.filter((m) => m.text.startsWith("Needs your OK"))).toHaveLength(1);
     expect(history.messages.at(-1)).toMatchObject({ role: "note", text: expect.stringContaining("Decide it at https://gw/approve/t_1") });
@@ -1415,7 +1466,7 @@ describe("push", () => {
     expect((await inbox("?filter=actions")).items).toMatchObject([{ summary: "Notification 42", read: false }]);
   });
 
-  it("counts a bot's warning as read once its tab is in front of the owner, and never tells of one shown as it came", async () => {
+  it("pushes warnings even when read on arrival and skips the completion after a question", async () => {
     const { sub } = await subscriber("https://push.example/phone");
     await subscribe(sub);
     const box = await Box.connect();
@@ -1434,12 +1485,37 @@ describe("push", () => {
     await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
     await box.durable({ t: "notify", turn, text: "It moved again." });
     expect(needs()).toMatchObject([{ kind: "question" }]);
-    expect(world.pushes).toHaveLength(2);
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(3));
 
     await focus(phone, null);
     await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "I asked whether to roll back.", usage: null, at: now() });
     await tick(0);
-    expect(world.pushes).toHaveLength(2);
+    expect(world.pushes).toHaveLength(3);
+  });
+
+  it("pushes a question and a connection request even while the owner is in the same session", async () => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    await subscribe(sub);
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
+    const phone = await device();
+    await focus(phone, "brew-site");
+    await phone.send({ t: "send", bot: "brew-site", clientId: "orders", text: "Check my orders" });
+    const turn = "c:orders";
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: box.turns()[0]!.session.id, at: now() });
+    await box.durable({ t: "ask", turn, question: "Which account?", options: [], multi: false });
+    const args = { id: "orders", provider: "api", reason: "Read orders.", definition: { host: "orders.example.com", auth: "bearer" } };
+    const response = await call("/v1/box/change", {
+      method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" },
+      body: JSON.stringify({ id: crypto.randomUUID(), turn, tool: "request_connector", args }),
+    });
+    expect(await response.json()).toMatchObject({ ok: true });
+    const { items } = await inbox("?filter=actions");
+    expect(items).toMatchObject([{ kind: "connection" }, { kind: "question" }]);
+    await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
+    const messages = await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body))));
+    expect(messages.map(m => m.body)).toEqual(["Asks: Which account?", expect.stringContaining("orders.example.com")]);
+    expect(messages.map(m => m.url)).toEqual(items.reverse().map(item => `/bots/brew-site/tabs/main%3Abrew-site?message=${item.id}`));
   });
 
   it("puts the bot's question in its chat as a card with options and pushes it, and the owner's next message answers it", async () => {
@@ -1479,7 +1555,7 @@ describe("push", () => {
     expect((await inbox()).items).toMatchObject([{ kind: "notice" }]);
   });
 
-  it("pushes about a tab by its name and opens it, unless a device shows that very tab, and only an answer in that tab answers its question", async () => {
+  it("pushes a question with the tab name and resolves it only in that tab", async () => {
     const { sub, read } = await subscriber("https://push.example/phone");
     await subscribe(sub);
     const box = await Box.connect();
@@ -1503,7 +1579,7 @@ describe("push", () => {
       bot: "brew-site",
       title: "brew-site · fix the login page",
       body: "Asks: Safari or Chrome?",
-      url: "/bots/brew-site/tabs/tab-a",
+      url: `/bots/brew-site/tabs/tab-a?message=${(await inbox()).items[0]!.id}`,
     });
     await box.durable({ t: "finished", turn: t.turn, outcome: { kind: "done" }, reply: "Asked.", usage: null, at: now() });
     const card = async () => json(String((await rows("SELECT card FROM chat_messages WHERE card_id IS NOT NULL"))[0]!.card)) as { state: string; outcome: string | null };

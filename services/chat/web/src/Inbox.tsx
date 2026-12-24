@@ -20,6 +20,7 @@ const sources = {
   pull: { icon: GitPullRequestIcon, label: "Pull request" },
   approval: { icon: CheckmarkCircle02Icon, label: "Approval needed" },
   connection: { icon: CheckmarkCircle02Icon, label: "Connection request" },
+  alert: { icon: Notification01Icon, label: "Alert" },
   notice: { icon: Notification01Icon, label: "Notification" },
   error: { icon: AlertCircleIcon, label: "Run failed" },
   native: { icon: AlertCircleIcon, label: "Native interaction" },

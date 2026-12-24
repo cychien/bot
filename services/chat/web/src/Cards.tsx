@@ -261,7 +261,7 @@ export interface CardHost {
 /** `said` is the owner's first message after the card, on its way or sent: it answers a question before the server says so. */
 export function AbilityCard({ card: latest, said, host }: { card: CardView; said: string | null; host: CardHost }) {
   const picked = useMemo(
-    () => (latest.card === "question" && said !== null ? pickedOptions(strings(latest.data.options), said, latest.data.multi === true) : null),
+    () => (latest.card === "question" && latest.outcome !== "Dismissed" && said !== null ? pickedOptions(strings(latest.data.options), said, latest.data.multi === true) : null),
     [latest, said],
   );
   const [wasPicked, setWasPicked] = useState(picked !== null);
@@ -284,6 +284,7 @@ export function AbilityCard({ card: latest, said, host }: { card: CardView; said
     [latest, phase, picked],
   );
   const answer = useMemo(() => picked && { options: picked, justNow: phase !== "still" }, [picked, phase]);
+  const [resolving, setResolving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const found = cardView(card.ability, card.card);
   const pullRequest = card.ability === "coding" && card.card === "change-ready";
@@ -293,10 +294,13 @@ export function AbilityCard({ card: latest, said, host }: { card: CardView; said
   const handlers = useMemo(() => {
     const remote = (action: string) => async (params: Record<string, unknown>) => {
       setProblem(null);
+      setResolving(true);
       try {
         await cardAction(card.id, action, params);
       } catch (error) {
         setProblem(explain(error));
+      } finally {
+        setResolving(false);
       }
     };
     return {
@@ -322,7 +326,7 @@ export function AbilityCard({ card: latest, said, host }: { card: CardView; said
 
   if (!found) return <p className="note">{card.data.title ? shown(card.data.title) : "This card is no longer available."}</p>;
   return (
-    <article className={cx("card ability-card", pullRequest && "w-112", !open && "settled")} aria-label={found.title} inert={!host.active || (host.offline && open) ? true : undefined}>
+    <article className={cx("card ability-card", pullRequest && "w-112", !open && "settled")} aria-label={found.title} inert={!host.active || (host.offline && open) || resolving || phase === "ticking" ? true : undefined}>
       <SmoothHeight duration={FOLD_MS}>
         <div className="flex flex-col gap-2">
           <Picked value={answer}>
@@ -331,7 +335,7 @@ export function AbilityCard({ card: latest, said, host }: { card: CardView; said
             </JSONUIProvider>
           </Picked>
           {!host.active && card.state === "open" && <p className="card-outcome">This ability is off.</p>}
-          {problem && <p className="card-problem">{problem}</p>}
+          {open && problem && <p className="card-problem">{problem}</p>}
           {card.outcome && !(pullRequest && card.outcome === "Merged") && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
         </div>
       </SmoothHeight>
