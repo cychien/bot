@@ -3,23 +3,19 @@
 //
 // A policy file tells Chrome, which takes it while it runs. A site stays on the list once it opened that way, so that
 // somebody signed in there does not come from two places in turn.
-import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import type { AddressInfo, Server } from "node:net";
-import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Companion } from "../companion/companion.ts";
 import { siteOf } from "../companion/site.ts";
 import { socks } from "../companion/socks.ts";
-import { PROXY_PORT, type System, guard } from "./desktop.ts";
+import { PROXY_PORT, type System } from "./desktop.ts";
+import { GuardedPort } from "./port.ts";
 
 const POLICIES = "/etc/opt/chrome/policies";
 /** Chrome takes a policy file within a second when it was not written just now, and after five more when it was. */
 const TAKEN_MS = 1_000;
-/** After a box that is replaced, its port takes a moment to come free. */
-const TRY_AGAIN_MS = 3_000;
 /** How long a site that also refused the owner's connection is left alone. */
 const BARRED_MS = 24 * 60 * 60_000;
 /** Never straight to the site instead: it would see the same person come from two places. */
@@ -36,9 +32,6 @@ interface Kept {
 
 export class Detours {
   private kept: Kept;
-  private server: Server | null = null;
-  private port = PROXY_PORT;
-  private triedAt = 0;
   private written: Promise<void> = Promise.resolve();
   /** The sites that Chrome came here for. */
   private readonly came = new Set<string>();
@@ -46,7 +39,7 @@ export class Detours {
   private readonly system: Pick<System, "run">;
   private readonly companion: Companion;
   private readonly policies: string;
-  private readonly wanted: number;
+  private readonly port: GuardedPort;
   private readonly takenMs: number;
   private readonly now: () => number;
 
@@ -55,7 +48,7 @@ export class Detours {
     this.system = system;
     this.companion = companion;
     this.policies = policies;
-    this.wanted = port;
+    this.port = new GuardedPort(port, system, now);
     this.takenMs = takenMs;
     this.now = now;
     this.kept = this.read();
@@ -68,8 +61,7 @@ export class Detours {
   /** What the owner lends has changed. Nothing is left of the list once they stopped. */
   async lent(): Promise<void> {
     if (this.on) return this.look();
-    this.server?.close();
-    this.server = null;
+    this.port.close();
     this.kept = { sites: {}, barred: {} };
     this.keep();
     await this.tellChrome();
@@ -119,23 +111,12 @@ export class Detours {
   }
 
   close(): void {
-    this.server?.close();
+    this.port.close();
   }
 
   /** Takes Chrome's connections while the owner lends theirs. */
   async look(): Promise<void> {
-    if (this.server || !this.on || this.now() - this.triedAt < TRY_AGAIN_MS) return;
-    this.triedAt = this.now();
-    const server = (this.server = socks((host, port) => this.connect(host, port)));
-    try {
-      await this.system.run("sudo", ["-n", "nft", "-f", "-"], { input: guard(userInfo().uid) });
-      await once(server.listen(this.wanted, "127.0.0.1"), "listening");
-      this.port = (server.address() as AddressInfo).port;
-      await this.tellChrome();
-    } catch (error) {
-      this.server = null;
-      console.error("box: detours:", error);
-    }
+    if (this.on && (await this.port.open(() => socks((host, port) => this.connect(host, port))))) await this.tellChrome();
   }
 
   private async connect(host: string, port: number): Promise<Duplex> {
@@ -153,7 +134,7 @@ export class Detours {
   private async write(): Promise<void> {
     const sites = Object.keys(this.kept.sites);
     const file = join(this.policies, "managed", "bucky-detours.json");
-    const pac = `data:application/x-ns-proxy-autoconfig;base64,${Buffer.from(script(sites, this.port)).toString("base64")}`;
+    const pac = `data:application/x-ns-proxy-autoconfig;base64,${Buffer.from(script(sites, this.port.at)).toString("base64")}`;
     const policy = sites.length ? JSON.stringify({ ProxySettings: { ProxyMode: "pac_script", ProxyPacUrl: pac } }) : null;
     if (policy === (existsSync(file) ? readFileSync(file, "utf8") : null)) return;
     if (policy === null) return this.system.run("sudo", ["-n", "rm", "-f", file]);

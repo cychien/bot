@@ -100,10 +100,16 @@ test("the server answers only a session path with the secret, on localhost", asy
 });
 
 describe("the screen", () => {
-  function machine(open: Screen["open"] = async () => null, lent = false) {
+  function machine(open: Screen["open"] = async () => null, lent = false, chrome: ReturnType<Screen["chrome"]> = "not lent") {
     const frames: object[] = [];
     const did: unknown[] = [];
-    const screen: Screen = { open: (session, url) => (did.push(["open", session, url]), open(session, url)), lent: () => lent, asked: () => void did.push("asked") };
+    const screen: Screen = {
+      open: (session, url) => (did.push(["open", session, url]), open(session, url)),
+      openThere: (url) => (did.push(["open there", url]), open(S, url)),
+      lent: () => lent,
+      chrome: () => chrome,
+      asked: () => void did.push("asked"),
+    };
     const call = async (name: string, args: object) =>
       ((await answer({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, S, () => "turn-1", (f) => frames.push(f), undefined, screen)) as { result: { isError?: boolean; content: { text: string }[] } }).result;
     return { frames, did, call };
@@ -122,12 +128,41 @@ describe("the screen", () => {
     const page = { url: "https://shop.example/", title: "", status: 200, text: "", loaded: true, error: null, checking: false, since: 1 };
     const said = async (shown: Partial<Page>, way: Way = "direct") => (await machine(async () => ({ page: { ...page, ...shown }, way })).call("open_screen", { url: "https://shop.example/cart?id=7" })).content[0]!.text.split("\n")[0];
     assert.equal(await said({ title: "Cart", text: "Your cart is empty" }), 'Chrome shows https://shop.example/ (HTTP 200), titled "Cart". It says: "Your cart is empty"');
-    assert.equal(await said({ status: 403, text: "You have been blocked" }), 'Chrome shows https://shop.example/ (HTTP 403). It says: "You have been blocked"');
+    assert.match(await said({ status: 403, text: "You have been blocked" }), /^Chrome shows https:\/\/shop\.example\/ \(HTTP 403\)\. It says: "You have been blocked"/);
     assert.equal(await said({ loaded: false }), "Chrome shows https://shop.example/ (HTTP 200, still loading).");
     assert.equal(await said({ url: "chrome-error://chromewebdata/", title: "shop.example", status: null, text: "This site can’t be reached" }), 'Chrome could not open https://shop.example/cart?id=7. It says: "This site can’t be reached"');
     assert.equal(await said({ title: "Cart" }, "owner"), `Chrome shows https://shop.example/ (HTTP 200), titled "Cart". The site refuses this machine's address, so Chrome reaches it through the owner's computer.`);
     assert.match(await said({ url: "chrome-error://chromewebdata/", status: null, text: "ERR_SOCKS_CONNECTION_FAILED" }, "away"), /^Chrome could not open https:\/\/shop\.example\/cart\?id=7\. The site refuses this machine's address\. It opens through the owner's computer, which is not connected now/);
-    assert.equal(await said({ status: 403, text: "Blocked" }, "refused"), 'Chrome shows https://shop.example/ (HTTP 403). It says: "Blocked" The site refused the owner\'s connection as well.');
+    assert.match(await said({ status: 403, text: "Blocked" }, "refused"), /^Chrome shows https:\/\/shop\.example\/ \(HTTP 403\)\. It says: "Blocked" The site refused the owner's connection as well\./);
+  });
+
+  test("open_screen says where a site that turns this machine away may open, and how to drive it there", async () => {
+    const page = { url: "https://shop.example/", title: "", status: 403, text: "", loaded: true, error: null, checking: false, since: 1 };
+    const said = async (chrome: ReturnType<Screen["chrome"]>, way: Way, more: Partial<Page> = {}) => (await machine(async () => ({ page: { ...page, ...more }, way }), false, chrome).call("open_screen", { url: page.url })).content[0]!.text;
+    assert.match(await said("not lent", "direct"), /They can let you use it in Settings of the Bucky app for the Mac\.\n\nThe screen is on/);
+    assert.match(await said("away", "refused"), /but Bucky is not open there now\.\n\nThe screen is on/);
+    assert.match(await said("lent", "refused"), /did not answer\.\n\nThe screen is on/);
+    assert.doesNotMatch(await said("not lent", "direct", { status: 200 }), /Mac/);
+    const there = await said("lent", "there", { status: 200 });
+    assert.match(there, /^Chrome shows https:\/\/shop\.example\/ \(HTTP 200\)\.\n\nThat is Chrome on the owner's computer/);
+    assert.match(there, /http:\/\/127\.0\.0\.1:9241/);
+    assert.doesNotMatch(there, /DISPLAY/);
+  });
+
+  test("open_screen goes to Chrome on the owner's computer when asked to, where they lend it", async () => {
+    const url = "https://shop.example/";
+    const page = { url, title: "", status: 200, text: "", loaded: true, error: null, checking: false, since: 1 };
+    const { did, call } = machine(async () => ({ page, way: "there" }), false, "lent");
+    assert.match((await call("open_screen", { url, onOwnersComputer: true })).content[0]!.text, /^Chrome shows/);
+    assert.deepEqual(did, [["open there", url]]);
+    for (const [chrome, why] of [["not lent", /Settings of the Bucky app/], ["away", /not open there now/]] as const) {
+      const { did, call } = machine(async () => null, false, chrome);
+      const answer = await call("open_screen", { url, onOwnersComputer: true });
+      assert.equal(answer.isError, true);
+      assert.match(answer.content[0]!.text, why);
+      assert.deepEqual(did, []);
+    }
+    assert.match((await machine(async () => null, false, "lent").call("open_screen", { url, onOwnersComputer: true })).content[0]!.text, /did not answer\. Try again\./);
   });
 
   test("open_screen says that a refused page loads again only where the owner lends their connection", async () => {
@@ -164,6 +199,19 @@ describe("the screen", () => {
       { t: "ask", turn: "turn-1", question: "Which plan?", options: [], multi: false },
     ]);
     assert.deepEqual(did, ["asked", "asked"]);
+  });
+
+  test("a question about Chrome on the owner's computer says so, where they lend it", async () => {
+    const ask = async (chrome: ReturnType<Screen["chrome"]>, more = {}) => {
+      const { frames, call } = machine(async () => null, false, chrome);
+      await call("ask_user", { question: "Sign in to Dcard, please.", screen: false, onOwnersComputer: true, ...more });
+      return frames;
+    };
+    const asked = { t: "ask", turn: "turn-1", question: "Sign in to Dcard, please.", multi: false };
+    assert.deepEqual(await ask("lent"), [{ ...asked, options: ["Done"], chrome: true }]);
+    assert.deepEqual(await ask("away"), [{ ...asked, options: ["Done"], chrome: true }]);
+    assert.deepEqual(await ask("not lent"), [{ ...asked, options: [] }]);
+    assert.deepEqual(await ask("lent", { screen: true }), [{ ...asked, options: ["Done"], screen: true }]);
   });
 
   test("a question says whether it is about the screen, or the owner would not learn where to go", async () => {

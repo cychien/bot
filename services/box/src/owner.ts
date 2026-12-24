@@ -7,7 +7,8 @@ import { type IncomingMessage, type Server, createServer } from "node:http";
 import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, SCREEN_SIZE, type TurnId } from "../../chat/src/wire.ts";
 import { unreachable } from "./bucky.ts";
 import type { Emit } from "./claude.ts";
-import { CDP_PORT, DISPLAY } from "./desktop/desktop.ts";
+import { refused } from "./desktop/chrome.ts";
+import { CDP_PORT, DISPLAY, OWNERS_CDP_PORT } from "./desktop/desktop.ts";
 import type { Visit, Way } from "./desktop/visits.ts";
 import { type Rpc, buckyAnswer, rpc, text } from "./mcp.ts";
 
@@ -32,6 +33,7 @@ export const TOOLS = [
         options: { type: "array", items: { type: "string" }, maxItems: OPTIONS_LIMIT, description: "Short answers to tap." },
         multiSelect: { type: "boolean", description: "Whether the owner may pick several options." },
         screen: { type: "boolean", description: "Whether the owner first has to do something on this computer's screen, such as sign in, solve a CAPTCHA or pay. The card then has a button that opens the screen, the only way there for many owners. Give an option to tap once it is done, in their language." },
+        onOwnersComputer: { type: "boolean", description: "Set this, with screen false, when that waits in your Chrome on the owner's computer (open_screen says when a page is there). The card then has a button that shows it on that computer." },
       },
       required: ["question", "screen"],
     },
@@ -52,7 +54,10 @@ export const TOOLS = [
       "Turn on this computer's screen, which the owner can watch and use from the chat, and learn how to drive it. With url, the page opens there in Chrome, which keeps its pages and sign-ins between turns. Use it for a site that needs the owner to sign in or that refuses a headless browser, for desktop programs, and whenever the owner wants to watch.",
     inputSchema: {
       type: "object",
-      properties: { url: { type: "string", description: "An http or https page to open." } },
+      properties: {
+        url: { type: "string", description: "An http or https page to open." },
+        onOwnersComputer: { type: "boolean", description: "Open url in Chrome on the owner's computer at once, where they lend it. A page that refuses this machine goes there by itself: set this for one that turns it away in its own words." },
+      },
     },
   },
   {
@@ -74,8 +79,12 @@ type AttachFile = (turn: TurnId, path: string) => Promise<BuckyAnswer>;
 export interface Screen {
   /** What `url` shows once it is open there, or null while it shows nothing. */
   open(session: string, url: string | null): Promise<Visit | null>;
+  /** What `url` shows in Chrome on the owner's computer, or null when that did not answer. */
+  openThere(url: string): Promise<Visit | null>;
   /** Whether the owner lends their connection to it. */
   lent(): boolean;
+  /** Whether they lend Chrome on their computer, and it can be had now. */
+  chrome(): "lent" | "away" | "not lent";
   /** The owner was asked to act on it. */
   asked(): void;
 }
@@ -83,7 +92,7 @@ export interface Screen {
 /** A harness gives a tool about a minute, which the first use on a machine can take. */
 const SCREEN_WAIT_MS = 45_000;
 
-/** What the owner taps once they did what they were asked to do on the screen. */
+/** What the owner taps once they did what they were asked to do. */
 const DONE = "Done";
 
 const WAYS: Record<Way, string> = {
@@ -91,6 +100,14 @@ const WAYS: Record<Way, string> = {
   owner: " The site refuses this machine's address, so Chrome reaches it through the owner's computer.",
   away: " The site refuses this machine's address. It opens through the owner's computer, which is not connected now: the page loads by itself once Bucky is open there.",
   refused: " The site refused the owner's connection as well.",
+  there: "",
+};
+
+/** What else there is for a page that turned this machine away. */
+const ELSEWHERE: Record<ReturnType<Screen["chrome"]>, string> = {
+  lent: " Chrome on the owner's computer did not answer.",
+  away: " Such a site often opens in Chrome on the owner's computer, which they lend you, but Bucky is not open there now.",
+  "not lent": " Such a site often opens in Chrome on the owner's own Mac. They can let you use it in Settings of the Bucky app for the Mac.",
 };
 
 /** In the page's own words, which may be that the site turned the bot away. */
@@ -112,6 +129,11 @@ const onScreen = (lent: boolean) =>
   "Leave Chrome running, so its pages are there for the owner and your next turn. " +
   "For a step only the owner can take, such as a sign-in, a CAPTCHA or a payment, leave the page open on it, call ask_user with screen true and end your turn.";
 
+const THERE =
+  `That is Chrome on the owner's computer, a window of your own with its own sign-ins. Drive it over CDP at http://127.0.0.1:${OWNERS_CDP_PORT}, for example with connectOverCDP of the npm package playwright-core. ` +
+  "Use it for this site only, and leave the page open for your next turn. No file can be uploaded or downloaded there. " +
+  "It is not on the screen that the owner opens from the chat. For a step only they can take, leave the page open on it, call ask_user with screen false and onOwnersComputer true, and end your turn. The card shows them where it is.";
+
 async function openScreen(session: string, args: Record<string, unknown>, screen: Screen | undefined) {
   if (!screen) return text("This machine has no screen.", true);
   let url: string | null = null;
@@ -120,12 +142,16 @@ async function openScreen(session: string, args: Record<string, unknown>, screen
     if (asked?.protocol !== "https:" && asked?.protocol !== "http:") return text("url takes a complete http or https address.", true);
     url = asked.href;
   }
+  const there = url !== null && args.onOwnersComputer === true;
+  if (there && screen.chrome() !== "lent") return text(`It was not opened.${ELSEWHERE[screen.chrome()]}`, true);
   try {
     const late = new Promise<"late">((tell) => setTimeout(tell, SCREEN_WAIT_MS, "late").unref());
-    const visit = await Promise.race([screen.open(session, url), late]);
+    const visit = await Promise.race([there ? screen.openThere(url!) : screen.open(session, url), late]);
     if (visit === "late") return text("The screen is still being set up, which takes about a minute the first time. Call open_screen again.");
+    if (there && !visit) return text(`It was not opened.${ELSEWHERE.lent} Try again.`, true);
+    if (visit?.way === "there") return text(`${shows(url!, visit)}\n\n${THERE}`);
     const on = onScreen(screen.lent());
-    return text(url === null ? on : `${shows(url, visit)}\n\n${on}`);
+    return text(url === null ? on : `${shows(url, visit)}${visit && visit.way !== "away" && refused(visit.page) ? ELSEWHERE[screen.chrome()] : ""}\n\n${on}`);
   } catch (error) {
     return text(`The screen could not be turned on. ${(error as Error).message}`, true);
   }
@@ -159,11 +185,10 @@ function call(name: string, args: Record<string, unknown>, turn: TurnId, emit: (
     if (options.length > OPTIONS_LIMIT) return text(`ask_user takes at most ${OPTIONS_LIMIT} options.`, true);
     if (screen && typeof args.screen !== "boolean") return text("Say with screen, true or false, whether the owner first has to do something on this computer's screen.", true);
     const here = screen !== undefined && args.screen === true;
-    if (here) {
-      screen.asked();
-      if (options.length === 0) options.push(DONE);
-    }
-    emit({ t: "ask", turn, question, ...(context ? { context } : {}), options, multi: args.multiSelect === true && options.length > 1, ...(here ? { screen: true } : {}) });
+    const there = !here && args.onOwnersComputer === true && screen !== undefined && screen.chrome() !== "not lent";
+    if (here) screen.asked();
+    if ((here || there) && options.length === 0) options.push(DONE);
+    emit({ t: "ask", turn, question, ...(context ? { context } : {}), options, multi: args.multiSelect === true && options.length > 1, ...(here ? { screen: true } : {}), ...(there ? { chrome: true } : {}) });
     return text("The question is on the owner's screen, and their phone was notified. Their answer arrives as their next message, so end your turn now. Close with what they should know that the card does not say, if anything; do not repeat the card.");
   }
   if (name === "notify_user") {

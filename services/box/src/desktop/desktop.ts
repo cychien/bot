@@ -24,6 +24,8 @@ export const DISPLAY = ":10";
 export const CDP_PORT = 9222;
 /** Chrome's way to the sites that it reaches through the owner's computer. */
 export const PROXY_PORT = 9240;
+/** The debugging port of the Chrome that this bot has on the owner's computer (companion/ownerchrome.ts). */
+export const OWNERS_CDP_PORT = 9241;
 /** How long it stays after its last use, over as many sleeps as that takes. */
 export const KEEP_MS = 30 * 60_000;
 /** How long it waits for the owner once the bot asked them to do something on it. */
@@ -392,14 +394,14 @@ function acceptLanguages(tag: string): string {
   return [...new Set([region ? `${language}-${region}` : language, language, "en-US", "en"])].join(",");
 }
 
-/** The kernel refuses Chrome's debugging port, and its way to the owner's computer (detours.ts), to every other user.
- * Loaded again, it replaces itself. */
+/** The kernel refuses these ports, which lead to where the owner is signed in, to every other user. Loaded again, it
+ * replaces itself. */
 export const guard = (uid: number) => `table inet bucky_desktop
 delete table inet bucky_desktop
 table inet bucky_desktop {
   chain output {
     type filter hook output priority filter; policy accept;
-    oif "lo" tcp dport { ${CDP_PORT}, ${PROXY_PORT} } meta skuid != ${uid} reject with tcp reset
+    oif "lo" tcp dport { ${CDP_PORT}, ${PROXY_PORT}, ${OWNERS_CDP_PORT} } meta skuid != ${uid} reject with tcp reset
   }
 }
 `;

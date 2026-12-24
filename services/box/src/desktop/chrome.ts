@@ -1,6 +1,7 @@
 // What Chrome shows, read over its debugging port, so the bot learns that a site turned it away or wants a sign-in
 // instead of telling the owner that the page is there.
 import { setTimeout as delay } from "node:timers/promises";
+import type { Cdp } from "./cdp.ts";
 
 /** A page as it is shown. */
 export interface Page {
@@ -14,7 +15,7 @@ export interface Page {
   loaded: boolean;
   /** Chrome's own word for what kept a server from answering, such as ERR_CONNECTION_RESET. */
   error: string | null;
-  /** The site still looks at whether a person is there, and may open by itself. */
+  /** Of one that is refused: the site still looks at whether a person is there, and may open by itself. */
   checking: boolean;
   /** When it began, which tells it from the page before it at the same address. */
   since: number;
@@ -83,9 +84,28 @@ export async function opened(port: number, before: readonly Tab[], now: () => nu
   return { id: tab?.id ?? null, page };
 }
 
+/** What a tab shows, or null while it moves to another page. */
+export async function read(chrome: Cdp, sessionId: string): Promise<Page | null> {
+  const { result } = await chrome.call<{ result: { value?: Page } }>("Runtime.evaluate", { expression: SHOWN, returnByValue: true }, sessionId);
+  return result.value ?? null;
+}
+
+/** The tab's page once it is `there`, or had the time to be. */
+export async function settled(chrome: Cdp, targetId: string, there: (page: Page) => boolean, withinMs = LOAD_MS): Promise<Page | null> {
+  let page: Page | null = null;
+  try {
+    const { sessionId } = await chrome.call<{ sessionId: string }>("Target.attachToTarget", { targetId, flatten: true });
+    for (const until = Date.now() + withinMs; !(page && there(page)) && Date.now() < until; await delay(LOOK_MS)) page = (await read(chrome, sessionId)) ?? page;
+    await chrome.call("Target.detachFromTarget", { sessionId });
+  } catch {
+    // It was closed meanwhile.
+  }
+  return page;
+}
+
 /** Closes all pages but those used last. Every visit opens one, so they would add up. */
-export async function tidy(port: number): Promise<void> {
-  for (const { id } of (await tabs(port)).slice(KEPT)) {
+export async function tidy(port: number, kept = KEPT): Promise<void> {
+  for (const { id } of (await tabs(port)).slice(kept)) {
     await fetch(`http://127.0.0.1:${port}/json/close/${id}`, { signal: AbortSignal.timeout(ANSWER_MS) }).catch(() => {});
   }
 }

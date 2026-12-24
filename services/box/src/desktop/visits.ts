@@ -4,12 +4,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Companion } from "../companion/companion.ts";
 import { siteOf } from "../companion/site.ts";
 import { Cdp } from "./cdp.ts";
-import { LOAD_MS, LOOK_MS, type Opened, type Page, SHOWN, refused } from "./chrome.ts";
+import { LOAD_MS, LOOK_MS, type Opened, type Page, read, refused, settled } from "./chrome.ts";
 import type { Detours } from "./detours.ts";
 
-/** How a page came: as always, or through the owner's computer. `away` waits for that computer, and `refused` has no way
- * left. */
-export type Way = "direct" | "owner" | "away" | "refused";
+/** How a page came: as always, or through the owner's connection. `away` waits for their computer, and `refused` has no
+ * way left on this machine. One is `there` when Chrome on the owner's computer shows it (companion/ownerchrome.ts). */
+export type Way = "direct" | "owner" | "away" | "refused" | "there";
 
 export interface Visit {
   page: Page;
@@ -89,7 +89,7 @@ export class Visits {
     await this.look();
     const visit = id && (await this.visit(id));
     if (!visit) return page && { page, way: "direct" };
-    return { ...visit, page: (visit.page.loaded ? null : await this.loaded(id)) ?? visit.page };
+    return { ...visit, page: (visit.page.loaded || !this.chrome ? null : await settled(this.chrome, id, ({ loaded }) => loaded)) ?? visit.page };
   }
 
   /** How the site took the tab's page in the end. */
@@ -164,30 +164,13 @@ export class Visits {
     }
   }
 
-  /** The tab's page once it has loaded or had the time to. */
-  private async loaded(id: string): Promise<Page | null> {
-    const until = Date.now() + LOAD_MS;
-    let page: Page | null = null;
-    try {
-      const { sessionId } = await this.chrome!.call<{ sessionId: string }>("Target.attachToTarget", { targetId: id, flatten: true });
-      while (!page?.loaded && Date.now() < until) {
-        await delay(LOOK_MS);
-        page = (await look(this.chrome!, sessionId)) ?? page;
-      }
-      await this.chrome!.call("Target.detachFromTarget", { sessionId });
-    } catch {
-      // It was closed meanwhile.
-    }
-    return page;
-  }
-
   /** The page after the one that began at `last`, once it is clear how the site took this visitor. */
   private async shown(chrome: Cdp, sessionId: string, last: number, checkedMs: number): Promise<Page | null> {
     const from = Date.now();
     let refusedAt = 0;
     let page: Page | null = null;
     while (Date.now() - from < LOAD_MS) {
-      const now = await look(chrome, sessionId);
+      const now = await read(chrome, sessionId);
       if (now && now.since !== last) page = now;
       if (page && refused(page)) {
         refusedAt ||= Date.now();
@@ -221,11 +204,6 @@ export class Visits {
     await this.detours.take(site);
     return null;
   }
-}
-
-async function look(chrome: Cdp, sessionId: string): Promise<Page | null> {
-  const { result } = await chrome.call<{ result: { value?: Page } }>("Runtime.evaluate", { expression: SHOWN, returnByValue: true }, sessionId);
-  return result.value ?? null;
 }
 
 const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).hostname : "");

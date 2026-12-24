@@ -42,6 +42,7 @@ import { mayRestart } from "./processes.ts";
 import { getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 import { Companion } from "./companion/companion.ts";
+import { OwnerChrome } from "./companion/ownerchrome.ts";
 import { CDP_PORT, Desktop, drivenNow } from "./desktop/desktop.ts";
 import { Detours } from "./desktop/detours.ts";
 import { Screens } from "./desktop/screens.ts";
@@ -182,7 +183,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const companion = new Companion(config, (wants) => link.sendOffer({ t: "companion", wants }));
   const detours = new Detours(home, desktop.system, companion);
   const visits = new Visits(CDP_PORT, companion, detours);
-  companion.changed = () => void detours.lent().then(() => visits.lent());
+  const ownerChrome = new OwnerChrome(home, desktop.system, companion);
+  companion.changed = () => {
+    void detours.lent().then(() => visits.lent());
+    void ownerChrome.look();
+  };
   visits.waiting = (site) => screens.waits(site);
   let resting: AbortController | null = null;
   const rest = async () => {
@@ -321,9 +326,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       open: (session, url) => {
         desktop.locale = supervisor.locale(session);
         desktop.taken();
-        return track(url === null ? desktop.start().then(() => null) : visits.open(() => desktop.browse(url)));
+        return track(url === null ? desktop.start().then(() => null) : ownerChrome.visit(url, () => visits.open(() => desktop.browse(url))));
       },
+      openThere: (url) => track(ownerChrome.open(url)),
       lent: () => detours.on,
+      chrome: () => (ownerChrome.here ? "lent" : ownerChrome.lent ? "away" : "not lent"),
       asked: () => desktop.asked(),
     },
   );
@@ -410,6 +417,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     companion.look();
     void detours.look();
     void visits.look();
+    void ownerChrome.look();
     if ((working || screens.busy()) && config.spriteEnv !== null && awake.pooled) desktop.prepare();
     update(now);
     link.keepalive();
@@ -453,6 +461,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       screens.close();
       visits.close();
       detours.close();
+      ownerChrome.close();
       companion.close();
       await Promise.all([terminals.shutdown(), supervisor.shutdown(), drained]);
       gatewayAuth?.close();
