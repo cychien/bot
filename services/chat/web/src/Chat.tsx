@@ -18,7 +18,7 @@ import { MessageInput, OwnerText } from "./CommandText";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
 import { SessionHistory } from "./SessionHistory";
-import { RING_AGAIN_MS, RUNNING_TABS } from "../../src/model";
+import { RING_AGAIN_MS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
 import { pastedFile, preview } from "./longText";
 import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
@@ -33,6 +33,7 @@ import type { ComposerOffers } from "../../src/abilities";
 import type { CardHost } from "./Cards";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
+import { type Progress, progressOf } from "./progress";
 import { stoneLife } from "./stoneLife";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
 import { BotFace } from "./ui/avatar";
@@ -45,6 +46,7 @@ import { Menu, MenuItem } from "./ui/menu";
 import { Fold, useEntrance, useLinger } from "./ui/motion";
 import { List, Row } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
+import { TextAction } from "./ui/textAction";
 import { type Live, type Pending, conversationStarted, liveReply, visibleInChat } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
 
@@ -524,6 +526,7 @@ function Conversation(props: Props) {
   if (writing) {
     const { id } = writing.turn;
     const { steps, text, writing: speaking } = liveReply(writing);
+    const progress = progressOf(bot, writing, props.running, speaking);
     rows.push(
       <BotReply
         key={drawn.has(id) ? `live:${id}` : `turn:${id}`}
@@ -532,8 +535,9 @@ function Conversation(props: Props) {
         reveal={id === reveal?.turn ? reveal : undefined}
         process={steps.length ? { steps, omitted: 0 } : null}
         text={text}
-        status={progressLabel(bot, writing, props.running, speaking)}
+        {...progress}
         startedAt={writing.turn.startedAt}
+        onRetry={progress.halted === "unreachable" && !offline ? props.onRetry : undefined}
       />,
     );
   }
@@ -626,14 +630,6 @@ function Conversation(props: Props) {
         />
       )}
     </BotFiles>
-  );
-}
-
-function UnsentAction({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <button type="button" className="m-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-12 font-medium text-ink underline underline-offset-3" onClick={onClick}>
-      {label}
-    </button>
   );
 }
 
@@ -747,8 +743,8 @@ function OwnerMessage({ text, attachments, skills, unsent, entering = false, onR
         <p className="m-0 text-12 text-ink-3">
           <span className="text-bad">{unsent.failed}</span>{" "}
           <span className="inline-flex gap-2.5">
-            <UnsentAction label="Retry" onClick={() => onResend?.(unsent)} />
-            <UnsentAction label="Delete" onClick={() => onDiscard?.(unsent)} />
+            <TextAction label="Retry" onClick={() => onResend?.(unsent)} />
+            <TextAction label="Delete" onClick={() => onDiscard?.(unsent)} />
           </span>
         </p>
       ) : unsent && <Sending key={unsent.at} />}
@@ -766,7 +762,7 @@ function Sending() {
   return slow && <p className="m-0 animate-fade-in text-12 text-ink-3">Sending…</p>;
 }
 
-const BotReply = memo(function BotReply({ turn, process, text, status, startedAt, outcome, reveal, attachments, entering = false, onContinueNative }: {
+const BotReply = memo(function BotReply({ turn, process, text, status, halted, startedAt, outcome, reveal, attachments, entering = false, onRetry, onContinueNative }: {
   /** The turn began while its conversation was on screen. */
   entering?: boolean;
   turn: string | null;
@@ -774,9 +770,11 @@ const BotReply = memo(function BotReply({ turn, process, text, status, startedAt
   process: ProcessView | null;
   text: string;
   status?: string;
+  halted?: Progress["halted"];
   startedAt?: number;
   outcome?: Outcome | null;
   attachments?: AttachmentRef[];
+  onRetry?: () => void;
   onContinueNative?: () => void;
 }) {
   const note = outcomeNote(outcome ?? null);
@@ -787,10 +785,10 @@ const BotReply = memo(function BotReply({ turn, process, text, status, startedAt
     <article ref={row} className="flex min-w-0 flex-col gap-1.5">
       {/* Words move from the reply into the steps when a tool follows them, so each part gives its room back gradually. */}
       <div>
-        <Fold open={turn !== null && (process !== null || (streaming && !text))}>
+        <Fold open={turn !== null && (process !== null || (streaming && (!text || halted !== undefined)))}>
           {() => turn && (
             <div className={cx((streaming || text) && "pb-1.5")}>
-              <Process turn={turn} process={process} status={status} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} />
+              <Process turn={turn} process={process} status={status} halted={halted} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} onRetry={onRetry} />
             </div>
           )}
         </Fold>
@@ -823,17 +821,6 @@ function outcomeNote(outcome: Outcome | null): string | null {
     case "limited":
       return outcome.until === null ? "Usage limit reached." : `Usage limit reached; it resets at ${new Date(outcome.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
   }
-}
-
-function progressLabel(bot: BotView, live: Live, running: number, writing: boolean): string {
-  if (writing) return "Writing";
-  if (live.steps.length) return "Working";
-  if (live.turn.state === "queued") {
-    if (bot.paused && !bot.online) return "Paused";
-    if (running >= RUNNING_TABS) return `Waiting for ${running} running sessions`;
-  }
-  if (bot.online || bot.waiting === undefined || live.turn.state === "started") return "Thinking";
-  return bot.waiting === 1 ? "Waiting for your other bot" : `Waiting for ${bot.waiting} other bots`;
 }
 
 function Attachments({ items }: { items: AttachmentRef[] | undefined }) {

@@ -30,6 +30,7 @@ export function botStatus(state: State, bot: BotView): BotStatus | null {
   if (running || tabs.some((t) => liveTurn(state, t.id) !== null)) {
     if (!bot.online && bot.paused) return { kind: "quiet", line: "Paused" };
     if (!bot.online && bot.waiting !== undefined) return { kind: "working", line: "Waiting…" };
+    if (!bot.online && bot.unreachable) return { kind: "quiet", line: "Can’t reach it" };
     return { kind: "working", line: running > 1 ? `${running} sessions working…` : "Working…" };
   }
   return null;
