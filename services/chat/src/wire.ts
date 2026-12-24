@@ -28,8 +28,9 @@ export const TEXT_LIMIT = 4096;
 /** A Claude Code session id: the UUID the Desk chose when the session started, passed to `--session-id`. */
 export type SessionId = string;
 
-/** A turn id, stable across a device's resends: `c:<client id>` for the owner's message, or `notice:<ticket or grant
- * id>` for a turn the Desk adds when an approval is decided while the session sits idle. */
+/** A turn id, stable across a device's resends: `c:<client id>` for the owner's message, `notice:<ticket or grant id>`
+ * for a turn the Desk adds when an approval is decided while the session sits idle, or `connected:<message id>` for one
+ * it adds when the owner makes the connection that message asks for. */
 export type TurnId = string;
 
 /** Where a turn runs on the box's one project. `fresh` starts the session (`--session-id`); otherwise it resumes

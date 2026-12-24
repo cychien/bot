@@ -102,6 +102,7 @@ const INDEXES = [
   `CREATE INDEX IF NOT EXISTS chat_messages_inbox_by_id ON chat_messages (id) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_inbox_turn ON chat_messages (turn) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_unread ON chat_messages (bot) WHERE inbox IS NOT NULL AND inbox_read = 0`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_connection ON chat_messages (bot, inbox_ref) WHERE inbox = 'connection'`,
   `CREATE INDEX IF NOT EXISTS chat_messages_waiting ON chat_messages (tab) WHERE inbox IN ('question', 'approval')`,
   `CREATE INDEX IF NOT EXISTS chat_messages_needs ON chat_messages (tab) WHERE ${NEEDS_OWNER}`,
   `CREATE INDEX IF NOT EXISTS sessions_terminal ON sessions (tab) WHERE writer = 'terminal'`,

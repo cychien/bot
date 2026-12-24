@@ -237,6 +237,7 @@ describe("boxes", () => {
         "bot_storage",
         "chat_messages",
         "chat_messages_bot",
+        "chat_messages_connection",
         "chat_messages_context",
         "chat_messages_inbox_by_id",
         "chat_messages_inbox_turn",
