@@ -247,10 +247,12 @@ export interface Resident {
   host: Host;
   /** Asleep, and a restart would end nothing its bot left running. */
   restartable: boolean;
+  /** Awake for a routine or an event, and nobody has come to the bot since. */
+  unattended: boolean;
 }
 
 export function newResident(machine: MachineName, owner: Resident["owner"], since: number): Resident {
-  return { machine, owner, phase: "asleep", generation: 0, report: null, idleSince: null, since, host: { wakes: [], moves: 0, movedAt: 0 }, restartable: false };
+  return { machine, owner, phase: "asleep", generation: 0, report: null, idleSince: null, since, host: { wakes: [], moves: 0, movedAt: 0 }, restartable: false, unattended: false };
 }
 
 export interface CellState {
@@ -311,7 +313,9 @@ export type Admission =
 export function admit(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, sleep: SleepSettings, perAccountLimit: number, now: number): { state: CellState; admission: Admission } {
   const resident = state.residents.get(machine);
   if (!resident) throw new Error(`${machine} is not a resident of this cell`);
-  if (resident.phase === "waking" || resident.phase === "running") return { state, admission: { kind: "already" } };
+  if (resident.phase === "waking" || resident.phase === "running") {
+    return { state: resident.unattended && forPerson(why) ? withResident(state, { ...resident, unattended: false }) : state, admission: { kind: "already" } };
+  }
   const account = resident.owner?.account ?? null;
   const atShare = account !== null && accountAwake(state, account) >= perAccountLimit;
   const behind = atShare ? "account" : "cell";
@@ -328,7 +332,7 @@ export function admit(state: CellState, machine: MachineName, why: WakeReason, w
   }
   const generation = resident.generation + 1;
   const fenced = evict === null ? state : withResident(state, { ...state.residents.get(evict)!, phase: "suspending", since: now });
-  const next = withResident(fenced, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false });
+  const next = withResident(fenced, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false, unattended: !forPerson(why) });
   return { state: next, admission: { kind: "go", generation, evict } };
 }
 
@@ -373,25 +377,35 @@ export function reported(state: CellState, machine: MachineName, report: Livenes
   }
   const standingNow = standing(report, sleep, now);
   const idle = standingNow === "idle";
+  const came = report.interactedAt !== null && report.interactedAt > (resident.report ? (resident.report.interactedAt ?? 0) : resident.since);
   const next: Resident = {
     ...resident,
     ...(resident.phase === "waking" ? { phase: "running", since: now } : {}),
     report,
     idleSince: report.busy.length ? null : (resident.idleSince ?? now),
+    unattended: resident.unattended && !came && !report.busy.includes("session"),
   };
   return { state: withResident(state, next), hold: idle ? null : now + HOLD_MS, dropped: false };
 }
 
+/** Until when bots are held for new software on its way to them. */
+export type Updating = ReadonlyMap<MachineName, number>;
+
+/** When an idle bot may sleep. With nobody there it sleeps at once: what it was awake for is done. */
+export function sleepsAt(r: Resident, sleep: SleepSettings, updating: Updating): number {
+  return r.unattended ? Math.max(idleAt(r), updating.get(r.machine) ?? 0) : idleAt(r) + sleep.idleTimeoutMs;
+}
+
 /** Bots to suspend now, each to be confirmed idle at its Desk first (`MachineSink.confirmIdle`):
- *   - every idle bot whose idle time passed `sleep.idleTimeoutMs` (A7)
+ *   - every idle bot whose time to sleep has come (`sleepsAt`, A7)
  *   - and, while fewer than `margin` slots are free, the idlest others, lingering ones last (the safety net)
  * Oldest idle first. A suspend whose confirm answers `busy` is dropped; the bot stays running. */
-export function toSuspend(state: CellState, sleep: SleepSettings, margin: number, now: number): MachineName[] {
+export function toSuspend(state: CellState, sleep: SleepSettings, margin: number, now: number, updating: Updating = new Map()): MachineName[] {
   const lingers = (r: Resident) => standing(r.report, sleep, now) === "lingering";
   const yielding = [...state.residents.values()]
     .filter((r) => r.phase === "running" && r.owner && yields(standing(r.report, sleep, now)))
     .sort((a, b) => Number(lingers(a)) - Number(lingers(b)) || idleAt(a) - idleAt(b) || a.machine.localeCompare(b.machine));
-  const chosen = yielding.filter((r) => !lingers(r) && now - idleAt(r) >= sleep.idleTimeoutMs).map((r) => r.machine);
+  const chosen = yielding.filter((r) => !lingers(r) && now >= sleepsAt(r, sleep, updating)).map((r) => r.machine);
   let free = runningLimit(state) - occupied(state) + chosen.length;
   for (const r of yielding) {
     if (free >= margin) break;
@@ -400,6 +414,11 @@ export function toSuspend(state: CellState, sleep: SleepSettings, margin: number
     free++;
   }
   return yielding.map((r) => r.machine).filter((m) => chosen.includes(m));
+}
+
+/** Woken machines whose box never said a word: it cannot start, and would otherwise count as busy for good. */
+export function mute(state: CellState, now: number): MachineName[] {
+  return [...state.residents.values()].filter((r) => r.phase === "waking" && now - r.since >= HELLO_MS).map((r) => r.machine);
 }
 
 /** A wake let out of the line, with what it was asked for. */
@@ -504,7 +523,7 @@ export function reconcile(state: CellState, occupancy: Occupancy, perAccountLimi
     if (now - r.since < SETTLE_MS[r.phase]) continue;
     const seen = running.has(r.machine);
     if (seen && (r.phase === "asleep" || r.phase === "suspending")) {
-      next = withResident(next, { ...r, phase: "running", generation: r.generation + 1, report: null, idleSince: null, since: now, restartable: false });
+      next = withResident(next, { ...r, phase: "running", generation: r.generation + 1, report: null, idleSince: null, since: now, restartable: false, unattended: false });
     } else if (!seen && r.phase !== "asleep") {
       ended.push({ machine: r.machine, generation: r.generation, at: now });
       next = withResident(next, { ...r, phase: "asleep", report: null, idleSince: null, since: now });
@@ -556,6 +575,8 @@ const MOVES_COUNT_MS = 7 * 24 * 60 * 60_000;
 
 /** How far ahead the keep-awake lease is set for a busy or watched bot; the pool renews it before it lapses. */
 export const HOLD_MS = 10 * 60_000;
+/** Far past any box's first word after a wake, a first boot on a slow host included. */
+export const HELLO_MS = 3 * 60_000;
 export const RECONCILE_AWAKE_MS = 30_000;
 export const RECONCILE_ASLEEP_MS = 10 * 60_000;
 
@@ -574,12 +595,21 @@ function urgent(why: WakeReason): boolean {
   return why !== "intent";
 }
 
+function forPerson(why: WakeReason): boolean {
+  return why !== "automation" && why !== "event";
+}
+
 function line(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, behind: "account" | "cell", now: number): { state: CellState; admission: Admission } {
   const at = state.waiting.findIndex((w) => w.machine === machine);
   const existing = at >= 0 ? state.waiting[at]! : null;
-  if (existing && (urgent(existing.why) || !urgent(why))) return { state, admission: { kind: "wait", ahead: aheadOf(state, at), behind } };
+  if (existing && (urgent(existing.why) || !urgent(why))) {
+    const came = forPerson(why) && !forPerson(existing.why);
+    const waiting = came ? state.waiting.with(at, { ...existing, why: "message", warm: warm ?? existing.warm }) : state.waiting;
+    return { state: came ? { ...state, waiting } : state, admission: { kind: "wait", ahead: aheadOf(state, at), behind } };
+  }
   const rest = state.waiting.filter((w) => w.machine !== machine);
-  const entry = { machine, why, warm: warm ?? existing?.warm ?? null, at: existing?.at ?? now };
+  const asks = existing && forPerson(existing.why) ? forPerson(why) ? why : "message" : why;
+  const entry = { machine, why: asks, warm: warm ?? existing?.warm ?? null, at: existing?.at ?? now };
   const place = urgent(why) ? rest.findIndex((w) => !urgent(w.why)) : -1;
   const waiting = place < 0 ? [...rest, entry] : [...rest.slice(0, place), entry, ...rest.slice(place)];
   const next = { ...state, waiting };
@@ -618,7 +648,7 @@ function admitWaiters(state: CellState, perAccountLimit: number, now: number): [
       continue;
     }
     const generation = r.generation + 1;
-    next = withResident(next, { ...r, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false });
+    next = withResident(next, { ...r, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false, unattended: !forPerson(w.why) });
     admitted.push({ machine: r.machine, generation, why: w.why, warm: w.warm });
   }
   return [{ ...next, waiting: kept }, admitted];

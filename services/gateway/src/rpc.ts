@@ -10,7 +10,7 @@ import { FOUNDER, accountId, sessionAccount, type AccountId, type BotId, type Si
 import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
 import { identify, issueBotToken, machineLocator, revokeBot, runtimeIdentity } from "./tokens";
 import { accountPlan, botLimit as planBotLimit, setCap } from "./directory";
-import { type PlanView, planView } from "./meter";
+import { type CheckPermit, type PlanView, planView } from "./meter";
 import { checkoutUrl, polarConfigured, portalUrl } from "./polar";
 
 const MAX_CAP_USD = 500;
@@ -259,6 +259,10 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
 
   async reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold> {
     return machinePool(this.env).reportOwned({ account, bot }, machine.name, report);
+  }
+
+  async countCheck(account: AccountId, bot: BotId): Promise<CheckPermit> {
+    return ledger(this.env, account).check(account, bot, Date.now());
   }
 
   async placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId, session: string): Promise<Placed> {

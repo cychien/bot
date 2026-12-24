@@ -1,5 +1,5 @@
 import type { Recipe, ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
-import type { PlanView } from "./meter";
+import type { CheckPermit, PlanView } from "./meter";
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
 import type { GithubContract, GoogleContract, SlackContract } from "./connector";
@@ -276,6 +276,8 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   wakeMachine(account: AccountId, bot: BotId, machine: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer>;
   /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */
   reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold>;
+  /** Before a check that runs without the bot's machine: counts it, or says why the account has no time left for it. */
+  countCheck(account: AccountId, bot: BotId): Promise<CheckPermit>;
   /** Where a new bot's machine goes, on `provider` (Fly Sprites when absent), answered before its box starts so the
    * Desk records its name first. Refused with `out_of_stock` when no cell of the provider can sell the account a slot. */
   placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId, session: string): Promise<Placed>;

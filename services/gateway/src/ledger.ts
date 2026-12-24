@@ -3,7 +3,7 @@ import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
 import { accountPlan } from "./directory";
-import { HOUR_MS, type MeterState, type PermitAnswer, type WorkInterval, PERMIT_WINDOW_MS, closedHours, overageUsd, periodOf, planOf, reserve as fit } from "./meter";
+import { AROUND_WORK_MS, CHECK_MS, type CheckPermit, HOUR_MS, type MeterState, type PermitAnswer, type WorkInterval, PERMIT_WINDOW_MS, closedHours, overageUsd, periodOf, planOf, reserve as fit } from "./meter";
 import { ingestAwake, polarConfigured } from "./polar";
 
 const AWAKE_RETRY_MS = 10 * 60_000;
@@ -633,12 +633,18 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("UPDATE client_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", Date.now(), id);
   }
 
-  /** Physical uptime is separate from usage. Only rows predating work intervals count toward the plan. */
-  async observed(bot: string, generation: number, fromMs: number, toMs: number): Promise<void> {
-    this.sql.exec(
+  /** Physical uptime is separate from usage: only rows predating work intervals count toward the plan, and for an
+   * `unattended` stretch the seconds around its work (`AROUND_WORK_MS`). */
+  async observed(bot: string, generation: number, fromMs: number, toMs: number, unattended = false): Promise<void> {
+    const { rowsWritten } = this.sql.exec(
       "INSERT INTO awake (bot, generation, from_ms, to_ms, legacy) VALUES (?, ?, ?, ?, 0) ON CONFLICT (bot, generation) DO NOTHING",
       bot, generation, fromMs, toMs,
     );
+    if (unattended && rowsWritten) {
+      const { ms } = this.sql.exec<{ ms: number }>("SELECT COALESCE(SUM(to_ms - from_ms), 0) AS ms FROM work WHERE bot = ? AND generation = ? AND to_ms IS NOT NULL", bot, generation).one();
+      const around = Math.min(AROUND_WORK_MS, toMs - fromMs - ms);
+      if (ms > 0 && around > 0) await this.recordWork({ bot, generation, seq: 0, fromMs: toMs - around, toMs });
+    }
     this.sql.exec("DELETE FROM permits WHERE bot = ? AND from_ms <= ?", bot, toMs);
   }
 
@@ -718,6 +724,26 @@ export class Ledger extends DurableObject<Env> {
     const until = Math.max(now, current?.until_ms ?? now) + granted.seconds * 1000;
     this.sql.exec("INSERT INTO permits (bot, from_ms, until_ms) VALUES (?, ?, ?) ON CONFLICT (bot) DO UPDATE SET until_ms = excluded.until_ms", bot, now, until);
     return { ok: true, until };
+  }
+
+  /** Counts a check that runs without the bot's computer, or says why no time is left for it, just as a wake would. One
+   * that runs while the bot works is part of that work. */
+  async check(account: AccountId, bot: string, now: number): Promise<CheckPermit> {
+    this.sql.exec("INSERT OR IGNORE INTO settings (key, value) VALUES ('account', ?)", account);
+    if (this.sql.exec("SELECT 1 FROM permits WHERE bot = ? AND until_ms > ?", bot, now).toArray().length === 0) {
+      const state = await this.meterState(account, now);
+      const granted = fit(state, planOf(state.plan), CHECK_MS / 1000);
+      if (!granted.ok) return granted;
+    }
+    if (this.sql.exec("SELECT 1 FROM work WHERE bot = ? AND to_ms IS NULL LIMIT 1", bot).toArray().length) return { ok: true };
+    const hour = Math.floor(now / HOUR_MS);
+    this.sql.exec(
+      `INSERT INTO work (bot, generation, seq, from_ms, to_ms) VALUES (?1, 0, ?2, ?3, ?3 + ?4)
+       ON CONFLICT (bot, generation, seq) DO UPDATE SET to_ms = to_ms + ?4`,
+      bot, hour, hour * HOUR_MS, CHECK_MS,
+    );
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(nextHour(now));
+    return { ok: true };
   }
 
   /** Awake seconds per bot within [fromMs, toMs), each stretch clipped to it. */

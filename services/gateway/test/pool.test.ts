@@ -8,6 +8,7 @@ import {
   type CellSettings,
   type CellState,
   DEFAULT_SETTINGS,
+  HELLO_MS,
   HOLD_MS,
   MOVE_AFTER_MS,
   type Resident,
@@ -19,6 +20,7 @@ import {
   left,
   moved,
   movesAt,
+  mute,
   newResident,
   occupied,
   place,
@@ -27,6 +29,7 @@ import {
   refused,
   reported,
   settingsProblems,
+  sleepsAt,
   sparesToMake,
   standing,
   standingChangesAt,
@@ -325,6 +328,62 @@ describe("reports and sleep", () => {
     expect(toSuspend(s, SLEEP, 2, T)).toEqual(["m1", "m2"]);
     expect(toSuspend(s, SLEEP, 1, T - 1)).toEqual(["m1"]);
     expect(toSuspend(s, SLEEP, 0, T - 1)).toEqual([]);
+  });
+
+  it("lets a bot that woke for a routine or an event sleep as soon as its work is done, unless a person came to it", () => {
+    const woken = (why: Parameters<typeof admit>[2]) => admit(cell([resident("a")]), "a", why, null, SLEEP, SHARE, T).state;
+    const says = (s: CellState, seq: number, at: number, over: Partial<LivenessReport> = {}) => reported(s, "a", { ...idleReport(1, seq), ...over }, SLEEP, at).state;
+    const sleepsNow = (s: CellState, at: number) => toSuspend(s, SLEEP, 0, at);
+    for (const why of ["automation", "event"] as const) {
+      const working = says(woken(why), 1, T + 3_000, { busy: ["check"], interactedAt: T - 60_000 });
+      expect(sleepsNow(working, T + 3_000)).toEqual([]);
+      expect(sleepsNow(says(working, 2, T + 4_000, { interactedAt: T - 60_000 }), T + 4_000)).toEqual(["a"]);
+    }
+    const wait = T + 4_000 + SLEEP.idleTimeoutMs;
+    const attended: Record<string, CellState> = {
+      "a person woke it": says(woken("message"), 1, T + 4_000),
+      "a person came while it woke": says(woken("automation"), 1, T + 4_000, { interactedAt: T + 1_000 }),
+      "a person came while it worked": says(says(woken("automation"), 1, T + 3_000, { busy: ["turn"] }), 2, T + 4_000, { interactedAt: T + 3_500 }),
+      "a person opened its screen": says(says(woken("event"), 1, T + 3_000, { busy: ["session", "turn"] }), 2, T + 4_000),
+      "a person asked for it once it was up": says(admit(says(woken("automation"), 1, T + 3_000, { busy: ["turn"] }), "a", "terminal", null, SLEEP, SHARE, T + 3_500).state, 2, T + 4_000),
+    };
+    for (const [why, state] of Object.entries(attended)) {
+      expect(sleepsNow(state, wait - 1), why).toEqual([]);
+      expect(sleepsNow(state, wait + SLEEP.watchWindowMs), why).toEqual(["a"]);
+    }
+  });
+
+  it("knows of a person who asked while the bot's wake for a routine still waited, whoever came first", () => {
+    const full = cell([resident("a"), resident("b", { phase: "running", generation: 1, report: busyReport(1) })], 1);
+    const admitted = (first: "automation" | "intent", second: "automation" | "intent") => {
+      const one = admit(full, "a", first, null, SLEEP, SHARE, T).state;
+      const both = admit(one, "a", second, null, SLEEP, SHARE, T + 1).state;
+      return suspended(both, "b", SHARE, T + 2);
+    };
+    for (const [first, second] of [["automation", "intent"], ["intent", "automation"]] as const) {
+      const done = admitted(first, second);
+      expect(done.admitted).toMatchObject([{ machine: "a", why: "message" }]);
+      expect(done.state.residents.get("a")).toMatchObject({ phase: "waking", unattended: false });
+    }
+    expect(admitted("automation", "automation").state.residents.get("a")).toMatchObject({ phase: "waking", unattended: true });
+  });
+
+  it("holds a bot with nobody there while new software is on its way to it", () => {
+    const r = resident("a", { phase: "running", generation: 1, report: idleReport(1), idleSince: T, unattended: true });
+    expect(sleepsAt(r, SLEEP, new Map())).toBe(T);
+    const updating = new Map([["a", T + 60_000]]);
+    expect(toSuspend(cell([r]), SLEEP, 0, T + 59_999, updating)).toEqual([]);
+    expect(toSuspend(cell([r]), SLEEP, 0, T + 60_000, updating)).toEqual(["a"]);
+    expect(sleepsAt({ ...r, unattended: false }, SLEEP, updating)).toBe(T + SLEEP.idleTimeoutMs);
+  });
+
+  it("names a woken machine whose box never said a word, but not one that runs by itself", () => {
+    const waking = admit(cell([resident("a")]), "a", "message", null, SLEEP, SHARE, T).state;
+    expect(mute(waking, T + HELLO_MS - 1)).toEqual([]);
+    expect(mute(waking, T + HELLO_MS)).toEqual(["a"]);
+    expect(mute(reported(waking, "a", busyReport(1), SLEEP, T + 5_000).state, T + HELLO_MS)).toEqual([]);
+    const byItself = reconcile(cell([resident("a")]), { names: ["a"], running: 1, runningLimit: 2 }, SHARE, T).state;
+    expect(mute(byItself, T + 10 * HELLO_MS)).toEqual([]);
   });
 
   it("trusts the provider's list on a suspending machine only once its suspend is long over", () => {
