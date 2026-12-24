@@ -276,7 +276,6 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .picked .option-mark path { stroke-dashoffset: 0; }
 .card-answer { margin: 0; display: flex; align-items: flex-start; gap: 8px; color: var(--color-ink-2); overflow-wrap: anywhere; }
 .card-answer svg { margin-top: 4px; }
-.card-options .primary { align-self: flex-end; padding: 8px 16px; }
 .card-hint { margin: 0; font-size: 0.8rem; }
 .card.question .card-detail { color: var(--fg); font-size: 0.95rem; }
 .card.change .card-detail { white-space: pre-line; }
@@ -319,7 +318,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   .quiet:hover { background: var(--hover); color: var(--fg); }
   .attach:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
   .menu button:hover:not(:disabled) { background: var(--hover); }
-  .card-options .option:enabled:hover, label.option:hover { border-color: var(--accent); }
+  .card-options .option:hover:not(:disabled, :has(:disabled)) { background: var(--color-line); }
   .model-pick:hover:not(:disabled) { background: var(--hover); }
   button.library-row:hover { background: var(--hover); }
   :is(.danger-link, .danger-text, .danger-hover):hover:not(:disabled) { background: var(--color-bad-soft); color: var(--color-bad-ink); }
@@ -390,9 +389,6 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .jr-gap-l { gap: 16px; }
 .jr-align-end { justify-content: flex-end; }
 .jr-align-between { justify-content: space-between; }
-.jr-row .primary, .jr-row .quiet { padding: 9px 16px; border-radius: 10px; }
-.jr-row .quiet { border: 1px solid var(--line); color: var(--fg); }
-.jr-row button:disabled { opacity: 0.6; }
 .jr-tone-normal { color: var(--fg); }
 .jr-tone-muted { color: var(--muted); }
 .jr-tone-warn { color: var(--danger); }
