@@ -178,7 +178,8 @@ class FeatureFlow(unittest.TestCase):
         self.assertIn("item 6 waits on item 4 (Run it where the user meets it.), item 5 (Review across model families.)", self.todo("done", 6, "--token", self.token(6), ok=False))
 
         self.assertEqual(self.guard("quota", "pick", "--role", "planner", "--avoid", "claude").strip(), "codex:gpt-5.6:high")
-        limit = "Claude usage limit reached. Your limit will reset at 11:59pm."
+        reset = datetime.datetime.now() + datetime.timedelta(hours=2)
+        limit = f"Claude usage limit reached. Your limit will reset at {reset:%I:%M%p}."
         self.hook("PostToolUseFailure", {**self.bash("claude -p --model opus < t.md"), "error": f"Exit code 1\n{limit}"})
         self.assertIn("claude: limited until", self.guard("quota", "status"))
         self.assertIn("claude is limited until", self.denied(self.bash("python3 /x/salvo/scripts/salvo.py run --out /tmp/s claude:opus:high < t.md")))
