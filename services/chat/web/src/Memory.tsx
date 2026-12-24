@@ -7,7 +7,7 @@ import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Field, Input, Textarea } from "./ui/field";
 import { Menu, MenuItem } from "./ui/menu";
-import { CHIP, Group, List, Problem, ROW_PADDING } from "./ui/panel";
+import { Group, List, Problem, ROW_PADDING } from "./ui/panel";
 
 type Entry = Extract<Item, { kind: "memory" }>;
 type Props = {
@@ -54,7 +54,7 @@ export function Memory({ info, offline, busy, problem, apply }: Props) {
   return (
     <Group title="Saved memories" compact>
       {entries.length === 0 ? (
-        <span className={CHIP}>empty</span>
+        <p className="m-0 text-13 leading-5 text-ink-2">Ask this bot to remember a preference. It’ll be available in new chats, even if you switch agents.</p>
       ) : (
         <List>
           {entries.map((entry) => (
@@ -79,6 +79,7 @@ export function Memory({ info, offline, busy, problem, apply }: Props) {
           ))}
         </List>
       )}
+      {entries.length > 0 && <p className="mt-2 mb-0 text-12 leading-4 text-ink-3">Only this bot uses these memories, across all its chats and agents.</p>}
       <Dialog
         open={!!selected}
         onOpenChange={(next) => !next && !busy && setSelected(null)}

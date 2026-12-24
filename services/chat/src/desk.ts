@@ -1437,8 +1437,19 @@ export class Desk extends DurableObject<Env> {
     if (call.tool === "show_card" || call.tool === "update_card") return this.cardTool(bot, turn, call.tool, call.args);
     const result = this.configure(bot, request, requestedChange(call), turn.id.startsWith("c:") ? "ownerChat" : "bot");
     if (result.error) return { ok: false, text: result.error };
-    if (result.unchanged) return { ok: true, text: "This setting already matches. Nothing changed." };
     const applied = this.versions.applied(result.id!)!;
+    if (applied.kind === "memory") {
+      const current = this.versions.currentMemory(bot, applied.key);
+      if (!current || current.change !== applied.id) {
+        return { ok: false, text: "Bucky Memory has changed since this request. Check list_settings and respect the latest edit or deletion." };
+      }
+      if (!result.duplicate && turn.id.startsWith("c:")) {
+        const text = current.body === null ? "Removed from Memory" : "Saved to Memory";
+        this.post({ bot, session: turn.session, turn: turn.id, role: "note", text }, Date.now());
+      }
+      return { ok: true, text: JSON.stringify({ verified: "Bucky Memory", ...current, ...(result.unchanged && { unchanged: true }) }) };
+    }
+    if (result.unchanged) return { ok: true, text: "This setting already matches. Nothing changed." };
     if (applied.kind !== "automation" || !applied.body) return { ok: true, text: changedText(applied, null) };
     // A one-time routine answers where it was asked for.
     this.sql.exec("UPDATE automations SET tab = coalesce(tab, ?) WHERE bot = ? AND id = ? AND trigger_on = 'once'", this.session(turn.session)?.tab ?? null, bot, applied.key);
