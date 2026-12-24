@@ -34,9 +34,9 @@ export interface Automation {
   id: string;
   title: string;
   trigger: Trigger;
-  /** What the bot is told to do, in the account's own words. Empty only when what its check prints is all it is for. */
+  /** What the bot is told to do, in the account's own words. Empty only when what its check finds is all it is for. */
   prompt: string;
-  /** A program the bot's computer runs first, each time: the bot runs only once it prints something. */
+  /** A program that runs first, each time: the bot runs only once it finds something. `onComputer` says where. */
   check?: string;
   /** `new`: every run is a conversation of its own. `linked`: so is each of these, but it starts from `chat` and reports
    * back there. `continue`: one conversation across runs, which for a one-time run is the chat it was asked in. */
@@ -53,6 +53,10 @@ export interface Automation {
 }
 
 export type AutomationBody = Omit<Automation, "id">;
+
+/** A script names its interpreter, and runs on the bot's computer. Any other check is JavaScript for the cloud, which
+ * needs no computer awake. */
+export const onComputer = (check: string): boolean => check.startsWith("#!");
 
 /** What a trigger's times are read against. */
 export interface Clock {
@@ -80,6 +84,8 @@ export interface AutomationRun {
   /** The chat a linked routine belongs to; absent once that is deleted. */
   chat?: { tab: string; title: string };
   check?: { at: number; error: string | null };
+  /** How long its last runs took, on average. */
+  tookMs?: number;
 }
 
 /** `repair`: the run is asked to mend the check too. */
@@ -137,7 +143,7 @@ export function parseAutomation(id: string, input: unknown, clock: Clock = { now
     }
     const repeat = trigger.on === "once" ? "once" : input.alert.repeat ?? (trigger.on === "schedule" ? "change" : "each");
     if (repeat !== "change" && repeat !== "each" && repeat !== "once") return "Choose change, each or once for alert frequency.";
-    // What a check prints is new already, and no run comes in between to say that the condition cleared.
+    // What a check finds is new already, and no run comes in between to say that the condition cleared.
     alert = { when: input.alert.when.trim(), repeat: check && repeat === "change" ? "each" : repeat };
   }
   return {
@@ -427,25 +433,27 @@ function instantOf(w: Wall, zone: string): number {
 const DAY_MS = 86_400_000;
 const HORIZON_DAYS = 366 * 9;
 
+/** `date` names the day by its UTC fields. */
+export function runsOn(cron: Cron, date: Date): boolean {
+  if (!cron.months.has(date.getUTCMonth() + 1)) return false;
+  const day = cron.days.has(date.getUTCDate());
+  const weekday = cron.weekdays.has(date.getUTCDay());
+  return cron.anyDay ? cron.anyWeekday || weekday : cron.anyWeekday ? day : day || weekday;
+}
+
 /** The first minute the cron names in `zone` that is later than `after`, or null if none within nine years. */
 function nextMinute(cron: Cron, zone: string, after: number): number | null {
   const start = wall(after, zone);
   const first = Date.UTC(start.year, start.month - 1, start.day);
   for (let d = 0; d < HORIZON_DAYS; d++) {
     const date = new Date(first + d * DAY_MS);
-    const month = date.getUTCMonth() + 1;
-    if (!cron.months.has(month)) continue;
-    const day = date.getUTCDate();
-    const dayOk = cron.days.has(day);
-    const weekdayOk = cron.weekdays.has(date.getUTCDay());
-    const matches = cron.anyDay && cron.anyWeekday ? true : cron.anyDay ? weekdayOk : cron.anyWeekday ? dayOk : dayOk || weekdayOk;
-    if (!matches) continue;
+    if (!runsOn(cron, date)) continue;
     // Two hours of slack, so a zone's offset change that day cannot skip a minute that is still ahead.
     const floor = d === 0 ? start.hour * 60 + start.minute - 120 : -1;
     for (const hour of cron.hours) {
       for (const minute of cron.minutes) {
         if (hour * 60 + minute < floor) continue;
-        const at = instantOf({ year: date.getUTCFullYear(), month, day, hour, minute }, zone);
+        const at = instantOf({ year: date.getUTCFullYear(), month: date.getUTCMonth() + 1, day: date.getUTCDate(), hour, minute }, zone);
         if (at > after) return at;
       }
     }
@@ -547,14 +555,14 @@ export function runText(run: Pick<ScheduledRun, "automation" | "due" | "missed">
   return `${lead.filter(Boolean).join(" ")}\n\n${prompt || NO_PROMPT}`;
 }
 
-export const NO_PROMPT = "It has no instructions of its own: what its check prints is its whole result.";
+export const NO_PROMPT = "It has no instructions of its own: what its check finds is its whole result.";
 
-/** What the check printed can quote others, so it goes apart from this, as information (`checkInfo`). */
+/** What the check found can quote others, so it goes apart from this, as information (`checkInfo`). */
 export function checkText(check: CheckResult): string {
-  if (check.error === undefined) return "Its check found something: what it printed is attached as information.";
-  const printed = check.output ? "What it printed is attached as information." : "It printed nothing.";
-  const repair = check.repair ? " Then find out why it failed, repair the check with change_setting and try it on this computer. Change nothing if it only failed in passing." : "";
-  return `Its check failed. ${check.error} ${printed} Do its work yourself this time, without the check.${repair}`;
+  if (check.error === undefined) return "Its check found something, which is attached as information.";
+  const said = check.output ? " What it said is attached as information." : "";
+  const repair = check.repair ? " Then find out why it failed, try a repaired check and save it with change_setting. Change nothing if it only failed in passing." : "";
+  return `Its check failed. ${check.error}${said} Do its work yourself this time, without the check.${repair}`;
 }
 
 export function checkInfo(title: string, check: CheckResult): Information[] {

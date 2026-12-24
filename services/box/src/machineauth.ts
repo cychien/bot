@@ -1,6 +1,7 @@
 import type { HarnessId, SessionId } from "../../chat/src/wire.ts";
 import type { MachineAuth, RuntimeLeases, RuntimeScope } from "../../gateway/src/modelauth.ts";
 import type { BoxConfig } from "./config.ts";
+import { freshFetch } from "./freshfetch.ts";
 import { modelBridge } from "./modelbridge.ts";
 import { type ModelWatch, Unreached } from "./outage.ts";
 
@@ -26,7 +27,7 @@ export class GatewayAuth {
   private readonly fetcher: Fetcher;
   private readonly now: () => number;
 
-  constructor(gateway: URL, token: string | (() => string), fetcher: Fetcher = fetch, now: () => number = Date.now) {
+  constructor(gateway: URL, token: string | (() => string), fetcher: Fetcher = freshFetch, now: () => number = Date.now) {
     this.gateway = gateway;
     this.readToken = typeof token === "string" ? () => token : token;
     this.fetcher = fetcher;

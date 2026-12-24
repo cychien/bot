@@ -4,6 +4,7 @@ import { useSessionPages } from "./sessionPages";
 import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
 import { ALERT_LIMIT, type AlertRule, type AutomationBody, type AutomationRun, describeRule, describeSchedule, localTime, onceAt, sendsToInbox } from "../../src/automations";
+import { expectedUsage } from "../../src/usage";
 import { CHECK_LIMIT } from "../../src/wire";
 import { ago, comes } from "./ago";
 import { AddButton, Button } from "./ui/button";
@@ -46,17 +47,21 @@ const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** The bot's automations: routines that run on a schedule or once, and rules that someone else's event sets off. The owner
  * makes and edits routines here; the bot makes rules, and the owner pauses or removes them here. */
-export function Automations({ bot, info, offline, busy, apply, onOpenSession }: {
+export function Automations({ bot, info, offline, busy, error, apply, onOpenSession }: {
   bot: string;
   info: Settings;
   offline: boolean;
   busy: boolean;
+  /** Why the last change did not go through. */
+  error: string | null;
   apply: (change: Change) => Promise<boolean>;
   onOpenSession: (tab: TabView) => void;
 }) {
   const [rule, setRule] = useState<Routine | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  const problem = invalid ?? (failed ? error : null);
   const id = useId();
   const automations = info.items.filter((i): i is Routine => i.kind === "automation");
   const once = automations.flatMap((r) => (r.body.trigger.on === "once" ? [{ routine: r, at: onceAt(r.body.trigger) }] : [])).sort((a, b) => a.at - b.at);
@@ -68,11 +73,17 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
   const saved = draft?.key ? automations.find((r) => r.key === draft.key)?.body : undefined;
   const runOf = (key: string | null | undefined) => info.runs.find((r) => r.id === key);
   const tie = saved?.trigger.on === "schedule" ? tieOf(saved, runOf(draft?.key)) : null;
+  const usage = draft ? expectedUsage({ trigger: triggerOf(draft), prompt: draft.prompt.trim(), check: draft.check.trim() }, runOf(draft.key)?.tookMs) : null;
+
+  function clearProblem() {
+    setInvalid(null);
+    setFailed(false);
+  }
 
   async function save() {
     if (!draft) return;
     const trigger = triggerOf(draft);
-    if (trigger.on === "once" && onceAt(trigger) <= Date.now()) return setProblem("That time has passed. Choose a later one.");
+    if (trigger.on === "once" && onceAt(trigger) <= Date.now()) return setInvalid("That time has passed. Choose a later one.");
     const key = draft.key ?? freshKey(draft.title, new Set(automations.map((i) => i.key)));
     const body: AutomationBody = {
       title: draft.title,
@@ -88,17 +99,17 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
       effort: saved?.effort ?? null,
       enabled: trigger.on === "once" || !draft.paused,
     };
-    await act({ op: "put", item: { kind: "automation", key, body } });
+    await act({ op: "put", item: { kind: "automation", key, body } }, () => setDraft(null));
   }
 
-  async function act(change: Change) {
-    setProblem(null);
-    if (await apply(change)) setDraft(null);
-    else setProblem("Could not save. Check the connection and try again.");
+  async function act(change: Change, close: () => void) {
+    clearProblem();
+    if (await apply(change)) close();
+    else setFailed(true);
   }
 
   function edit(r: Routine) {
-    setProblem(null);
+    clearProblem();
     setDraft(draftOf(r));
   }
 
@@ -115,7 +126,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
             label="New routine"
             disabled={offline}
             onClick={() => {
-              setProblem(null);
+              clearProblem();
               setDraft(blank());
             }}
           />
@@ -158,7 +169,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
                 trail={<AlertIndicator rule={r.body.alert} />}
                 {...detailOf(r, describeRule(r.body.trigger), runOf(r.key))}
                 onClick={() => {
-                  setProblem(null);
+                  clearProblem();
                   setRule(r);
                 }}
                 actions={<Toggle on={r.body.enabled} label={`${r.body.title} runs`} disabled={offline || busy} onChange={(on) => toggle(r, on)} />}
@@ -186,15 +197,9 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
         footer={
           ruleOpen && (
             <>
-              <Button variant="danger-ghost" className="mr-auto" disabled={offline || busy} onClick={async () => {
-                if (await apply({ op: "remove", kind: "automation", key: rule.key })) setRule(null);
-                else setProblem("Could not remove this trigger. Please try again.");
-              }}>Remove</Button>
+              <Button variant="danger-ghost" className="mr-auto" disabled={offline || busy} onClick={() => void act({ op: "remove", kind: "automation", key: rule.key }, () => setRule(null))}>Remove</Button>
               <Button variant="ghost" onClick={() => setRule(null)}>Cancel</Button>
-              <Button variant="primary" loading={busy} disabled={offline} onClick={async () => {
-                if (await apply({ op: "put", item: rule })) setRule(null);
-                else setProblem("Could not save this trigger. Please try again.");
-              }}>Save</Button>
+              <Button variant="primary" loading={busy} disabled={offline} onClick={() => void act({ op: "put", item: rule }, () => setRule(null))}>Save</Button>
             </>
           )
         }
@@ -238,7 +243,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
           draft && (
             <>
               {draft.key && (
-                <Button variant="danger-ghost" className="mr-auto" disabled={busy} onClick={() => void act({ op: "remove", kind: "automation", key: draft.key! })}>
+                <Button variant="danger-ghost" className="mr-auto" disabled={busy} onClick={() => void act({ op: "remove", kind: "automation", key: draft.key! }, () => setDraft(null))}>
                   Remove
                 </Button>
               )}
@@ -310,6 +315,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
             </div>
             <p className="m-0 -mt-2 text-12 text-ink-3">
               {draft.frequency === "custom" ? "Minute, hour, day of month, month, day of week. " : ""}Times are in {draft.timezone}.
+              {usage && <span className="mt-1 block">{usage}{!draft.check.trim() && " Your bot can add a check, so that it runs only when there is something to do."}</span>}
             </p>
             <Field label="What it does" required={!draft.check.trim()} htmlFor={`${id}-prompt`}>
               <Textarea
@@ -317,7 +323,7 @@ export function Automations({ bot, info, offline, busy, apply, onOpenSession }: 
                 rows={5}
                 required={!draft.check.trim()}
                 value={draft.prompt}
-                placeholder={draft.check.trim() ? "Leave this empty to post what the check prints." : "Summarize what came into my inbox overnight, and list what needs an answer today."}
+                placeholder={draft.check.trim() ? "Leave this empty to post what the check finds." : "Summarize what came into my inbox overnight, and list what needs an answer today."}
                 onChange={(e) => setDraft({ ...draft, prompt: e.target.value })}
               />
             </Field>
@@ -364,7 +370,7 @@ function AboutCheck({ prompt, run }: { prompt: string; run: AutomationRun | unde
   const when = past === "now" ? "just now" : `${past} ago`;
   return (
     <>
-      This script runs first. {prompt ? "The bot acts only when it prints something." : "What it prints is the result."}
+      This check runs first. {prompt ? "The bot acts only when it finds something." : "What it finds is the result."}
       {last && (last.error ? <span className="mt-1 block text-bad [overflow-wrap:anywhere]">It failed {when}. {last.error}</span> : ` It last ran ${when}.`)}
     </>
   );

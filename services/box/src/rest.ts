@@ -18,6 +18,9 @@ const DROP_MS = 5_000;
 const CLEAR_MS = 10_000;
 /** The platform looks at a machine's memory every few seconds. */
 const ROOM_MS = 5_000;
+/** Nothing sent or received on a connection for this long: whatever was asked there has its answer. */
+const QUIET_MS = 1_000;
+const ANSWERS_MS = 3_000;
 /** The platform lends a machine little more memory than it uses, and gives gigabytes once less than half a gigabyte is
  * left. */
 const SCARCE_MB = 440;
@@ -115,6 +118,30 @@ export async function dropSpare(memory = readMemory, clear = clearFiles): Promis
 export async function readBack(reads: readonly string[], certificates = CERTIFICATES, read = readAhead): Promise<void> {
   const names = await readdir(certificates).catch(() => []);
   await read([...names.map((name) => join(certificates, name)), ...reads], true);
+}
+
+const connections = () =>
+  new Promise<string>((done) => void execFile("ss", ["-HtnpiO", "state", "established", "( dport = :443 )"], { timeout: DROP_MS }, (_error, listed) => done(listed)));
+const endConnection = (from: string, to: string) => run("sudo", ["-n", "ss", "-K", "-tn", "src", from, "dst", to], DROP_MS);
+
+/** For how long nothing went through a listed connection. */
+const quietFor = (line: string) => Math.min(...["lastsnd", "lastrcv"].map((last) => Number(line.split(` ${last}:`)[1]?.split(" ")[0] ?? QUIET_MS)));
+
+/** Lets the process `pid` finish what it asks other machines, then ends the connections it leaves open: after a long sleep,
+ * whatever it asks first on one would fail. For a launcher from before `freshFetch`, as no release replaces the launcher. */
+export async function endConnections(pid: number, signal: AbortSignal, list = connections, end = endConnection): Promise<void> {
+  const until = Date.now() + ANSWERS_MS;
+  while (!signal.aborted) {
+    const open = (await list()).split("\n").filter((line) => line.includes(`pid=${pid},`));
+    const quiet = open.filter((line) => quietFor(line) >= QUIET_MS);
+    await Promise.all(quiet.map((line) => {
+      const [, , from, to] = line.trim().split(/\s+/);
+      return end(from!, to!);
+    }));
+    const left = until - Date.now();
+    if (quiet.length === open.length || left <= 0) return;
+    await delay(Math.min(left, QUIET_MS - Math.min(...open.map(quietFor))), undefined, { signal }).catch(() => {});
+  }
 }
 
 export interface Harnesses {

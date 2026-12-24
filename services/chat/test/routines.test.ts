@@ -4,7 +4,7 @@ import type { BotId } from "../../gateway/src/identity";
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
 import { backfillInbox } from "../src/inbox";
-import { Box, T0, call, device, fakeWorld, finishSilently, inbox, keepsOneConversation, reset, rows, setNow, tick, type World } from "./harness";
+import { Box, T0, call, device, fakeWorld, finishSilently, inbox, keepsOneConversation, now, reset, rows, setNow, tick, type World } from "./harness";
 import { subscriber } from "./push";
 
 let world: World;
@@ -432,6 +432,21 @@ describe("routines", () => {
     const runs = await rows("SELECT turns.id, sessions.tab FROM turns JOIN sessions ON sessions.id = turns.session WHERE turns.id LIKE 'r:%' ORDER BY turns.queued_at");
     expect(runs.map((r) => r.id)).toEqual([`r:brew-site:morning:${DUE}`, `r:brew-site:morning:${DUE + DAY}`]);
     expect(new Set(runs.map((r) => r.tab)).size).toBe(1);
+  });
+
+  it("tells how long its last runs took", async () => {
+    const box = await linked();
+    await holds(box, (await change("brew-site", morning())).body);
+    await holds(box, (await change("brew-site", { ...morning(), item: { ...morning().item, key: "morning-two" } })).body);
+    for (const [day, took] of [900_000, 1_000, 2_000, 3_000, 4_000, 5_000].entries()) {
+      const seen = box.turns().length;
+      await tick(T0 + day * DAY + 6 * MINUTE - now());
+      for (const { turn, session } of box.turns().slice(seen)) {
+        await box.durable({ t: "started", turn, session: session.id, at: now() });
+        await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Done.", usage: null, at: now() + (turn.includes("two") ? 60_000 : took) });
+      }
+    }
+    expect((await info("brew-site")).runs.map((run) => [run.id, run.tookMs])).toEqual([["morning", 3_000], ["morning-two", 60_000]]);
   });
 
   it("merges the runs a stopped clock missed into one, saying how many", async () => {

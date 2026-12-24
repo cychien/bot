@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { confirmIdle, interacted, livenessReport } from "../src/liveness";
 
-const idle = { turns: 0, asks: 0, checks: 0, box: [], interactedAt: null, answeredAt: null, workDueAt: null };
+const idle = { turns: 0, lost: false, asks: 0, checks: 0, box: [], interactedAt: null, answeredAt: null, workDueAt: null, freezable: false };
 
 describe("the Desk's liveness report", () => {
   it("merges the Desk's turns with the box's own reasons, sorted, and counts seq on", () => {
     expect(livenessReport({ ...idle, turns: 2, box: ["session", "land"] }, 3, null)).toEqual({ generation: 3, seq: 1, busy: ["land", "session", "turn"], interactedAt: null, answeredAt: null, workDueAt: null });
+  });
+
+  it("names the turns of a box that is lost apart from work, as that alone is active time", () => {
+    expect(livenessReport({ ...idle, lost: true }, 3, null)).toMatchObject({ busy: ["lost"] });
   });
 
   it("says nothing new as nothing, and a new generation as a report", () => {
@@ -20,6 +24,12 @@ describe("the Desk's liveness report", () => {
     expect(answered).toMatchObject({ seq: 2, busy: [], answeredAt: 70 });
     expect(livenessReport({ ...idle, answeredAt: 70 }, 1, answered)).toBe(null);
     expect(livenessReport(idle, 1, answered)).toMatchObject({ seq: 3, answeredAt: null });
+  });
+
+  it("carries that the machine may be frozen, which is no news by itself, as a closed link says nothing of it", () => {
+    const freezable = livenessReport({ ...idle, freezable: true }, 1, null)!;
+    expect(freezable).toMatchObject({ freezable: true });
+    expect(livenessReport(idle, 1, freezable)).toBe(null);
   });
 
   it("reads the last report of a Desk from before answers were told as one with none", () => {

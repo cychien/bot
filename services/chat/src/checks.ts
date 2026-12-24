@@ -1,18 +1,24 @@
-// An automation's check is a program its bot wrote, which the bot's computer runs ahead of any model. The run waits here,
-// under the id of the turn it may become, until the check printed something (it starts) or nothing (it ends). An
-// automation's checks go one at a time, as each reads the state the last one left. The program is read as it is sent, so
-// an edit reaches the runs that still wait, and an answer from before the edit counts for nothing.
+// An automation's check is a program its bot wrote, which runs ahead of any model: a script on the bot's computer, or
+// JavaScript in the cloud (cloudChecks.ts), for which that computer sleeps on. The run waits here, under the id of the
+// turn it may become, until the check found something (it starts) or nothing (it ends). An automation's checks go one at
+// a time, as each reads the state the last one left. The program is read as it is sent, so an edit reaches the runs that
+// still wait, and an answer from before the edit counts for nothing.
 import type { ConnectorEvent } from "../../gateway/src/connector";
 import type { Automation, CheckResult, ScheduledRun } from "./automations";
+import type { CheckInput } from "./cloudChecks";
 import type { Standing } from "./rules";
-import { type BoxFrame, type DeskFrame, INFORMATION_LIMIT, type TurnId, cut } from "./wire";
+import { type DeskFrame, INFORMATION_LIMIT, type TurnId, cut } from "./wire";
 
-/** A check that takes the computer down with it is not tried forever. */
+/** A check that takes down what runs it is not tried forever. */
 const TRIES = 4;
 /** One run a day mends a failing check. Short of a whole day, as tomorrow's may fail a little sooner after its time. */
 const REPAIR_MS = 20 * 3600_000;
 
-type Answer = { output: string; state: string; error?: undefined } | { output: string; error: string };
+/** `onComputer`, for the check of an automation `a`. */
+const ON_COMPUTER = "json_extract(a.body, '$.check') LIKE '#!%'";
+const AUTOMATION = "JOIN automations a ON a.bot = c.bot AND a.id = c.automation";
+
+export type Answer = { output: string; state: string; error?: undefined } | { output: string; error: string };
 type Verdict = { run: false } | { run: true; result: CheckResult | null };
 
 export interface WaitingCheck {
@@ -45,8 +51,25 @@ export class Checks {
     return true;
   }
 
+  /** How many wait for the bot's computer. */
   waiting(bot: string): number {
-    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM checks WHERE bot = ?", bot).one().n;
+    return this.sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM checks c ${AUTOMATION} WHERE c.bot = ? AND ${ON_COMPUTER}`, bot).one().n;
+  }
+
+  /** When a schedule needs the bot's computer next. */
+  dueAt(bot: string): number | null {
+    return this.sql.exec<{ at: number | null }>(`SELECT MIN(a.next_due) AS at FROM automations a WHERE a.bot = ? AND a.enabled = 1 AND ifnull(${ON_COMPUTER}, 1)`, bot).one().at;
+  }
+
+  /** The automations with one that the cloud has yet to answer. */
+  inCloud(): { bot: string; automation: string }[] {
+    return this.sql.exec<{ bot: string; automation: string }>(`SELECT DISTINCT c.bot, c.automation FROM checks c ${AUTOMATION} WHERE NOT ${ON_COMPUTER}`).toArray();
+  }
+
+  /** Every check of the bot's that runs in the cloud, by automation. */
+  programs(bot: string): Record<string, string> {
+    const rows = this.sql.exec<{ id: string; program: string }>(`SELECT a.id, json_extract(a.body, '$.check') AS program FROM automations a WHERE a.bot = ? AND a.enabled = 1 AND NOT ${ON_COMPUTER}`, bot);
+    return Object.fromEntries(rows.toArray().map(({ id, program }) => [id, program]));
   }
 
   automations(bot: string): string[] {
@@ -55,29 +78,34 @@ export class Checks {
 
   next(bot: string, automation: string): WaitingCheck | null {
     const row = this.sql.exec<Row>(
-      `SELECT c.*, a.body, a.check_state, a.check_edition FROM checks c JOIN automations a ON a.bot = c.bot AND a.id = c.automation
-       WHERE c.bot = ? AND c.automation = ? ORDER BY c.rowid LIMIT 1`, bot, automation,
+      `SELECT c.*, a.body, a.check_state, a.check_edition FROM checks c ${AUTOMATION} WHERE c.bot = ? AND c.automation = ? ORDER BY c.rowid LIMIT 1`, bot, automation,
     ).toArray()[0];
     return row ? toCheck(row) : null;
   }
 
   ask(check: WaitingCheck, able: boolean): Extract<DeskFrame, { t: "check" }> | { problem: string } {
     if (!able) return { problem: "This computer's software is too old to run checks." };
-    if (check.sent >= TRIES) return { problem: `This computer lost its connection ${TRIES} times while it ran.` };
+    const input = this.tried(check);
+    return input ? { t: "check", id: askId(check), script: check.automation.check!, ...input } : { problem: `This computer lost its connection ${TRIES} times while it ran.` };
+  }
+
+  look(check: WaitingCheck): CheckInput | { problem: string } {
+    return this.tried(check) ?? { problem: `It was cut off ${TRIES} times while it ran.` };
+  }
+
+  /** What the check is given, one more time: null once those are used up. */
+  private tried(check: WaitingCheck): CheckInput | null {
+    if (check.sent >= TRIES) return null;
     this.sql.exec("UPDATE checks SET sent = sent + 1 WHERE id = ?", check.id);
     const { trigger } = check.automation;
-    return {
-      t: "check", id: askId(check), script: check.automation.check!, state: check.state,
-      ...(check.cause && { event: eventFile(check.cause.event) }),
-      ...(trigger.on !== "event" && { timezone: trigger.timezone }),
-    };
+    return { state: check.state, ...(check.cause && { event: eventFile(check.cause.event) }), ...(trigger.on !== "event" && { timezone: trigger.timezone }) };
   }
 
   /** Null for an answer nobody waits for any more. */
-  asked(bot: string, frame: Extract<BoxFrame, { t: "checked" }>): WaitingCheck | null {
-    const [row] = this.sql.exec<{ automation: string }>("SELECT automation FROM checks WHERE bot = ? AND id = ?", bot, frame.id.slice(0, frame.id.lastIndexOf("@"))).toArray();
+  asked(bot: string, id: string): WaitingCheck | null {
+    const [row] = this.sql.exec<{ automation: string }>("SELECT automation FROM checks WHERE bot = ? AND id = ?", bot, id.slice(0, id.lastIndexOf("@"))).toArray();
     const check = row ? this.next(bot, row.automation) : null;
-    return check && askId(check) === frame.id ? check : null;
+    return check && askId(check) === id ? check : null;
   }
 
   /** `answer` is null when the automation has no check any more. */
@@ -100,7 +128,7 @@ export class Checks {
   }
 }
 
-const askId = (check: WaitingCheck) => `${check.id}@${check.edition}`;
+export const askId = (check: WaitingCheck) => `${check.id}@${check.edition}`;
 
 function toCheck(row: Row): WaitingCheck {
   return {

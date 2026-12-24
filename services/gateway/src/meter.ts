@@ -28,6 +28,12 @@ export function planOf(id: string): PlanLimits {
   return Object.hasOwn(PLANS, id) ? PLANS[id as PlanId] : PLANS.free;
 }
 
+/** A computer that woke for a routine or an event, with nobody there, runs for that work alone, so the seconds it takes
+ * to start and to sleep again count with it, up to this much a time: what takes longer is Bucky's to bear. */
+export const AROUND_WORK_MS = 10_000;
+/** What a check counts that runs without the bot's computer. */
+export const CHECK_MS = 1_000;
+
 /** How much awake time one permit holds, and how long before its end the pool renews it. */
 export const PERMIT_WINDOW_MS = 15 * 60_000;
 export const RENEW_BEFORE_MS = 60_000;
@@ -77,6 +83,7 @@ export type Refusal = { reason: "plan_limit" | "monthly_cap"; message: string };
 export type Reservation = { ok: true; seconds: number } | ({ ok: false } & Refusal);
 /** A permit the Ledger recorded: the bot may stay awake until `until` before the pool asks again. */
 export type PermitAnswer = { ok: true; until: number } | ({ ok: false } & Refusal);
+export type CheckPermit = { ok: true } | ({ ok: false } & Refusal);
 
 const hours = (seconds: number) => `${Math.round(seconds / 3600)} active hours`;
 const usd = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;

@@ -37,10 +37,11 @@ import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { openReplyFile, turnContent } from "./attachments.ts";
 import { attachFile, sendFile } from "./artifacts.ts";
+import { freshFetch } from "./freshfetch.ts";
 import { type BuckyAnswer, type BusyReason, type DeskFrame, type HarnessId, type ModelOption, type SessionRef, type SetupReport, locale } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
 import { mayRestart } from "./processes.ts";
-import { getReady } from "./rest.ts";
+import { endConnections, getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 import { Companion } from "./companion/companion.ts";
 import { OwnerChrome } from "./companion/ownerchrome.ts";
@@ -141,7 +142,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       // A new bundle can change an ability's steps or config: look again, which runs the steps marked auto.
       for (const held of installedAbilities(syncPaths(home, config.home).manifest)) void checkSetup(held.install.id, { run: false, target: null });
     },
-    fetch,
+    freshFetch,
     { skit: config.skit, skitState, checkout: config.checkout, packages, run: runCommand },
   );
   const runners = new LibraryWatch(config.land.runnerJson, () => link.redial());
@@ -213,6 +214,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     await desktop.rest().catch((error) => console.error("box: desktop:", error));
     await getReady(supervisor, signal);
     if (!signal.aborted) await gatewayAuth?.leave();
+    if (retire) await endConnections(process.ppid, signal);
     resting = null;
     link.sendOffer({ t: "rested", ...((await mayRestart(supervisor.pids())) ? { restartable: true } : {}) });
   };
@@ -337,7 +339,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     (frame) => link.emit(frame),
     (call) => track(call.tool === "setup"
       ? setupTool((call.args ?? {}) as Record<string, unknown>)
-      : forward(config.desk, config.botToken, call).then(answer => openReplyFile(config, answer))),
+      : forward(config.desk, config.botToken, call, freshFetch).then(answer => openReplyFile(config, answer))),
     (turn, path) => track(attachFile(config, turn, path)),
     {
       open: (session, url) => {

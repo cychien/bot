@@ -9,6 +9,7 @@ import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { ContractError, landingPath, readApp, readTestValues, resolveEnvironment, type AppContract, type Target, type TreeSource } from "./app.ts";
 import { ConfigError, spriteIdentity } from "../config.ts";
+import { freshFetch } from "../freshfetch.ts";
 import { Jail, JAIL_FAILED, SPEC_VERSION, type ServeSpec, type ServiceTask, type Visit } from "./jail.ts";
 import { draftService, hostOf, LABEL_MAX, NameError, parseService, repoKey, serviceNames, serviceUrl, type Host, type ServiceName } from "./names.ts";
 import { Platform, runFile, type Registered } from "./platform.ts";
@@ -505,7 +506,7 @@ export function connect(agents: string = join(homedir(), ".agents"), env = proce
     host: hostOf(identity.url),
     state,
     jail: new Jail(join(dirname(fileURLToPath(import.meta.url)), "jail.sh"), state.tasksDir),
-    platform: new Platform({ spriteEnv: identity.spriteEnv, sprite: identity.sprite, gateway, run: runFile, fetch }),
+    platform: new Platform({ spriteEnv: identity.spriteEnv, sprite: identity.sprite, gateway, run: runFile, fetch: freshFetch }),
     testValuesDir: join(agents, "preview", "test-values"),
     probe: probeLocal,
     archive: archiveOf,

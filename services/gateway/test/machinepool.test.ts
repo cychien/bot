@@ -463,17 +463,186 @@ describe("the machine pool against Sprites", () => {
     expect(await ledger(env as unknown as Env).awakeSeconds(start, now)).toEqual([{ bot: "garden", seconds: 38 }]);
   });
 
-  it("meters an automation's check like a turn, and none of the time around it", async () => {
+  describe("with nobody there", () => {
+    const start = monthOf(Date.now()).end + 24 * 3600_000;
+    let clock: ReturnType<typeof vi.spyOn>;
+    const at = (seconds: number) => void clock.mockReturnValue(start + seconds * 1000);
+    const says = (generation: Generation, seq: number, over: Partial<LivenessReport> = {}) => pool().report(who("garden"), ref("garden"), report(generation, seq, { freezable: true, ...over }));
+    const used = async () => (await ledger(env as unknown as Env).meterState(FOUNDER, Date.now())).usedSeconds;
+    /** The suspend ends at `seconds`. */
+    const asleep = async (seconds: number) => {
+      await vi.waitFor(() => expect(fly.stopping.has("bot-garden")).toBe(true));
+      at(seconds);
+      fly.asleep("bot-garden");
+      await vi.waitFor(async () => expect((await pool().view()).cells[0]!.residents[0]!.phase).toBe("asleep"));
+    };
+    beforeEach(() => {
+      clock = vi.spyOn(Date, "now").mockReturnValue(start);
+      fly.slow = true;
+    });
+
+    it("sleeps right after a routine's work, and counts its start and its falling asleep with it", async () => {
+      await pool().wake(who("garden"), ref("garden"), "automation", null);
+      at(3);
+      await says(1, 1, { busy: ["turn", "session"], interactedAt: start - 60_000 });
+      at(4);
+      expect(await says(1, 2, { interactedAt: start - 60_000 })).toEqual({ generation: 1, held: false });
+      await asleep(7);
+      expect(await used()).toBe(7);
+    });
+
+    it("gives a box that a freeze would hurt time to close its connections, at no active time", async () => {
+      const older = { freezable: undefined };
+      await pool().wake(who("garden"), ref("garden"), "automation", null);
+      at(3);
+      await says(1, 1, { busy: ["check"], ...older });
+      at(4);
+      await says(1, 2, older);
+      at(13);
+      await runDurableObjectAlarm(pool());
+      expect(fly.status.get("bot-garden")).toBe("running");
+      at(14);
+      const sleeping = runDurableObjectAlarm(pool());
+      await asleep(17);
+      await sleeping;
+      expect(await used()).toBe(7);
+    });
+
+    it("bears a slow start itself, and a wake whose work never came", async () => {
+      await pool().wake(who("garden"), ref("garden"), "event", null);
+      at(40);
+      await says(1, 1, { busy: ["turn"] });
+      at(45);
+      await says(1, 2);
+      await asleep(65);
+      expect(await used()).toBe(15);
+      at(100);
+      await pool().wake(who("garden"), ref("garden"), "automation", null);
+      at(103);
+      await says(2, 3);
+      await asleep(106);
+      expect(await used()).toBe(15);
+    });
+
+    it("counts only the work once a person came, and sleeps after the usual idle time, even across a restart", async () => {
+      await pool().wake(who("garden"), ref("garden"), "automation", null);
+      at(3);
+      await says(1, 1, { busy: ["turn"] });
+      at(5);
+      await says(1, 2, { busy: ["turn"], interactedAt: start + 5_000 });
+      await reload();
+      at(20);
+      await says(1, 3, { interactedAt: start + 5_000 });
+      at(29);
+      await runDurableObjectAlarm(pool());
+      expect(fly.status.get("bot-garden")).toBe("running");
+      at(30);
+      const sleeping = runDurableObjectAlarm(pool());
+      await asleep(33);
+      await sleeping;
+      expect(await used()).toBe(17);
+    });
+
+    it("waits for new software on its way, no longer than two minutes for a release and at no active time", async () => {
+      fly.slow = false;
+      const phase = (phase: string) => pool().runtimeReport(who("garden"), "bot-garden", { revision: 7, phase, box: null, claude: null, codex: null } as never);
+      const run = async (generation: Generation, from: number) => {
+        at(from);
+        await pool().wake(who("garden"), ref("garden"), "automation", null);
+        await says(generation, generation * 2, { busy: ["check"] });
+        at(from + 1);
+        await phase("downloading");
+        await says(generation, generation * 2 + 1);
+      };
+      await run(1, 0);
+      at(30);
+      await runDurableObjectAlarm(pool());
+      expect(fly.status.get("bot-garden")).toBe("running");
+      await phase("current");
+      await vi.waitFor(() => expect(fly.status.get("bot-garden")).toBe("suspended"));
+      expect(await used()).toBe(1);
+      await run(2, 60);
+      at(120);
+      await runDurableObjectAlarm(pool());
+      expect(fly.status.get("bot-garden")).toBe("running");
+      at(121);
+      await runDurableObjectAlarm(pool());
+      expect(fly.status.get("bot-garden")).toBe("suspended");
+      await run(3, 300);
+      await vi.waitFor(() => expect(fly.status.get("bot-garden")).toBe("suspended"));
+    });
+
+    it("asks a Desk that says busy again only after a while", async () => {
+      idleAnswer = "busy";
+      await pool().wake(who("garden"), ref("garden"), "automation", null);
+      await says(1, 1, { busy: ["check"] });
+      await says(1, 2);
+      await vi.waitFor(() => expect(confirms).toEqual(["garden"]));
+      at(9);
+      await runDurableObjectAlarm(pool());
+      expect(confirms).toEqual(["garden"]);
+      at(10);
+      await runDurableObjectAlarm(pool());
+      expect(confirms).toEqual(["garden", "garden"]);
+      expect(fly.status.get("bot-garden")).toBe("running");
+    });
+  });
+
+  it("puts a woken machine whose box never says a word back to sleep, whatever its Desk waits for, at no active time", async () => {
     const start = monthOf(Date.now()).end + 24 * 3600_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    idleAnswer = "busy";
     await pool().wake(who("garden"), ref("garden"), "automation", null);
-    await pool().report(who("garden"), ref("garden"), report(1, 1, { busy: ["settings"] }));
-    clock.mockReturnValue(start + 2_000);
-    expect(await pool().report(who("garden"), ref("garden"), report(1, 2, { busy: ["check"] }))).toEqual({ generation: 1, held: true });
-    clock.mockReturnValue(start + 5_000);
-    await pool().report(who("garden"), ref("garden"), report(1, 3));
-    clock.mockReturnValue(start + 60_000);
-    expect(await ledger(env as unknown as Env).meterState(FOUNDER, Date.now())).toMatchObject({ usedSeconds: 3, runningSeconds: 0 });
+    clock.mockReturnValue(start + 3 * 60_000 - 1);
+    await runDurableObjectAlarm(pool());
+    expect(fly.status.get("bot-garden")).toBe("running");
+    clock.mockReturnValue(start + 3 * 60_000);
+    await runDurableObjectAlarm(pool());
+    expect(fly.status.get("bot-garden")).toBe("suspended");
+    expect(confirms).toEqual([]);
+    expect(await ledger(env as unknown as Env).meterState(FOUNDER, Date.now())).toMatchObject({ usedSeconds: 0, heldSeconds: 0 });
+  });
+
+  it("counts a check that ran without the computer as a second, none while the bot works, and refuses it once the hours are used", async () => {
+    const start = monthOf(Date.now()).end + 24 * 3600_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const book = ledger(env as unknown as Env, DANA);
+    await danaOn("free", null, 15 * 3600 - 3);
+    const used = async () => (await book.meterState(DANA, Date.now())).usedSeconds - (15 * 3600 - 3);
+    expect(await book.check(DANA, "garden", Date.now())).toEqual({ ok: true });
+    expect(await book.check(DANA, "garden", Date.now())).toEqual({ ok: true });
+    expect(await used()).toBe(2);
+    await book.recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: start, toMs: null });
+    expect(await book.check(DANA, "garden", Date.now())).toEqual({ ok: true });
+    expect(await used()).toBe(2);
+    clock.mockReturnValue(start + 3600_000);
+    await book.recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: start, toMs: start });
+    expect(await book.check(DANA, "garden", Date.now())).toEqual({ ok: true });
+    expect(await used()).toBe(3);
+    expect(await book.check(DANA, "garden", Date.now())).toMatchObject({ ok: false, reason: "plan_limit" });
+    expect(await used()).toBe(3);
+  });
+
+  it("counts a routine's stretch once, though a pool that restarted at its end reports it again", async () => {
+    const start = monthOf(Date.now()).end + 24 * 3600_000;
+    vi.spyOn(Date, "now").mockReturnValue(start + 20_000);
+    const book = ledger(env as unknown as Env, DANA);
+    await danaOn("free", null, 0);
+    await book.recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: start + 3_000, toMs: start + 4_000 });
+    await book.observed("garden", 1, start, start + 7_000, true);
+    await book.observed("garden", 1, start, start + 9_000, true);
+    expect((await book.meterState(DANA, Date.now())).usedSeconds).toBe(7);
+  });
+
+  it("refuses such a check when a wake would be refused too, and never to a bot whose computer is up", async () => {
+    const start = monthOf(Date.now()).end + 24 * 3600_000;
+    vi.spyOn(Date, "now").mockReturnValue(start);
+    const book = ledger(env as unknown as Env, DANA);
+    await danaOn("free", null, 15 * 3600 - 600);
+    expect(await book.permit(DANA, "garden", start)).toEqual({ ok: true, until: start + 600_000 });
+    expect(await book.permit(DANA, "shop", start)).toMatchObject({ ok: false, reason: "plan_limit" });
+    expect(await book.check(DANA, "shop", start)).toMatchObject({ ok: false, reason: "plan_limit" });
+    expect(await book.check(DANA, "garden", start)).toEqual({ ok: true });
   });
 
   it("stays awake for a minute after an answer still in front, at no active time, and sleeps as soon as the person leaves", async () => {

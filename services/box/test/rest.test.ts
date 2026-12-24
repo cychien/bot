@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { getHeapStatistics } from "node:v8";
-import { type Ballast, type Memory, dropSpare, dropUnused, getReady, giveBack, makeRoom, memoryOf, readBack } from "../src/rest.ts";
+import { type Ballast, type Memory, dropSpare, dropUnused, endConnections, getReady, giveBack, makeRoom, memoryOf, readBack } from "../src/rest.ts";
 
 const never = new AbortController().signal;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -32,6 +32,48 @@ function machine({ available = 750, used = 870, files = 0, mapped = 0, lateMs = 
   };
   return { memory, take, seen, held: () => ballast };
 }
+
+describe("connections", () => {
+  const line = (pid: number, from: string, to: string, lastsnd: number, lastrcv: number) =>
+    `0      0      ${from}    ${to} users:(("node-MainThread",pid=${pid},fd=21)) cubic wscale:13,7 rto:208 rtt:6.612/10.834 busy:44ms lastsnd:${lastsnd} lastrcv:${lastrcv} lastack:${lastrcv} pacing_rate 33584872bps minrtt:1.305\n`;
+  const [FROM, TO, FROM6, TO6] = ["172.16.8.206:58228", "172.66.0.218:443", "[2605:4c40::2]:40312", "[2606:4700::1111]:443"];
+
+  test("of one process end before a sleep, and those of no other", async () => {
+    const ended: string[][] = [];
+    const listed = line(2585, FROM, TO, 1_780, 1_728) + line(25850, FROM, TO, 1_780, 1_728) + line(2585, FROM6, TO6, 1_900, 1_010);
+    await endConnections(2585, never, async () => listed, async (...connection) => void ended.push(connection));
+    assert.deepEqual(ended, [[FROM, TO], [FROM6, TO6]]);
+  });
+
+  test("end once their last answer is in, not before", async () => {
+    const seen = [line(1, FROM, TO, 276, 276), line(1, FROM, TO, 904, 4), line(1, FROM, TO, 1_900, 1_000)];
+    let looks = 0;
+    let endedAt = 0;
+    await endConnections(1, never, async () => seen[looks++]!, async () => void (endedAt = looks));
+    assert.deepEqual([looks, endedAt], [3, 3]);
+  });
+
+  test("stay while something still comes in, which holds the sleep only for a while", async () => {
+    const from = Date.now();
+    let looks = 0;
+    await endConnections(1, never, async () => (looks++, line(1, FROM, TO, 9_000, 3)), async () => assert.fail("ended a download"));
+    assert(Date.now() - from < 4_000);
+    assert(looks < 20, `${looks} looks`);
+  });
+
+  test("hold up no work that comes meanwhile", async () => {
+    const from = Date.now();
+    await endConnections(1, AbortSignal.timeout(100), async () => line(1, FROM, TO, 9_000, 3), async () => assert.fail("ended one"));
+    assert(Date.now() - from < 900);
+  });
+
+  test("stay once work comes, and where the machine cannot list them", async () => {
+    const keep = async () => assert.fail("ended one");
+    await endConnections(1, AbortSignal.abort(), async () => line(1, FROM, TO, 1_780, 1_728), keep);
+    await endConnections(1, never, async () => "", keep);
+    await endConnections(process.pid, never);
+  });
+});
 
 describe("memory", () => {
   const meminfo = "MemTotal:        8154112 kB\nMemFree:          696320 kB\nMemAvailable:     768000 kB\nCached:           378000 kB\nActive(file):     307200 kB\nInactive(file):   102400 kB\nMapped:           204800 kB\n";

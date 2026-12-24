@@ -122,8 +122,10 @@ async function machine(t: TestContext, mode: "update" | "broken" | "corrupt" | "
   let refusedAtStartup = false;
   const desk = await FakeDesk.start(token);
   if (mode === "session") desk.caps = ["pool", "resumed"];
+  const connections: (string | undefined)[] = [];
   const gateway = createServer(async (req, res) => {
     const path = "/v1/machine/runtime";
+    connections.push(req.headers.connection);
     if (req.url === "/v1/machine/session" && req.headers.authorization === "Bearer " + locator) {
       if (!refusedAtStartup) {
         refusedAtStartup = true;
@@ -176,9 +178,19 @@ Date.now = () => clock() + (existsSync(${JSON.stringify(slept)}) ? ${NAP_MS} : 0
 `);
   /** What a nap looks like from inside: every process carries on, and the clock has jumped. */
   const resume = () => writeFileSync(slept, "");
+  /** The launcher seems to have one connection open, and what root is asked to do is only written down. */
+  const bin = join(home, "bin");
+  const asRoot = join(home, "sudo.log");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ss"), `#!/bin/sh
+echo "0 0 10.0.0.2:5555 1.1.1.1:443 users:((\\"node\\",pid=$(ps -o ppid= -p $PPID | tr -d ' '),fd=9)) lastsnd:1780 lastrcv:1728 lastack:1728"
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "sudo"), `#!/bin/sh
+printf '%s\\n' "$*" >> ${JSON.stringify(asRoot)}
+`, { mode: 0o755 });
   const env = {
     NODE_OPTIONS: "--import=" + pathToFileURL(join(home, "clock.mjs")).href,
-    PATH: process.env.PATH, HOME: home, BOT_TOKEN: mode === "session" ? locator : token, CLAUDE_CODE_OAUTH_TOKEN: "fake",
+    PATH: bin + ":" + process.env.PATH, HOME: home, BOT_TOKEN: mode === "session" ? locator : token, CLAUDE_CODE_OAUTH_TOKEN: "fake",
     FAKE_CLAUDE_LOG: join(home, "claude.log"), FAKE_CLAUDE_STATE: home,
     FAKE_CODEX_LOG: join(home, "codex.log"), FAKE_CODEX_STATE: home,
     BOX_MANAGED: "1",
@@ -209,7 +221,7 @@ Date.now = () => clock() + (existsSync(${JSON.stringify(slept)}) ? ${NAP_MS} : 0
   });
   const until = (phase: Report["phase"]) => desk.until(phase, () => reports.some((r) => r.phase === phase));
   await desk.until("started", () => desk.of("one").some((f) => f.t === "started"));
-  return { desk, reports, until, turn, home, child, codex, claude, box, target, doorbellPort, resume, issued: () => sessionsIssued };
+  return { desk, reports, until, turn, home, child, codex, claude, box, target, doorbellPort, resume, issued: () => sessionsIssued, connections, asRoot: () => readFileSync(asRoot, "utf8").trim().split("\n") };
 }
 
 test("a managed launcher retries a failed startup lease and keeps its session out of the CLI", async t => {
@@ -252,6 +264,22 @@ test("a machine whose session ran out in its sleep is back on the link with a ne
   await desk.until("the link", () => desk.connections === 2, 700);
   await desk.until("its hello", () => desk.frames.filter(frame => frame.t === "hello").length === 2);
   assert.equal(desk.frames.findLast(frame => frame.t === "hello")!.resumed, true);
+});
+
+test("a launcher and its box close the connection after each answer, as a sleep would leave an open one dead", async (t) => {
+  const { desk, until, connections } = await machine(t, "session");
+  await until("current");
+  await desk.until("the first turn", () => !!desk.finished("one"));
+  assert(connections.length >= 4, `${connections.length} requests`);
+  assert.deepEqual([...new Set(connections)], ["close"]);
+});
+
+test("a managed box ends what its launcher keeps open before it says that the machine may sleep", async (t) => {
+  const { desk, asRoot } = await machine(t, "session");
+  await desk.until("the first turn", () => !!desk.finished("one"));
+  desk.send({ t: "rest" });
+  await desk.until("rested", () => desk.frames.some((frame) => frame.t === "rested"));
+  assert.deepEqual(asRoot().filter((line) => line.includes("ss -K")), ["-n ss -K -tn src 10.0.0.2:5555 dst 1.1.1.1:443"]);
 });
 
 test("box downloads during work and switches only after the autonomous result and journal acks", async (t) => {

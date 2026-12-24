@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadConfig } from "../config.ts";
+import { freshFetch } from "../freshfetch.ts";
 import { Doorbell } from "../link.ts";
 import { MachineSession } from "./session.ts";
 import type { SessionRef } from "../../../chat/src/wire.ts";
@@ -67,14 +68,14 @@ function status(phase: Phase) {
   const { box, claude, codex } = state.active;
   const body = JSON.stringify({ revision: lastRevision, phase, box, claude, codex } satisfies Report);
   reports = reports.then(async () => {
-    const response = await fetch(endpoint, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body, redirect: "error", signal: AbortSignal.timeout(8000) });
+    const response = await freshFetch(endpoint, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body, redirect: "error", signal: AbortSignal.timeout(8000) });
     await response.body?.cancel();
     if (!response.ok) throw new Error("HTTP " + response.status);
   }).catch((e) => console.error("runtime: report", e.message));
 }
 
 async function target(): Promise<Release | null> {
-  const response = await fetch(endpoint, { headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const response = await freshFetch(endpoint, { headers, redirect: "error", signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw new Error("Runtime lookup failed: " + response.status);
   const data = await response.json();
   return data === null ? null : release(data);
@@ -94,7 +95,7 @@ async function stage(r: Release): Promise<Candidate> {
   const active = state.active;
   const box = active.box !== r.box.version;
   const main = box ? await install(slots, "box", r.box, () =>
-    fetch(endpoint.href + "/" + r.box.digest, { headers, redirect: "error", signal: AbortSignal.timeout(60_000) })) : active.main;
+    freshFetch(endpoint.href + "/" + r.box.digest, { headers, redirect: "error", signal: AbortSignal.timeout(60_000) })) : active.main;
   const paths = { ...active.paths };
   const next = { ...active, revision: r.revision, main, paths, box: r.box.version };
   const changed: Cli[] = [];
@@ -104,7 +105,7 @@ async function stage(r: Release): Promise<Candidate> {
     if (paths[id] === join(slots, id + "-" + pin.digest, id)) continue;
     if (process.platform !== "linux" || process.arch !== "x64") throw new Error("This release requires Linux x64");
     paths[id] = await install(slots, id, pin, () =>
-      fetch(tarball(id, pin.version), { redirect: "error", signal: AbortSignal.timeout(300_000) }));
+      freshFetch(tarball(id, pin.version), { redirect: "error", signal: AbortSignal.timeout(300_000) }));
     next[id] = pin.version;
     changed.push(id);
   }

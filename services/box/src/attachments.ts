@@ -5,6 +5,7 @@ import { lstat, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { attachmentRefs, type AttachmentRef, type BuckyAnswer } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "./config.ts";
+import { freshFetch } from "./freshfetch.ts";
 
 export type UserBlock =
   | { type: "text"; text: string }
@@ -21,7 +22,7 @@ export function attachmentsUrl(desk: URL, key: string): string {
 
 type FileConfig = Pick<BoxConfig, "desk" | "botToken" | "project">;
 
-export async function openReplyFile(config: FileConfig, answer: BuckyAnswer, fetcher: typeof fetch = fetch): Promise<BuckyAnswer> {
+export async function openReplyFile(config: FileConfig, answer: BuckyAnswer, fetcher: typeof fetch = freshFetch): Promise<BuckyAnswer> {
   if (!answer.attachment) return answer;
   try {
     const { path, bytes } = await downloadAttachment(config, answer.attachment, fetcher);
@@ -31,7 +32,7 @@ export async function openReplyFile(config: FileConfig, answer: BuckyAnswer, fet
   }
 }
 
-async function downloadAttachment(config: FileConfig, ref: AttachmentRef, fetcher: typeof fetch = fetch) {
+async function downloadAttachment(config: FileConfig, ref: AttachmentRef, fetcher: typeof fetch = freshFetch) {
   if (!attachmentRefs([ref]) || /[/\\\x00-\x1f]/.test(ref.name) || ref.name === "." || ref.name === "..") throw new Error("invalid attachment");
   const response = await fetcher(attachmentsUrl(config.desk, ref.key), {
     headers: { authorization: `Bearer ${config.botToken}` }, redirect: "error", signal: AbortSignal.timeout(60_000),
@@ -58,7 +59,7 @@ export async function turnContent(
   config: FileConfig,
   text: string,
   refs: AttachmentRef[],
-  fetcher: typeof fetch = fetch,
+  fetcher: typeof fetch = freshFetch,
 ): Promise<UserBlock[]> {
   const lines: string[] = [];
   const images: UserBlock[] = [];
