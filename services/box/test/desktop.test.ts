@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { ASKED_MS, CDP_PORT, Desktop, KEEP_MS, driven, guard } from "../src/desktop/desktop.ts";
+import { ASKED_MS, CDP_PORT, Desktop, KEEP_MS, PROXY_PORT, driven, guard } from "../src/desktop/desktop.ts";
 import { FILL, RESTORE } from "../src/desktop/look.ts";
 import { FakeSystem } from "./desktop.ts";
 
@@ -135,8 +135,8 @@ describe("Desktop", () => {
   });
 
   test("opens a page and tells what it shows", async () => {
-    system.page = { url: "https://example.com/", title: "Example", status: 403, text: "Blocked", loaded: true };
-    assert.deepEqual(await desktop.browse("https://example.com/"), system.page);
+    system.page = { url: "https://example.com/", title: "Example", status: 403, text: "Blocked", loaded: true, error: null, checking: false, since: 1 };
+    assert.deepEqual(await desktop.browse("https://example.com/"), { id: "tab", page: system.page });
     assert.deepEqual(system.did.at(-1), ["tidy"]);
   });
 
@@ -291,8 +291,8 @@ describe("Desktop", () => {
   });
 });
 
-test("the kernel keeps other users off Chrome's debugging port", () => {
-  assert.match(guard(1000), new RegExp(`tcp dport ${CDP_PORT} meta skuid != 1000 reject`));
+test("the kernel keeps other users off Chrome's debugging port and its way to the owner's computer", () => {
+  assert.match(guard(1000), new RegExp(`tcp dport \\{ ${CDP_PORT}, ${PROXY_PORT} \\} meta skuid != 1000 reject`));
 });
 
 test("reads from the table of connections whether a program drives Chrome", () => {
@@ -301,5 +301,7 @@ test("reads from the table of connections whether a program drives Chrome", () =
   assert.equal(driven(table("2406", "06")), false);
   assert.equal(driven(table("0050", "01")), false);
   assert.equal(driven(""), false);
+  assert.equal(driven(table("2406", "01"), 1), false);
+  assert.equal(driven(`${table("2406", "01")}\n${table("2406", "01")}`, 1), true);
 });
 

@@ -12,28 +12,50 @@ export interface Page {
   /** How its text begins. */
   text: string;
   loaded: boolean;
+  /** Chrome's own word for what kept a server from answering, such as ERR_CONNECTION_RESET. */
+  error: string | null;
+  /** The site still looks at whether a person is there, and may open by itself. */
+  checking: boolean;
+  /** When it began, which tells it from the page before it at the same address. */
+  since: number;
 }
+
+/** What a site answers that does not want this visitor. */
+const REFUSALS = new Set([403, 429, 503, 999]);
+/** How a connection ends where a site drops it instead. */
+const DROPS = new Set(["ERR_CONNECTION_RESET", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_TIMED_OUT", "ERR_TIMED_OUT", "ERR_EMPTY_RESPONSE", "ERR_HTTP2_PROTOCOL_ERROR"]);
+
+export const refused = ({ status, error }: Page) => REFUSALS.has(status ?? 0) || DROPS.has(error ?? "");
 
 export interface Tab {
   id: string;
   webSocketDebuggerUrl: string;
 }
 
+/** Null for what is not there yet. */
+export interface Opened {
+  id: string | null;
+  page: Page | null;
+}
+
 /** Chrome opens its pages again whenever it starts, and each takes about 100 MB. */
 const KEPT = 8;
-const LOAD_MS = 8_000;
-const LOOK_MS = 150;
+export const LOAD_MS = 8_000;
+export const LOOK_MS = 150;
 const ANSWER_MS = 1_000;
 const TITLE_LIMIT = 200;
 const TEXT_LIMIT = 300;
 
 /** A new tab is a blank page first. */
-const SHOWN = `({
+export const SHOWN = `({
   url: location.href.split(/[?#]/)[0],
   title: document.title.slice(0, ${TITLE_LIMIT}),
   status: performance.getEntriesByType("navigation")[0]?.responseStatus || null,
   text: (document.body?.innerText ?? "").replace(/\\s+/g, " ").trim().slice(0, ${TEXT_LIMIT}),
   loaded: document.readyState === "complete" && location.href !== "about:blank",
+  error: location.protocol === "chrome-error:" ? document.querySelector(".error-code")?.textContent || null : null,
+  checking: "_cf_chl_opt" in window && !document.querySelector(".cf-error-details, #cf-error-details"),
+  since: performance.timeOrigin,
 })`;
 
 /** Its open pages, the one used last first. None while it is not running. */
@@ -46,18 +68,19 @@ export async function tabs(port: number): Promise<Tab[]> {
   }
 }
 
-/** The page of the tab opened since `before`, once it has loaded or had the time to. */
-export async function opened(port: number, before: readonly Tab[], now: () => number = Date.now): Promise<Page | null> {
+/** The tab opened since `before`, and its page once that has loaded or had the time to. */
+export async function opened(port: number, before: readonly Tab[], now: () => number = Date.now): Promise<Opened> {
   const known = new Set(before.map(({ id }) => id));
   const until = now() + LOAD_MS;
+  let tab: Tab | undefined;
   let page: Page | null = null;
   while (now() < until) {
-    const tab = (await tabs(port)).find(({ id }) => !known.has(id));
+    tab = (await tabs(port)).find(({ id }) => !known.has(id));
     if (tab) page = (await shown(tab)) ?? page;
     if (page?.loaded) break;
     await delay(LOOK_MS);
   }
-  return page;
+  return { id: tab?.id ?? null, page };
 }
 
 /** Closes all pages but those used last. Every visit opens one, so they would add up. */

@@ -1,5 +1,6 @@
 import { type AbilityReturn, connectionReturn, RETURN_KEY } from "./abilitySettings";
 import { type Attempt, type Authorization, matchesReturn } from "./connectionState";
+import { macApp } from "./macApp";
 
 const TAB_KEY = "connection-tab";
 const LIFETIME = 30 * 60_000;
@@ -29,7 +30,22 @@ export function finishConnectionTab(mount: () => void) {
   channel.postMessage(location.href);
 }
 
+/** The Mac app has no tabs, so the owner authorizes in their own browser. They are done once they are back here. */
+async function authorizeOutside(request: Authorization, signal: AbortSignal): Promise<null> {
+  window.open(await request.url(), "_blank", "noopener");
+  return new Promise((resolve, reject) => {
+    const over = new AbortController();
+    const settle = (settled: () => void) => () => {
+      over.abort();
+      settled();
+    };
+    window.addEventListener("blur", () => window.addEventListener("focus", settle(() => resolve(null)), over), over);
+    signal.addEventListener("abort", settle(() => reject(new DOMException("Authorization cancelled", "AbortError"))), over);
+  });
+}
+
 export function authorizeInTab(bot: string, request: Authorization, signal: AbortSignal, resume?: AbilityReturn): Promise<string | null> {
+  if (macApp) return authorizeOutside(request, signal);
   const tab = window.open("about:blank", "_blank");
   if (!tab) throw new Error("Allow pop-ups for this site, then try again. Your settings are still here.");
   tab.opener = null;

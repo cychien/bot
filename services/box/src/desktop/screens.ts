@@ -5,7 +5,7 @@
 // A view keeps the machine awake, which the owner pays for. So one that nobody touches ends, unless the bot is at work,
 // which keeps the machine awake anyway.
 import { type Socket, connect } from "node:net";
-import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY, SCREEN_SIZE, type ScreenDevice, screenDevice, screenText } from "../../../chat/src/wire.ts";
+import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY, SCREEN_SIZE, type ScreenDevice, screenDevice, screenText, screenWaits } from "../../../chat/src/wire.ts";
 import type { BoxConfig } from "../config.ts";
 import { type Dial, dialWebSocket } from "../terminal.ts";
 import type { Desktop } from "./desktop.ts";
@@ -29,6 +29,7 @@ interface View {
 
 export class Screens {
   private readonly views = new Map<string, View>();
+  private waiting: string | null = null;
   private readonly config: Pick<BoxConfig, "desk" | "botToken">;
   private readonly desktop: Desktop;
   private readonly dial: Dial;
@@ -89,6 +90,7 @@ export class Screens {
     view.video = video;
     vnc.once("connect", () => {
       socket.send(SCREEN_READY);
+      if (this.waiting) socket.send(screenWaits(this.waiting));
       this.desktop.readAhead();
     });
     vnc.on("data", (bytes: Buffer) => {
@@ -109,6 +111,13 @@ export class Screens {
     if (text === null) return;
     view.touchedAt = this.now();
     await this.desktop.type(text);
+  }
+
+  /** A site can only be shown once the owner's computer is there, or none waits for it any more. */
+  waits(site: string | null): void {
+    if (site === this.waiting) return;
+    this.waiting = site;
+    for (const { socket, vnc } of this.views.values()) if (vnc && socket.readyState === WebSocket.OPEN) socket.send(screenWaits(site));
   }
 
   /** Ends the views that nobody touched for a while. */

@@ -393,6 +393,16 @@ describe("frames a newer Desk sends", () => {
     expect(reduce(told, { kind: "frame", frame: unknown })).toBe(told);
   });
 
+  it("knows the owner's computers as the Desk last said, and none from before", () => {
+    const mac = { id: "m1", name: "Studio", lends: ["network" as const], here: true, seenAt: 5 };
+    const state = snapshot([tab("main:brew", { main: true })], []);
+    expect(state.computers).toEqual([]);
+    const told = reduce(state, { kind: "frame", frame: { t: "computers", computers: [mac] } });
+    expect(told.computers).toEqual([mac]);
+    expect(reduce(told, { kind: "frame", frame: { t: "ready", seq: 2, computers: [{ ...mac, here: false }] } }).computers).toEqual([{ ...mac, here: false }]);
+    expect(reduce(EMPTY, { kind: "restore", state: stored(told) }).computers).toEqual([]);
+  });
+
   it("keeps each agent's models per bot, and replaces only the agent a catalog names", () => {
     const opus = { value: "opus", name: "Opus", description: "", efforts: [] };
     const gpt = { value: "gpt-5.5", name: "GPT-5.5", description: "", efforts: ["low"] };

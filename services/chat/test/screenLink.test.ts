@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY } from "../src/wire";
+import { SCREEN_FAILED, SCREEN_IDLE, SCREEN_INSTALLING, SCREEN_READY, screenWaits } from "../src/wire";
 import { ScreenLink, type ScreenState } from "../web/src/screenLink";
 
 class FakeSocket extends EventTarget {
@@ -30,6 +30,7 @@ class FakeSocket extends EventTarget {
 describe("a look at the bot's screen", () => {
   let sockets: FakeSocket[];
   let states: string[];
+  let waits: (string | null)[];
   let tickets: (() => Promise<{ ticket: string } | { why: string }>)[];
   let link: ScreenLink;
   let draw: () => Promise<void>;
@@ -41,6 +42,7 @@ describe("a look at the bot's screen", () => {
     vi.useFakeTimers();
     sockets = [];
     states = [];
+    waits = [];
     tickets = [];
     link = new ScreenLink({
       open: () => (tickets.shift() ?? (async () => ({ ticket: `ts_${sockets.length}` })))(),
@@ -52,6 +54,7 @@ describe("a look at the bot's screen", () => {
       decodes: () => decodes,
       draw: () => draw(),
       report: (state: ScreenState) => void states.push(state.at === "failed" ? `failed: ${state.why}` : state.at),
+      waits: (site) => void waits.push(site),
     });
   });
   afterEach(() => void vi.useRealTimers());
@@ -65,6 +68,16 @@ describe("a look at the bot's screen", () => {
     await socket.says(SCREEN_READY);
     return socket;
   }
+
+  it("says which site waits for the owner's computer, and forgets it with the look", async () => {
+    const socket = await live();
+    await socket.says(screenWaits("reddit.com"));
+    await socket.says(screenWaits(null));
+    await socket.says(screenWaits("medium.com"));
+    expect(waits).toEqual([null, "reddit.com", null, "medium.com"]);
+    link.restart();
+    expect(waits.at(-1)).toBe(null);
+  });
 
   it("says how far the machine is, and tells it the size that fits before it shows anything", async () => {
     link.fit({ width: 500, height: 900, scale: 2 });

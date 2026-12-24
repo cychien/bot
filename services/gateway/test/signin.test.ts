@@ -5,7 +5,7 @@ import { INVITE_TTL_MS, issueInvite, signUp } from "../src/directory";
 import { ACCOUNT_ID, FOUNDER, sessionAccount } from "../src/identity";
 import { CLIENT_SESSION_IDLE_MS, ledger } from "../src/ledger";
 import { googleStart, nextPath, readState, signState } from "../src/signin";
-import { base64url } from "../src/util";
+import { base64url, sha256 } from "../src/util";
 
 const rpc = exports.GatewayRpc;
 const site = { origin: "https://app.example.com", rpID: "example.com" };
@@ -135,6 +135,35 @@ describe("Google sign-in", () => {
 
     await rpc.clientSignOut(first.session);
     expect(await rpc.signedIn(first.session)).toBeNull();
+  });
+
+  it("signs the app in from a signed-in browser, once, and only the app that asked", async () => {
+    google({ owner: { sub: "owner-sub", email: "owner@example.com" } });
+    const browser = await finish("owner");
+    if (!("session" in browser)) throw new Error(browser.error);
+    const code = async (challenge = sha256("the app's secret")) => {
+      const made = await rpc.appCode(browser.session, await challenge);
+      return "code" in made ? made.code : made.error;
+    };
+    const expired = { error: "That sign-in expired. Start again from the Bucky app." };
+
+    const first = await code();
+    expect(first).toMatch(/^owner\.ch_[A-Za-z0-9_-]{16}$/);
+    const signed = await rpc.appSession(first, "the app's secret", "Mac app");
+    if (!("session" in signed)) throw new Error(signed.error);
+    expect(signed.session).toMatch(/^cs2\.owner\.[A-Za-z0-9_-]{43}$/);
+    expect(await rpc.signedIn(signed.session)).toEqual({ account: "owner", device: "Mac app", session: expect.stringMatching(/^s_/) });
+    expect(await rpc.appSession(first, "the app's secret", "Mac app")).toEqual(expired);
+
+    const guessed = await code();
+    expect(await rpc.appSession(guessed, "another secret", "Mac app")).toEqual(expired);
+    expect(await rpc.appSession(guessed, "the app's secret", "Mac app")).toEqual(expired);
+    expect(await rpc.appSession("nonsense", "the app's secret", "Mac app")).toEqual(expired);
+    expect(await code(Promise.resolve("not a hash"))).toBe("Start again from the Bucky app.");
+
+    await rpc.clientSignOut(browser.session);
+    expect(await code()).toBe("Signed out");
+    expect(await rpc.signedIn(signed.session)).not.toBeNull();
   });
 
   it("makes an account from an invite once, and says why another code does not work", async () => {

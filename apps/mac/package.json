@@ -1,0 +1,86 @@
+{
+  "name": "bucky-mac",
+  "productName": "Bucky",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Bucky app for the Mac: the chat, and what this computer lends the owner's bots.",
+  "main": "dist/app/main.cjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && BUCKY_ORIGIN=${BUCKY_ORIGIN:-http://127.0.0.1:5173} electron .",
+    "icons": "electron assets/draw.mjs",
+    "package": "node build.mjs && electron-builder --mac --publish never",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "build": {
+    "appId": "com.hirebucky.mac",
+    "directories": {
+      "output": "dist/release",
+      "buildResources": "assets"
+    },
+    "files": [
+      "dist/app/**",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "dist/connection",
+        "to": "connection"
+      }
+    ],
+    "protocols": [
+      {
+        "name": "Bucky",
+        "schemes": [
+          "bucky"
+        ]
+      }
+    ],
+    "electronLanguages": [
+      "en",
+      "zh_TW"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "assets/icon.icns",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "LSAppNapIsDisabled": true
+      }
+    },
+    "dmg": {
+      "title": "Bucky"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true,
+      "enableEmbeddedAsarIntegrityValidation": true
+    }
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "electron-winstaller@5.4.0": false
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "@types/ws": "8.18.1",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2",
+    "ws": "8.23.0"
+  }
+}

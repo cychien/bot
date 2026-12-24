@@ -145,7 +145,7 @@ export function BotPanel(props: BotPanelProps) {
 
   return (
     <section aria-label={`About ${bot.name}`} className="flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
-      <header className="flex h-[calc(--spacing(10)+env(safe-area-inset-top))] shrink-0 items-center gap-0.5 pr-2.5 pl-[var(--chat-inset,10px)] pt-[env(safe-area-inset-top)] shadow-[inset_0_-1px_var(--color-line)] max-md:pl-1">
+      <header className="flex h-[calc(--spacing(10)+var(--inset-top))] shrink-0 items-center gap-0.5 pr-2.5 pl-[var(--chat-inset,10px)] pt-[var(--inset-top)] shadow-[inset_0_-1px_var(--color-line)] max-md:pl-1">
         {!props.wide && (
           <IconButton icon={ArrowLeft01Icon} label="Back to the chat" onClick={props.onBack} className="md:mr-1 md:text-ink-2" />
         )}

@@ -43,7 +43,7 @@ export function terminal(env: Env, ticket: string): DurableObjectStub<Terminal> 
   return env.TERMINALS.get(env.TERMINALS.idFromName(ticket), { locationHint: "enam" });
 }
 
-export function newTicket(kind: "tt" | "ts" = "tt"): string {
+export function newTicket(kind: "tt" | "ts" | "tc" = "tt"): string {
   const bytes = crypto.getRandomValues(new Uint8Array(17));
   return `${kind}_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").slice(0, 22)}`;
 }

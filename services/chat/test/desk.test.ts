@@ -244,6 +244,7 @@ describe("boxes", () => {
         "chat_messages_tab",
         "chat_messages_unread",
         "chat_messages_waiting",
+        "computers",
         "config_current",
         "config_versions",
         "connections",

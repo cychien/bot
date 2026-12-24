@@ -4,7 +4,10 @@ import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { Front } from "./front";
 import { TurnTimings } from "./latency";
 import { clear, load, save } from "./cache";
+import { LendNetwork } from "./LendNetwork";
+import { macApp, useMacState } from "./macApp";
 import { takeOpenIntent } from "./intent";
+import { useFreshPage } from "./useFreshPage";
 import type { Make } from "./NewBot";
 import { landFace, liftFace } from "./newBotFlight";
 import { PANEL_CLOSE_MS, Shell } from "./Shell";
@@ -28,6 +31,7 @@ const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
 const SignIn = lazy(() => import("./SignIn").then((m) => ({ default: m.SignIn })));
 const NewBot = lazy(() => import("./NewBot").then((m) => ({ default: m.NewBot })));
 const SettingsPage = lazy(() => import("./SharedSettings").then((m) => ({ default: m.SettingsPage })));
+const OpenApp = lazy(() => import("./OpenApp").then((m) => ({ default: m.OpenApp })));
 const Library = lazy(() => import("./Library").then((m) => ({ default: m.Library })));
 const Screen = lazy(() => import("./Screen").then((m) => ({ default: m.Screen })));
 const BotPanel = lazy(() => import("./BotPanel").then((m) => ({ default: m.BotPanel })));
@@ -59,6 +63,8 @@ export function App() {
 
   if (auth === "checking") return <div className="splash" aria-busy="true" />;
   if (auth === "signed-out") return <Suspense fallback={loading}><SignIn onSignedIn={() => setAuth("signed-in")} /></Suspense>;
+  const challenge = location.pathname === "/open-app" ? new URLSearchParams(location.search).get("challenge") : null;
+  if (challenge) return <Suspense fallback={loading}><OpenApp challenge={challenge} /></Suspense>;
   return <Home onSignedOut={() => setAuth("signed-out")} />;
 }
 
@@ -75,6 +81,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [page, setPage] = useState(pageInPath);
   const notifications = useNotifications();
   const setup = useSetup();
+  const mac = useMacState();
   const wide = useWide();
   const roomy = useMedia(ROOMY);
   const narrow = useNarrow();
@@ -101,6 +108,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     void save(state, saved.current);
     saved.current = state;
   }, [state, loaded]);
+
+  useFreshPage();
 
   useEffect(() => {
     localStorage.setItem("sidebar", collapsed ? "collapsed" : "open");
@@ -365,7 +374,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       const next = placeInPath();
       setPlace(next && { ...next, tab: next.tab ?? mainTabOf(next.bot) });
       setMaking(false);
-      setPage(null);
+      setPage(pageInPath());
     };
     const onMessage = (e: MessageEvent) => {
       const url = (e.data as { open?: unknown } | null)?.open;
@@ -379,7 +388,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     onVisible();
     navigator.serviceWorker?.addEventListener("message", onMessage);
     document.addEventListener("visibilitychange", onVisible);
+    const stopOpening = macApp?.onOpen(go);
     return () => {
+      stopOpening?.();
       navigator.serviceWorker?.removeEventListener("message", onMessage);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -490,7 +501,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           </Suspense>
         ) : page ? (
           <Suspense fallback={loading}>
-            <SettingsPage key={page} path={page} notifications={notifications} seq={state.infoSeq["*"]} offline={link !== "open"} bots={state.bots} onBack={() => open(null)} />
+            <SettingsPage key={page} path={page} notifications={notifications} seq={state.infoSeq["*"]} offline={link !== "open"} bots={state.bots} computers={state.computers} onForget={(id) => linkRef.current?.send({ t: "forget-computer", id })} onBack={() => open(null)} />
           </Suspense>
         ) : bot && chat ? (
           <Suspense fallback={loading}>
@@ -530,6 +541,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           loading
         )}
       </main>
+      {macApp && <LendNetwork app={macApp} open={mac?.asked === false && setup.done === true} />}
       {making !== null && (
         <Suspense fallback={null}>
           <NewBot open={making && !locked} offline={link !== "open"} avatarSeeds={state.bots.map((b) => b.avatarSeed)} onClose={() => setMaking(false)} onMake={make} />
@@ -563,6 +575,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               working={liveTurn(state, tab.id) !== null}
               offline={link !== "open"}
               question={screenBeside ? null : openQuestion(state, tab.id)}
+              lender={state.computers.find(({ lends }) => lends.includes("network"))?.name ?? null}
               beside={roomy}
               full={screenFull}
               onFull={() => setScreenFull(!screenFull)}

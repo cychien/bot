@@ -1,5 +1,6 @@
 import { BUILT_IN } from "../../src/abilityFormat";
 import { type AttachmentRef, type BotView, type CardView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, fold } from "../../src/clientwire";
+import type { ComputerView } from "../../src/computerwire";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../../src/sessionLimits";
 import { TEXT_LIMIT, isAnswer } from "../../src/wire";
 
@@ -76,9 +77,11 @@ export interface State {
   seen: Record<string, number>;
   /** Which bots hold the library the owner saved last, as the Desk last said. */
   library: LibrarySync | null;
+  /** The owner's computers that lend their bots something. */
+  computers: ComputerView[];
 }
 
-export const EMPTY: State = { seq: null, bots: [], tabs: [], layouts: {}, messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {}, inboxUnread: 0, needs: [], inboxSeq: 0 };
+export const EMPTY: State = { seq: null, bots: [], tabs: [], layouts: {}, messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {}, inboxUnread: 0, needs: [], inboxSeq: 0, computers: [] };
 
 /** The shape `saved` keeps a state in. */
 const FORMAT = 2;
@@ -274,6 +277,7 @@ export function reduce(state: State, action: Action): State {
         seq: action.state.bots.some((bot) => !bot.avatarSeed) ? null : action.state.seq,
         layouts: layoutsFor(action.state, action.state.layouts),
         library: null,
+        computers: [],
         infoSeq: {},
         live: Object.fromEntries(Object.entries(action.state.live ?? {}).map(([id, live]) => [id, { ...live, draft: "" }])),
         pending: action.state.pending.map(unsent),
@@ -314,7 +318,7 @@ function frame(state: State, f: ServerFrame): State {
       const tabs = [...f.tabs, ...leftOut(state, f.tabs)];
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.tab] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs, layouts: layoutsFor({ bots: f.bots, tabs }, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {}, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], inboxSeq: f.seq };
+      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs, layouts: layoutsFor({ bots: f.bots, tabs }, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {}, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], inboxSeq: f.seq, computers: f.computers ?? [] };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -338,7 +342,7 @@ function frame(state: State, f: ServerFrame): State {
     case "made":
       return withBot(state, f.bot);
     case "ready": {
-      let next: State = { ...state, seq: f.seq, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [] };
+      let next: State = { ...state, seq: f.seq, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], computers: f.computers ?? [] };
       for (const turn of f.turns ?? []) next = withTurn(next, turn);
       return next;
     }
@@ -357,6 +361,8 @@ function frame(state: State, f: ServerFrame): State {
     }
     case "library":
       return { ...state, library: f.sync };
+    case "computers":
+      return { ...state, computers: f.computers };
     case "refused":
       return { ...state, pending: state.pending.map((p) => (p.clientId === f.clientId ? { ...p, failed: f.reason } : p)) };
     default:

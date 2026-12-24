@@ -12,8 +12,7 @@ import { deskOf } from "./desk";
 import type { Env } from "./env";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
 import { pushSubscription } from "./webpush";
-import { screen } from "./screen";
-import { terminal } from "./terminal";
+import { ticketed } from "./tickets";
 
 export const SESSION_COOKIE = "__Host-session";
 const SESSION_DAYS = 30;
@@ -279,6 +278,11 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return signedIn(await env.GATEWAY.clientSignIn(site, String(b.challengeId ?? ""), b.response, device(b.device)));
   }
 
+  if (path === "/v1/client/app/session" && method === "POST") {
+    const b = await body(request);
+    return signedIn(await env.GATEWAY.appSession(String(b.code ?? ""), String(b.verifier ?? ""), device(b.device)));
+  }
+
   const token = sessionToken(request);
   const session = token ? await clientDevice(env.GATEWAY, token) : null;
   if (!token || !session) return signedOut();
@@ -288,6 +292,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     await env.GATEWAY.clientSignOut(token);
     return json({ ok: true }, 200, { "set-cookie": CLEARED });
   }
+  if (path === "/v1/client/app/code" && method === "POST") return answered(await env.GATEWAY.appCode(token, String((await body(request)).challenge ?? "")));
   if (path === "/v1/client/me" && method === "GET") return json({ device: session.device, library: session.account === FOUNDER });
   if (path.startsWith("/v1/client/library")) {
     if (session.account !== FOUNDER) return json({ error: "The skills library is the owner's alone for now." }, 403);
@@ -557,15 +562,13 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const opened = await desk().openScreen(decodeURIComponent(watched[1]!));
     return json(opened, "error" in opened ? 409 : 200);
   }
-  const ticket = /^\/v1\/client\/(terminal\/tt|screen\/ts)_[A-Za-z0-9_-]{22}$/.exec(path);
-  if (ticket && method === "GET") {
+  const pair = method === "GET" ? ticketed(env, path) : null;
+  if (pair) {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
-    const id = path.slice(path.lastIndexOf("/") + 1);
-    const device = new Request(request, { headers: new Headers({ upgrade: "websocket", "x-side": "device", "x-account": session.account }) });
-    return ticket[1] === "screen/ts" ? screen(env, id).fetch(device) : terminal(env, id).fetch(device);
+    return pair.fetch(new Request(request, { headers: new Headers({ upgrade: "websocket", "x-side": "device", "x-account": session.account }) }));
   }
-  if (path === "/v1/client/connect" && method === "GET") {
+  if ((path === "/v1/client/connect" || path === "/v1/client/computer") && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
     const headers = new Headers({ upgrade: "websocket", "x-client-session": token });

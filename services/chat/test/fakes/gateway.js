@@ -165,6 +165,18 @@ export class GatewayRpc extends WorkerEntrypoint {
     return sessions.has(token) ? { id: "s_" + token, device: sessions.get(token) } : null;
   }
 
+  /** The app's sign-in: the code says whose it is, and only the challenge's own word opens it. */
+  async appCode(token, challenge) {
+    const signed = await this.signedIn(token);
+    return signed ? { code: `${signed.account}.${challenge}` } : { error: "Signed out" };
+  }
+
+  async appSession(code, verifier, device) {
+    if (code !== `owner.${verifier}`) return { error: "That sign-in expired. Start again from the Bucky app." };
+    sessions.set("cs2.owner." + "m".repeat(43), device);
+    return { session: "cs2.owner." + "m".repeat(43) };
+  }
+
   async clientSignOut(token) {
     sessions.delete(token);
   }

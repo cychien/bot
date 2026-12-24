@@ -41,8 +41,11 @@ import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/co
 import { mayRestart } from "./processes.ts";
 import { getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
-import { Desktop, drivenNow } from "./desktop/desktop.ts";
+import { Companion } from "./companion/companion.ts";
+import { CDP_PORT, Desktop, drivenNow } from "./desktop/desktop.ts";
+import { Detours } from "./desktop/detours.ts";
 import { Screens } from "./desktop/screens.ts";
+import { Visits } from "./desktop/visits.ts";
 
 export const TICK_MS = 1000;
 /** Nothing heard for this long, though it ticks, means the Sprite was paused: backoff and connections are stale. */
@@ -176,11 +179,17 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   const attach = (frame: Extract<DeskFrame, { t: "attach" }>) =>
     void track(terminals.attach(frame, () => prepare(frame.session))).catch((error) => console.error(`box: terminal ${frame.session.id}:`, error));
   const screens = new Screens(config, desktop);
+  const companion = new Companion(config, (wants) => link.sendOffer({ t: "companion", wants }));
+  const detours = new Detours(home, desktop.system, companion);
+  const visits = new Visits(CDP_PORT, companion, detours);
+  companion.changed = () => void detours.lent().then(() => visits.lent());
+  visits.waiting = (site) => screens.waits(site);
   let resting: AbortController | null = null;
   const rest = async () => {
     if (resting) return;
     resting = new AbortController();
     const { signal } = resting;
+    companion.close();
     await desktop.rest().catch((error) => console.error("box: desktop:", error));
     await getReady(supervisor, signal);
     if (!signal.aborted) await gatewayAuth?.leave();
@@ -218,6 +227,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         desktop.locale = locale(frame);
         screens.open(frame.ticket);
       }
+      else if (frame.t === "companion") companion.told(frame);
+      else if (frame.t === "companion-link") companion.linked(frame);
       else if (frame.t === "stop") supervisor.stop(frame.session);
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
@@ -282,6 +293,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     lastLook = now;
     if (slept <= WOKE_AFTER_MS) return;
     link.resumed();
+    companion.close();
     supervisor.slept(slept);
     if (supervisor.busy() || terminals.busy() || screens.busy()) return;
     gatewayAuth?.awoke(slept);
@@ -309,8 +321,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       open: (session, url) => {
         desktop.locale = supervisor.locale(session);
         desktop.taken();
-        return track(url === null ? desktop.start().then(() => null) : desktop.browse(url));
+        return track(url === null ? desktop.start().then(() => null) : visits.open(() => desktop.browse(url)));
       },
+      lent: () => detours.on,
       asked: () => desktop.asked(),
     },
   );
@@ -393,7 +406,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     supervisor.reap();
     const working = supervisor.busy();
     screens.look(working);
-    if (working && drivenNow()) desktop.used();
+    if (working && drivenNow(visits.connections)) desktop.used();
+    companion.look();
+    void detours.look();
+    void visits.look();
     if ((working || screens.busy()) && config.spriteEnv !== null && awake.pooled) desktop.prepare();
     update(now);
     link.keepalive();
@@ -435,6 +451,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       doorbell.close();
       owner.close();
       screens.close();
+      visits.close();
+      detours.close();
+      companion.close();
       await Promise.all([terminals.shutdown(), supervisor.shutdown(), drained]);
       gatewayAuth?.close();
       journal.compact();

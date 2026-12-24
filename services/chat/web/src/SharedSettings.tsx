@@ -1,8 +1,10 @@
 import { ArrowLeft01Icon, Notification01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useId, useState } from "react";
 import type { BotView } from "../../src/clientwire";
+import type { ComputerView } from "../../src/computerwire";
 import type { Change, Settings } from "../../src/config";
 import { ApiError, botInfo, changeInfo } from "./api";
+import { Computers } from "./Computers";
 import { ModelSignIns } from "./ModelSignIns";
 import type { useNotifications } from "./notifications";
 import { Plan } from "./Plan";
@@ -21,16 +23,18 @@ type Props = {
   seq: number | undefined;
   offline: boolean;
   bots: BotView[];
+  computers: ComputerView[];
+  onForget: (id: string) => void;
   notifications: ReturnType<typeof useNotifications>;
   onBack: () => void;
 };
 
-export function SettingsPage({ path, seq, offline, bots, notifications, onBack }: Props) {
+export function SettingsPage({ path, seq, offline, bots, computers, onForget, notifications, onBack }: Props) {
   const id = useId();
   const billing = path === "/billing";
   return (
     <section className="h-full overflow-y-auto bg-white font-sans text-14 text-ink antialiased" aria-labelledby={`${id}-title`}>
-      <div className="mx-auto w-full max-w-180 px-5 pt-[calc(--spacing(5)+env(safe-area-inset-top))] pb-[calc(--spacing(10)+env(safe-area-inset-bottom))] md:px-8 md:pt-11">
+      <div className="mx-auto w-full max-w-180 px-5 pt-[calc(--spacing(5)+var(--inset-top))] pb-[calc(--spacing(10)+env(safe-area-inset-bottom))] md:px-8 md:pt-11">
         <header className="mb-7 flex items-center gap-2">
           <IconButton icon={ArrowLeft01Icon} label="Back" onClick={onBack} className="-ml-1.5 md:hidden" />
           <h2 id={`${id}-title`} className="m-0 text-24 font-semibold tracking-[-0.025em]">{billing ? "Billing" : "Global settings"}</h2>
@@ -38,14 +42,14 @@ export function SettingsPage({ path, seq, offline, bots, notifications, onBack }
         {billing ? (
           <Plan offline={offline} bots={bots} />
         ) : (
-          <GlobalSettings seq={seq} offline={offline} notifications={notifications} />
+          <GlobalSettings seq={seq} offline={offline} computers={computers} onForget={onForget} notifications={notifications} />
         )}
       </div>
     </section>
   );
 }
 
-function GlobalSettings({ seq, offline, notifications }: Pick<Props, "seq" | "offline" | "notifications">) {
+function GlobalSettings({ seq, offline, computers, onForget, notifications }: Pick<Props, "seq" | "offline" | "computers" | "onForget" | "notifications">) {
   const [info, setInfo] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -88,6 +92,7 @@ function GlobalSettings({ seq, offline, notifications }: Pick<Props, "seq" | "of
       ) : (
         <>
           <ModelSignIns bot={null} offline={offline} />
+          <Computers computers={computers} offline={offline} onForget={onForget} />
           <GlobalInstructions
             value={instructions}
             disabled={offline || busy}

@@ -165,7 +165,7 @@ describe("a signed-in device", () => {
     expect(phone.frames[0]).toMatchObject({ t: "event", seq: cursor + 1 });
     const { seq } = phone.frames.at(-1) as { seq: number };
     const back = await socket("cs_phone", "?hello=info&since=" + seq);
-    await vi.waitFor(() => expect(back.frames).toEqual([{ t: "ready", seq }]));
+    await vi.waitFor(() => expect(back.frames).toEqual([{ t: "ready", seq, computers: [] }]));
     back.ws!.send(JSON.stringify({ t: "hello", since: null, caps: ["info"] }));
     await tick(0);
     expect(back.frames.at(-1)).toMatchObject({ t: "snapshot", seq });

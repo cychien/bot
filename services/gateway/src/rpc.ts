@@ -56,9 +56,12 @@ import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
 import { LINK_TTL_MS, installUrl, ownerSignInUrl, signLinkState, signOwnerState, type InstalledRepo } from "./connectors/github";
 import { GOOGLE_PRODUCTS, type GoogleProduct, connectUrl, signGoogleState } from "./connectors/google";
+import { sha256 } from "./util";
 import { vault } from "./vault";
 import { githubDelivered } from "./hooks";
 import type { ReplyHandle, ReplyTarget, SlackLinkView } from "./connector";
+
+const APP_SIGN_IN = "app-sign-in";
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
   async installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal> {
@@ -99,6 +102,21 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const session = await ledger(this.env, finished.account).createClientSession(finished.device, `cs2.${finished.account}.`);
     console.log(JSON.stringify({ "event.name": "gateway.signed_in", "gateway.account": finished.account, "gateway.provider": "google" }));
     return { session, next: finished.next };
+  }
+
+  async appCode(token: string, challenge: string): Promise<{ code: string } | ClientRefusal> {
+    const signed = await this.signedIn(token);
+    if (!signed) return { error: "Signed out" };
+    if (typeof challenge !== "string" || !/^[0-9a-f]{64}$/.test(challenge)) return { error: "Start again from the Bucky app." };
+    return { code: `${signed.account}.${await ledger(this.env, signed.account).createChallenge(APP_SIGN_IN, "app", challenge)}` };
+  }
+
+  async appSession(code: string, verifier: string, device: string): Promise<ClientSignedIn | ClientRefusal> {
+    const [, account, id] = /^(owner|a[a-z2-7]{15})\.(ch_[A-Za-z0-9_-]{16})$/.exec(String(code)) ?? [];
+    const book = account && ledger(this.env, accountId(account));
+    const asked = book && (await book.takeChallenge(id!, APP_SIGN_IN, "app"));
+    if (!asked || asked.challenge !== (await sha256(String(verifier)))) return { error: "That sign-in expired. Start again from the Bucky app." };
+    return { session: await book.createClientSession(String(device), `cs2.${account}.`) };
   }
 
   async machineToken(token: string): Promise<string | null> {
