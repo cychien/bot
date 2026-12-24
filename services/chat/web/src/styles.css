@@ -422,6 +422,8 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .reply ul, .reply ol { padding-left: 1.5em; }
 .reply li { margin: 0.2em 0; padding-left: 0.15em; }
 .reply li::marker { color: var(--muted); }
+.reply ul > .task-list-item { list-style: none; }
+.reply ul > .task-list-item > span:has(> input), .reply ul > .task-list-item > p > span:has(> input) { margin: 0 3px 0 -23px; }
 .reply blockquote { margin: 0.75em 0; border-left: 3px solid var(--color-line-2); padding-left: 1em; color: var(--color-ink-2); }
 .reply pre { background: var(--hover); padding: 12px 14px; border-radius: 10px; overflow-x: auto; font-size: 13px; }
 .reply code { font-size: 13px; background: var(--hover); padding: 1px 5px; border-radius: 5px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
