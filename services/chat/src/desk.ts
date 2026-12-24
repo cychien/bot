@@ -33,7 +33,7 @@ import { type ConversationRow, conversationMessage, readConversation, withEarlie
 import { ContextIndex, documents, workersEmbed } from "./discovery";
 import { storage } from "./storage";
 import { readBatch } from "./readBatch";
-import { API_PROVIDERS, builtIn, proposal, extendAccess, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
+import { API_PROVIDERS, builtIn, extendAccess, plainReason, proposal, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
 import { selectBindings } from "../../gateway/src/connectors/credentials";
 import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
@@ -1146,7 +1146,11 @@ export class Desk extends DurableObject<Env> {
 
   /** The connections a bot has, with who besides the owner may ask through each. */
   private connections(bot: string): (BotConnection & ConnectionInfo)[] {
-    return this.sql.exec("SELECT id, provider, label, can_ask, enabled, pending, proposal, expansion FROM connections WHERE bot = ? ORDER BY id", bot).toArray().map((r) => ({
+    return this.sql.exec(
+      `SELECT id, provider, label, can_ask, enabled, pending, proposal, expansion,
+         EXISTS (SELECT 1 FROM chat_messages m WHERE m.bot = connections.bot AND m.inbox = 'connection' AND m.inbox_ref = connections.id) AS waiting
+       FROM connections WHERE bot = ? ORDER BY id`, bot,
+    ).toArray().map((r) => ({
       id: String(r.id),
       provider: String(r.provider),
       label: String(r.label),
@@ -1154,6 +1158,7 @@ export class Desk extends DurableObject<Env> {
       canAsk: json<Principal[]>(r.can_ask),
       ...(r.enabled === 0 ? { enabled: false } : {}),
       ...(r.pending ? { pending: true } : {}),
+      ...(r.waiting ? { waiting: true } : {}),
       ...(r.expansion ? { expansion: json<ApiProposal>(r.expansion) } : {}),
       ...(r.proposal ? { proposal: json<NonNullable<ConnectionInfo["proposal"]>>(r.proposal) } : {}),
     }));
@@ -1165,7 +1170,13 @@ export class Desk extends DurableObject<Env> {
       const [item] = connectorList(this.connections(bot), args.provider, { bot, origin: this.env.APP_ORIGIN });
       return { ok: true, text: JSON.stringify(item) };
     }
-    const { separate = false, ...request } = args;
+    const { separate = false, replace = false, ...request } = args;
+    if (replace) {
+      const saved = this.connections(bot).find((c) => c.id === args.id && c.proposal && !c.pending && c.enabled !== false);
+      const reason = plainReason(args.reason);
+      if (!saved || !reason) return { ok: false, text: "Use replace only with the id of a connected service from list_settings and a short reason." };
+      return this.awaitConnection(bot, turn, saved.id, saved.label, reason);
+    }
     if (typeof separate !== "boolean" || (separate && args.provider !== "api")) return { ok: false, text: "Use separate only for a different account or environment." };
     const asked = proposal(request);
     if (!asked) return { ok: false, text: "Use a lowercase id, short reason and supported provider. For api give a public host and supported auth. Never include a credential." };
@@ -1474,7 +1485,14 @@ export class Desk extends DurableObject<Env> {
         return { ok: false, text: "Choose approved credential names with distinct headers. Check list_settings." };
       }
       const result = await this.env.GATEWAY.callConnector(this.account(), bot as BotId, connection.id, args.operation, input as Record<string, unknown>);
-      return "error" in result ? { ok: false, text: result.error } : { ok: true, text: result.text };
+      if ("error" in result) return { ok: false, text: result.error };
+      // The saved key works after all.
+      if (connection.waiting && !connection.expansion && this.takeRequest(bot, connection.id)) {
+        const now = Date.now();
+        this.inboxChanged(now);
+        this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
+      }
+      return { ok: true, text: result.text };
     }
     if (call.tool === "show_card" || call.tool === "update_card") return this.cardTool(bot, turn, call.tool, call.args);
     const result = this.configure(bot, request, requestedChange(call), turn.id.startsWith("c:") ? "ownerChat" : "bot");

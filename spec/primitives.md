@@ -202,6 +202,12 @@ owner 確認網域並在 Connections 輸入限制權限的 key。每把 key 綁�
 {"id":"orders","provider":"api","definition":{"host":"orders.example.com","auth":"headers","fields":[{"key":"refunds","header":"X-Refund-Secret"}]},"reason":"處理退貨退款"}
 ```
 
+服務以 401 或 403 拒絕已存的 key 時，以原 id 加上 `replace: true` 申請新的 key。Connections 會標示這個連線需要新的 key，owner 更換後 bot 同樣自動接著做。等待期間，這個連線只要有一次呼叫成功，申請就自動撤回。
+
+```json
+{"id":"orders","provider":"api","replace":true,"reason":"服務拒絕目前的 key"}
+```
+
 `list_settings` 的 `credentials` 列出已核准的名稱和 header，`defaults` 是最初的組合，`awaitingApproval` 列出待確認的名稱。呼叫時省略 `input.credentials` 會沿用原組合。明確指定時，Gateway 只送出選取的 key。同一個 header 一次選一把，`batch_read` 沿用同樣的規則。
 
 ```json

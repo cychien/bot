@@ -474,6 +474,50 @@ describe("a connection the bot asked for", () => {
     expect(box.turns()).toHaveLength(1);
   });
 
+  it("asks for a new key when the service refuses the saved one, and carries on once the owner replaces it", async () => {
+    const { box } = await asked("What is on my Todoist?");
+    await request();
+    expect((await request("c:c1", { replace: true })).ok).toBe(false);
+    await connect();
+    await finish(box);
+    const { turn, session } = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    const waiting = async () => (await info("brew-site")).connections!.find((c) => c.id === "todoist")!.waiting;
+    expect(await waiting()).toBeUndefined();
+    expect(await bucky({ id: "replace", turn, tool: "request_connector", args: { id: "todoist", provider: "api", reason: "Todoist refused the key.", replace: true } }))
+      .toMatchObject({ ok: true, text: expect.stringContaining("review=todoist") });
+    expect(await waiting()).toBe(true);
+    expect((await inbox()).items).toMatchObject([{ kind: "connection" }]);
+    await finish(box, turn);
+    expect(box.turns()).toHaveLength(2);
+
+    await connect("todoist-key-2");
+    expect(await waiting()).toBeUndefined();
+    expect((await inbox()).items).toEqual([]);
+    expect(box.turns()).toHaveLength(3);
+    expect(box.turns()[2]).toMatchObject({ session: { id: session.id }, text: expect.stringContaining(`The owner connected ${HOST}`) });
+  });
+
+  it("withdraws a request for a new key once the saved one works, but not one for another key", async () => {
+    const { box } = await asked("What is on my Todoist?");
+    await request();
+    await connect();
+    await finish(box);
+    const { turn, session } = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    const use = () => bucky({ id: crypto.randomUUID(), turn, tool: "call_connector", args: { id: "todoist", operation: "request", input: { method: "GET", path: "/api/v1/tasks" } } });
+    expect((await request(turn, { replace: true })).ok).toBe(true);
+    expect((await use()).ok).toBe(true);
+    expect((await inbox()).items).toEqual([]);
+    expect((await request(turn, { definition: { host: HOST, auth: "headers", fields: [{ key: "admin", header: "X-Admin-Token" }] } })).ok).toBe(true);
+    expect((await use()).ok).toBe(true);
+    expect((await inbox()).items).toMatchObject([{ kind: "connection" }]);
+    await finish(box, turn);
+    expect(box.turns()).toHaveLength(2);
+  });
+
   it("carries on where it was asked for last", async () => {
     const { box, phone } = await asked("What is on my Todoist?");
     await request();

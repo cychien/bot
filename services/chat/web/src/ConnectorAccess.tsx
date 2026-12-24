@@ -111,7 +111,7 @@ export function ConnectorToggle({ info, id, offline, onInfo }: ConnectionProps &
 
 export function ApiConnections({ review, ...props }: ConnectionProps & { review: string | null }) {
   return props.info.connections?.filter((c) => c.proposal).map((c) => (
-    <Access key={c.id} {...props} connection={c} review={review === c.id && (c.pending || !!c.expansion || c.enabled === false)} />
+    <Access key={c.id} {...props} connection={c} review={review === c.id && (c.pending || c.waiting || !!c.expansion || c.enabled === false)} />
   ));
 }
 
@@ -164,14 +164,14 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
       <Row
         lead={<RowIcon icon={Plug01Icon} />}
         title={title}
-        detail={c.pending ? "Needs your permission" : c.expansion ? "Additional access requested" : c.enabled === false ? "Paused" : provider === "api" ? reason : definition?.host ?? access}
+        detail={c.pending ? "Needs your permission" : c.expansion ? "Additional access requested" : c.enabled === false ? "Paused" : c.waiting ? "Needs a new key" : provider === "api" ? reason : definition?.host ?? access}
         disabled={props.offline}
         onClick={() => { setRevoke(null); setError(""); setDialog("edit"); }}
-        trail={(c.pending || c.expansion) && <span className="text-13 font-medium text-ink">Review</span>}
+        trail={(c.pending || c.waiting || c.expansion) && <span className="text-13 font-medium text-ink">Review</span>}
         actions={!c.pending && <ConnectorToggle {...props} id={c.id} />}
       />
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
-        title={<span className="[overflow-wrap:anywhere]">{removing ? "Remove " + title + "?" : revoke ? "Remove " + revoke + "?" : expansion ? "Review additional access" : provider === "api" && c.pending ? "Connect " + title : title}</span>}
+        title={<span className="[overflow-wrap:anywhere]">{removing ? "Remove " + title + "?" : revoke ? "Remove " + revoke + "?" : expansion ? "Review additional access" : provider === "api" && c.pending ? "Connect " + title : c.waiting ? "New key for " + title : title}</span>}
         description={removing ? "This deletes the connection and all saved credentials for this bot." : revoke ? "Only this credential will be removed. Other keys will keep working." : expansion && <span className="[overflow-wrap:anywhere]">{title}</span>}
         footer={
           <>
