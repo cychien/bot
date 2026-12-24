@@ -969,6 +969,7 @@
             "bucky.resolve",
             "bucky.undo",
             "bucky.screen",
+            "bucky.chrome",
             "setState"
           ]
         },

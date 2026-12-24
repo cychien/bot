@@ -9,10 +9,10 @@ import { type WebSocket as ServerSocket, WebSocketServer } from "ws";
 import { type Asked, Mux } from "../../../services/box/src/companion/mux.ts";
 import type { Notice } from "../../../services/chat/src/computerwire.ts";
 import { type Lent, COMPANION_PING, COMPANION_PONG } from "../../../services/chat/src/wire.ts";
-import type { Lender } from "../src/lender.ts";
 import { ComputerLink } from "../src/link.ts";
 
 const ID = "11111111-2222-4333-8444-555555555555";
+const bot = { key: "brew-m1x2y3", id: "brew", name: "Brew" };
 
 describe("this computer's link to the Desk", () => {
   let desk: WebSocketServer;
@@ -20,7 +20,7 @@ describe("this computer's link to the Desk", () => {
   let session: string | null;
   let lends: Lent[];
   let ready: boolean;
-  let asked: string[];
+  let asked: unknown[];
   let notices: Notice[];
   let forgotten: number;
   let link: ComputerLink;
@@ -46,13 +46,11 @@ describe("this computer's link to the Desk", () => {
       origin: `http://127.0.0.1:${(desk.address() as AddressInfo).port}`,
       session: async () => session,
       says: () => ({ id: ID, name: "Studio", lends, ready }),
-      lender: {
-        asked: async (target: string, { accept }: Asked) => {
-          asked.push(target);
-          const stream = accept();
-          stream.pipe(new PassThrough()).pipe(stream);
-        },
-      } as unknown as Lender,
+      asked: (wants, bot, target, { accept }: Asked) => {
+        asked.push([wants, bot, target]);
+        const stream = accept();
+        stream.pipe(new PassThrough()).pipe(stream);
+      },
       notice: (notice) => notices.push(notice),
       forgotten: () => forgotten++,
     });
@@ -104,7 +102,7 @@ describe("this computer's link to the Desk", () => {
 
   test("lets a bot's machine come through a socket of its own, for as long as the owner lends", async () => {
     const { socket } = await connected();
-    socket.send(JSON.stringify({ t: "companion", ticket: "tc_1" }));
+    socket.send(JSON.stringify({ t: "companion", ticket: "tc_1", wants: "network", bot }));
     await until(() => came.length === 2, "it dials the ticket");
     const companion = came[1]!;
     assert.deepEqual([companion.path, companion.cookie], ["/v1/client/companion/tc_1", "__Host-session=cs_1"]);
@@ -115,14 +113,29 @@ describe("this computer's link to the Desk", () => {
     const stream = await machine.open("tcp:www.example.com:443");
     stream.end("hello");
     assert.equal((await buffer(stream)).toString(), "hello");
-    assert.deepEqual(asked, ["tcp:www.example.com:443"]);
+    assert.deepEqual(asked, [["network", bot, "tcp:www.example.com:443"]]);
     assert.equal(companion.got.includes(COMPANION_PONG), true);
 
     lends = [];
     link.say();
     await until(() => companion.closed === 1000, "it ends");
-    socket.send(JSON.stringify({ t: "companion", ticket: "tc_2" }));
+    socket.send(JSON.stringify({ t: "companion", ticket: "tc_2", wants: "network", bot }));
     await delay(50);
     assert.equal(came.length, 2);
+  });
+
+  test("ends only what the owner lends no more", async () => {
+    lends = ["network", "chrome"];
+    const { socket } = await connected();
+    for (const wants of ["network", "chrome"]) socket.send(JSON.stringify({ t: "companion", ticket: `tc_${wants}`, wants, bot }));
+    await until(() => came.length === 3, "both come");
+    const [network, chrome] = ["network", "chrome"].map((wants) => came.find(({ path }) => path.endsWith(wants))!);
+    lends = ["chrome"];
+    link.say();
+    await until(() => network!.closed === 1000, "the one ends");
+    assert.equal(chrome!.closed, null);
+    ready = false;
+    link.say();
+    await until(() => chrome!.closed === 1000, "the other ends as well while nothing can be had");
   });
 });

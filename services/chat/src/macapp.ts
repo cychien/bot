@@ -14,6 +14,8 @@ export interface MacApp {
   signIn(): Promise<{ code: string; verifier: string }>;
   /** Tells a path of the page that the owner asked for outside it, as with a notice or the app's menu. */
   onOpen(heard: (path: string) => void): () => void;
+  /** Brings the Chrome that a bot has on this computer before everything else. */
+  showChrome?(bot: string): Promise<void>;
 }
 
 export interface MacState {
@@ -28,4 +30,6 @@ export interface MacState {
   /** What the bots used of the connection today. */
   today: { bytes: number; sites: { site: string; bytes: number }[] };
   opensAtLogin: boolean;
+  /** Whether Google Chrome is on this computer, and the bots that have one of their own here. */
+  chrome?: { installed: boolean; bots: { id: string; name: string; open: boolean }[] };
 }

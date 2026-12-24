@@ -24,11 +24,13 @@ import { pastedFile, preview } from "./longText";
 import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
 import { drafts } from "./useFreshPage";
+import { useBotsChrome } from "./macApp";
 import { modelCommand } from "./models";
 import { chatHistory, composerOffers } from "./api";
 import { cardLine } from "../../src/catalog";
 import { BUILT_IN } from "../../src/abilityFormat";
 import type { ComposerOffers } from "../../src/abilities";
+import type { CardHost } from "./Cards";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import { stoneLife } from "./stoneLife";
@@ -365,6 +367,7 @@ function useEarlierMessage({ bot, tab, targetMessage: id, messages, complete, li
 
 function Conversation(props: Props) {
   const { bot, tab, messages, pending, live, link, onSend } = props;
+  const showChrome = useBotsChrome(bot.id);
   const earlier = useEarlierMessage(props);
   const target = useRef<HTMLDivElement>(null);
   const located = useRef<number | undefined>(undefined);
@@ -506,7 +509,7 @@ function Conversation(props: Props) {
       ) : m.role === "owner" ? (
         <OwnerMessage key={key} text={m.text} attachments={m.attachments} skills={skills} />
       ) : (
-        <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
+        <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
     return m.id === props.targetMessage ? (
       <div key={key} ref={target} className="flex min-w-0 flex-col rounded-md">
@@ -709,11 +712,11 @@ const AbilityCard = lazy(() => import("./Cards").then((m) => ({ default: m.Abili
   default: ({ card }: { card: NonNullable<MessageView["card"]> }) => <p className="note">{cardLine(card)} · Reload to view card</p>,
 })));
 
-const Message = memo(function Message({ message, said, onAnswer, onScreen, offline, active }: { active: boolean; message: MessageView; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; offline: boolean }) {
+const Message = memo(function Message({ message, said, onAnswer, onScreen, onChrome, offline, active }: { active: boolean; message: MessageView; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; onChrome: CardHost["openChrome"]; offline: boolean }) {
   if (!message.card) return <p className="note">{linked(message.text)}</p>;
   return (
     <Suspense fallback={<p className="note">{cardLine(message.card)}</p>}>
-      <AbilityCard card={message.card} said={said} host={{ active, send: onAnswer, openScreen: onScreen, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
+      <AbilityCard card={message.card} said={said} host={{ active, send: onAnswer, openScreen: onScreen, openChrome: onChrome, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
     </Suspense>
   );
 });

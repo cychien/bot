@@ -28,6 +28,10 @@
       {
         "from": "dist/connection",
         "to": "connection"
+      },
+      {
+        "from": "dist/front",
+        "to": "front"
       }
     ],
     "protocols": [

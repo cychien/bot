@@ -1,14 +1,19 @@
 import { join } from "node:path";
 import { Menu, type MenuItemConstructorOptions, Tray, app, nativeImage } from "electron";
+import type { Caller } from "../../../services/chat/src/computerwire.ts";
 import type { MacState } from "../../../services/chat/src/macapp.ts";
+import type { Lent } from "../../../services/chat/src/wire.ts";
 
 const RESTING = { offline: "This Mac is offline", metered: "Paused on a metered connection" };
 
 export interface MenuParts {
   state(): MacState;
   show(path?: string): void;
-  lendNetwork(on: boolean): void;
+  lend(what: Lent, on: boolean): void;
   openAtLogin(on: boolean): void;
+  /** The bots that have a Chrome of their own here. */
+  chromes(): Caller[];
+  showChrome(bot: Caller): void;
 }
 
 export function applicationMenu({ show }: Pick<MenuParts, "show">): Menu {
@@ -60,14 +65,16 @@ export function menuBarItem(parts: MenuParts): Tray {
   return tray;
 }
 
-function items({ state, show, lendNetwork, openAtLogin }: MenuParts): MenuItemConstructorOptions[] {
-  const { lends, resting, today, opensAtLogin } = state();
-  const lending = lends.includes("network");
+function items({ state, show, lend, openAtLogin, chromes, showChrome }: MenuParts): MenuItemConstructorOptions[] {
+  const { lends, resting, today, opensAtLogin, chrome } = state();
+  const offer = (what: Lent, label: string): MenuItemConstructorOptions => ({ label, type: "checkbox", checked: lends.includes(what), click: () => lend(what, !lends.includes(what)) });
   return [
     { label: `Open ${app.name}`, click: () => show() },
     { type: "separator" },
-    { label: "Let Bots Use This Mac’s Connection", type: "checkbox", checked: lending, click: () => lendNetwork(!lending) },
-    ...(lending ? [{ label: resting ? RESTING[resting] : `${megabytes(today.bytes)} used today`, enabled: false }] : []),
+    offer("network", "Let Bots Use This Mac’s Connection"),
+    ...(chrome?.installed ? [offer("chrome", "Let Bots Use Chrome on This Mac")] : []),
+    ...(lends.length ? [{ label: resting ? RESTING[resting] : `${megabytes(today.bytes)} used today`, enabled: false }] : []),
+    ...chromes().map((bot) => ({ label: `Show ${bot.name}’s Chrome`, click: () => showChrome(bot) })),
     { type: "separator" },
     { label: "Open at Login", type: "checkbox", checked: opensAtLogin, click: () => openAtLogin(!opensAtLogin) },
     { type: "separator" },
