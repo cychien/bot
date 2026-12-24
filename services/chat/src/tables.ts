@@ -85,6 +85,7 @@ const COLUMNS = [
   ["turns", "silent_completion", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "inbox", "INTEGER"],
   ["turns", "alert", "TEXT"],
+  ["turns", "origin", "TEXT"],
   ["automations", "alert_state", "TEXT"],
   ["outbox", "posted_at", "INTEGER"],
   ["tabs", "automation", "TEXT"],

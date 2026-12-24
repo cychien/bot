@@ -292,6 +292,28 @@ describe("a run's reply in its Slack thread", () => {
     expect(await gateway().replies()).toHaveLength(3);
   });
 
+  it("goes on in the thread after the owner connects what the bot asked for", async () => {
+    const { box, turn } = await asked();
+    const definition = { host: "api.garden.example", auth: "bearer" };
+    const request = await call("/v1/box/change", {
+      method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" },
+      body: JSON.stringify({ turn, id: "ask", tool: "request_connector", args: { id: "garden", provider: "api", reason: "Read the soil sensors.", definition } }),
+    });
+    expect(await request.json()).toMatchObject({ ok: true });
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "I need a key for the sensors.", usage: null, at: now() });
+    const connected = await call("/v1/client/bots/brew-site/connectors/garden", {
+      session: "cs_phone", method: "POST", body: JSON.stringify({ op: "connect", provider: "api", definition, operations: ["request"], secret: "garden-key-1" }),
+    });
+    expect(connected.ok).toBe(true);
+    await tick(1000);
+    const next = box.turns()[1]!;
+    await box.durable({ t: "accepted", turn: next.turn });
+    await box.durable({ t: "started", turn: next.turn, session: next.session.id, at: now() });
+    await box.durable({ t: "finished", turn: next.turn, outcome: { kind: "done" }, reply: "Yes, the soil is dry.", usage: null, at: now() });
+    await tick(1000);
+    expect((await gateway().replies()).at(-1)).toMatchObject({ target, text: "Yes, the soil is dry." });
+  });
+
   it("tries a failed post again, and tells the owner when Slack never takes it", async () => {
     await gateway().replies(100);
     const { box, turn } = await asked();

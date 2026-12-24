@@ -1228,9 +1228,9 @@ export class Desk extends DurableObject<Env> {
     return answer;
   }
 
-  private takeRequest(bot: string, id: string): { message: number; session: string } | undefined {
-    return this.sql.exec<{ message: number; session: string }>(
-      "UPDATE chat_messages SET inbox = NULL WHERE bot = ? AND inbox = 'connection' AND inbox_ref = ? RETURNING id AS message, session", bot, id,
+  private takeRequest(bot: string, id: string): { message: number; session: string; turn: string } | undefined {
+    return this.sql.exec<{ message: number; session: string; turn: string }>(
+      "UPDATE chat_messages SET inbox = NULL WHERE bot = ? AND inbox = 'connection' AND inbox_ref = ? RETURNING id AS message, session, turn", bot, id,
     ).toArray()[0];
   }
 
@@ -1245,7 +1245,12 @@ export class Desk extends DurableObject<Env> {
     const connection = this.connections(bot).find((c) => c.id === id);
     if (!session || !connection) return;
     this.post({ bot, session: session.id, role: "note", text: `Connected to ${connection.label}.` }, now);
-    this.insertTurn({ id: `connected:${request.message}`, session: session.id, project: bot, text: connectedText(id, connection.label) }, now);
+    const next = `connected:${request.message}`;
+    this.insertTurn({ id: next, session: session.id, project: bot, text: connectedText(id, connection.label) }, now);
+    this.sql.exec(
+      `UPDATE turns SET (origin, inbox, alert, reply_to) =
+         (SELECT coalesce(origin, id), inbox, json_remove(alert, '$.result'), reply_to FROM turns WHERE id = ?) WHERE id = ?`, request.turn, next,
+    );
     this.dispatch(session.id, now);
   }
 
@@ -1298,8 +1303,8 @@ export class Desk extends DurableObject<Env> {
   }
 
   private isAutomationRun(turn: Turn): boolean {
-    if (turn.id.startsWith("r:")) return true;
-    if (!turn.id.startsWith("e:")) return false;
+    if (turn.origin.startsWith("r:")) return true;
+    if (!turn.origin.startsWith("e:")) return false;
     const tab = this.session(turn.session)?.tab;
     return !!tab && !!this.tab(tab)?.automation;
   }
@@ -1495,7 +1500,7 @@ export class Desk extends DurableObject<Env> {
       return { ok: true, text: result.text };
     }
     if (call.tool === "show_card" || call.tool === "update_card") return this.cardTool(bot, turn, call.tool, call.args);
-    const result = this.configure(bot, request, requestedChange(call), turn.id.startsWith("c:") ? "ownerChat" : "bot");
+    const result = this.configure(bot, request, requestedChange(call), turn.origin.startsWith("c:") ? "ownerChat" : "bot");
     if (result.error) return { ok: false, text: result.error };
     const applied = this.versions.applied(result.id!)!;
     if (applied.kind === "memory") {
@@ -1503,7 +1508,7 @@ export class Desk extends DurableObject<Env> {
       if (!current || current.change !== applied.id) {
         return { ok: false, text: "Bucky Memory has changed since this request. Check list_settings and respect the latest edit or deletion." };
       }
-      if (!result.duplicate && turn.id.startsWith("c:")) {
+      if (!result.duplicate && turn.origin.startsWith("c:")) {
         const text = current.body === null ? "Removed from Memory" : "Saved to Memory";
         this.post({ bot, session: turn.session, turn: turn.id, role: "note", text }, Date.now());
       }
@@ -2568,7 +2573,7 @@ export class Desk extends DurableObject<Env> {
     const { artifacts, alert } = this.sql.exec<{ artifacts: string | null; alert: string | null }>("SELECT artifacts, alert FROM turns WHERE id = ?", turn.id).one();
     const files = artifacts ? json<AttachmentRef[]>(artifacts) : [];
     const quiet = turn.silentCompletion || (!next.reply?.trim() && files.length === 0);
-    const failed = !done && next.outcome?.kind !== "stopped" && (automation || turn.id.startsWith("c:"));
+    const failed = !done && next.outcome?.kind !== "stopped" && (automation || turn.origin.startsWith("c:"));
     const alreadyNotified = (automation || failed) && this.sql.exec<{ inbox: InboxItem["kind"] | null; card_id: string | null }>(
       "SELECT inbox, card_id FROM chat_messages WHERE bot = ? AND turn = ? AND (inbox IS NOT NULL OR card_id IS NOT NULL)", turn.project, turn.id,
     ).toArray().some(({ inbox, card_id }) => card_id?.startsWith("q:") || (inbox && needsOwner({ kind: inbox, read: false })));
@@ -2576,7 +2581,7 @@ export class Desk extends DurableObject<Env> {
     let textToPost = next.reply ?? "";
     if (failed && !inbox && !alreadyNotified) inbox = "error";
     if (automation && done && !alreadyNotified) {
-      const routine = turn.id.startsWith("r:");
+      const routine = turn.origin.startsWith("r:");
       const delivery = alert ? completeAlert(this.sql, turn.project, alert) : null;
       if (delivery?.kind === "notice") {
         this.post({ bot: turn.project, tab, session: turn.session, turn: turn.id, role: "note", inbox: "notice", text: `Could not verify “${delivery.when}”. Check this run.` }, now);
@@ -2594,8 +2599,9 @@ export class Desk extends DurableObject<Env> {
       if (reply.text.trim() !== "" || reply.attachments.length) this.written(turn.id, turn.session, reply.id, now);
       first = false;
     }
-    const archived = automation && this.archiveRun(tab, turn.queuedAt);
-    if (archived || this.isAway(tab)) this.releaseProcess(tab);
+    // The owner may be reading a run that carries on after they connected something, so its tab stays as it is.
+    const closed = automation && (turn.origin === turn.id ? this.archiveRun(tab, turn.queuedAt) : this.tab(tab)?.closedAt !== null);
+    if (closed || this.isAway(tab)) this.releaseProcess(tab);
     this.tabChanged(tab);
     this.sql.exec("UPDATE projects SET last_activity_at = ? WHERE name = ?", now, turn.project);
     if (next.timing && frame.t === "finished") {
@@ -3827,6 +3833,7 @@ function toSession(r: Row): Session {
 function toTurn(r: Row): Turn {
   return {
     id: String(r.id),
+    origin: String(r.origin ?? r.id),
     ...(harnessId(r.harness) ? { harness: r.harness } : {}),
     ...(r.silent_completion === 1 && { silentCompletion: true }),
     ...(r.inbox != null && { inbox: r.inbox === 1 }),

@@ -91,6 +91,8 @@ export interface Turn {
   silentCompletion?: boolean;
   inbox?: boolean;
   id: TurnId;
+  /** The turn whose work this one does: itself, or the one that asked for the connection it carries on after. */
+  origin: TurnId;
   session: SessionId;
   project: string;
   text: string;

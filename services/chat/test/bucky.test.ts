@@ -425,6 +425,12 @@ describe("a connection the bot asked for", () => {
   };
   const connect = (secret = "todoist-key-1") => edit({ op: "connect", provider: "api", definition, operations: ["request"], secret });
   const finish = (box: Box, turn = "c:c1") => box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Make a key in Todoist, then connect it.", usage: null, at: now() });
+  const start = async (box: Box, n: number) => {
+    const { turn, session } = box.turns()[n]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    return turn;
+  };
   const notes = async (tab: string) => (await rows("SELECT text FROM chat_messages WHERE tab = ? AND role = 'note' ORDER BY id", tab)).map((r) => String(r.text));
 
   it("reaches the phone once, and the bot carries on by itself when the owner connects it", async () => {
@@ -472,6 +478,44 @@ describe("a connection the bot asked for", () => {
     await finish(box);
     expect((await inbox()).items).toEqual([]);
     expect(box.turns()).toHaveLength(1);
+  });
+
+  it("may save the alert that the owner asked for, and tells them when the work fails", async () => {
+    const { box } = await asked("Tell me when a Todoist task is overdue.");
+    await request();
+    await finish(box);
+    await connect();
+    const turn = await start(box, 1);
+    const change = morning({ alert: { when: "A Todoist task is overdue" } });
+    expect(await bucky({ id: "alert", turn, tool: "change_setting", args: { change } })).toMatchObject({ ok: true });
+    await box.durable({ t: "finished", turn, outcome: { kind: "error", message: "The model did not answer." }, reply: "", usage: null, at: now() });
+    expect((await inbox()).items).toMatchObject([{ kind: "error" }]);
+  });
+
+  it.each([
+    { extra: {}, kind: "routine" },
+    { extra: { inbox: false }, kind: null },
+    { extra: { alert: { when: "A Todoist task is overdue" } }, kind: "alert" },
+  ])("delivers what a routine finds after the owner connects the service (%j)", async ({ extra, kind }) => {
+    const box = await Box.connect("bot-brew", { caps: ["config"] });
+    const phone = await device();
+    await owner(morning(extra), 0);
+    await tick(DUE - T0);
+    const report = (turn: string, result: string) => bucky({ id: crypto.randomUUID(), turn, tool: "report_condition", args: { result } });
+    const run = await start(box, 0);
+    await request(run);
+    if (kind === "alert") expect(await report(run, "unknown")).toMatchObject({ ok: true });
+    await finish(box, run);
+    const tab = (await inbox()).items[0]!.tab;
+    await phone.send({ t: "tab", op: "reopen", bot: "brew-site", tab });
+    await connect();
+    const turn = await start(box, 1);
+    const change = morning({ ...extra, title: "Changed by a run", alert: { when: "Anything" } });
+    expect(await bucky({ id: "change", turn, tool: "change_setting", args: { change } })).toMatchObject({ ok: false });
+    if (kind === "alert") expect(await report(turn, "matched")).toMatchObject({ ok: true });
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Two tasks are overdue.", usage: null, at: now() });
+    expect((await inbox()).items).toMatchObject(kind ? [{ kind, summary: "Two tasks are overdue." }] : []);
+    expect(await rows("SELECT closed_at FROM tabs WHERE id = ?", tab)).toEqual([{ closed_at: null }]);
   });
 
   it("asks for a new key when the service refuses the saved one, and carries on once the owner replaces it", async () => {
