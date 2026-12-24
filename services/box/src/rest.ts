@@ -117,6 +117,20 @@ export async function readBack(reads: readonly string[], certificates = CERTIFIC
   await read([...names.map((name) => join(certificates, name)), ...reads], true);
 }
 
+const connections = () =>
+  new Promise<string>((done) => void execFile("ss", ["-Htnp", "state", "established", "( dport = :443 )"], { timeout: DROP_MS }, (_error, listed) => done(listed)));
+const endConnection = (from: string, to: string) => run("sudo", ["-n", "ss", "-K", "-tn", "src", from, "dst", to], DROP_MS);
+
+/** Ends the connections that the process `pid` leaves open to other machines: after a long sleep, whatever it asks first
+ * on one would fail. For a launcher from before `freshFetch`, as no release replaces the launcher. */
+export async function endConnections(pid: number, list = connections, end = endConnection): Promise<void> {
+  const open = (await list()).split("\n").filter((line) => line.includes(`pid=${pid},`));
+  await Promise.all(open.map((line) => {
+    const [, , from, to] = line.trim().split(/\s+/);
+    return end(from!, to!);
+  }));
+}
+
 export interface Harnesses {
   /** Whether one still starts. */
   starting(): boolean;

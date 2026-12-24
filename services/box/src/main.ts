@@ -41,7 +41,7 @@ import { freshFetch } from "./freshfetch.ts";
 import { type BuckyAnswer, type BusyReason, type DeskFrame, type HarnessId, type ModelOption, type SessionRef, type SetupReport, locale } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
 import { mayRestart } from "./processes.ts";
-import { getReady } from "./rest.ts";
+import { endConnections, getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 import { Companion } from "./companion/companion.ts";
 import { OwnerChrome } from "./companion/ownerchrome.ts";
@@ -214,6 +214,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     await desktop.rest().catch((error) => console.error("box: desktop:", error));
     await getReady(supervisor, signal);
     if (!signal.aborted) await gatewayAuth?.leave();
+    if (!signal.aborted && retire) await endConnections(process.ppid);
     resting = null;
     link.sendOffer({ t: "rested", ...((await mayRestart(supervisor.pids())) ? { restartable: true } : {}) });
   };

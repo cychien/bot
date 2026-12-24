@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { getHeapStatistics } from "node:v8";
-import { type Ballast, type Memory, dropSpare, dropUnused, getReady, giveBack, makeRoom, memoryOf, readBack } from "../src/rest.ts";
+import { type Ballast, type Memory, dropSpare, dropUnused, endConnections, getReady, giveBack, makeRoom, memoryOf, readBack } from "../src/rest.ts";
 
 const never = new AbortController().signal;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -32,6 +32,26 @@ function machine({ available = 750, used = 870, files = 0, mapped = 0, lateMs = 
   };
   return { memory, take, seen, held: () => ballast };
 }
+
+describe("connections", () => {
+  const listed = [
+    '0      0        172.16.8.206:58228    172.66.0.218:443   users:(("node",pid=2585,fd=23))',
+    '0      0        172.16.8.206:58230    172.66.0.218:443   users:(("node",pid=25850,fd=23))',
+    '0      0   [2605:4c40::2]:40312 [2606:4700::1111]:443   users:(("node",pid=2585,fd=31))',
+    "",
+  ].join("\n");
+
+  test("of one process end before a sleep, and those of no other", async () => {
+    const ended: string[][] = [];
+    await endConnections(2585, async () => listed, async (...connection) => void ended.push(connection));
+    assert.deepEqual(ended, [["172.16.8.206:58228", "172.66.0.218:443"], ["[2605:4c40::2]:40312", "[2606:4700::1111]:443"]]);
+  });
+
+  test("stay where the machine cannot list them", async () => {
+    await endConnections(process.pid, async () => "", async () => assert.fail("ended one"));
+    await endConnections(process.pid);
+  });
+});
 
 describe("memory", () => {
   const meminfo = "MemTotal:        8154112 kB\nMemFree:          696320 kB\nMemAvailable:     768000 kB\nCached:           378000 kB\nActive(file):     307200 kB\nInactive(file):   102400 kB\nMapped:           204800 kB\n";
