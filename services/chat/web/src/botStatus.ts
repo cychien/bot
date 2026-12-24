@@ -1,5 +1,5 @@
 import type { BotView, Need } from "../../src/clientwire";
-import { type State, liveTurn, openTabs, runningCount } from "./store";
+import { type State, liveTurn, openTabs, runningCount, taken } from "./store";
 
 export interface BotStatus {
   kind: "needs" | "working" | "quiet";
@@ -16,8 +16,9 @@ const NEEDS: Record<Need["kind"], string> = {
   native: "Needs you in the terminal",
 };
 
-/** What the owner should know of a bot without opening it, the most urgent first; null when nothing. */
-export function botStatus(state: State, bot: BotView): BotStatus | null {
+/** What the owner should know of a bot without opening it, the most urgent first; null when nothing. `lost`: its
+ * machine's link has been down for a while. */
+export function botStatus(state: State, bot: BotView, lost: boolean): BotStatus | null {
   if (bot.state === "making") return { kind: "working", line: "Setting up…" };
   if (bot.state === "deleting") return { kind: "quiet", line: "Deleting…" };
   if (bot.state === "failed") return { kind: "needs", line: "Setup failed" };
@@ -25,12 +26,14 @@ export function botStatus(state: State, bot: BotView): BotStatus | null {
   const [need, ...others] = state.needs.filter((n) => n.bot === bot.id);
   if (need) return { kind: "needs", line: others.length ? `${others.length + 1} things need you` : NEEDS[need.kind] };
 
-  const tabs = openTabs(state, bot.id);
+  const turns = openTabs(state, bot.id).flatMap((t) => liveTurn(state, t.id)?.turn ?? []);
   const running = runningCount(state, bot.id);
-  if (running || tabs.some((t) => liveTurn(state, t.id) !== null)) {
+  if (running || turns.length) {
     if (!bot.online && bot.paused) return { kind: "quiet", line: "Paused" };
     if (!bot.online && bot.waiting !== undefined) return { kind: "working", line: "Waiting…" };
     if (!bot.online && bot.unreachable) return { kind: "quiet", line: "Can’t reach it" };
+    const begun = turns.filter(taken);
+    if (begun.length && (lost || begun.every((turn) => turn.stalled === "unreachable"))) return { kind: "quiet", line: "Reconnecting…" };
     return { kind: "working", line: running > 1 ? `${running} sessions working…` : "Working…" };
   }
   return null;

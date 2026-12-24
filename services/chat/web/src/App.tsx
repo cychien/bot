@@ -24,7 +24,7 @@ import { Link, type LinkState } from "./socket";
 import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
-import { EMPTY, type State, conversationOf, landing, liveTurn, mainTabOf, openQuestion, markOf, markElsewhere, openTabs, recentSessions, reduce, runningCount, tabLayout } from "./store";
+import { EMPTY, type State, conversationOf, landing, liveTurn, mainTabOf, openQuestion, markOf, markElsewhere, openTabs, recentSessions, reduce, runningCount, tabLayout, unreadBy } from "./store";
 
 const Inbox = lazy(() => import("./Inbox").then((m) => ({ default: m.Inbox })));
 const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
@@ -95,6 +95,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [notice, setNotice] = useState<{ tab: string; text: string } | null>(null);
   const seq = useRef<number | null>(null);
   seq.current = state.seq;
+  const pending = useRef(state.pending);
+  pending.current = state.pending;
 
   useEffect(() => {
     load().then((cached) => {
@@ -272,10 +274,14 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   const send = useCallback((bot: string, tab: string, text: string, attachments: AttachmentRef[], clientId: string = crypto.randomUUID()) => {
     dispatch({ kind: "pending", pending: { clientId, bot, tab, text, attachments, at: Date.now(), failed: null } });
-    if (!linkRef.current?.send({ t: "send", bot, tab, clientId, text, attachments })) {
-      dispatch({ kind: "frame", frame: { t: "refused", clientId, reason: "Not sent: offline." } });
-    } else if (!document.hidden) timings.start(clientId);
+    if (linkRef.current?.send({ t: "send", bot, tab, clientId, text, attachments }) && !document.hidden) timings.start(clientId);
   }, [timings]);
+
+  // Any of these may have arrived already: the Desk takes each client id once.
+  useEffect(() => {
+    if (link !== "open") return;
+    for (const { failed, at, ...message } of pending.current) if (!failed) linkRef.current?.send({ t: "send", ...message });
+  }, [link]);
 
   async function older(bot: string, tab: string) {
     const first = state.messages[tab]?.[0];
@@ -500,6 +506,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 {...conversationOf(state, tab.id)}
                 pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
                 live={liveTurn(state, tab.id)}
+                unread={unreadBy(state, tab.id)}
                 onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
                 targetMessage={place?.message}
                 onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}

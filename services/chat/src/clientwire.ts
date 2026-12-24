@@ -2,7 +2,7 @@
 // the other side's typecheck.
 import type { ComputerView } from "./computerwire";
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, type Locale, locale, modelValue } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Stall, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, type Locale, locale, modelValue } from "./wire";
 
 export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
 export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
@@ -302,6 +302,8 @@ export interface TurnView {
   state: TurnState;
   startedAt?: number;
   steps: ProcessStep[];
+  stalled?: Stall;
+  stopping?: true;
 }
 
 export type EventBody =

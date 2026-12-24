@@ -87,6 +87,8 @@ const COLUMNS = [
   ["turns", "alert", "TEXT"],
   ["turns", "origin", "TEXT"],
   ["automations", "alert_state", "TEXT"],
+  ["turns", "stalled", "TEXT"],
+  ["turns", "stopping", "INTEGER NOT NULL DEFAULT 0"],
   ["outbox", "posted_at", "INTEGER"],
   ["tabs", "automation", "TEXT"],
   ["tabs", "listed", "INTEGER NOT NULL DEFAULT 1"],

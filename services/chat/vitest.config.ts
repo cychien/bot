@@ -7,7 +7,7 @@ const here = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 export default defineConfig({
   // Above test/harness.ts settle()'s 10 s, so a slow Desk fails with settle's own message, not an opaque timeout.
   // scripts/ holds node tools with their own node:test specs, which run outside the Workers runtime.
-  test: { include: ["test/**/*.test.ts"], testTimeout: 20_000, hookTimeout: 20_000 },
+  test: { include: ["test/**/*.test.ts", "web/test/**/*.test.ts"], testTimeout: 20_000, hookTimeout: 20_000 },
   plugins: [
     cloudflareTest({
       remoteBindings: false,

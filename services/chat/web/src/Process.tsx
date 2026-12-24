@@ -1,4 +1,4 @@
-import { ArrowRight01Icon, PauseIcon, WifiDisconnected01Icon } from "@hugeicons/core-free-icons";
+import { ArrowRight01Icon, HourglassIcon, PauseIcon, WifiDisconnected01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 import type { Process as ProcessView, TranscriptStep } from "../../src/clientwire";
 import { MessageText } from "./MessageText";
@@ -35,8 +35,10 @@ function Elapsed({ startedAt, durationMs }: { startedAt?: number; durationMs?: n
   return <span className="process-time shrink-0 text-13 text-ink-3 tabular-nums">{activeTime(Math.floor(ms / 1000))}</span>;
 }
 
+const HALTED = { paused: PauseIcon, busy: HourglassIcon, unreachable: WifiDisconnected01Icon, reconnecting: WifiDisconnected01Icon, offline: WifiDisconnected01Icon };
+
 function WorkMark({ halted }: Pick<Props, "halted">) {
-  if (halted) return <Icon icon={halted === "paused" ? PauseIcon : WifiDisconnected01Icon} size={14} className="shrink-0" />;
+  if (halted) return <Icon icon={HALTED[halted]} size={14} className="shrink-0" />;
   return (
     <span className="work-mark" aria-hidden="true">
       {Array.from({ length: 9 }, (_, i) => <span key={i} />)}

@@ -286,7 +286,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "handoff_through", "steer_target", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "handoff_through", "steer_target", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping"]);
       expect(sql.exec("SELECT id, session, state, silent_completion, alert FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent", silent_completion: 0, alert: null }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
@@ -576,6 +576,61 @@ describe("turns", () => {
     await phone.send({ t: "stop", bot: "brew-site" });
     expect(box.received.filter((f) => f.t === "stop" || f.t === "land-stop")).toEqual([{ t: "land-stop" }, { t: "land-stop" }, { t: "stop", session: t.session }]);
   });
+
+  it.each(["is down", "died before anyone knows"])("a Stop while the box's link %s shows at once, and reaches the box on its next hello", async (link) => {
+    const box = await project();
+    const t = await ask(box, "long job");
+    await box.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+    if (link === "is down") {
+      await box.leave(1000, "gone");
+      await tick(0);
+    }
+    await phone.send({ t: "stop", bot: "brew-site" });
+    await phone.send({ t: "stop", bot: "brew-site" });
+    const views = () => phone.events().flatMap((e) => (e.kind === "turn" ? [[e.turn.state, e.turn.stopping ?? false]] : []));
+    expect(views().slice(2)).toEqual([["started", false], ["started", true]]);
+    const back = await Box.connect();
+    const stops = (b: Box) => b.received.filter((f) => f.t === "stop");
+    expect(stops(back)).toEqual([{ t: "stop", session: t.session }]);
+    await back.durable({ t: "finished", turn: t.turn, outcome: { kind: "stopped" }, reply: "", usage: null, at: now() });
+    const next = await ask(back, "and now this");
+    await back.durable({ t: "started", turn: next.turn, session: next.session, at: now() });
+    expect(stops(await Box.connect())).toEqual([]);
+  });
+
+  it("a message sent into a dead link and then stopped never runs, and the next one does", async () => {
+    const box = await project();
+    const t = await ask(box, "wrong question");
+    expect(box.turns().map(({ turn }) => turn)).toEqual([t.turn]);
+    await phone.send({ t: "stop", bot: "brew-site" });
+    const next = await ask(box, "right question");
+    const back = await Box.connect();
+    expect(back.received.filter((f) => f.t === "stop" || f.t === "turn")).toMatchObject([{ t: "stop", session: t.session }, { t: "turn", turn: next.turn, text: "right question" }]);
+    expect(await rows("SELECT id, state, outcome FROM turns ORDER BY queued_at, rowid")).toEqual([
+      { id: t.turn, state: "finished", outcome: JSON.stringify({ kind: "stopped" }) },
+      { id: next.turn, state: "sent", outcome: null },
+    ]);
+  });
+
+  it("a turn whose model cannot be reached or is busy is shown so on every device, until its box says otherwise", async () => {
+    const box = await project();
+    const t = await ask(box, "hi");
+    await box.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+    const seen = () => phone.events().flatMap((e) => (e.kind === "turn" && e.turn.state === "started" ? [e.turn.stalled ?? null] : []));
+    await box.send({ t: "stalled", turns: {} });
+    expect(seen()).toEqual([null]);
+    await box.send({ t: "stalled", turns: { [t.turn]: "unreachable", "c:unknown": "busy" } });
+    await box.send({ t: "stalled", turns: { [t.turn]: "unreachable" } });
+    expect(seen()).toEqual([null, "unreachable"]);
+    const laptop = await device();
+    expect(laptop.frames.find((f) => f.t === "snapshot")!.turns).toMatchObject([{ id: t.turn, stalled: "unreachable" }]);
+    await box.send({ t: "stalled", turns: { [t.turn]: "busy" } });
+    await box.send({ t: "stalled", turns: {} });
+    expect(seen()).toEqual([null, "unreachable", "busy", null]);
+    const other = await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });
+    await other.send({ t: "stalled", turns: { [t.turn]: "busy" } });
+    expect(seen()).toHaveLength(4);
+  });
 });
 
 describe("waking a Sprite", () => {
@@ -604,7 +659,7 @@ describe("waking a Sprite", () => {
     await rows("UPDATE projects SET rev = 1 WHERE name = 'brew-site'");
     await ask(box, "hello");
     fallSilent();
-    await tick(90_001);
+    await tick(45_001);
     expect(box.closed).toEqual({ code: 4000, reason: "silent" });
     expect(await wakes()).toHaveLength(1);
   });
@@ -664,16 +719,16 @@ describe("waking a Sprite", () => {
     expect(phone.frames.some((f) => f.t === "delta" && f.text === "Hi")).toBe(true);
     expect(phone.frames.some((f) => f.t === "step")).toBe(true);
     expect(alarms).not.toHaveBeenCalled();
-    await tick(90_001);
+    await tick(45_001);
     expect(box.closed?.code).toBe(4000);
   });
 
-  it("drops a link silent past 90 s, as a Sprite suspended mid-turn leaves it, and rings for the turn its box held", async () => {
+  it("drops a link silent past 45 s, as a Sprite suspended mid-turn leaves it, and rings for the turn its box held", async () => {
     const box = await project();
     const t = await ask(box, "hi");
     await box.durable({ t: "accepted", turn: t.turn });
     fallSilent();
-    await tick(89_999);
+    await tick(44_999);
     expect(box.closed).toBeNull();
     expect(await wakes()).toEqual([]);
     await tick(1);
@@ -694,7 +749,7 @@ describe("waking a Sprite", () => {
     expect(box.closed).toBeNull();
     await box.durable({ t: "finished", turn: a.turn, outcome: { kind: "done" }, reply: "ok", usage: null, at: now() });
     fallSilent();
-    await tick(90_000);
+    await tick(45_000);
     const b = await ask(box, "two");
     expect(box.turns().map((t) => t.turn)).toEqual([a.turn]);
     expect((await wakes()).map(({ warm }) => ({ warm }))).toEqual([{ warm: { id: b.session, fresh: false } }]);

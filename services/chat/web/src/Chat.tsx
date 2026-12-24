@@ -33,7 +33,7 @@ import type { ComposerOffers } from "../../src/abilities";
 import type { CardHost } from "./Cards";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
-import { type Progress, progressOf } from "./progress";
+import { LOST_AFTER_MS, type Progress, progressOf } from "./progress";
 import { stoneLife } from "./stoneLife";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
 import { BotFace } from "./ui/avatar";
@@ -43,7 +43,7 @@ import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { Menu, MenuItem } from "./ui/menu";
-import { Fold, useEntrance, useLinger } from "./ui/motion";
+import { Fold, useEntrance, useLasting, useLinger } from "./ui/motion";
 import { List, Row } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 import { TextAction } from "./ui/textAction";
@@ -83,6 +83,8 @@ interface Props extends SessionProps {
   messages: MessageView[];
   pending: Pending[];
   live: Live | null;
+  /** The turns of the owner's messages that the running one has not read. */
+  unread: ReadonlySet<string>;
   complete: boolean;
   onRename: (title: string) => void;
   onCloseTab: (tab: TabView) => void;
@@ -409,6 +411,7 @@ function Conversation(props: Props) {
   const skills = useMemo(() => inlineSkills(actions), [actions]);
   const [picking, setPicking] = useState(false);
   const offline = link !== "open";
+  const lost = useLasting(!bot.online, LOST_AFTER_MS);
   const canContinueNative = !offline && !busy && !tab.running && !tab.queued && !tab.view && bot.state === "ready";
   const continueNative = useCallback(() => props.onView("terminal"), [props.onView]);
   const making = bot.state === "making";
@@ -416,12 +419,13 @@ function Conversation(props: Props) {
   const empty = !unloaded && bot.state !== "failed" && !props.targetMessage && !conversationStarted(messages) && pending.length === 0 && !busy;
 
   /** `/model` and `/effort` act here, as in Claude Code, so the Desk knows the model the tab runs on. */
-  function command(text: string): boolean {
+  function command(text: string): Handled | null {
     const asked = modelCommand(text, models, tab, bot.efforts);
-    if (asked === null) return false;
+    if (asked === null) return null;
+    if (offline) return { problem: "You’re offline. Change the model once you’re back." };
     if (asked.kind === "pick") setPicking(true);
     else props.onModel(asked.model, asked.effort, tab.harness);
-    return true;
+    return { problem: null };
   }
 
   const jumpToLatest = useCallback(() => {
@@ -501,6 +505,7 @@ function Conversation(props: Props) {
 
   // A sent message and a finished turn keep the row they began in, so neither is drawn anew when it is saved.
   const drawn = new Set<string>();
+  const unread = link === "offline" ? undefined : messages.findLast((m) => m.role === "owner" && m.turn !== null && props.unread.has(m.turn));
   const rows = (earlier ? [earlier, ...messages] : messages).map((m) => {
     const turn = m.role === "bot" && m.turn && !drawn.has(m.turn) ? m.turn : null;
     if (turn) drawn.add(turn);
@@ -509,7 +514,7 @@ function Conversation(props: Props) {
       m.role === "bot" ? (
         <BotReply key={key} turn={m.turn} reveal={m.turn === reveal?.turn ? reveal : undefined} process={m.process} text={m.text} outcome={m.outcome} attachments={m.attachments} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
       ) : m.role === "owner" ? (
-        <OwnerMessage key={key} text={m.text} attachments={m.attachments} skills={skills} />
+        <OwnerMessage key={key} text={m.text} attachments={m.attachments} skills={skills} unreadBy={m === unread ? bot.name : undefined} />
       ) : (
         <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
@@ -521,12 +526,12 @@ function Conversation(props: Props) {
     ) : line;
   });
   for (const p of pending) {
-    rows.push(<OwnerMessage key={p.clientId} text={p.text} attachments={p.attachments} skills={skills} entering={!heldBefore.has(p.clientId)} unsent={p} onResend={props.onResend} onDiscard={props.onDiscard} />);
+    rows.push(<OwnerMessage key={p.clientId} text={p.text} attachments={p.attachments} skills={skills} entering={!heldBefore.has(p.clientId)} unsent={p} offline={link === "offline"} onResend={props.onResend} onDiscard={props.onDiscard} />);
   }
   if (writing) {
     const { id } = writing.turn;
     const { steps, text, writing: speaking } = liveReply(writing);
-    const progress = progressOf(bot, writing, props.running, speaking);
+    const progress = progressOf(bot, writing, props.running, speaking, { offline: link === "offline", lost });
     rows.push(
       <BotReply
         key={drawn.has(id) ? `live:${id}` : `turn:${id}`}
@@ -608,9 +613,9 @@ function Conversation(props: Props) {
           actions={actions}
           onCommand={command}
           onCompose={composing}
-          offline={offline || bot.state === "deleting"}
+          offline={offline}
           placeholder={making ? `${bot.name} is setting up…` : link === "offline" ? "Offline. Reconnecting…" : "Ask anything, / for commands"}
-          locked={making}
+          locked={making || bot.state === "deleting"}
           busy={busy}
           sending={pending.some((p) => !p.failed)}
           model={
@@ -723,13 +728,17 @@ function saidAfter(card: MessageView, messages: MessageView[], pending: Pending[
 }
 
 const SENDING_SHOWN_MS = 400;
+/** A bot between two steps reads a message at once. */
+const UNREAD_SHOWN_MS = 2_000;
 
-function OwnerMessage({ text, attachments, skills, unsent, entering = false, onResend, onDiscard }: {
+function OwnerMessage({ text, attachments, skills, unsent, unreadBy, offline = false, entering = false, onResend, onDiscard }: {
   text: string;
   attachments: AttachmentRef[];
   skills: ReadonlySet<string>;
   /** Set until the server has the message. */
   unsent?: Pending;
+  unreadBy?: string;
+  offline?: boolean;
   entering?: boolean;
   onResend?: (pending: Pending) => void;
   onDiscard?: (pending: Pending) => void;
@@ -747,19 +756,16 @@ function OwnerMessage({ text, attachments, skills, unsent, entering = false, onR
             <TextAction label="Delete" onClick={() => onDiscard?.(unsent)} />
           </span>
         </p>
-      ) : unsent && <Sending key={unsent.at} />}
+      ) : unsent ? (
+        <Waits key={unsent.at} after={SENDING_SHOWN_MS}>{offline ? "Sends when you’re back online" : "Sending…"}</Waits>
+      ) : unreadBy !== undefined && <Waits after={UNREAD_SHOWN_MS}>{unreadBy} hasn’t read this yet</Waits>}
     </div>
   );
 }
 
-/** Most messages arrive within a blink, so only a slow one says it is on its way. */
-function Sending() {
-  const [slow, setSlow] = useState(false);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSlow(true), SENDING_SHOWN_MS);
-    return () => window.clearTimeout(timer);
-  }, []);
-  return slow && <p className="m-0 animate-fade-in text-12 text-ink-3">Sending…</p>;
+/** What a message waits for. Most wait for less than anyone notices, so only a slow one says it. */
+function Waits({ after, children }: { after: number; children: React.ReactNode }) {
+  return useLasting(true, after) && <p className="m-0 animate-fade-in text-12 text-ink-3">{children}</p>;
 }
 
 const BotReply = memo(function BotReply({ turn, process, text, status, halted, startedAt, outcome, reveal, attachments, entering = false, onRetry, onContinueNative }: {
@@ -867,6 +873,11 @@ function useComposerOffers(bot: string, seq: number | undefined): ComposerOffers
   return cached?.bot === bot && cached.seq === seq ? cached.offers : noOffers;
 }
 
+/** What came of a message the chat takes for itself; with a problem, it stays in the box. */
+interface Handled {
+  problem: string | null;
+}
+
 const ROUND_BUTTON = "m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 p-0 outline-none focus-visible:shadow-focus";
 const MORPH = "grid place-items-center transition-[opacity,scale,filter] duration-160 [grid-area:1/1] motion-reduce:transition-opacity";
 const MORPHED_AWAY = "scale-60 opacity-0 blur-[2px]";
@@ -880,13 +891,14 @@ function Composer(props: {
   skills: ReadonlySet<string>;
   /** The installed abilities' actions, each offered while the composer is empty, and their manual skills. */
   actions: ComposerOffers;
-  /** Acts on a message the chat handles itself, and says whether it did. */
-  onCommand: (text: string) => boolean;
+  /** Acts on a message the chat handles itself; null for any other. */
+  onCommand: (text: string) => Handled | null;
   onCompose: () => void;
+  /** What is sent waits on this device until it is back online. */
   offline: boolean;
   /** Shown in the empty box. */
   placeholder: string;
-  /** The bot cannot take a message yet, such as while its computer is set up. */
+  /** The bot cannot take a message, such as while its computer is set up. */
   locked: boolean;
   busy: boolean;
   /** A message is on its way, so a turn is about to run. */
@@ -921,7 +933,7 @@ function Composer(props: {
   // The message is saved a moment before its turn is announced.
   const working = useLinger(busy || props.sending, 150);
   const stopping = working && !written;
-  const ready = !offline && !uploading && uploads.every((u) => u.ref) && written;
+  const ready = !props.locked && !uploading && uploads.every((u) => u.ref) && written;
 
   useLayoutEffect(() => {
     selectedOption.current?.scrollIntoView({ block: "nearest" });
@@ -952,7 +964,7 @@ function Composer(props: {
 
   function add(files: File[]) {
     if (files.length === 0) return;
-    const why = attachmentProblem([...uploads.map((u) => u.file), ...files]);
+    const why = props.offline ? "You’re offline. Attach files once you’re back." : attachmentProblem([...uploads.map((u) => u.file), ...files]);
     setProblem(why);
     if (why) return;
     props.onCompose();
@@ -986,7 +998,10 @@ function Composer(props: {
 
   function submit() {
     if (!ready) return;
-    if (uploads.length === 0 && props.onCommand(text.trim())) {
+    const handled = uploads.length === 0 ? props.onCommand(text.trim()) : null;
+    if (handled) {
+      setProblem(handled.problem);
+      if (handled.problem) return;
       setText("");
       setQuestion(null);
       return;
@@ -1037,7 +1052,7 @@ function Composer(props: {
               key={a.id}
               type="button"
               className="action-chip"
-              disabled={offline}
+              disabled={props.locked}
               onClick={() => {
                 const effect = a.do;
                 if ("send" in effect) return props.onSend(effect.send, []);
@@ -1084,7 +1099,7 @@ function Composer(props: {
         skills={props.skills}
         rows={1}
         value={text}
-        disabled={offline}
+        disabled={props.locked}
         placeholder={props.placeholder}
         name="message"
         aria-label="Message"
@@ -1168,7 +1183,7 @@ function Composer(props: {
         <span className="flex-1" />
         {props.model}
         {busy && written && (
-          <button type="button" onClick={props.onStop} aria-label="Stop" title="Stop" className={cx(ROUND_BUTTON, "animate-fade-in bg-subtle text-ink hover:bg-line")}>
+          <button type="button" onClick={props.onStop} disabled={offline} aria-label="Stop" title="Stop" className={cx(ROUND_BUTTON, "animate-fade-in bg-subtle text-ink hover:bg-line disabled:cursor-default disabled:opacity-45 disabled:hover:bg-subtle")}>
             <StopMark />
           </button>
         )}
@@ -1177,8 +1192,8 @@ function Composer(props: {
           onClick={stopping ? props.onStop : undefined}
           aria-label={stopping ? "Stop" : "Send"}
           title={stopping ? "Stop" : "Send"}
-          disabled={stopping ? !busy : !ready}
-          className={cx(ROUND_BUTTON, "bg-ink text-white transition-[background-color] hover:bg-ink/90 disabled:cursor-default disabled:opacity-100", !stopping && "disabled:bg-ink/65")}
+          disabled={stopping ? !busy || offline : !ready}
+          className={cx(ROUND_BUTTON, "bg-ink text-white transition-[background-color] hover:bg-ink/90 disabled:cursor-default disabled:opacity-100", (!stopping || offline) && "disabled:bg-ink/65")}
         >
           <span className={cx(MORPH, stopping && MORPHED_AWAY)}><Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} /></span>
           <span className={cx(MORPH, !stopping && MORPHED_AWAY)}><StopMark /></span>
