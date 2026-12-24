@@ -160,6 +160,9 @@ export function listing(settings: Pick<Settings, "items" | "runs" | "connections
   if (key !== null && typeof key !== "string") return { ok: false, text: "key is a text." };
   const summary = a.summary === true && key === null;
   const access = summary || focus ? connectors.map(({ kind, key, body }) => ({ kind, key, provider: body.provider, status: body.status })) : connectors;
+  if (kind === "connector" && key !== null && access.length === 0) {
+    return { ok: false, text: `There is no connection named ${key}. When the service has an API that takes a key or token, ask the owner for one with request_connector.` };
+  }
   if (kind === "connector") return { ok: true, text: JSON.stringify(access) };
   const items = settings.items.filter((item) => (kind === null || item.kind === kind) && (key === null || item.key === key));
   if (key !== null && items.length === 0 && !(kind === null && connectors.length)) return { ok: false, text: `There is no ${kind ?? "setting"} named ${key}.` };

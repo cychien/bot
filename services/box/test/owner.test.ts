@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { attachFile, sendFile } from "../src/artifacts.ts";
 import type { Page } from "../src/desktop/chrome.ts";
 import type { Way } from "../src/desktop/visits.ts";
-import { OwnerTools, type Screen, answer } from "../src/owner.ts";
+import { OwnerTools, type Screen, TOOLS, answer } from "../src/owner.ts";
 
 const S = "0d7f3a52-6a8e-4c0b-9b0e-2f5d1c3e4a6b";
 
@@ -114,6 +114,12 @@ describe("the screen", () => {
       ((await answer({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, S, () => "turn-1", (f) => frames.push(f), undefined, screen)) as { result: { isError?: boolean; content: { text: string }[] } }).result;
     return { frames, did, call };
   }
+
+  test("open_screen sends the bot to its connections before a sign-in", () => {
+    const { description } = TOOLS.find((tool) => tool.name === "open_screen")!;
+    assert.match(description, /first check bucky\.list_settings with kind connector/);
+    assert.doesNotMatch(description, /site that needs the owner to sign in/);
+  });
 
   test("open_screen turns it on, opens a page, and says how to drive it", async () => {
     const { did, call } = machine();

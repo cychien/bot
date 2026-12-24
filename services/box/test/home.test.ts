@@ -64,6 +64,18 @@ describe("adapters", () => {
     }
   });
 
+  test("both harnesses reach the owner's account by a connection or an API key before a sign-in on the screen", () => {
+    const h = botHome(mkdtempSync(join(tmpdir(), "empty-bot-")));
+    const ways = ["Access you already have", "A built-in connector", "The service's own API", "The website on this computer's screen"];
+    for (const args of [claudeArgs(h, true), codexOverrides(h, true)]) {
+      const instructions = args.join(" ");
+      const places = ways.map((way) => instructions.indexOf(way));
+      assert.ok(places.every((at) => at > 0));
+      assert.deepEqual(places, places.toSorted((a, b) => a - b));
+      assert.match(instructions, /for a sign-in once the ways above are ruled out/);
+    }
+  });
+
   test("isolates automatic memory only for launches managed by Bucky", () => {
     const h = botHome(home("# Brew"));
     const settings = (bucky: boolean) => JSON.parse(claudeArgs(h, bucky).at(-1)!);

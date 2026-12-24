@@ -532,6 +532,13 @@ describe("a connection the bot asked for", () => {
     expect((await inbox()).items).toEqual([]);
     expect(box.turns().slice(2).map((t) => t.text)).toEqual(op === "approve" ? [expect.stringContaining(`The owner connected ${HOST}`)] : []);
   });
+
+  it("says how to get a connection that is not there", async () => {
+    await asked("What is on my Todoist?");
+    const missing = await bucky({ id: "look", tool: "list_settings", args: { kind: "connector", key: "todoist" } });
+    expect(missing).toEqual({ ok: false, text: expect.stringContaining("There is no connection named todoist.") });
+    expect(missing.text).toContain("request_connector");
+  });
 });
 
 describe("revising a task in chat", () => {
