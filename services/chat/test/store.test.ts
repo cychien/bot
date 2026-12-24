@@ -225,6 +225,9 @@ describe("tabs in the client", () => {
     const working = reduce(replied, { kind: "tab", tab: tab("b", { running: true }) });
     expect(say(working)).toEqual({ kind: "working", line: "Working…" });
     expect(say(working, { online: false, paused: true })).toEqual({ kind: "quiet", line: "Paused" });
+    expect(say(working, { online: false, unreachable: true })).toEqual({ kind: "quiet", line: "Can’t reach it" });
+    expect(say(working, { online: false, unreachable: true, waiting: 2 })).toEqual({ kind: "working", line: "Waiting…" });
+    expect(say(quiet, { online: false, unreachable: true })).toBeNull();
     const asked = { id: 9, bot: "brew", tab: "closed-run", kind: "question" as const };
     const waiting = (needs: Need[]) => reduce(working, { kind: "frame", frame: { t: "event", seq: 3, kind: "inbox", unread: needs.length, needs } });
     expect(say(waiting([asked]))).toEqual({ kind: "needs", line: "Has a question" });

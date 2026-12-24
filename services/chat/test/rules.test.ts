@@ -13,6 +13,7 @@ import {
   isOrigin,
   keepSteps,
   limitedUntil,
+  nextRing,
   plan,
   processOf,
   reach,
@@ -27,7 +28,7 @@ import { activeLabel, activitySteps, activitySummary, parts, phrase, running } f
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
-const project: Project = { name: "brew-site", sprite: "brew-site", createdAt: 0, lastActivityAt: null, label: null, job: null, state: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], paused: false, provider: "sprites", waitingShare: null, avatar: null, avatarSeed: "k1" };
+const project: Project = { name: "brew-site", sprite: "brew-site", createdAt: 0, lastActivityAt: null, label: null, job: null, state: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], paused: false, unreachable: false, provider: "sprites", waitingShare: null, avatar: null, avatarSeed: "k1" };
 const tab: Tab = { id: "t1", bot: "brew-site", title: "", main: false, current: null, createdAt: 0, lastActivityAt: 0, closedAt: null, automation: null, listed: false };
 const session = (id: string, tabId = "t1"): Session => ({ id, project: "brew-site", tab: tabId, createdAt: 0, lastTurnAt: 0, fresh: false, writer: "chat", writerEpoch: 0 });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({
@@ -74,6 +75,25 @@ describe("routing and delivery", () => {
     expect(reach(false, null, null, 0)).toEqual({ kind: "ring", ringAgain: true });
     expect(reach(false, 0, null, 14_999)).toEqual({ kind: "ring", ringAgain: false });
     expect(reach(false, 0, null, 15_000)).toEqual({ kind: "ring", ringAgain: true });
+  });
+
+  it("nextRing: a ring nobody answers is followed by another for as long as work waits, one the box ignores only twice", () => {
+    const bot = { rangAt: 1_000, rings: 1, answered: 0, inLine: false, work: true, told: null } as const;
+    expect(nextRing({ ...bot, rangAt: null, rings: 0 })).toEqual({ at: null, ring: true, tell: false });
+    expect(nextRing(bot)).toEqual({ at: 16_000, ring: true, tell: false });
+    expect(nextRing({ ...bot, rings: 3 })).toEqual({ at: 16_000, ring: true, tell: true });
+    expect(nextRing({ ...bot, rings: 4, told: "unreachable" })).toEqual({ at: 61_000, ring: true, tell: false });
+    expect(nextRing({ ...bot, rings: 400, answered: 2, told: "unreachable" })).toEqual({ at: 61_000, ring: true, tell: false });
+    expect(nextRing({ ...bot, rings: 1, told: "unreachable" })).toEqual({ at: 16_000, ring: true, tell: false });
+
+    expect(nextRing({ ...bot, rings: 2, answered: 2 })).toEqual({ at: 16_000, ring: true, tell: false });
+    expect(nextRing({ ...bot, rings: 3, answered: 3 })).toEqual({ at: 16_000, ring: false, tell: true });
+    expect(nextRing({ ...bot, rings: 3, answered: 3, told: "unreachable" })).toBeNull();
+
+    expect(nextRing({ ...bot, rings: 9, answered: 3, inLine: true })).toEqual({ at: 61_000, ring: true, tell: false });
+    expect(nextRing({ ...bot, rings: 0, told: "paused" })).toBeNull();
+    expect(nextRing({ ...bot, rings: 3, work: false })).toEqual({ at: 16_000, ring: true, tell: false });
+    expect(nextRing({ ...bot, rings: 3, answered: 3, work: false })).toBeNull();
   });
 
   it("advance only moves a turn forward, so a resent frame is a no-op", () => {

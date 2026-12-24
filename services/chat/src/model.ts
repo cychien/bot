@@ -29,6 +29,8 @@ export interface Project {
   efforts: Record<string, string>;
   /** Its account has no awake time left, so a message waits for the owner to send again once it has. */
   paused: boolean;
+  /** Work waits for it, and its box said nothing to the rings so far. */
+  unreachable: boolean;
   /** The machine provider it lives on, chosen when it was made. */
   provider: string;
   cell?: string | null;
@@ -181,14 +183,42 @@ export const REST_MS = 15_000;
  * awake for nothing costs its host, never the account. */
 export const OPEN_AGAIN_MS = 10 * 60_000;
 export const DOORBELL_TRIES = 3;
-/** How often a bot the pool holds in line asks again: the pool says `admitted` when its turn comes, so this only
- * covers a lost word, and is never a try that runs out. */
-export const IN_LINE_RING_MS = 60_000;
+/** How often a bot is rung once its first tries went by, or while the pool holds it in line: the pool says `admitted`
+ * when its turn comes, so there this only covers a lost word. */
+export const SLOW_RING_MS = 60_000;
 
 export function reach(connected: boolean, rangAt: number | null, limitedUntil: number | null, now: number): Reach {
   if (limitedUntil !== null && limitedUntil > now) return { kind: "limited", until: limitedUntil };
   if (connected) return { kind: "send" };
   return { kind: "ring", ringAgain: rangAt === null || now - rangAt >= RING_AGAIN_MS };
+}
+
+/** A bot that something waits for while its box has no link, as the Desk rings for it. */
+export interface Ringing {
+  /** When it was last rung or, if not since its last hello, when its link went: a box that still runs dials again by
+   * itself. Null for neither. */
+  rangAt: number | null;
+  /** Rings since that hello, or since its owner last wanted it tried again, and how many of them its machine answered. */
+  rings: number;
+  answered: number;
+  /** The pool holds its last wake in line. */
+  inLine: boolean;
+  /** Work waits for it, and not only a person who looks at its machine. */
+  work: boolean;
+  /** What its owner knows already: that it cannot be reached, or that its account has no awake time left. */
+  told: "unreachable" | "paused" | null;
+}
+
+/** What comes next for it, `at` null for a first ring: another ring, word to its owner, or both. Null once only its
+ * owner can start it again. A ring that nobody answers costs nothing, so those go on for as long as the work waits. An
+ * answered one holds a machine awake at its host's cost, so a box that says nothing gets DOORBELL_TRIES of them. */
+export function nextRing(bot: Ringing): { at: number | null; ring: boolean; tell: boolean } | null {
+  if (bot.told === "paused") return null;
+  const silent = !bot.inLine && bot.answered >= DOORBELL_TRIES;
+  const tell = bot.work && bot.told === null && !bot.inLine && (silent || bot.rings >= DOORBELL_TRIES);
+  if (silent && !tell) return null;
+  const slow = bot.inLine || (bot.rings > DOORBELL_TRIES && !tell);
+  return { at: bot.rangAt === null ? null : bot.rangAt + (slow ? SLOW_RING_MS : RING_AGAIN_MS), ring: !silent, tell };
 }
 
 /** The turn after a durable frame from its box. Monotonic by RANK: a frame that would move a turn back or sideways (a

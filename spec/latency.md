@@ -122,6 +122,7 @@ Bot 閒置後，MachinePool 會 suspend 它的 Sprite。下一則訊息要先等
 - **Pool 先問平台哪些 machine 在跑，才敲 doorbell** Pool 不在記憶體時才會這樣，但用的人少時幾乎每次都是。Dev 約多 0.9 秒。
 - **Host 有快有慢，而且醒來總在同一個** 每 MB 從 1.4 到 3.5 ms 都有。743 次恢復全部回到原本的 host，所以慢的 bot 會一直慢。同一個 host 也會忽快忽慢：有一台 machine 連續 43 次喚醒，要讀回的記憶體一直是 820 到 831 MB，讀取卻在 20 分鐘內從每 MB 1.6 ms 升到 3.9 ms，之後又回到 1.9 ms。
 - **睡得越久，平台恢復越慢** 三台 dev bot 的 250 次恢復，睡不到 1 小時的 209 次中位數 2.4 秒，1 到 3 小時的 24 次 3.0 秒，3 到 8 小時的 7 次 5.5 秒，超過 8 小時的 10 次 3.3 秒，其中最慢 9.8 秒。這段在平台內，只能靠減少要讀回的記憶體，以及打開對話時就先喚醒。
+- **Doorbell 沒送達，之後也沒有再敲** 2026-12-24 dev 的網路中斷約三分鐘。Desk 把沒送達和還在排隊的都算進三次上限，pool 補敲的那次也沒送達，之後就沒有人再敲。那則訊息等了 4 分 57 秒，box 在同一個 bot 的排程開始後才連回。
 - **平台偶爾要 10 到 30 秒才睡好** 這時送出的訊息要等它睡完。只在距離上一次休眠 20 到 40 秒時出現過，占 3.8%，隔 60 秒以上的 129 次都沒有。Doorbell 還沒得到回應時，Pool 不把 machine 當成閒置，否則超過 10 秒的喚醒會被 Pool 自己打斷，再等一輪。
 
 ### 做法
@@ -133,6 +134,7 @@ Bot 閒置後，MachinePool 會 suspend 它的 Sprite。下一則訊息要先等
 - **接不回就先開好新的** 只為還有 process 的對話開。Harness 重連時直接接上。睡不到 15 秒的連線先 ping，1 秒內有回應就沿用。
 - **先連線，不等 doorbell** 18 次喚醒裡，doorbell 在恢復後 162 ms 到 3.3 秒才送達。Box 每 50 ms 看一次時鐘，發現睡過就連 Desk，並在 hello 標上 `resumed`。Preview 或 shell 也會喚醒 machine，所以 Desk 若沒有要這台 machine，會以 `sleeping` 關閉連線。
 - **確定有名額就先敲 doorbell** Pool 記得這個 bot 睡著而且還有空的名額時，邊敲邊讀平台的清單。記錯了平台會拒絕，再照樣排隊。
+- **敲不到就繼續敲，敲到了沒連回就停** 敲不到多半是 machine 還沒醒，所以只要還有工作在等，Desk 就每 15 秒敲一次，第四次以後改成每分鐘。敲到了但 box 沒有連回時最多敲三次，因為醒著的 machine 由平台負擔，之後等使用者按 Try again 或再送一則。回覆途中斷線時，先給 box 15 秒自己連回。一分鐘左右還連不到，Desk 在等待的那個對話說明，box 連回後收回 Inbox 的提醒（[model.ts](../services/chat/src/model.ts) 的 `nextRing`）。
 - **設定沒變就直接派工** Hello 帶著 box 目前的設定 revision。與 Desk 相同時省去一次 `sync` 往返。
 - **身分在醒來時就換** 15 分鐘的 machine session 在睡眠中過期時，launcher 在恢復後 50 ms 內要求新的，不等 doorbell。
 - **為下一則訊息留好 process** Machine 閒著時，Desk 請 box 為下一個新對話待命一個 process。按 Stop 或更新 skills 後，box 立刻重開 process。Box 重新啟動後，Desk 請它先開好最近的對話。睡著的時間不計入閒置。

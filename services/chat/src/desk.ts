@@ -48,12 +48,10 @@ import { arranged, type BotView, type CardView, type Catalogs, cardInbox, stored
 import type { Env } from "./env";
 import {
   type BotState,
-  DOORBELL_TRIES,
   OPEN_AGAIN_MS,
   type Project,
   REST_MS,
   RING_AGAIN_MS,
-  IN_LINE_RING_MS,
   type Session,
   type Tab,
   type TabId,
@@ -71,6 +69,7 @@ import {
   processOf,
   limitedUntil,
   mainTab,
+  nextRing,
   plan,
   reach,
   resendOnHello,
@@ -156,6 +155,8 @@ interface HeldTerminal {
 
 const NOT_STARTED = "This conversation has not started yet. Send it a message first, then open it in a terminal.";
 const NO_TERMINAL = "This bot's machine cannot open a terminal yet. It can once its software is updated.";
+/** Marks the Inbox's word that a bot cannot be reached, to take it back once it is. */
+const UNREACHABLE = "unreachable";
 
 /** A signed-in client device's socket: its session token, checked with the gateway as a box's bot token is. */
 interface ClientAttachment {
@@ -454,7 +455,7 @@ export class Desk extends DurableObject<Env> {
         this.lentChanged();
         break;
       case "stop":
-        this.clientStop(frame.bot, frame.tab ?? mainTab(frame.bot));
+        this.clientStop(frame.bot, frame.tab ?? mainTab(frame.bot), now);
         break;
       case "tab":
         this.clientTab(ws, frame, now);
@@ -472,7 +473,7 @@ export class Desk extends DurableObject<Env> {
         await this.clientMake(ws, frame.clientId, frame.name, frame.job, frame.provider ?? SPRITES, frame.harness ?? "claude", frame.avatar ?? null, now);
         break;
       case "retry":
-        await this.clientRetry(ws, frame.bot);
+        await this.clientRetry(ws, frame.bot, now);
         break;
       case "rename":
         this.clientRename(frame.bot, frame.name);
@@ -663,13 +664,11 @@ export class Desk extends DurableObject<Env> {
       tabTitle(text) || (attachments[0]?.name ?? ""),
       tab.id,
     );
+    this.tryAnew(project.name);
     this.sql.exec(
-      `UPDATE projects SET interacted_at = max(coalesce(interacted_at, 0), ?), last_activity_at = ?, rings = CASE WHEN rings >= ? THEN 0 ELSE rings END,
-         told = CASE WHEN rings >= ? THEN NULL ELSE told END WHERE name = ?`,
+      "UPDATE projects SET interacted_at = max(coalesce(interacted_at, 0), ?), last_activity_at = ?, told = nullif(told, 'paused') WHERE name = ?",
       now,
       now,
-      DOORBELL_TRIES,
-      DOORBELL_TRIES,
       project.name,
     );
     if (project.paused) this.botChanged(project.name);
@@ -687,14 +686,27 @@ export class Desk extends DurableObject<Env> {
     this.tabChanged(tab.id);
   }
 
-  /** Stop the tab's running turn; in the main tab, also any land fix the bot's box is running. */
-  private clientStop(bot: string, tabId: TabId): void {
+  /** Stop the tab's running turn, or what waits there when none runs; in the main tab, also any land fix the bot's box is
+   * running. */
+  private clientStop(bot: string, tabId: TabId, now: number): void {
     const project = this.project(bot);
     const tab = this.tab(tabId);
-    const socket = project ? this.socket(project.sprite) : null;
-    if (!project || !tab || tab.bot !== project.name || !socket) return;
+    if (!project || !tab || tab.bot !== project.name) return;
+    const running = this.runningSessions(project.name, tab.id);
+    if (running.length === 0) this.stopWaiting(tab, now);
+    const socket = this.socket(project.sprite);
+    if (!socket) return;
     if (tab.main) this.send(socket, { t: "land-stop" });
-    for (const session of this.runningSessions(project.name, tab.id)) this.send(socket, { t: "stop", session });
+    for (const session of running) this.send(socket, { t: "stop", session });
+  }
+
+  private stopWaiting(tab: Tab, now: number): void {
+    const waiting = this.sql
+      .exec("SELECT turns.* FROM turns JOIN sessions ON sessions.id = turns.session WHERE sessions.tab = ? AND turns.state = 'queued' ORDER BY turns.queued_at, turns.rowid", tab.id)
+      .toArray()
+      .map(toTurn);
+    for (const turn of waiting) this.advanceTurn(turn, { t: "finished", seq: 0, turn: turn.id, outcome: { kind: "stopped" }, reply: "", usage: null, at: now }, now);
+    this.workDropped(tab.bot, now);
   }
 
   private archiveRun(tab: TabId, queuedAt = 0): boolean {
@@ -776,6 +788,7 @@ export class Desk extends DurableObject<Env> {
       )
       .toArray();
     for (const r of dropped) this.turnChanged(String(r.id));
+    this.workDropped(tab.bot, now);
     this.sql.exec("UPDATE tabs SET closed_at = ? WHERE id = ?", now, tab.id);
     this.tabChanged(tab.id);
   }
@@ -802,6 +815,7 @@ export class Desk extends DurableObject<Env> {
     );
     this.event(tab.bot, { kind: "tab-gone", bot: tab.bot, id: tab.id }, now);
     this.inboxChanged(now);
+    this.workDropped(tab.bot, now);
     this.liveness(tab.bot);
     this.dispatchWaiting(tab.bot, now);
   }
@@ -876,6 +890,7 @@ export class Desk extends DurableObject<Env> {
     } else {
       const rangAt = num(row.rang_at);
       if (rangAt !== null && now - rangAt < RING_AGAIN_MS) return true;
+      this.tryAnew(project.name);
     }
     const p = plan(tab, tab.current === null ? null : this.session(tab.current), () => this.nextSession(project), now);
     if (p.session.writer !== "chat") return false;
@@ -1969,8 +1984,12 @@ export class Desk extends DurableObject<Env> {
     return held < limit ? null : `Your plan holds ${limit} ${limit === 1 ? "bot" : "bots"}. Delete one to make another.`;
   }
 
-  private async clientRetry(ws: WebSocket, bot: string): Promise<void> {
+  private async clientRetry(ws: WebSocket, bot: string, now: number): Promise<void> {
     const project = this.project(bot);
+    if (project?.unreachable) {
+      this.tryAnew(bot);
+      return this.ringForWork(project, now);
+    }
     if (project?.state !== "failed") return;
     this.sql.exec("UPDATE projects SET state = 'making' WHERE name = ?", bot);
     this.botChanged(bot);
@@ -2180,8 +2199,9 @@ export class Desk extends DurableObject<Env> {
         this.botChanged(project.name, ws);
         if (this.socket(project.sprite, ws) === null) {
           this.rested(project.sprite, false);
-          this.sql.exec("UPDATE projects SET box_busy = NULL WHERE name = ?", project.name);
+          this.sql.exec("UPDATE projects SET box_busy = NULL, lost_at = ? WHERE name = ?", Date.now(), project.name);
           this.liveness(project.name);
+          await this.reschedule();
         }
       }
     }
@@ -2251,20 +2271,10 @@ export class Desk extends DurableObject<Env> {
         const report = json<LivenessReport | null>(row.reported);
         if (ref && report) await this.sendReport(project, ref, report);
       }
-      if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project)) {
-        const rangAt = num(row.rang_at);
-        const inLine = heldInLine(row);
-        if (rangAt === null || now - rangAt >= ringEvery(row)) {
-          if (inLine || Number(row.rings) < DOORBELL_TRIES) {
-            const oldest = this.sql.exec("SELECT session FROM turns WHERE project = ? AND state = 'queued' ORDER BY queued_at, rowid LIMIT 1", project.name).toArray()[0];
-            this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + ? WHERE name = ?", now, inLine ? 0 : 1, project.name);
-            this.ctx.waitUntil(this.ring(project, oldest ? this.sessionRef(String(oldest.session)) : null));
-          } else if (row.told === null && this.hasWork(project.name)) {
-            this.sql.exec("UPDATE projects SET told = 'unreachable' WHERE name = ?", project.name);
-            this.post({ bot: project.name, role: "note", inbox: "notice", text: `Could not reach ${project.name}. Its message waits; send another to try again.` }, now);
-          }
-        }
-      }
+      const next = this.nextRing(project);
+      if (next === null || (next.at ?? now) > now) continue;
+      if (next.tell) this.tellUnreachable(project, now);
+      if (next.ring) this.ringForWork(project, now);
     }
     this.sql.exec("DELETE FROM land_events WHERE at < ?", now - LAND_EVENT_TTL_MS);
     this.sql.exec("DELETE FROM events WHERE at < ?", now - EVENT_TTL_MS);
@@ -2729,7 +2739,8 @@ export class Desk extends DurableObject<Env> {
     if (frame.resumed && byName && this.projectRow(byName.name)!.fenced) return hangUp(ws, 1000, "sleeping");
     const repos = JSON.stringify(frame.repos);
     if (byName) {
-      this.sql.exec("UPDATE projects SET url = ?, repos = ?, rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, repos, frame.project);
+      this.sql.exec("UPDATE projects SET url = ?, repos = ?, rings = 0, answered_rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, repos, frame.project);
+      if (byName.unreachable) this.unreachableOver(byName.name, now);
       if (byName.state === "making" || byName.state === "failed") {
         this.sql.exec("UPDATE projects SET state = 'ready' WHERE name = ?", frame.project);
         this.post({ bot: frame.project, role: "note", text: `${byName.label ?? frame.project} is ready.` }, now);
@@ -3180,11 +3191,65 @@ export class Desk extends DurableObject<Env> {
       answer = await this.env.GATEWAY.wakeMachine(this.account(), project.name as BotId, ref, why, warm === null ? null : JSON.stringify(warm));
     } catch (error) {
       console.log(JSON.stringify({ event: "chat.pool_unavailable", project: project.name, message: (error as Error).message }));
-      this.fence(project.name, true);
-      return;
+      answer = { kind: "failed", message: "The gateway did not answer." };
     }
     this.woke(project.name, answer);
     if (answer.kind === "paused") this.paused(project.name, answer.message);
+    await this.reschedule();
+  }
+
+  private ringForWork(project: Project, now: number): void {
+    const [first] = this.sql.exec("SELECT session FROM turns WHERE project = ? AND state = 'queued' ORDER BY queued_at, rowid LIMIT 1", project.name).toArray();
+    this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + ? WHERE name = ?", now, heldInLine(this.projectRow(project.name)!) ? 0 : 1, project.name);
+    this.ctx.waitUntil(this.ring(project, first ? this.sessionRef(String(first.session)) : null));
+  }
+
+  private nextRing(project: Project): ReturnType<typeof nextRing> {
+    if (this.socket(project.sprite) !== null || !reachable(project) || !this.waiting(project.name)) return null;
+    const row = this.projectRow(project.name)!;
+    return nextRing({
+      rangAt: num(row.rang_at) ?? num(row.lost_at),
+      rings: Number(row.rings),
+      answered: Number(row.answered_rings),
+      inLine: heldInLine(row),
+      work: this.hasWork(project.name),
+      told: project.paused ? "paused" : project.unreachable ? "unreachable" : null,
+    });
+  }
+
+  /** The owner is here, so a bot they were told of is tried as often as at first. */
+  private tryAnew(name: string): void {
+    this.sql.exec("UPDATE projects SET rings = 0, answered_rings = 0 WHERE name = ? AND told IS NOT NULL", name);
+  }
+
+  /** The owner's oldest message still to be answered, else the bot's oldest other turn: word of it belongs there. */
+  private waitingTurn(name: string): Turn | null {
+    const [row] = this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY id NOT GLOB 'c:*', queued_at, rowid LIMIT 1", name).toArray();
+    return row ? toTurn(row) : null;
+  }
+
+  private tellUnreachable(project: Project, now: number): void {
+    const waits = this.waitingTurn(project.name);
+    const unsent = waits?.state === "queued" && waits.id.startsWith("c:");
+    const next = unsent ? "Your message is safe and goes out as soon as it answers." : "Its work goes on as soon as it answers.";
+    this.sql.exec("UPDATE projects SET told = 'unreachable' WHERE name = ?", project.name);
+    this.post({ bot: project.name, session: waits?.session, role: "note", inbox: "notice", inboxRef: UNREACHABLE, text: `Could not reach ${project.label ?? project.name}. ${next}` }, now);
+    this.botChanged(project.name);
+  }
+
+  private unreachableOver(name: string, now: number): void {
+    const cleared = this.sql.exec("UPDATE chat_messages SET inbox = NULL WHERE bot = ? AND inbox IS NOT NULL AND inbox_ref = ?", name, UNREACHABLE);
+    if (cleared.rowsWritten) this.inboxChanged(now);
+  }
+
+  /** The owner dropped work, and maybe all that the bot was rung for. */
+  private workDropped(name: string, now: number): void {
+    const project = this.project(name);
+    if (!project || this.hasWork(name)) return;
+    this.sql.exec("UPDATE projects SET rings = 0, answered_rings = 0, told = nullif(told, 'unreachable') WHERE name = ?", name);
+    if (!project.unreachable) return;
+    this.unreachableOver(name, now);
+    this.botChanged(name);
   }
 
   /** The account this Desk serves, from the name it was reached by. */
@@ -3206,23 +3271,29 @@ export class Desk extends DurableObject<Env> {
   }
 
   private woke(name: string, answer: WakeAnswer): void {
-    const before = this.project(name)?.waitingShare ?? null;
-    this.fence(name, answer.kind !== "awake" && answer.kind !== "waking");
-    if (answer.kind === "awake" || answer.kind === "waking") this.sql.exec("UPDATE projects SET generation = ?, wake = ? WHERE name = ?", answer.generation, JSON.stringify(answer), name);
-    else this.sql.exec("UPDATE projects SET wake = ? WHERE name = ?", JSON.stringify(answer), name);
-    if ((this.project(name)?.waitingShare ?? null) !== before) this.botChanged(name);
-    if (answer.kind !== "awake" && answer.kind !== "waking") console.log(JSON.stringify({ event: "chat.wake_answered", project: name, answer }));
+    const project = this.project(name);
+    if (!project) return;
+    const up = answer.kind === "awake" || answer.kind === "waking";
+    if (!up) console.log(JSON.stringify({ event: "chat.wake_answered", project: name, answer }));
+    const linked = this.socket(project.sprite) !== null;
+    // A ring can fail after a later one brought the box.
+    if (answer.kind === "failed" && linked) return;
+    this.fence(name, !up);
+    if (up) this.sql.exec("UPDATE projects SET generation = ?, answered_rings = answered_rings + ? WHERE name = ?", answer.generation, linked ? 0 : 1, name);
+    this.sql.exec("UPDATE projects SET wake = ? WHERE name = ?", JSON.stringify(answer), name);
+    if (this.project(name)!.waitingShare !== project.waitingShare) this.botChanged(name);
   }
 
   /** The account has no awake time left for the bot: no more rings until the owner sends again, and one note saying
-   * why, in place of "Could not reach". */
+   * why, where they wait. */
   private paused(name: string, message: string): void {
     const row = this.projectRow(name);
     if (!row) return;
     for (const ask of this.asksOf(name)) ask.settle({ error: message });
-    this.sql.exec("UPDATE projects SET rings = ?, told = 'paused', fenced = 1 WHERE name = ?", DOORBELL_TRIES, name);
+    this.sql.exec("UPDATE projects SET told = 'paused', fenced = 1 WHERE name = ?", name);
     if (row.told === "paused") return;
-    this.post({ bot: name, role: "note", inbox: "notice", text: `${this.project(name)?.label ?? name} is paused. ${message}` }, Date.now());
+    if (row.told === "unreachable") this.unreachableOver(name, Date.now());
+    this.post({ bot: name, session: this.waitingTurn(name)?.session, role: "note", inbox: "notice", text: `${this.project(name)?.label ?? name} is paused. ${message}` }, Date.now());
     this.botChanged(name);
   }
 
@@ -3333,9 +3404,14 @@ export class Desk extends DurableObject<Env> {
     for (const done of waits) done(restartable);
   }
 
-  /** From the pool, through ChatRpc: a queued wake was admitted (its doorbell already rung). */
+  /** From the pool, through ChatRpc: a queued wake was admitted, and the pool rings it now. That ring can get lost like
+   * any other, so the Desk's next one is due as after its own. */
   async machineState(bot: string, state: { kind: string; generation?: Generation; why?: string; message?: string }): Promise<void> {
-    if (state.kind === "admitted" && state.generation !== undefined) this.woke(bot, { kind: "waking", generation: state.generation });
+    if (state.kind === "admitted" && state.generation !== undefined) {
+      this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", Date.now(), bot);
+      this.woke(bot, { kind: "waking", generation: state.generation });
+      await this.reschedule();
+    }
     if (state.kind === "paused" && state.message) this.paused(bot, state.message);
     if (state.kind === "admitted" && state.why === "create" && this.project(bot)?.state === "making") this.ctx.waitUntil(this.provision(bot, null));
     console.log(JSON.stringify({ event: "chat.machine_state", project: bot, state: state.kind }));
@@ -3351,9 +3427,8 @@ export class Desk extends DurableObject<Env> {
       const row = this.projectRow(project.name)!;
       const retryAt = num(row.report_retry_at);
       if (retryAt !== null) due.push(retryAt);
-      if (this.socket(project.sprite) === null && this.waiting(project.name) && reachable(project) && (heldInLine(row) || Number(row.rings) < DOORBELL_TRIES || row.told === null)) {
-        due.push((num(row.rang_at) ?? now) + ringEvery(row));
-      }
+      const next = this.nextRing(project);
+      if (next !== null) due.push(next.at ?? now);
     }
     for (const ws of this.links()) due.push(attachment(ws).checkedAt + TOKEN_RECHECK_MS);
     const routine = num(this.sql.exec("SELECT MIN(next_due) AS at FROM automations WHERE enabled = 1").one().at);
@@ -3383,9 +3458,11 @@ export class Desk extends DurableObject<Env> {
     return [...this.asks.values()].filter((ask) => ask.bot === project);
   }
 
-  /** Whether the project's box must be woken: for work, or for someone who waits for its machine. */
+  /** Whether the project's box must be woken: for work, which the usage limit holds back until it ends unless a box took
+   * it already, or for someone who waits for its machine. */
   private waiting(project: string): boolean {
-    return this.asksOf(project).length > 0 || this.hasWork(project);
+    if (this.asksOf(project).length > 0) return true;
+    return this.limitedUntil(Date.now()) === null ? this.hasWork(project) : this.inFlight(project);
   }
 
   /** Whether the project has work for its box: a turn not finished, or land work due. A turn the box already took comes
@@ -3630,6 +3707,7 @@ function toProject(r: Row): Project {
     harness: harnessId(r.harness) ? r.harness : "claude",
     harnesses: r.box_harnesses == null ? ["claude"] : json<unknown[]>(r.box_harnesses).filter(harnessId),
     paused: r.told === "paused",
+    unreachable: r.told === "unreachable",
     cell: r.cell == null ? null : String(r.cell),
     provider: r.provider == null ? SPRITES : String(r.provider),
     waitingShare: waitingShare(r.wake),
@@ -3641,10 +3719,6 @@ function toProject(r: Row): Project {
 /** Whether the pool holds the bot's last wake in line, to say `admitted` when its turn comes. */
 function heldInLine(row: Row): boolean {
   return row.wake != null && json<WakeAnswer>(row.wake).kind === "queued";
-}
-
-function ringEvery(row: Row): number {
-  return heldInLine(row) ? IN_LINE_RING_MS : RING_AGAIN_MS;
 }
 
 /** What a new bot whose first start waits in line tells its owner: behind the account's own running bots, it starts
@@ -3798,7 +3872,7 @@ async function avatarRecord(image: string): Promise<AvatarRecord | null> {
 function botView(project: Project, online: boolean): BotView {
   return {
     id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", paused: project.paused, job: project.job, model: project.model,
-    efforts: project.efforts, harness: project.harness, harnesses: project.harnesses, provider: project.provider, ...(project.waitingShare === null ? {} : { waiting: project.waitingShare }),
+    efforts: project.efforts, harness: project.harness, harnesses: project.harnesses, provider: project.provider, ...(project.waitingShare === null ? {} : { waiting: project.waitingShare }), ...(project.unreachable ? { unreachable: true as const } : {}),
     avatar: project.avatar === null ? null : `/v1/client/bots/${encodeURIComponent(project.name)}/avatar/${project.avatar}`,
     avatarSeed: project.avatarSeed,
   };
