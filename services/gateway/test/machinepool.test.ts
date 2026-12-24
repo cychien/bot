@@ -7,7 +7,7 @@ import type { Generation, IdleAnswer, LivenessReport, MachineRef } from "../src/
 import { machinePool, type MachinePool } from "../src/machinepool";
 import { Ledger, ledger } from "../src/ledger";
 import { spriteUrl } from "../src/machines/sprites";
-import { DEFAULT_SETTINGS } from "../src/pool";
+import { type CellState, DEFAULT_SETTINGS } from "../src/pool";
 import { monthOf } from "../src/meter";
 import { runtimeRoute } from "../src/runtime";
 import { runtimeSection } from "../src/pages";
@@ -622,6 +622,43 @@ describe("the machine pool against Sprites", () => {
     await slept;
     expect(fly.status.get("bot-garden")).toBe("running");
     expect(told).toEqual([{ account: "owner", bot: "garden", state: { kind: "admitted", generation: 2 } }]);
+  });
+
+  it("tells the Desk of a wake let out of the line as it rings, as the box can say hello before the doorbell answers", async () => {
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await pool().report(who("garden"), ref("garden"), report(1, 1));
+    await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET idle_since = idle_since - 60000"));
+    await reload();
+    fly.slow = true;
+    const slept = runDurableObjectAlarm(pool());
+    await vi.waitFor(() => expect(fly.stopping.has("bot-garden")).toBe(true));
+    await pool().wake(who("garden"), ref("garden"), "message", "s1");
+    let hold = () => {};
+    fly.leasing = new Promise((resolve) => (hold = resolve));
+    fly.asleep("bot-garden");
+    await vi.waitFor(() => expect(told).toEqual([{ account: "owner", bot: "garden", state: { kind: "admitted", generation: 2 } }]));
+    hold();
+    await slept;
+  });
+
+  it("puts no machine to sleep while its doorbell has no answer, nor right after one", async () => {
+    fly.stopping.add("bot-garden");
+    const woken = pool().wake(who("garden"), ref("garden"), "intent", null);
+    await vi.waitFor(() => expect(fly.log).toEqual(["doorbell bot-garden"]));
+    await pool().report(who("garden"), ref("garden"), report(1, 1));
+    const waitedLong = () => withPool((instance) => {
+      const { cells } = instance as unknown as { cells: Map<string, { state: CellState }> };
+      for (const cell of cells.values()) cell.state = { ...cell.state, residents: new Map([...cell.state.residents].map(([name, r]) => [name, { ...r, idleSince: r.idleSince! - 60_000 }])) };
+    });
+    await waitedLong();
+    await withPool((instance) => instance.alarm());
+    fly.asleep("bot-garden");
+    expect(await woken).toEqual({ kind: "waking", generation: 1 });
+    await withPool((instance) => instance.alarm());
+    expect(fly.log).not.toContain("suspend bot-garden");
+    await waitedLong();
+    await withPool((instance) => instance.alarm());
+    expect(fly.log).toContain("suspend bot-garden");
   });
 
   it("rings a machine something else is putting to sleep, and holds it once it runs", async () => {

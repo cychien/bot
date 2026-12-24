@@ -148,8 +148,8 @@ export type WakeAnswer =
  * the pool turns these into busy, watched, or idle with its own runtime settings, so the watch window and the idle
  * timeout are one number each, in one place.
  *
- *   busy          turn, session (including background tasks and terminals) and land count as work. Startup and
- *                 maintenance can also keep a machine awake.
+ *   busy          turn, session (including background tasks and terminals) and land count as work. Startup,
+ *                 maintenance and an owner who waits for its screen or a file can also keep a machine awake.
  *   interactedAt  last send, composer activity, or opening that woke the machine. A conversation left open or scrolled
  *                 is not an interaction.
  *   answeredAt    when the bot last answered a person, while a device has one of its conversations in front of one; null

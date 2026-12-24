@@ -36,12 +36,12 @@ import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { openReplyFile, turnContent } from "./attachments.ts";
 import { attachFile, sendFile } from "./artifacts.ts";
-import type { BuckyAnswer, BusyReason, DeskFrame, HarnessId, ModelOption, SessionRef, SetupReport } from "../../chat/src/wire.ts";
+import { type BuckyAnswer, type BusyReason, type DeskFrame, type HarnessId, type ModelOption, type SessionRef, type SetupReport, locale } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
 import { mayRestart } from "./processes.ts";
 import { getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
-import { DISPLAY, Desktop, drivenNow } from "./desktop/desktop.ts";
+import { Desktop, drivenNow } from "./desktop/desktop.ts";
 import { Screens } from "./desktop/screens.ts";
 
 export const TICK_MS = 1000;
@@ -96,7 +96,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     for (const name of ["OPENAI_API_KEY", "CODEX_API_KEY", "BUCKY_OPENAI_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
       "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"]) delete env[name];
   }
-  env = { ...env, DISPLAY };
+  env = { ...env, ...desktop.surroundings() };
   const supervisor: Supervisor = new Supervisor(
     client,
     journal,
@@ -215,7 +215,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "detach") void track(terminals.detach(frame)).catch((error) => console.error(`box: terminal ${frame.session}:`, error));
       else if (frame.t === "resend") terminals.resend(frame);
       else if (frame.t === "screen") {
-        desktop.timezone = frame.timezone ?? null;
+        desktop.locale = locale(frame);
         screens.open(frame.ticket);
       }
       else if (frame.t === "stop") supervisor.stop(frame.session);
@@ -307,7 +307,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     (turn, path) => track(attachFile(config, turn, path)),
     {
       open: (session, url) => {
-        desktop.timezone = supervisor.timezone(session);
+        desktop.locale = supervisor.locale(session);
         desktop.taken();
         return track(url === null ? desktop.start().then(() => null) : desktop.browse(url));
       },
@@ -394,7 +394,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     const working = supervisor.busy();
     screens.look(working);
     if (working && drivenNow()) desktop.used();
-    if (working && config.spriteEnv !== null && awake.pooled) desktop.prepare();
+    if ((working || screens.busy()) && config.spriteEnv !== null && awake.pooled) desktop.prepare();
     update(now);
     link.keepalive();
     const busy = reportBusy();

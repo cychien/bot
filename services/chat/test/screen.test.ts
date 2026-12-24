@@ -27,11 +27,12 @@ async function dial(ticket: string, side: string, { sprite = "bot-brew", account
   return { status: res.status, ws, got, closed: new Promise((ok) => ws.addEventListener("close", (e) => ok({ code: e.code, reason: e.reason }))) };
 }
 
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i++) await new Promise((ok) => setTimeout(ok, 5));
-  expect(check()).toBe(true);
+async function until(check: () => boolean | Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 200 && !(await check()); i++) await new Promise((ok) => setTimeout(ok, 5));
+  expect(await check()).toBe(true);
 }
 
+const kept = (ticket: string) => runInDurableObject(screen(env, ticket), (_, state) => state.getWebSockets("device")[0]!.deserializeAttachment());
 const left = (ticket: string) => runInDurableObject(screen(env, ticket), async (_, state) => ({ stored: (await state.storage.list()).size, alarm: await state.storage.getAlarm() }));
 
 describe("a look at a bot's screen", () => {
@@ -52,15 +53,17 @@ describe("a look at a bot's screen", () => {
     expect((await left(ticket)).alarm).toBeNull();
   });
 
-  it("keeps the size of a device that came first, and tells it before the box shows anything", async () => {
+  it("keeps what a device that came first says of itself, and tells it before the box shows anything", async () => {
     const ticket = await opened();
     const device = await dial(ticket, "device");
-    device.ws.send('{"width":500,"height":900}');
+    const last = '{"width":500,"height":900,"scale":2,"video":true}';
+    device.ws.send('{"width":1024,"height":768,"scale":1,"video":true}');
     device.ws.send('{"text":"too early"}');
-    await new Promise((ok) => setTimeout(ok, 20));
+    device.ws.send(last);
+    await until(async () => (await kept(ticket)) === last);
     const box = await dial(ticket, "box");
     await until(() => box.got.length === 2);
-    expect(box.got).toEqual(['{"width":500,"height":900}', SCREEN_PAIRED]);
+    expect(box.got).toEqual([last, SCREEN_PAIRED]);
   });
 
   it("lets in only the account's devices and the bot's own machine, one of each", async () => {

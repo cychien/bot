@@ -5,13 +5,26 @@ import type { ScreenSize } from "../../src/wire";
 const TOUCH_WIDTH = 500;
 const POINTER_WIDTH = 1024;
 const [LEAST, MOST] = [320, 3840];
+/** As many as a 15-inch laptop has. More take the bot's machine too long to draw and to send. */
+const MOST_PIXELS = 2880 * 1800;
+/** From here on a device counts as dense. */
+const DENSE = 1.5;
 
-/** The size to give the bot's screen so that it fills `box` and stays readable. */
-export function fitting(box: ScreenSize, touch: boolean): ScreenSize | null {
+/** Where the screen is shown, in the page's pixels. */
+export interface Box {
+  width: number;
+  height: number;
+}
+
+/** The size to give the bot's screen so that it fills `box` on a device this dense, and stays readable. */
+export function fitting(box: Box, touch: boolean, density: number): ScreenSize | null {
   if (box.width < 1 || box.height < 1) return null;
-  const width = Math.max(box.width, touch ? TOUCH_WIDTH : POINTER_WIDTH);
-  const side = (n: number) => Math.min(MOST, Math.max(LEAST, Math.round(n)));
-  return { width: side(width), height: side((box.height * width) / box.width) };
+  const scale = density >= DENSE ? 2 : 1;
+  const wanted = Math.max(box.width, touch ? TOUCH_WIDTH : POINTER_WIDTH);
+  const tall = box.height / box.width;
+  const width = Math.min(wanted, Math.sqrt(MOST_PIXELS / tall) / scale);
+  const side = (n: number) => Math.min(MOST / scale, Math.max(LEAST, Math.round(n)));
+  return { width: side(width), height: side(width * tall), scale };
 }
 
 export interface Point {

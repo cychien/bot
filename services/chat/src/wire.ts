@@ -38,6 +38,7 @@ export interface SessionRef {
   id: SessionId;
   fresh: boolean;
   timezone?: string;
+  language?: string;
   /** The harness the turn runs on. None means Claude Code. */
   harness?: HarnessId;
 }
@@ -147,9 +148,9 @@ export type DeskFrame =
   /** The owner opened a link to a file of the workspace: upload the file for ask `id`, or answer `file` with why not.
    * Sent only to a box with the `files` cap. */
   | { t: "file"; id: string; path: string }
-  /** The owner opened this machine's screen: dial the Screen at `ticket`, which carries it to them. `timezone` is
-   * theirs. Sent only to a box with the `screen` cap. */
-  | { t: "screen"; ticket: string; timezone?: string };
+  /** The owner opened this machine's screen: dial the Screen at `ticket`, which carries it to them. Sent only to a box
+   * with the `screen` cap. */
+  | ({ t: "screen"; ticket: string } & Locale);
 
 /** One message said in a terminal, as the harness's transcript has it. `id` is the harness's own. */
 export interface BackfillMessage {
@@ -168,8 +169,8 @@ export const TERMINAL_REDRAW = '{"redraw":true}';
 export const TERMINAL_READY = '{"ready":true}';
 export const TERMINAL_WAIT = '{"ready":false}';
 
-/** The text frames beside a Screen's VNC. To the box: the owner's device is there, and the size that fits it. To the
- * device: this machine still gets its desktop, which takes about a minute once, and VNC comes next. */
+/** The text frames beside a Screen's VNC. To the box: the owner's device is there, and what fits it (`ScreenDevice`). To
+ * the device: this machine still gets its desktop, which takes about a minute once, and VNC comes next. */
 export const SCREEN_PAIRED = '{"paired":true}';
 export const SCREEN_INSTALLING = '{"installing":true}';
 export const SCREEN_READY = '{"ready":true}';
@@ -177,13 +178,25 @@ export const SCREEN_READY = '{"ready":true}';
 export const SCREEN_IDLE = "idle";
 export const SCREEN_FAILED = 4000;
 
+/** Where the owner is, and what they read: `Asia/Taipei` and `zh-TW`. */
+export interface Locale {
+  timezone?: string;
+  language?: string;
+}
+
+/** In the points that programs lay themselves out in. A device with a dense screen asks for `scale` 2: twice as many
+ * pixels each way. */
 export interface ScreenSize {
   width: number;
   height: number;
+  scale: 1 | 2;
 }
 
 /** What the bot's programs run at while no owner's device asks for another. */
-export const SCREEN_SIZE: ScreenSize = { width: 1280, height: 800 };
+export const SCREEN_SIZE: ScreenSize = { width: 1280, height: 800, scale: 1 };
+
+/** The most pixels a side of a screen may have. */
+const SCREEN_SIDE = 3840;
 
 /** The most text one paste puts on the screen. */
 export const SCREEN_TEXT_LIMIT = 100_000;
@@ -194,10 +207,17 @@ export function screenText(frame: string): string | null {
   return typeof text === "string" && text !== "" && text.length <= SCREEN_TEXT_LIMIT ? text : null;
 }
 
-export function screenSize(text: string): ScreenSize | null {
+/** What a device says of itself, in one frame, since a Screen keeps the last one for a machine that still wakes. */
+export interface ScreenDevice extends ScreenSize {
+  /** It shows H.264. */
+  video: boolean;
+}
+
+export function screenDevice(text: string): ScreenDevice | null {
   const f = record(text);
-  const side = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 320 && n <= 3840;
-  return side(f?.width) && side(f.height) ? { width: f.width, height: f.height } : null;
+  const scale = f?.scale === 2 ? 2 : 1;
+  const side = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 320 && n * scale <= SCREEN_SIDE;
+  return side(f?.width) && side(f.height) ? { width: f.width, height: f.height, scale, video: f.video === true } : null;
 }
 
 /** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
@@ -590,11 +610,25 @@ export function validTimezone(value: unknown): value is string {
   }
 }
 
+export function validLanguage(value: unknown): value is string {
+  if (typeof value !== "string" || value.length > 35) return false;
+  try {
+    return Intl.getCanonicalLocales(value).length === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** What of a frame says where the owner is and what they read. */
+export function locale(frame: { timezone?: unknown; language?: unknown }): Locale {
+  return { ...(validTimezone(frame.timezone) ? { timezone: frame.timezone } : {}), ...(validLanguage(frame.language) ? { language: frame.language } : {}) };
+}
+
 export function sessionRef(value: unknown): SessionRef | null {
   const v = object(value);
   if (!v || !id(v.id) || typeof v.fresh !== "boolean") return null;
   if (v.harness !== undefined && !harnessId(v.harness)) return null;
-  return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }), ...(validTimezone(v.timezone) ? { timezone: v.timezone } : {}) };
+  return { id: v.id, fresh: v.fresh, ...(v.harness === undefined ? {} : { harness: v.harness }), ...locale(v) };
 }
 
 /** The information a turn carries, or null when any of it is malformed or there is too much. */
@@ -753,7 +787,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return { t: "attach", session, ticket: f.ticket, writerEpoch: f.writerEpoch, cols: f.cols, rows: f.rows, ...(choice ? { choice } : {}), ...(f.standalone === true ? { standalone: true } : {}) };
     }
     case "screen":
-      return ticket(f.ticket, "ts") ? { t: "screen", ticket: f.ticket, ...(validTimezone(f.timezone) ? { timezone: f.timezone } : {}) } : null;
+      return ticket(f.ticket, "ts") ? { t: "screen", ticket: f.ticket, ...locale(f) } : null;
     case "detach":
       return id(f.session) && count(f.writerEpoch) ? { t: "detach", session: f.session, writerEpoch: f.writerEpoch } : null;
     case "resend":

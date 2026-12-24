@@ -2,12 +2,13 @@ import { ArrowExpand01Icon, ArrowLeft01Icon, ArrowShrink01Icon, Cancel01Icon } f
 import RFB from "@novnc/novnc";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { BotView, CardView } from "../../src/clientwire";
-import { SCREEN_SIZE, type ScreenSize } from "../../src/wire";
+import { SCREEN_SIZE } from "../../src/wire";
 import { ApiError, openScreen } from "./api";
 import RichText from "./RichText";
 import { touchOn, typeInto } from "./screenInput";
 import { ScreenLink, type ScreenState } from "./screenLink";
-import { type Point, fitting } from "./screenMoves";
+import { type Box, type Point, fitting } from "./screenMoves";
+import { ScreenVideo, decodesVideo, showWith } from "./screenVideo";
 import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { KeyboardIcon } from "./ui/icon";
@@ -40,7 +41,8 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
   const keys = useRef<HTMLTextAreaElement>(null);
   const [state, setState] = useState<ScreenState>({ at: "opening" });
   const [view, setView] = useState<{ rfb: RFB; canvas: HTMLCanvasElement } | null>(null);
-  const [box, setBox] = useState<ScreenSize | null>(null);
+  const [box, setBox] = useState<Box | null>(null);
+  const density = useDensity();
   const [typingAt, setTypingAt] = useState<Point>({ x: 0, y: 0 });
   const [composing, setComposing] = useState<string | null>(null);
   const [typing, setTyping] = useState(false);
@@ -58,9 +60,12 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
             throw error;
           }),
         dial: (ticket) => new WebSocket(`${location.origin.replace(/^http/, "ws")}/v1/client/screen/${ticket}`),
+        decodes: decodesVideo,
         draw: (socket) =>
           new Promise((drawn) => {
             const rfb = new RFB(host.current!, socket);
+            const video = new ScreenVideo(() => link.restart());
+            showWith(rfb, video);
             rfb.viewOnly = true;
             rfb.scaleViewport = true;
             rfb.focusOnClick = false;
@@ -69,7 +74,10 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
               setView({ rfb, canvas: host.current!.querySelector("canvas")! });
               drawn();
             });
-            rfb.addEventListener("disconnect", () => setView((shown) => (shown?.rfb === rfb ? null : shown)));
+            rfb.addEventListener("disconnect", () => {
+              video.close();
+              setView((shown) => (shown?.rfb === rfb ? null : shown));
+            });
           }),
         report: setState,
       }),
@@ -102,21 +110,21 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
 
   // A phone's keyboard covers the screen for a while, and does not make it smaller.
   useEffect(() => {
+    const area = frame.current!;
     const measure = () => {
-      const { clientWidth: width, clientHeight: height } = frame.current!;
-      if (!(touch && document.activeElement === keys.current)) setBox({ width, height });
+      if (!(touch && document.activeElement === keys.current)) setBox({ width: area.clientWidth, height: area.clientHeight });
     };
     const observer = new ResizeObserver(measure);
-    observer.observe(frame.current!);
+    observer.observe(area);
     return () => observer.disconnect();
   }, [touch, typing]);
 
   useEffect(() => {
-    const size = working ? SCREEN_SIZE : box && fitting(box, touch);
+    const size = working ? SCREEN_SIZE : box && fitting(box, touch, density);
     if (!size) return;
     const timer = setTimeout(() => link.fit(size), live ? RESIZED_MS : 0);
     return () => clearTimeout(timer);
-  }, [link, box, touch, working, live]);
+  }, [link, box, touch, density, working, live]);
 
   useEffect(() => {
     if (!view) return;
@@ -219,10 +227,22 @@ export function Screen({ bot, working, offline, question, beside, full, onFull, 
   );
 }
 
+/** How many pixels of the device one of the page takes. It changes as the window goes to another display. */
+function useDensity(): number {
+  const [density, setDensity] = useState(window.devicePixelRatio);
+  useEffect(() => {
+    const same = window.matchMedia(`(resolution: ${density}dppx)`);
+    const changed = () => setDensity(window.devicePixelRatio);
+    same.addEventListener("change", changed);
+    return () => same.removeEventListener("change", changed);
+  }, [density]);
+  return density;
+}
+
 const COMPOSED_WIDTH = 220;
 
 /** Where an input method shows what it is putting together: at the last click, or above a phone's keyboard. */
-function composingAt(touch: boolean, at: Point, box: ScreenSize | null, composing: string | null): CSSProperties {
+function composingAt(touch: boolean, at: Point, box: Box | null, composing: string | null): CSSProperties {
   if (touch) return composing ? { insetInline: 8, bottom: 8 } : { left: 0, top: 0, width: 1 };
   return { left: Math.max(0, Math.min(at.x, (box?.width ?? 0) - COMPOSED_WIDTH)), top: Math.max(0, Math.min(at.y, (box?.height ?? 0) - 32)), width: COMPOSED_WIDTH };
 }

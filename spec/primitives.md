@@ -122,16 +122,19 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 
 ## 機器畫面與接手操作
 
-每個 bot 的機器有一個桌面和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open screen 觀看和操作。網站要求登入、擋下 headless browser，或需要桌面程式時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
+每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open screen 觀看和操作。網站要求登入、擋下 headless browser，或需要桌面程式時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
 
 需要 owner 親自完成的步驟，例如登入、CAPTCHA 或付款，bot 先開好頁面，再用 `chat.ask_user` 帶 `"screen":true` 提問。卡片上的 Open screen 直接開啟畫面，手機也能操作。Owner 做完後點選項，bot 從同一個 Chrome 繼續。密碼只輸入在機器的畫面，不經過聊天，也不進入紀錄。登入狀態留在這台機器的 Chrome。
 
 - 在同一個對話裡，同一時間只有一方操作。Bot 執行 turn 時 owner 只能觀看，選 Stop and take over 會停止該 turn。每個 bot 只有一個桌面，其他對話的 turn 仍可能同時使用它。
-- Bot 使用時解析度固定為 1280x800，座標才穩定。Owner 操作時改為符合裝置的大小。
-- [Screen](../services/chat/src/screen.ts) 為每次觀看配對裝置和 box 的 WebSocket，轉送 VNC，不保存內容。[box](../services/box/src/desktop/screens.ts) 主動連出，機器不對外開放 port。桌面只接受 bot 自己的使用者，preview 等其他使用者連不到 VNC 和 Chrome 的 debugging port。
+- Bot 使用時解析度固定為 1280x800，座標才穩定。Owner 操作時改為符合裝置的大小，Retina 裝置用兩倍像素。手機上每個視窗自動填滿畫面。換大小時裝置保留上一張畫面，等全部重畫好才一次換過去。
+- 畫面以 H.264 傳送。[編碼器](../services/box/src/desktop/video.c)只送改變的部分，移動中較粗，停下後補到清晰，畫面不動時不傳資料。[box](../services/box/src/desktop/video.ts) 依每張圖送達的時間推算線路能載多少，線路慢時減少張數和大小，操作的反應時間維持不變。裝置不能解碼 H.264，或機器還沒有編碼器時，改用 VNC 原本的畫面，所以新舊版本的 web 和 box 可以混用。
+- [Screen](../services/chat/src/screen.ts) 為每次觀看配對裝置和 box 的 WebSocket，轉送 VNC 和影像，不保存內容。[box](../services/box/src/desktop/screens.ts) 主動連出，機器不對外開放 port。桌面只接受 bot 自己的使用者，preview 等其他使用者連不到 VNC 和 Chrome 的 debugging port。
 - 貼上的文字送到機器後立即清除，機器的剪貼簿不會傳回裝置。
+- 桌面上的程式使用 owner 裝置的時區和語言，Chrome 也以同樣的語言向網站要內容。
+- 機器休眠時會忘記程式的檔案，從磁碟重讀要 5 秒以上。畫面一打開，box 就先把常用程式讀回記憶體。
 - 開著的畫面讓機器保持清醒，計入 active time。三分鐘沒有操作且 bot 沒在工作就暫停，切到背景一段時間也會中斷，回來時自動接續。桌面閒置三十分鐘後關閉，等 owner 完成步驟時最多保留一天。下次開啟時 Chrome 還原原本的分頁，只留最近用過的 8 個。
-- 新 bot 的 template 已裝好所需程式。較早建立的 bot 在下次工作時於背景安裝，不另外喚醒或延長機器的使用時間。裝好前就開啟畫面時要等安裝完成，最久約一分鐘。
+- 新 bot 的 template 已裝好所需程式。較早建立的 bot 在下次工作或開啟畫面時於背景安裝和更新，不另外喚醒或延長機器的使用時間。更新前沿用舊版桌面。裝好前就開啟畫面時要等安裝完成，最久約一分鐘。
 
 從 datacenter 連線時，有視窗的 Chrome 仍會被部分網站擋下，也可能更常遇到 CAPTCHA。Bot 不代解 CAPTCHA。
 

@@ -2,7 +2,7 @@
 // It decides nothing about the work. It opens, feeds, and ends sessions through their harness, and reports each turn's
 // life to the Desk as durable frames through the journal.
 import { spawn } from "node:child_process";
-import { type BoxTiming, type DeskFrame, HARNESS_NAMES, type HarnessId, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type TurnId } from "../../chat/src/wire.ts";
+import { type BoxTiming, type DeskFrame, HARNESS_NAMES, type HarnessId, type Locale, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type TurnId, locale } from "../../chat/src/wire.ts";
 import type { OwnerChannel } from "./owner.ts";
 import type { MachineAuth } from "./machineauth.ts";
 import { AuthError, type Emit, NO_CHOICE } from "./claude.ts";
@@ -248,9 +248,9 @@ export class Supervisor {
     return this.hot.get(session)?.inflight ?? null;
   }
 
-  /** The owner's timezone, as `session` was told it. */
-  timezone(session: SessionId): string | null {
-    return this.hot.get(session)?.ref.timezone ?? null;
+  /** Where the owner is and what they read, as `session` was told it. */
+  locale(session: SessionId): Locale {
+    return locale(this.hot.get(session)?.ref ?? {});
   }
 
   /** The harnesses this machine runs, by id. */

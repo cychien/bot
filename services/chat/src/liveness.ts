@@ -7,6 +7,8 @@ import type { Generation, LivenessReport } from "../../gateway/src/machine";
 export interface DeskFacts {
   /** Turns sent to the box and still in flight. */
   turns: number;
+  /** What a person waits for from the machine: its screen, or a file. */
+  asks: number;
   /** The box's last `busy` frame while its link is open (`box` for a linked box that sends none); empty once closed. */
   box: readonly string[];
   /** The last time a person interacted with the bot. */
@@ -18,7 +20,7 @@ export interface DeskFacts {
 }
 
 export function busyReasons(facts: DeskFacts): string[] {
-  return [...new Set([...(facts.turns > 0 ? ["turn"] : []), ...facts.box])].sort();
+  return [...new Set([...(facts.turns > 0 ? ["turn"] : []), ...(facts.asks > 0 ? ["ask"] : []), ...facts.box])].sort();
 }
 
 /** The report for the pool, or null when it would tell the pool nothing new for this generation. */

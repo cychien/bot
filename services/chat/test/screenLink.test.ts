@@ -33,9 +33,11 @@ describe("a look at the bot's screen", () => {
   let tickets: (() => Promise<{ ticket: string } | { why: string }>)[];
   let link: ScreenLink;
   let draw: () => Promise<void>;
+  let decodes: boolean;
 
   beforeEach(() => {
     draw = async () => {};
+    decodes = false;
     vi.useFakeTimers();
     sockets = [];
     states = [];
@@ -47,6 +49,7 @@ describe("a look at the bot's screen", () => {
         sockets.push(socket);
         return socket as unknown as WebSocket;
       },
+      decodes: () => decodes,
       draw: () => draw(),
       report: (state: ScreenState) => void states.push(state.at === "failed" ? `failed: ${state.why}` : state.at),
     });
@@ -64,17 +67,33 @@ describe("a look at the bot's screen", () => {
   }
 
   it("says how far the machine is, and tells it the size that fits before it shows anything", async () => {
-    link.fit({ width: 500, height: 900 });
+    link.fit({ width: 500, height: 900, scale: 2 });
     link.start();
     await settle();
     sockets[0]!.opens();
     await sockets[0]!.says(SCREEN_INSTALLING);
     await sockets[0]!.says(SCREEN_READY);
     expect(states).toEqual(["opening", "installing", "live"]);
-    link.fit({ width: 500, height: 900 });
-    link.fit({ width: 1280, height: 800 });
+    link.fit({ width: 500, height: 900, scale: 2 });
+    link.fit({ width: 1280, height: 800, scale: 1 });
     link.type("你好");
-    expect(sockets[0]!.sent).toEqual(['{"width":500,"height":900}', '{"width":1280,"height":800}', '{"text":"你好"}']);
+    expect(sockets[0]!.sent).toEqual(['{"width":500,"height":900,"scale":2,"video":false}', '{"width":1280,"height":800,"scale":1,"video":false}', '{"text":"你好"}']);
+  });
+
+  it("asks for video where the browser shows it, and starts over where it cannot go on", async () => {
+    decodes = true;
+    link.fit({ width: 1280, height: 800, scale: 1 });
+    const socket = await live();
+    expect(socket.sent).toEqual(['{"width":1280,"height":800,"scale":1,"video":true}']);
+    decodes = false;
+    link.restart();
+    await settle();
+    sockets.at(-1)!.opens();
+    expect([sockets.length, sockets.at(-1)!.sent]).toEqual([2, ['{"width":1280,"height":800,"scale":1,"video":false}']]);
+    link.stop();
+    link.restart();
+    await settle();
+    expect(sockets).toHaveLength(2);
   });
 
   it("opens a dropped look again, a few times, and then leaves it to the owner", async () => {

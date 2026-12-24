@@ -24,6 +24,7 @@ export function packBox(version) {
   assets.push("services/sprites/remote.py");
   // Existing launchers accept only Box source modules and the wire protocol.
   runtime["services/box/src/runtime/abilityFiles.ts"] = `export const abilityFiles = ${JSON.stringify(contents(assets))};\n`;
+  runtime[src + "desktop/videoSource.ts"] = `export const videoSource = ${JSON.stringify(readFileSync(join(root, src, "desktop/video.c"), "utf8"))};\n`;
   const bytes = gzipSync(JSON.stringify(runtime));
   return { pin: { version, digest: createHash("sha256").update(bytes).digest("hex") }, bytes };
 }

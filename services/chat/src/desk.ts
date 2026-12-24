@@ -81,7 +81,7 @@ import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSION, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
 import { newScreenTicket, screen } from "./screen";
 import { newTicket, terminal } from "./terminal";
-import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, parseBoxFrame } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, locale, parseBoxFrame } from "./wire";
 import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
@@ -388,8 +388,8 @@ export class Desk extends DurableObject<Env> {
     switch (frame.t) {
       case "hello": {
         const { initialSince, ...client } = ws.deserializeAttachment() as ClientAttachment;
-        if (frame.timezone && frame.timezone !== this.setting("agent_timezone")) {
-          this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('agent_timezone', ?)", frame.timezone);
+        for (const [key, value] of [["agent_timezone", frame.timezone], ["agent_language", frame.language]] as const) {
+          if (value && value !== this.setting(key)) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, value);
         }
         const info = !!frame.caps?.includes("info");
         ws.serializeAttachment({ ...client, info });
@@ -1263,9 +1263,8 @@ export class Desk extends DurableObject<Env> {
       const { sprite, screen: able } = attachment(ws);
       if (!able) return settle({ error: "This bot's computer cannot show its screen yet. It can once its software is updated." });
       const ticket = newScreenTicket();
-      const timezone = this.setting("agent_timezone");
       await screen(this.env, ticket).open({ account: this.account(), sprite });
-      this.send(ws, { t: "screen", ticket, ...(timezone === null ? {} : { timezone }) });
+      this.send(ws, { t: "screen", ticket, ...this.locale() });
       settle({ ticket });
     });
   }
@@ -1280,16 +1279,29 @@ export class Desk extends DurableObject<Env> {
     let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       return await new Promise<T | { error: string }>((settle) => {
-        const ask: MachineAsk<T> = { bot: project.name, tell: (ws) => tell(id, ws, settle), settle };
+        const ask: MachineAsk<T> = {
+          bot: project.name,
+          tell: (ws) => {
+            // A machine about to sleep stays: its box says that it is busy only once it is at it.
+            this.touched(project.name, Date.now());
+            tell(id, ws, settle);
+          },
+          settle,
+        };
         this.asks.set(id, ask as MachineAsk);
+        this.liveness(project.name);
         timer = setTimeout(() => settle({ error: `${computer} did not answer. Try again in a moment.` }), MACHINE_WAIT_MS);
         const socket = this.socket(project.sprite);
         if (socket) ask.tell(socket);
-        else this.warm(project, null, Date.now());
+        else {
+          this.warm(project, null, Date.now());
+          this.ctx.waitUntil(this.reschedule());
+        }
       });
     } finally {
       clearTimeout(timer);
       this.asks.delete(id);
+      this.liveness(project.name);
     }
   }
 
@@ -2185,7 +2197,7 @@ export class Desk extends DurableObject<Env> {
             const oldest = this.sql.exec("SELECT session FROM turns WHERE project = ? AND state = 'queued' ORDER BY queued_at, rowid LIMIT 1", project.name).toArray()[0];
             this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + ? WHERE name = ?", now, inLine ? 0 : 1, project.name);
             this.ctx.waitUntil(this.ring(project, oldest ? this.sessionRef(String(oldest.session)) : null));
-          } else if (row.told === null) {
+          } else if (row.told === null && this.hasWork(project.name)) {
             this.sql.exec("UPDATE projects SET told = 'unreachable' WHERE name = ?", project.name);
             this.post({ bot: project.name, role: "note", inbox: "notice", text: `Could not reach ${project.name}. Its message waits; send another to try again.` }, now);
           }
@@ -2562,8 +2574,12 @@ export class Desk extends DurableObject<Env> {
 
   /** What a box is told about a session: the harness its next turn runs on. */
   private ref(session: Pick<Session, "id" | "fresh">, harness = this.harnessOf(session.id) ?? "claude"): SessionRef {
-    const timezone = this.setting("agent_timezone");
-    return { id: session.id, fresh: session.fresh, ...(harness === "claude" ? {} : { harness }), ...(timezone ? { timezone } : {}) };
+    return { id: session.id, fresh: session.fresh, ...(harness === "claude" ? {} : { harness }), ...this.locale() };
+  }
+
+  /** As the owner's devices told it. */
+  private locale(): Locale {
+    return locale({ timezone: this.setting("agent_timezone"), language: this.setting("agent_language") });
   }
 
   /** The box has no native session for a sent turn's harness here (a machine that lost it): seed it again from the
@@ -2676,7 +2692,7 @@ export class Desk extends DurableObject<Env> {
     if (this.limitedUntil(now) === null) this.deliver(frame.project, ws);
     if (current) this.resumePrewake(this.project(frame.project)!, ws, now);
     if (attachment(ws).setup) this.setupOnWake(frame.project, ws, now);
-    for (const ask of this.asks.values()) if (ask.bot === frame.project) ask.tell(ws);
+    for (const ask of this.asksOf(frame.project)) ask.tell(ws);
   }
 
   /** Whether the hello says the box already runs the bot's settings, which then counts as its `synced`. */
@@ -3137,7 +3153,7 @@ export class Desk extends DurableObject<Env> {
   private paused(name: string, message: string): void {
     const row = this.projectRow(name);
     if (!row) return;
-    for (const ask of this.asks.values()) if (ask.bot === name) ask.settle({ error: message });
+    for (const ask of this.asksOf(name)) ask.settle({ error: message });
     this.sql.exec("UPDATE projects SET rings = ?, told = 'paused', fenced = 1 WHERE name = ?", DOORBELL_TRIES, name);
     if (row.told === "paused") return;
     this.post({ bot: name, role: "note", inbox: "notice", text: `${this.project(name)?.label ?? name} is paused. ${message}` }, Date.now());
@@ -3167,7 +3183,7 @@ export class Desk extends DurableObject<Env> {
     const box = this.socket(project.sprite) !== null ? (json<string[] | null>(row.box_busy) ?? ["box"]) : [];
     const due = this.sql.exec("SELECT MIN(next_due) AS at FROM automations WHERE bot = ? AND enabled = 1", project.name).one();
     const answeredAt = Number(row.fenced) === 0 && this.inFront(project.name) ? num(row.answered_at) : null;
-    return { turns, box, interactedAt: num(row.interacted_at), answeredAt, workDueAt: num(due.at) };
+    return { turns, asks: this.asksOf(project.name).length, box, interactedAt: num(row.interacted_at), answeredAt, workDueAt: num(due.at) };
   }
 
   /** Tells the pool what changed about the bot, if anything did. The report is recorded before the call, so a change
@@ -3296,9 +3312,19 @@ export class Desk extends DurableObject<Env> {
     return until !== null && Number(until) > now ? Number(until) : null;
   }
 
-  /** Whether the project has work its box must be woken for: a turn not finished, or land work due. A turn the box
-   * already took comes back finished from its journal on the next hello. */
+  /** What people wait for from the project's machine. */
+  private asksOf(project: string): MachineAsk[] {
+    return [...this.asks.values()].filter((ask) => ask.bot === project);
+  }
+
+  /** Whether the project's box must be woken: for work, or for someone who waits for its machine. */
   private waiting(project: string): boolean {
+    return this.asksOf(project).length > 0 || this.hasWork(project);
+  }
+
+  /** Whether the project has work for its box: a turn not finished, or land work due. A turn the box already took comes
+   * back finished from its journal on the next hello. */
+  private hasWork(project: string): boolean {
     if (num(this.projectRow(project)?.land_due ?? null) !== null) return true;
     return this.sql.exec("SELECT 1 FROM turns WHERE project = ? AND state != 'finished' LIMIT 1", project).toArray().length > 0;
   }

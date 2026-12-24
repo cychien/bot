@@ -9,9 +9,12 @@ import { SCREEN_FAILED, SCREEN_INSTALLING, SCREEN_PAIRED, SCREEN_READY } from ".
 import type { BoxConfig } from "../src/config.ts";
 import { Desktop } from "../src/desktop/desktop.ts";
 import { IDLE_MS, Screens } from "../src/desktop/screens.ts";
+import { ENCODING, setEncodings } from "../src/desktop/rfb.ts";
 import { FakeSystem } from "./desktop.ts";
 
 const TICKET = `ts_${"a".repeat(22)}`;
+/** The version, no sign-in, and others may watch. */
+const GREETING = Buffer.from("RFB 003.008\n\x01\x01");
 const POINTER = Buffer.from([5, 0, 0, 10, 0, 10]);
 const ASK_FOR_FRAME = Buffer.from([3, 1, 0, 0, 0, 0, 5, 0, 3, 32]);
 
@@ -78,10 +81,13 @@ describe("Screens", () => {
     before(dialed[0]!.socket);
     dialed[0]!.socket.send(SCREEN_PAIRED);
     await until(() => dialed[0]!.got.some((g) => typeof g !== "string"), "the display's greeting");
+    dialed[0]!.socket.send(GREETING);
+    await until(() => reached(shown[0]!).length === 0 && Buffer.concat(shown[0]!.got).equals(GREETING), "the device's greeting");
     return { device: dialed[0]!, vnc: shown[0]! };
   }
 
-  const reached = (vnc: { got: Buffer[] }) => Buffer.concat(vnc.got);
+  /** What came after the greeting. */
+  const reached = (vnc: { got: Buffer[] }) => Buffer.concat(vnc.got).subarray(GREETING.length);
 
   test("dials the ticket, waits for the device, and carries VNC both ways", async () => {
     screens.open(TICKET);
@@ -94,6 +100,7 @@ describe("Screens", () => {
     dialed[0]!.socket.send(SCREEN_PAIRED);
     await until(() => dialed[0]!.got.length === 2, "the display's greeting");
     assert.deepEqual(dialed[0]!.got.map(String), [SCREEN_READY, "RFB 003.008\n"]);
+    dialed[0]!.socket.send(GREETING);
     dialed[0]!.socket.send(POINTER);
     await until(() => reached(shown[0]!).equals(POINTER), "the pointer on the display");
     dialed[0]!.socket.close(1000, "left");
@@ -142,6 +149,17 @@ describe("Screens", () => {
     await until(() => modes().length === 2, "the size to be restored");
     assert.deepEqual(modes(), ["500x900", "1280x800"]);
   });
+
+  for (const video of [true, false]) {
+    test(`sends ${video ? "video to a device that shows it" : "no video to one that does not"}, though it said so before the display was there`, async () => {
+      let granted = 0;
+      system.encoder = { next: () => granted++, held() {}, limit() {}, end() {} };
+      const { device, vnc } = await open((socket) => socket.send(JSON.stringify({ width: 1280, height: 800, scale: 1, video })));
+      device.socket.send(setEncodings([ENCODING.h264, ENCODING.fence]));
+      await until(() => reached(vnc).length > 0, "the encodings");
+      assert.equal(granted, video ? 1 : 0);
+    });
+  }
 
   test("ends a view nobody touches, though it keeps asking for frames, but not while the bot works", async () => {
     const { device, vnc } = await open();

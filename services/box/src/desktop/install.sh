@@ -1,7 +1,10 @@
 #!/bin/sh
 # Puts on this machine what its screen is made of (desktop.ts): an X display that serves VNC, a window manager, a task
-# bar, Chrome, and fonts for Chinese, Japanese, Korean and emoji. Run again, it brings Chrome up to date.
+# bar, Chrome, the programs of a usual desktop, the encoder that shows the screen as video (video.c), and fonts for every
+# script and emoji. Run again, it brings them up to date.
 set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+video=${1:-$here/video.c}
 
 # The bot may use apt while this runs. Lists and downloads of its own keep the two apart, and each waits while the other
 # installs.
@@ -26,10 +29,28 @@ fi
 sudo -n env DEBIAN_FRONTEND=noninteractive dpkg --configure -a
 apt update
 apt install -y --no-install-recommends \
-  tigervnc-standalone-server openbox tint2 x11-xserver-utils xauth xclip xdotool scrot nftables \
-  fonts-noto-cjk fonts-noto-color-emoji fonts-liberation google-chrome-stable
+  tigervnc-standalone-server openbox tint2 xsettingsd dbus-daemon x11-xserver-utils xauth xclip xdotool scrot nftables procps \
+  thunar tumbler mousepad xfce4-terminal ristretto rofi adwaita-icon-theme \
+  gcc libc6-dev libx264-dev libyuv-dev libx11-dev libxext-dev libxdamage-dev libxfixes-dev \
+  fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji fonts-liberation google-chrome-stable
 
 sudo -n rm -rf "$own"
+
+# The window manager's packages bring fonts made for printers, which pages would ask for by the name Helvetica and which
+# lose the tops of their letters on a screen. Colored edges on letters do not survive video.
+sudo -n tee /etc/fonts/conf.d/45-bucky.conf >/dev/null <<'FONTS'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <selectfont><rejectfont><glob>/usr/share/fonts/*/urw-base35/*</glob><glob>/usr/share/fonts/X11/Type1/*</glob></rejectfont></selectfont>
+  <match target="pattern"><edit name="rgba" mode="assign" binding="strong"><const>none</const></edit></match>
+</fontconfig>
+FONTS
+
+encoder=$(mktemp)
+cc -O2 -fopenmp -o "$encoder" "$video" -lx264 -lyuv -lX11 -lXext -lXdamage -lXfixes
+sudo -n install -D -m 755 "$encoder" /usr/local/lib/bucky/screen-video
+rm -f "$encoder"
 
 # The owner's passwords and cards stay out of the bot's browser. This reaches every Chrome here, also a headless one of
 # the bot's own, which never ends when told to open its last pages again.
@@ -48,3 +69,6 @@ sudo -n tee /etc/opt/chrome/policies/managed/bucky.json >/dev/null <<'POLICY'
   "TranslateEnabled": false
 }
 POLICY
+
+sudo -n install -d -m 755 /var/lib/bucky
+cat "$here/install.sh" "$video" | sha256sum | cut -d ' ' -f 1 | sudo -n tee /var/lib/bucky/screen >/dev/null
