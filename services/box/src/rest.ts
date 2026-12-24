@@ -124,19 +124,23 @@ const connections = () =>
   new Promise<string>((done) => void execFile("ss", ["-HtnpiO", "state", "established", "( dport = :443 )"], { timeout: DROP_MS }, (_error, listed) => done(listed)));
 const endConnection = (from: string, to: string) => run("sudo", ["-n", "ss", "-K", "-tn", "src", from, "dst", to], DROP_MS);
 
+/** For how long nothing went through a listed connection. */
+const quietFor = (line: string) => Math.min(...["lastsnd", "lastrcv"].map((last) => Number(line.split(` ${last}:`)[1]?.split(" ")[0] ?? QUIET_MS)));
+
 /** Lets the process `pid` finish what it asks other machines, then ends the connections it leaves open: after a long sleep,
  * whatever it asks first on one would fail. For a launcher from before `freshFetch`, as no release replaces the launcher. */
 export async function endConnections(pid: number, signal: AbortSignal, list = connections, end = endConnection): Promise<void> {
   const until = Date.now() + ANSWERS_MS;
   while (!signal.aborted) {
     const open = (await list()).split("\n").filter((line) => line.includes(`pid=${pid},`));
-    const quiet = open.filter((line) => ["lastsnd", "lastrcv"].every((last) => Number(line.split(` ${last}:`)[1]?.split(" ")[0] ?? QUIET_MS) >= QUIET_MS));
+    const quiet = open.filter((line) => quietFor(line) >= QUIET_MS);
     await Promise.all(quiet.map((line) => {
       const [, , from, to] = line.trim().split(/\s+/);
       return end(from!, to!);
     }));
-    if (quiet.length === open.length || Date.now() >= until) return;
-    await delay(LOOK_MS);
+    const left = until - Date.now();
+    if (quiet.length === open.length || left <= 0) return;
+    await delay(Math.min(left, QUIET_MS - Math.min(...open.map(quietFor))), undefined, { signal }).catch(() => {});
   }
 }
 

@@ -55,8 +55,16 @@ describe("connections", () => {
 
   test("stay while something still comes in, which holds the sleep only for a while", async () => {
     const from = Date.now();
-    await endConnections(1, never, async () => line(1, FROM, TO, 9_000, 3), async () => assert.fail("ended a download"));
+    let looks = 0;
+    await endConnections(1, never, async () => (looks++, line(1, FROM, TO, 9_000, 3)), async () => assert.fail("ended a download"));
     assert(Date.now() - from < 4_000);
+    assert(looks < 6, `${looks} looks`);
+  });
+
+  test("hold up no work that comes meanwhile", async () => {
+    const from = Date.now();
+    await endConnections(1, AbortSignal.timeout(100), async () => line(1, FROM, TO, 9_000, 3), async () => assert.fail("ended one"));
+    assert(Date.now() - from < 900);
   });
 
   test("stay once work comes, and where the machine cannot list them", async () => {
