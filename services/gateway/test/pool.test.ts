@@ -334,8 +334,8 @@ describe("reports and sleep", () => {
     const woken = (why: Parameters<typeof admit>[2]) => admit(cell([resident("a")]), "a", why, null, SLEEP, SHARE, T).state;
     const says = (s: CellState, seq: number, at: number, over: Partial<LivenessReport> = {}) => reported(s, "a", { ...idleReport(1, seq), ...over }, SLEEP, at).state;
     const sleepsNow = (s: CellState, at: number) => toSuspend(s, SLEEP, 0, at);
-    for (const why of ["automation", "event"] as const) {
-      const working = says(woken(why), 1, T + 3_000, { busy: ["check"], interactedAt: T - 60_000 });
+    for (const [why, busy] of [["automation", ["check"]], ["automation", ["turn", "session"]], ["event", ["turn", "session"]]] as const) {
+      const working = says(woken(why), 1, T + 3_000, { busy, interactedAt: T - 60_000 });
       expect(sleepsNow(working, T + 3_000)).toEqual([]);
       expect(sleepsNow(says(working, 2, T + 4_000, { interactedAt: T - 60_000 }), T + 4_000)).toEqual(["a"]);
     }
@@ -344,7 +344,6 @@ describe("reports and sleep", () => {
       "a person woke it": says(woken("message"), 1, T + 4_000),
       "a person came while it woke": says(woken("automation"), 1, T + 4_000, { interactedAt: T + 1_000 }),
       "a person came while it worked": says(says(woken("automation"), 1, T + 3_000, { busy: ["turn"] }), 2, T + 4_000, { interactedAt: T + 3_500 }),
-      "a person opened its screen": says(says(woken("event"), 1, T + 3_000, { busy: ["session", "turn"] }), 2, T + 4_000),
       "a person asked for it once it was up": says(admit(says(woken("automation"), 1, T + 3_000, { busy: ["turn"] }), "a", "terminal", null, SLEEP, SHARE, T + 3_500).state, 2, T + 4_000),
     };
     for (const [why, state] of Object.entries(attended)) {

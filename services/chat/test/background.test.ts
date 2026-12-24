@@ -22,7 +22,7 @@ afterEach(() => {
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DUE = T0 + 5 * MINUTE + 1123;
-const CAPS = ["config", "info", "check"];
+const CAPS = ["config", "info", "check", "terminal", "native-start"];
 const infoPath = "/v1/client/bots/brew-site/info";
 
 const pool = () => env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void> };
@@ -115,6 +115,17 @@ describe("a wake for work that nobody waits for", () => {
 });
 
 describe("what the pool hears of background work", () => {
+  it("is that a person came, once they open a terminal beside a run", async () => {
+    await idle(routine());
+    const phone = await device();
+    await tick(DUE - T0);
+    expect(await reports()).not.toContainEqual(expect.objectContaining({ interactedAt: expect.any(Number) }));
+    expect(await busy()).toContain("turn");
+    await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 100, rows: 30 });
+    expect(phone.frames.filter((f) => f.t === "view").at(-1)).toMatchObject({ view: "terminal", reason: null });
+    expect((await reports()).at(-1)).toMatchObject({ interactedAt: now() });
+  });
+
   it("is nothing before the box is there, as a machine with nothing to do goes right back to sleep", async () => {
     await asleep(routine(), routine("other", "6 * * * *"));
     const before = (await reports()).length;

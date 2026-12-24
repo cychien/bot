@@ -383,7 +383,7 @@ export function reported(state: CellState, machine: MachineName, report: Livenes
     ...(resident.phase === "waking" ? { phase: "running", since: now } : {}),
     report,
     idleSince: report.busy.length ? null : (resident.idleSince ?? now),
-    unattended: resident.unattended && !came && !report.busy.includes("session"),
+    unattended: resident.unattended && !came,
   };
   return { state: withResident(state, next), hold: idle ? null : now + HOLD_MS, dropped: false };
 }

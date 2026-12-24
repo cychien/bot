@@ -484,7 +484,7 @@ describe("the machine pool against Sprites", () => {
     it("sleeps right after a routine's work, and counts its start and its falling asleep with it", async () => {
       await pool().wake(who("garden"), ref("garden"), "automation", null);
       at(3);
-      await says(1, 1, { busy: ["check"], interactedAt: start - 60_000 });
+      await says(1, 1, { busy: ["turn", "session"], interactedAt: start - 60_000 });
       at(4);
       expect(await says(1, 2, { interactedAt: start - 60_000 })).toEqual({ generation: 1, held: false });
       await asleep(7);

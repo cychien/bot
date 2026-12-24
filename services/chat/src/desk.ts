@@ -1831,8 +1831,10 @@ export class Desk extends DurableObject<Env> {
     answer({ ticket }, null);
     this.tabChanged(tab.id);
     const connected = this.socket(project.sprite);
-    if (connected) this.deliverTerminal(this.session(session.id)!, opened, connected, now);
-    else if (reachable(project)) {
+    if (connected) {
+      this.touched(project.name, now);
+      this.deliverTerminal(this.session(session.id)!, opened, connected, now);
+    } else if (reachable(project)) {
       this.sql.exec("UPDATE projects SET rang_at = ?, rings = rings + 1 WHERE name = ?", now, project.name);
       this.ctx.waitUntil(this.ring(project, null, "terminal"));
     }
