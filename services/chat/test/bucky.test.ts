@@ -9,7 +9,7 @@ import type { CardView } from "../src/clientwire";
 import { Desk, desk } from "../src/desk";
 import type { Settings } from "../src/config";
 import type { BuckyAnswer, BuckyCall } from "../src/wire";
-import { Box, T0, type World, call, device, fakeWorld, inbox, now, reset, rows, setNow, tick } from "./harness";
+import { Box, T0, type World, call, device, fakeWorld, inbox, keepsOneConversation, now, reset, rows, setNow, tick } from "./harness";
 import { subscriber } from "./push";
 
 let world: World;
@@ -263,7 +263,7 @@ describe("the bot's own settings", () => {
     const { box, phone } = await asked("every morning at 01:05 UTC, summarize my inbox");
     const answer = await bucky({ id: "1", tool: "change_setting", args: { change: morning() } });
     const id = (await info("brew-site")).history[0]!.id;
-    expect(answer).toEqual({ ok: true, text: `Done: Added routine "Morning brief" (change ${id}). It runs next at 2093-12-07T01:05:01, UTC.` });
+    expect(answer).toEqual({ ok: true, text: `Done: Added routine "Morning brief" (change ${id}). It runs next at 2093-12-07T01:05:01, UTC. Each run starts from the latest of this chat and posts its result back there.` });
     expect(await cards()).toEqual([]);
     expect((await info("brew-site")).history.map((v) => [v.kind, v.key, v.author, v.rule, v.added])).toEqual([["automation", "morning", "bot", undefined, true]]);
 
@@ -378,7 +378,7 @@ describe("the bot's own settings", () => {
 
     const undo = await bucky({ id: "2", tool: "undo_change", args: { change: (await info("brew-site")).history[0]!.id } });
     expect(await cards()).toEqual([]);
-    expect(undo.text).toMatch(/^Done: Undid a change to routine "Morning brief" \(change \d+\)\. It runs next at 2093-12-07T01:05:01, UTC\.$/);
+    expect(undo.text).toMatch(/^Done: Undid a change to routine "Morning brief" \(change \d+\)\. It runs next at 2093-12-07T01:05:01, UTC\./);
     expect((await info("brew-site")).items.find((i) => i.kind === "automation")!.body).toMatchObject({ title: "Morning brief" });
     await owner({ op: "remove", kind: "automation", key: "morning" }, (await info("brew-site")).rev);
     await owner(morning(), (await info("brew-site")).rev);
@@ -786,8 +786,8 @@ describe("revising a task in chat", () => {
 
   it("changes just the time without losing the conversation or model", async () => {
     const { box } = await asked("早報延後五分鐘，其他都一樣。");
-    const custom = { conversation: "continue", harness: "codex", model: "gpt-5", effort: "high" };
-    await owner(morning(custom), (await info("brew-site")).rev);
+    await owner(morning({ harness: "codex", model: "gpt-5", effort: "high" }), (await info("brew-site")).rev);
+    await keepsOneConversation("brew-site", "morning");
     const [original] = await list({ kind: "automation" });
     const edit = update({ trigger: { cron: later.cron } }, original.version);
     const result = await change(edit, "c:c1", "edit");

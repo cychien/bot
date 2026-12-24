@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { confirmIdle, interacted, livenessReport } from "../src/liveness";
 
-const idle = { turns: 0, asks: 0, box: [], interactedAt: null, answeredAt: null, workDueAt: null };
+const idle = { turns: 0, asks: 0, checks: 0, box: [], interactedAt: null, answeredAt: null, workDueAt: null };
 
 describe("the Desk's liveness report", () => {
   it("merges the Desk's turns with the box's own reasons, sorted, and counts seq on", () => {
@@ -37,6 +37,7 @@ describe("confirming a bot idle before the pool suspends it", () => {
   it("keeps one with a turn, box work, or a newer interaction", () => {
     expect(confirmIdle({ ...idle, turns: 1, interactedAt: 100 }, 4, 4, last)).toBe("busy");
     expect(confirmIdle({ ...idle, asks: 1, interactedAt: 100 }, 4, 4, last)).toBe("busy");
+    expect(confirmIdle({ ...idle, checks: 1, interactedAt: 100 }, 4, 4, last)).toBe("busy");
     expect(confirmIdle({ ...idle, box: ["session"], interactedAt: 100 }, 4, 4, last)).toBe("busy");
     expect(confirmIdle({ ...idle, interactedAt: 101 }, 4, 4, last)).toBe("busy");
   });

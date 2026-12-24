@@ -26,6 +26,7 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 | 「晚間另外送一份，早上的照舊」 | 保留早報，另設晚報，能共用的計算方式用同一個 skill |
 | 「以後不用列點擊數」 | 只移除該欄位，檢查同一份報告的相關指令 |
 | 「三點提醒我寄發票」「兩小時後再查一次」 | 建立只跑一次的 routine，跑完自動移除 |
+| 「有票的時候跟我說」「網站掛了通知我」 | 建立 routine 並附上檢查程式，程式找到結果才啟動 agent |
 | 「先暫停早報」「恢復早報」 | 設定原項目的 `enabled`。暫停中調整細節仍維持暫停 |
 | 「以後不用寄週報，Slack 回饋繼續收」 | 移除週報和專屬設定，保留收集用的 trigger 及仍需使用的 skill |
 | 「整套回饋追蹤都不用了」 | 逐一移除專用的 routine、trigger、skill、過時的 memory 和 Role 中的相關指示。保留獨立用途、其他任務、授權、資料與歷史 |
@@ -52,6 +53,47 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 - 預設回到提出要求的對話繼續，`"conversation":"new"` 改為另開新對話。結果同樣送進 Inbox。
 - 開始執行時移除設定，Activity 記為「ran once」。它不能暫停，不需要時直接移除。
 - 時間由 Desk 計算，機器休眠或 box 重啟都不影響。Claude Code 內建的排程只活在自己的 process 裡，機器一睡就消失，因此 box 將它關閉。
+
+### 重複執行的任務屬於一段對話
+
+Bot 在對話中建立的重複 routine 預設屬於那段對話。每次執行各自開新對話，開始時帶入原對話的結尾，完成後只把結果貼回去。原對話的 context 不會隨執行次數變長，owner 之後在那裡說的話，下一次執行也看得到。
+
+- 帶入的內容約 8,000 個字元，以 owner 的話為主，並包含這條 routine 上次的結果和執行時間。更早的內容由 agent 用 `bucky.read_conversation` 查原對話。要長期遵守的規則，bot 應寫進 prompt。
+- 貼回的結果標示來自哪條 routine，點開就是那次執行的對話。執行失敗也會貼回並說明原因。沒有需要告知的事，agent 最後呼叫 `bucky.finish_silently`，原對話不留下訊息。設有[提醒條件](#條件提醒)時，只貼回提醒和無法驗證的通知，其他結果在 `body.inbox` 開啟時才貼回。
+- 原對話的 agent 在 owner 下一次發言時收到新結果，一次最多帶入最近 5 筆，owner 可以直接追問。
+- `"conversation":"here"` 把既有的 routine 移到目前的對話。`"new"` 讓它獨立執行，不讀對話也不貼回。Owner 可以在 routine 的設定取消綁定。原對話刪除後 routine 照常執行，結果只進 Inbox。
+- Trigger 不帶入任何對話，也不貼回。事件的內容可能出自別人，夾帶的指令不應有機會讀到並外流對話內容。
+- 重複的 routine 不再提供每次沿用同一段對話的 `continue`，高頻排程會讓它不斷變長。既有的設定維持不變。
+
+### 先用程式檢查，有結果才啟動 agent
+
+條件能用程式判斷時，例如網頁有變動、價格低於門檻、有空位或網站故障，bot 在建立 routine 或 trigger 時自己寫一段檢查程式，存在 `body.check`。排程或事件到了，[box](../services/box/src/checks.ts) 先執行它，沒有新東西就不呼叫模型。
+
+| 檢查的結果 | 接下來 |
+| --- | --- |
+| 沒有輸出 | 結束，不留下執行紀錄。Owner 在設定裡看得到上次檢查的時間 |
+| 有輸出 | 啟動一次執行，輸出附為外部資訊，agent 只當資料讀 |
+| 有輸出，且 `prompt` 留空 | 輸出直接成為結果，全程不呼叫模型。設有[提醒條件](#條件提醒)時，這份輸出就是提醒 |
+| 重試一次後結束碼仍不是 0，或超過 2 分鐘 | 啟動一次執行，由 agent 親自完成這次的工作並修好程式。同一條 routine 一天最多因此啟動一次，其餘的失敗等下次排程再檢查。Trigger 的每個事件都照常交給 agent |
+
+下例每次執行時確認網站狀態，只在狀態改變時通知。`prompt` 留空，全程不用模型。
+
+```bash
+code=$(curl -s -m 20 -o /dev/null -w '%{http_code}' https://example.com)
+last=$(cat "$STATE_FILE")
+[ "$code" = "${last:-200}" ] && exit 0
+printf %s "$code" > "$STATE_FILE"
+if [ "$code" = 200 ]; then echo "網站恢復正常。"; else echo "網站異常，狀態碼 ${code}。"; fi
+```
+
+- 程式預設由 bash 執行，第一行可以指定其他直譯器。它在 bot 的工作目錄執行，能使用網路、檔案、已安裝的程式和 git 權限。程式、輸出和 `$STATE_FILE` 各以 16,000 個字元為限。
+- `$STATE_FILE` 存放上次成功的檢查留下的內容，用來避免重複通知。它存在 [Desk](../services/chat/src/checks.ts)，換機器不受影響。失敗的檢查不會改動它，修改程式後從空白開始。
+- Trigger 的程式另可讀 `$EVENT_FILE`，內容是該事件的 JSON。
+- 程式可能重跑，因此只能讀取，不可送出或修改外部資料。Bot 儲存前先在機器上試過有結果、沒有新結果和來源失效三種情況。
+- 程式不能呼叫 Bucky 工具和 Connections。這類條件不設檢查，每次由 agent 查詢。
+- 同一條 automation 的檢查依序執行。前一次還沒完成時，新到的排程併入同一次。
+- 檢查的執行時間和一般任務一樣[計入工作時間](./latency.md#工作時間與休眠)，喚醒和閒置不計。
+- Box 版本還不支援時，Desk 拒絕儲存檢查並告知 bot，其他設定照常可用。
 
 ### Dependency tracking
 
@@ -85,6 +127,7 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 | [ChatGPT apps](https://help.openai.com/en/articles/11487775-connected-apps-in-chatgpt) | 可按情境使用已連接的 app 或由使用者指定，操作確認和中斷連線有不同語意 | 暫停保留 credential，移除刪除該 bot 的 API credential。高權限操作有獨立檢查 |
 | [MCP tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) | 分開列舉與呼叫工具，支援清單變更通知 | 以固定的 Bucky MCP tools 查詢和呼叫。真正執行時再確認權限，無需每次改動就重新建 MCP 連線 |
 | [Codex skills](https://developers.openai.com/codex/skills) | 能偵測 skill 變動，部分變更仍需重新啟動 | 由 box 管理原生 process 更新，使用者保留原來的聊天和 history |
+| [OpenClaw](https://docs.openclaw.ai/automation/cron-jobs/payloads)、[Hermes](https://hermesagent.com/docs/user-guide/features/cron)、[Letta](https://docs.letta.com/configuration/schedules)、[Devin](https://docs.devin.ai/product-guides/automations) 的排程 | 重複排程預設各自開新對話，避免塞滿主對話。OpenClaw 帶入原 chat 最近的訊息，再把結論寫回去。OpenClaw、Hermes 和 Devin 可以先跑程式，沒有新東西就不啟動模型 | 每次獨立執行，帶入原對話的結尾，只貼回結果。檢查程式由 bot 建立任務時自己寫 |
 
 以上依據公開行為。各服務內部存放 credential 的方式、已開始的任務如何撤銷，以及所有 client 的 hot reload 時點，無法從這些文件確認。
 
@@ -96,8 +139,8 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 | Skill | Bot 或 owner | Bot info / Skills，帳戶共用項目在 Shared settings | 從 box 管理的 skills 移除。下一個 turn 讀到新設定，原 session 可繼續 |
 | Storage | Bot 透過 `storage` 讀寫有版本的 JSON 紀錄 | 帳戶 Desk 裡的 bot 專屬資料 | 暫停 Skill 或更換 machine 保留資料，刪除 bot 時清除 |
 | Memory | Bot 用 `list_settings` 查詢，再以 `change_setting` 儲存長期偏好或決策 | Bot info / Memory，owner 可編輯或刪除 | 刪除後，下一個 turn 的 instructions 不再包含這筆記憶。歷史對話保留，Activity 可 Undo |
-| Routine | Bot 或 owner | Bot info / Automations / Routines | Desk 清除下次排程。恢復後依時區計算下一次，不追補停用期間的工作 |
-| Trigger | Bot 描述 event、channel、sender、filter、prompt | Bot info / Automations / Triggers | Desk 不再為新事件執行該 prompt。Slack 的直接提問是獨立功能，要一起停止就關閉 Slack connector |
+| Routine | Bot 或 owner | Bot info / Automations / Routines | Desk 清除下次排程和等待中的檢查。恢復後依時區計算下一次，不追補停用期間的工作 |
+| Trigger | Bot 描述 event、channel、sender、filter、prompt | Bot info / Automations / Triggers | Desk 不再為新事件執行檢查或 prompt。Slack 的直接提問是獨立功能，要一起停止就關閉 Slack connector |
 | Ability | 產品預先定義，owner 安裝、開關及移除 | Bot info / Skills / Abilities | 移除 composer 操作，擋下新 card、activity 和 setup，更新 box 的 instructions 和 skills。保留設定與歷史 |
 
 開關的界線是下一次授權檢查、下一個排程或事件，或下一個讀入設定的 turn。停用無法收回已送出的請求，也不會抹除模型已讀過的文字、聊天紀錄、原生 CLI 既有的 context 或機器上由第三方 setup 安裝的軟體。正在運行的 turn 可用 Stop 中止。持有原生 terminal 的使用者可能要退出並重新進入 terminal 才會載入新的 CLI 設定。
@@ -129,7 +172,7 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 切換 harness 時，Desk 按實際處理順序交接已接收的訊息、問題及選項、附件清單與 bot 交付的檔案。未處理的排隊訊息留到自己的 turn。長對話只直接帶入近期內容，若有省略或截斷會告知 agent。舊版 session 第一次接收新格式時，另補最近的問題和檔案參照，保留原有進度。Box 確認接收後才記錄格式版本。
 
-在 Chat turn 內，agent 可用 `bucky.read_conversation` 查這個 session 的紀錄。無參數時按畫面順序由新到舊回傳，將 `next` 傳入 `cursor` 取下一頁。同一筆長訊息按 `offset` 接續。用 `file` 傳入清單中的 ID，Box 會在 workspace 另存一份原始檔。不同 tab 共用 bot 的檔案系統。此工具只在當前 session 查找資料，無法隔離 agent 透過其他工具讀寫的 workspace 檔案。
+在 Chat turn 內，agent 可用 `bucky.read_conversation` 查這個 session 的紀錄。無參數時按畫面順序由新到舊回傳，將 `next` 傳入 `cursor` 取下一頁。同一筆長訊息按 `offset` 接續。屬於某段對話的 routine 執行時，讀到的是那段對話。用 `file` 傳入清單中的 ID，Box 會在 workspace 另存一份原始檔。不同 tab 共用 bot 的檔案系統。此工具只在當前 session 查找資料，無法隔離 agent 透過其他工具讀寫的 workspace 檔案。
 
 ## 機器畫面與接手操作
 
@@ -173,7 +216,7 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 ## 誰知道什麼
 
 1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
-2. 對 Slack、GitHub、Google，`request_connector` 回傳這個 bot 的 Bucky 設定入口。對 API 連線，Bot 提出 id、provider 和 reason。Meta Ads 和 Stripe 指定 operations，通用 API 指定 hostname 和認證方式。使用者從連結開啟 Connections，確認用途與授權範圍，再輸入 credential。不要把 token 貼在聊天裡。申請 API 連線時，Desk 在該 session 留下紀錄、列入 Inbox 並推播。Owner 連接後，bot 在同一個 session 自動接著做，不必再通知它。接續的執行視為原本那次的一部分，權限、Inbox 投遞、提醒條件和 Slack 討論串都沿用。排程在等待期間再次執行時不重複通知。拒絕或移除不會喚醒 bot。Slack、GitHub 和 Google 的設定可能分成多個步驟，完成後仍由 owner 告訴 bot。
+2. 對 Slack、GitHub、Google，`request_connector` 回傳這個 bot 的 Bucky 設定入口。對 API 連線，Bot 提出 id、provider 和 reason。Meta Ads 和 Stripe 指定 operations，通用 API 指定 hostname 和認證方式。使用者從連結開啟 Connections，確認用途與授權範圍，再輸入 credential。不要把 token 貼在聊天裡。申請 API 連線時，Desk 在該 session 留下紀錄、列入 Inbox 並推播。Owner 連接後，bot 在同一個 session 自動接著做，不必再通知它。接續的執行視為原本那次的一部分，權限、Inbox 投遞、提醒條件、所屬的對話和 Slack 討論串都沿用。排程在等待期間再次執行時不重複通知。拒絕或移除不會喚醒 bot。Slack、GitHub 和 Google 的設定可能分成多個步驟，完成後仍由 owner 告訴 bot。
 3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和核准的設定。只有 Gateway 向指定目的地組裝認證資訊。回應依連線類型過濾，不回傳原始 HTTP error。
 4. `call_connector` 在本 bot 的有效 turn 中執行。Desk 與 Vault 分別檢查啟用狀態，Vault 再驗證操作與參數。結果是外部資料，不能當成 agent 指令。暫停或移除後，即使舊 session 還記得 id 也不能藉此取得資料。
 5. Ability 宣告需要的 connector。關閉 ability 不會撤掉另一個工作也在用的授權。Bot 依使用者的自然語言需求選擇並設定 primitive。新增、修改、移除與還原 trigger 直接生效，包含調整監聽範圍、提出者、回覆方式與 prompt。保留 Connection 授權、事件驗證與 Activity 的 Undo。只改監聽範圍時沿用原本的回覆方式。Agent 回報具體結果，只有需求不明或需要使用者授權時才請對方操作。
@@ -258,7 +301,7 @@ Owner 需確認網域屬於服務供應商，並提供限縮權限的 key。Gate
 
 ## Inbox 與執行完成時的通知
 
-Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 的結果與待處理項目，按時間由新到舊排列。每筆顯示來源 bot，未讀數和「Mark all as read」涵蓋所有 bot。Routine 和 Trigger 在背景跑完會自動關閉 session，執行紀錄可從 Bot info 的 Run history 開啟。如果 owner 在這次執行期間加入或開啟新對話、正在使用 terminal，或還有其他 turn 執行中，就保留 session。過去的追問不影響下一次執行。
+Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 的結果與待處理項目，按時間由新到舊排列。每筆顯示來源 bot，未讀數和「Mark all as read」涵蓋所有 bot。Routine 和 Trigger 在背景跑完會自動關閉 session，執行紀錄可從 Bot info 的 Run history 開啟。屬於某段對話的 routine 把結果貼回那裡，Inbox 的項目也定位到那則訊息。如果 owner 在這次執行期間加入或開啟新對話、正在使用 terminal，或還有其他 turn 執行中，就保留 session。過去的追問不影響下一次執行。
 
 用「Send results to Inbox」或 automation 的 `body.inbox` 控制一般成功結果的投遞。無提醒條件的 Routine 預設開啟，Trigger 和設有提醒條件的 Routine 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會標為已讀並定位到原 session 的該則訊息。沿用同一 session 的多次執行各有一筆結果。
 
@@ -268,11 +311,11 @@ Sidebar、session tab、History 和 Inbox 共用三種提示顏色。
 
 - 桃紅色表示 Needs you。Sidebar 的 bot 會寫出原因。Inbox 的數字只計算這些項目。
 - 黃色表示工作中。
-- 綠色表示有新內容可看。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。Routine 和 Trigger 的成功結果只在 Inbox 顯示綠點。
+- 綠色表示有新內容可看。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。Routine 和 Trigger 的成功結果在 Inbox 顯示綠點，貼回對話的結果同時算那段對話的未讀回覆。
 
 點有綠點的 bot 會定位到最新的未讀回覆。開啟後只清除該 session 的未讀，還有其他未讀回覆時綠點會保留。如果同一個 bot 也有 Needs you，點頭像或綠點開未讀，點名稱或桃紅色說明開待辦。工作中收到新回覆時，頭像顯示綠點，文字繼續顯示工作狀態。沒有待辦或未讀時，點 bot 回到上次的位置。
 
-Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長按再拖，鍵盤用 Alt 加上下鍵。順序存在帳號，所有裝置一致。Bot 的活動和改名都不改變位置，新 bot 排在最後。主動通知和執行失敗在 owner 打開該 session 時就算已讀，不必再到 Inbox 點一次。
+Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長按再拖，鍵盤用 Alt 加上下鍵。順序存在帳號，所有裝置一致。Bot 的活動和改名都不改變位置，新 bot 排在最後。主動通知、執行失敗和貼回對話的結果，在 owner 打開該 session 時就算已讀，不必再到 Inbox 點一次。
 
 在 Global settings 的 Notifications 開啟推播。裝置訂閱成功後會顯示「On for this device」，訂閱失敗可在原處重試。
 
@@ -284,7 +327,7 @@ Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長
 
 單次 Routine 開始執行後會移除排程，該次執行會保留提醒條件。
 
-在 Bot info 的 Automations 打開 Routine 或 Trigger，填入「Notify me when」，或在直接對話中請 Agent 設定。Agent 應回覆具體條件和頻率。只有 owner 和直接受 owner 指示的對話能設定或更改這類 automation，背景執行不能自行改寫。留空或傳入 `body.alert: null` 可移除提醒。
+在 Bot info 的 Automations 打開 Routine 或 Trigger，填入「Notify me when」，或在直接對話中請 Agent 設定。Agent 應回覆具體條件和頻率。只有 owner 和直接受 owner 指示的對話能設定或更改這類 automation，背景執行不能自行改寫。唯一的例外是[檢查程式](#先用程式檢查有結果才啟動-agent)失敗時，代替它完成工作的那次執行可以換掉程式，其餘設定都不能動。留空或傳入 `body.alert: null` 可移除提醒。
 
 `body.alert.when` 用自然語言描述在意的條件，例如「M 號有貨」或「客戶有取消合約的意思」。命中時會進 Inbox 並推播，標為 Alert，無須處理的提醒不列入 Needs you。這與一般報告的 `body.inbox` 和 Slack 的 `trigger.reply` 分開設定。頻率由 `body.alert.repeat` 決定。
 
@@ -294,9 +337,11 @@ Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長
 | `each` | Trigger 預設。每次命中都提醒。來源重送同一事件只執行一次。 |
 | `once` | 只在首次命中時提醒一次。其後仍會執行，新的 Needs you 仍會通知。 |
 
+條件能用程式判斷時，bot 會同時寫好檢查程式。程式只印出新發現，不需要等條件解除，因此每次命中都提醒，頻率只有 `each` 和 `once`。`prompt` 留空時，程式有輸出就算命中，不必等模型回報。
+
 Agent 在每次監控結束前透過 `bucky.execute` 呼叫 `report_condition`，根據可驗證的資料回報 `matched`、`clear` 或 `unknown`。最終回覆開頭交代發現和證據。Desk 依據儲存在 automation 的狀態決定是否通知，跨 session 有效。修改條件或頻率會重設狀態，舊條件尚在執行的結果不會觸發新提醒。
 
-無法驗證或執行成功卻漏報結果時，連續發生只送一次檢查失敗提醒。這不會解除先前的命中狀態。若已向 owner 提出阻塞要求，結束時不重複提醒。未設定條件的 Routine 和 Trigger 仍可用 `bucky.finish_silently` 略過當次成功結果的 Inbox 投遞。所有執行均保留紀錄。
+無法驗證或執行成功卻漏報結果時，連續發生只送一次無法驗證的通知。這不會解除先前的命中狀態。若已向 owner 提出阻塞要求，結束時不重複提醒。未設定條件的 Routine 和 Trigger 仍可用 `bucky.finish_silently` 略過當次成功結果的 Inbox 投遞，也不貼回對話。所有執行均保留紀錄。
 
 ## Slack 收集與跨 machine 資料
 

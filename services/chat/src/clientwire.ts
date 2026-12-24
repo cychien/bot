@@ -275,6 +275,13 @@ export function light(step: Step): Step {
   return step;
 }
 
+/** The run of a routine whose result a message tells in the chat the routine belongs to. */
+export interface MessageRun {
+  automation: string;
+  title: string;
+  tab: string;
+}
+
 /** One line of a bot's chat. `turn` ties an owner message to the turn it started and a bot message to the turn it ends. */
 export interface MessageView {
   id: number;
@@ -291,6 +298,7 @@ export interface MessageView {
   card: CardView | null;
   /** How a bot message's turn got to its reply; null for every other role, and for turns from before transcripts. */
   process: Process | null;
+  run?: MessageRun;
   at: number;
 }
 

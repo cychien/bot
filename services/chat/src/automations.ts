@@ -1,8 +1,9 @@
 // Routines and rules are one thing: an automation is a trigger and a prompt, and running one opens (or continues) a
 // conversation with a turn, exactly as a person's message does. A routine's trigger is a schedule, or one time after
-// which it is gone; a rule's is an event from one of the bot's connections. One table, one run path, one idempotency
-// rule. Pure; the Desk's alarm calls these.
-import { HARNESSES, type HarnessId, type TurnId } from "./wire.ts";
+// which it is gone; a rule's is an event from one of the bot's connections. Either can have a check, a program that
+// decides whether there is anything to run for. One table, one run path, one idempotency rule. Pure; the Desk's alarm
+// calls these.
+import { CHECK_LIMIT, HARNESSES, type HarnessId, type Information, type TurnId } from "./wire.ts";
 
 export type Trigger =
   /** Five-field cron in `timezone`. */
@@ -33,11 +34,15 @@ export interface Automation {
   id: string;
   title: string;
   trigger: Trigger;
-  /** What the bot is told to do, in the account's own words. */
+  /** What the bot is told to do, in the account's own words. Empty only when what its check prints is all it is for. */
   prompt: string;
-  /** `new`: every run is its own conversation in the bot's list. `continue`: one conversation carried across runs,
-   * which for a one-time run is the conversation it was asked in. */
-  conversation: "new" | "continue";
+  /** A program the bot's computer runs first, each time: the bot runs only once it prints something. */
+  check?: string;
+  /** `new`: every run is a conversation of its own. `linked`: so is each of these, but it starts from `chat` and reports
+   * back there. `continue`: one conversation across runs, which for a one-time run is the chat it was asked in. */
+  conversation: "new" | "linked" | "continue";
+  /** Only the Desk sets it: what a client or a bot sends here is dropped. */
+  chat?: string;
   inbox?: boolean;
   alert?: AlertRule;
   /** Null for the bot's defaults. */
@@ -72,7 +77,13 @@ export interface AutomationRun {
   lastRunAt: number | null;
   /** The conversation its last run opened or continued. */
   tab: string | null;
+  /** The chat a linked routine belongs to; absent once that is deleted. */
+  chat?: { tab: string; title: string };
+  check?: { at: number; error: string | null };
 }
+
+/** `repair`: the run is asked to mend the check too. */
+export type CheckResult = { output: string; error?: undefined } | { output: string; error: string; repair: boolean };
 
 /** The live row of an automation: its current body plus what running it changes. */
 export interface AutomationRow {
@@ -89,6 +100,7 @@ export const AUTOMATIONS_PER_BOT = 50;
 export const SPREAD_MS = 2_000;
 export const AUTOMATION_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const PROMPT_LIMIT = 16_000;
+const CONVERSATIONS = ["new", "linked", "continue"] as const;
 const TITLE_LIMIT = 80;
 const MAX_MISSED = 100;
 const MAX_DELAY_MINUTES = 366 * 24 * 60;
@@ -104,9 +116,12 @@ export function parseAutomation(id: string, input: unknown, clock: Clock = { now
   if (!object(input)) return "Invalid routine.";
   const title = typeof input.title === "string" ? input.title.trim() : "";
   if (!title || title.length > TITLE_LIMIT) return `Give it a name of up to ${TITLE_LIMIT} characters.`;
+  const check = input.check == null ? "" : typeof input.check === "string" && input.check.trim();
+  if (check === false || check.length > CHECK_LIMIT) return `A check is a program of up to ${CHECK_LIMIT.toLocaleString("en-US")} characters.`;
   const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
-  if (!prompt || prompt.length > PROMPT_LIMIT) return `Say what it does, in up to ${PROMPT_LIMIT.toLocaleString("en-US")} characters.`;
-  if (input.conversation !== undefined && input.conversation !== "new" && input.conversation !== "continue") return 'Choose "new" or "continue" for its conversation.';
+  if ((!prompt && !check) || prompt.length > PROMPT_LIMIT) return `Say what it does, in up to ${PROMPT_LIMIT.toLocaleString("en-US")} characters.`;
+  const conversation = input.conversation as Automation["conversation"] | undefined;
+  if (conversation !== undefined && !CONVERSATIONS.includes(conversation)) return "Choose \"here\" or \"new\" for its conversation.";
   if (input.harness !== undefined && input.harness !== null && !HARNESSES.includes(input.harness as HarnessId)) return `Choose an agent: ${HARNESSES.join(" or ")}.`;
   if (!optional(input.model, 100) || !optional(input.effort, 40)) return "Invalid model or effort.";
   if (input.enabled !== undefined && typeof input.enabled !== "boolean") return "Say whether it is on with true or false.";
@@ -114,6 +129,7 @@ export function parseAutomation(id: string, input: unknown, clock: Clock = { now
   const trigger = parseTrigger(input.trigger, clock);
   if (typeof trigger === "string") return trigger;
   if (trigger.on === "once" && input.enabled === false) return "A one-time routine cannot be paused. Remove it instead.";
+  if (conversation === "linked" && trigger.on !== "schedule") return "Only a recurring routine belongs to a chat.";
   let alert: AlertRule | undefined;
   if (input.alert != null) {
     if (!object(input.alert) || typeof input.alert.when !== "string" || !input.alert.when.trim() || input.alert.when.trim().length > ALERT_LIMIT) {
@@ -121,7 +137,8 @@ export function parseAutomation(id: string, input: unknown, clock: Clock = { now
     }
     const repeat = trigger.on === "once" ? "once" : input.alert.repeat ?? (trigger.on === "schedule" ? "change" : "each");
     if (repeat !== "change" && repeat !== "each" && repeat !== "once") return "Choose change, each or once for alert frequency.";
-    alert = { when: input.alert.when.trim(), repeat };
+    // What a check prints is new already, and no run comes in between to say that the condition cleared.
+    alert = { when: input.alert.when.trim(), repeat: check && repeat === "change" ? "each" : repeat };
   }
   return {
     id,
@@ -129,7 +146,8 @@ export function parseAutomation(id: string, input: unknown, clock: Clock = { now
     ...(alert && { alert }),
     trigger,
     prompt,
-    conversation: input.conversation ?? (trigger.on === "once" ? "continue" : "new"),
+    ...(check && { check }),
+    conversation: conversation ?? (trigger.on === "once" ? "continue" : "new"),
     ...(typeof input.inbox === "boolean" && { inbox: input.inbox }),
     harness: (input.harness as HarnessId | null | undefined) ?? null,
     model: (input.model as string | null | undefined) ?? null,
@@ -243,7 +261,7 @@ export function describeTrigger(trigger: Trigger): string {
   return `${when}, ${trigger.timezone}`;
 }
 
-const dateText = (at: number, timezone: string) =>
+export const dateText = (at: number, timezone: string) =>
   new Intl.DateTimeFormat("en-US", { timeZone: timezone, dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(at);
 
 export function describeRule(t: Extract<Trigger, { on: "event" }>): string {
@@ -504,15 +522,43 @@ export function runKey(bot: string, automation: string, due: number): TurnId {
   return `r:${bot}:${automation}:${due}`;
 }
 
-/** What a scheduled run's turn says: which routine, for when, what it merged, then the owner's own prompt. */
-export function runText(run: Pick<ScheduledRun, "automation" | "due" | "missed">): string {
-  const { automation, due, missed } = run;
-  if (automation.trigger.on === "event") return automation.prompt;
-  const at = dateText(due, automation.trigger.timezone);
-  if (automation.trigger.on === "once") return `The time of your one-time routine "${automation.title}" has come (${at}, ${automation.trigger.timezone}). Do it now.\n\n${automation.prompt}`;
+const linkedText = (alerts: boolean) => [
+  "It belongs to the chat above and runs beside it: do this routine's work alone, and leave what else was asked there to that chat.",
+  "What the owner said there about this work holds, also where it came after these instructions.",
+  "bucky.read_conversation reads more of that chat.",
+  alerts
+    ? "Your final reply is posted there when it is news to the owner, so write only the result."
+    : "Your final reply is posted there, so write only the result. When there is nothing worth telling the owner, call bucky.finish_silently last, and nothing is posted.",
+].join(" ");
+
+/** What a scheduled run's turn says. `chat`: the end of the routine's chat goes ahead of it. */
+export function runText(run: Pick<ScheduledRun, "automation" | "due" | "missed">, { chat = null, check = null }: { chat?: { ranAt: number | null } | null; check?: CheckResult | null } = {}): string {
+  const { automation: { title, trigger, prompt, alert }, due, missed } = run;
+  if (trigger.on === "event") return prompt;
+  const at = `${dateText(due, trigger.timezone)}, ${trigger.timezone}`;
   const count = missed >= MAX_MISSED ? `${MAX_MISSED} or more` : String(missed);
-  const covers = missed ? ` It also covers ${count} earlier ${missed === 1 ? "run" : "runs"} that could not start in time.` : "";
-  return `This is a scheduled run of your routine "${automation.title}" (${at}, ${automation.trigger.timezone}).${covers}\n\n${automation.prompt}`;
+  const lead = [
+    trigger.on === "once" ? `The time of your one-time routine "${title}" has come (${at}). Do it now.` : `This is a scheduled run of your routine "${title}" (${at}).`,
+    missed && `It also covers ${count} earlier ${missed === 1 ? "run" : "runs"} that could not start in time.`,
+    chat?.ranAt && `It last ran on ${dateText(chat.ranAt, trigger.timezone)}.`,
+    chat && linkedText(!!alert),
+    check && checkText(check),
+  ];
+  return `${lead.filter(Boolean).join(" ")}\n\n${prompt || NO_PROMPT}`;
+}
+
+export const NO_PROMPT = "It has no instructions of its own: what its check prints is its whole result.";
+
+/** What the check printed can quote others, so it goes apart from this, as information (`checkInfo`). */
+export function checkText(check: CheckResult): string {
+  if (check.error === undefined) return "Its check found something: what it printed is attached as information.";
+  const printed = check.output ? "What it printed is attached as information." : "It printed nothing.";
+  const repair = check.repair ? " Then find out why it failed, repair the check with change_setting and try it on this computer. Change nothing if it only failed in passing." : "";
+  return `Its check failed. ${check.error} ${printed} Do its work yourself this time, without the check.${repair}`;
+}
+
+export function checkInfo(title: string, check: CheckResult): Information[] {
+  return check.output ? [{ source: `the check of "${title}"`, author: "that program", text: check.output }] : [];
 }
 
 const TIME = /^(\d{1,2}) (\d{1,2}) \* \* (\*|[0-7]|1-5)$/;

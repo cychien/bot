@@ -403,7 +403,11 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     let current = true;
     sessionTab(selected, missing).then(
       ({ tab }) => { if (current) dispatch({ kind: "tab", tab }); },
-      (error) => { if (current && error instanceof ApiError && error.status === 404) open(selected, true, null, place?.info); },
+      (error) => {
+        if (!current || !(error instanceof ApiError) || error.status !== 404) return;
+        open(selected, true, null, place?.info);
+        if (layout?.active) setNotice({ tab: layout.active, text: "That session was deleted." });
+      },
     );
     return () => { current = false; };
   }, [selected, missing]);

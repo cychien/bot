@@ -309,6 +309,13 @@ describe("a run's reply in its Slack thread", () => {
     const next = box.turns()[1]!;
     await box.durable({ t: "accepted", turn: next.turn });
     await box.durable({ t: "started", turn: next.turn, session: next.session.id, at: now() });
+    const body = { title: "Soil", prompt: "Read the sensors", trigger: { on: "schedule", cron: "0 9 * * *", timezone: "UTC" } };
+    const routine = await call("/v1/box/change", {
+      method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" },
+      body: JSON.stringify({ turn: next.turn, id: "routine", tool: "change_setting", args: { change: { op: "put", item: { kind: "automation", key: "soil", body } } } }),
+    });
+    expect(await routine.json()).toMatchObject({ ok: true });
+    expect(await rows("SELECT json_extract(body, '$.conversation') AS conversation FROM automations WHERE id = 'soil'")).toEqual([{ conversation: "new" }]);
     await box.durable({ t: "finished", turn: next.turn, outcome: { kind: "done" }, reply: "Yes, the soil is dry.", usage: null, at: now() });
     await tick(1000);
     expect((await gateway().replies()).at(-1)).toMatchObject({ target, text: "Yes, the soil is dry." });

@@ -61,6 +61,8 @@ const SPARE_RETRY_MS = 10 * 60_000;
 const LIMIT_RECHECK_MS = 60_000;
 const METER_RETRY_MS = 10_000;
 const MOVE_RETRY_MS = 60_000;
+/** What of a machine's reasons to be busy is the bot's own work, which counts as active time. */
+const WORK = ["turn", "session", "land", "check"];
 type PendingWork = WorkInterval & { account: AccountId; machine: MachineName };
 /** How many names a new bot's fork tries: its own, then fresh ones beside machines the pool does not own. */
 const NAME_TRIES = 3;
@@ -691,7 +693,7 @@ export class MachinePool extends DurableObject<Env> {
     if (wantLease) this.leases.set(ref.name, applied.hold!);
     if (dropLease) this.leases.delete(ref.name);
     this.save(cell);
-    const working = report.busy.some((why) => why === "turn" || why === "session" || why === "land");
+    const working = report.busy.some((why) => WORK.includes(why));
     const usage = this.trackWork(resident, working, working ? now : Math.min(now, report.firstAttemptAt ?? now));
     if (wantLease || dropLease) {
       this.ctx.waitUntil(

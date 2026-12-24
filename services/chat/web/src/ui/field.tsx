@@ -59,12 +59,13 @@ export const Input = forwardRef<HTMLInputElement, Omit<InputHTMLAttributes<HTMLI
   );
 });
 
-export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(function Textarea({ className, ...props }, ref) {
+export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement> & { readonly mono?: boolean }>(function Textarea({ mono = false, className, ...props }, ref) {
   return (
     <textarea
       ref={ref}
       className={cx(
-        "m-0 block min-h-24 w-full resize-y rounded-field border-0 bg-white px-3 py-2.5 font-sans text-14 leading-[1.55] max-sm:text-16 text-ink shadow-field outline-none transition-shadow placeholder:text-ink-3 focus:shadow-focus",
+        "m-0 block min-h-24 w-full resize-y rounded-field border-0 bg-white px-3 py-2.5 leading-[1.55] max-sm:text-16 text-ink shadow-field outline-none transition-shadow placeholder:text-ink-3 focus:shadow-focus",
+        mono ? "font-mono text-13" : "font-sans text-14",
         className,
       )}
       {...props}

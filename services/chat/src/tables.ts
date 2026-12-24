@@ -38,6 +38,10 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS outbox (turn TEXT PRIMARY KEY, bot TEXT NOT NULL, target TEXT NOT NULL, text TEXT NOT NULL,
      posted TEXT, handle TEXT, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS outbox_due ON outbox (due) WHERE state != 'settled'`,
+  // The runs whose check the bot's machine has yet to answer (checks.ts), by the id of the turn each may become.
+  `CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, bot TEXT NOT NULL, automation TEXT NOT NULL, due INTEGER,
+     missed INTEGER NOT NULL DEFAULT 0, event TEXT, standing TEXT, sent INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS checks_bot ON checks (bot, automation)`,
 ] as const;
 
 const COLUMNS = [
@@ -89,6 +93,7 @@ const COLUMNS = [
   ["automations", "alert_state", "TEXT"],
   ["turns", "stalled", "TEXT"],
   ["turns", "stopping", "INTEGER NOT NULL DEFAULT 0"],
+  ["turns", "report_to", "TEXT"],
   ["outbox", "posted_at", "INTEGER"],
   ["tabs", "automation", "TEXT"],
   ["tabs", "listed", "INTEGER NOT NULL DEFAULT 1"],
@@ -99,6 +104,12 @@ const COLUMNS = [
   ["chat_messages", "inbox", "TEXT"],
   ["chat_messages", "inbox_read", "INTEGER NOT NULL DEFAULT 0"],
   ["chat_messages", "inbox_ref", "TEXT"],
+  ["chat_messages", "run", "TEXT"],
+  ["automations", "check_edition", "INTEGER NOT NULL DEFAULT 0"],
+  ["automations", "check_state", "TEXT"],
+  ["automations", "checked_at", "INTEGER"],
+  ["automations", "check_error", "TEXT"],
+  ["automations", "check_told_at", "INTEGER"],
 ] as const;
 
 const INDEXES = [
@@ -111,6 +122,7 @@ const INDEXES = [
   `CREATE INDEX IF NOT EXISTS sessions_terminal ON sessions (tab) WHERE writer = 'terminal'`,
   ...SESSION_INDEXES,
   `CREATE INDEX IF NOT EXISTS chat_messages_context ON chat_messages (session, context_seq) WHERE context_seq IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_runs ON chat_messages (tab, id) WHERE run IS NOT NULL`,
 ] as const;
 
 function counts(sql: SqlStorage) {
