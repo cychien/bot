@@ -253,6 +253,8 @@ export interface CardHost {
   compose: (text: string) => void;
   /** Opens the bot's screen beside the chat, unless it is open already. */
   openScreen: (() => void) | null;
+  /** Shows the bot's Chrome on this Mac. Null where it has none, undefined until that is known. */
+  openChrome: (() => void) | null | undefined;
   offline: boolean;
 }
 
@@ -286,7 +288,8 @@ export function AbilityCard({ card: latest, said, host }: { card: CardView; said
   const found = cardView(card.ability, card.card);
   const pullRequest = card.ability === "coding" && card.card === "change-ready";
   const open = host.active && card.state === "open";
-  const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, open, outcome: card.outcome, screenClosed: host.openScreen !== null }, result: {}, ui: {} }), [card, open, host.openScreen]);
+  const chromeHere = host.openChrome === undefined ? null : host.openChrome !== null;
+  const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, open, outcome: card.outcome, screenClosed: host.openScreen !== null, chromeHere }, result: {}, ui: {} }), [card, open, host.openScreen, chromeHere]);
   const handlers = useMemo(() => {
     const remote = (action: string) => async (params: Record<string, unknown>) => {
       setProblem(null);
@@ -310,6 +313,7 @@ export function AbilityCard({ card: latest, said, host }: { card: CardView; said
         if (url) window.open(url, "_blank", "noopener");
       },
       "bucky.screen": async () => host.openScreen?.(),
+      "bucky.chrome": async () => host.openChrome?.(),
       "bucky.resolve": remote("bucky.resolve"),
       "bucky.undo": remote("bucky.undo"),
       "bucky.command": async () => setProblem("This button is not available yet."),
@@ -322,7 +326,7 @@ export function AbilityCard({ card: latest, said, host }: { card: CardView; said
       <SmoothHeight duration={FOLD_MS}>
         <div className="flex flex-col gap-2">
           <Picked value={answer}>
-            <JSONUIProvider key={JSON.stringify([card, host.openScreen !== null])} registry={registry} initialState={state} handlers={handlers}>
+            <JSONUIProvider key={JSON.stringify([card, host.openScreen !== null, chromeHere])} registry={registry} initialState={state} handlers={handlers}>
               <Renderer spec={found.view as unknown as Spec} registry={registry} />
             </JSONUIProvider>
           </Picked>

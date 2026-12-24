@@ -11,6 +11,7 @@ import { type HarnessId, type Outcome, type TurnFrame, type SessionId, type Step
 export interface Project {
   name: string;
   sprite: string;
+  createdAt: number;
   lastActivityAt: number | null;
   /** The name the owner gave a bot made in the client; null for a project a box registered. */
   label: string | null;

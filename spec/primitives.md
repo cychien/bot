@@ -150,6 +150,15 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 - App 用 owner 自己的瀏覽器登入，因為 Google 不接受嵌在 App 裡的登入頁。App 送出一個 secret 的雜湊，瀏覽器登入後拿到五分鐘內有效、只能用一次的 code，再由 `bucky://` 交回 App，和 secret 一起換成 session。
 - 換一個帳號登入時，前一個帳號同意的出借不沿用。
 
+有些網站連家裡的網路也過不去，因為它們要的是個人電腦上真正的 Chrome。Owner 可以另外同意 bot 使用這台 Mac 上的 Google Chrome，這是獨立的開關，預設關閉。
+
+- [Chromes](../apps/mac/src/chromes.ts) 給每個 bot 自己的視窗和 profile，和 owner 平常用的 Chrome 分開，看不到 owner 的登入、密碼和分頁。執行的是 owner 那份 Chrome 的複本，幾乎不佔空間，並隨原本的版本更新。直接執行原本那份的話，owner 在其他程式點的連結會開到 bot 的視窗裡。
+- `chat.open_screen` 在機器上被拒絕時，[OwnerChrome](../services/box/src/companion/ownerchrome.ts) 改到這裡開同一頁，並記住這個網站，下次直接從這裡開。Bot 也可以帶 `"onOwnersComputer":true` 指定。之後 bot 用原本的工具連 `127.0.0.1:9241` 操作，和操作機器上的 Chrome 一樣。
+- App 逐一檢查 bot 的每個指令，[只放行網站需要的](../apps/mac/src/allowed.ts)。檔案、剪貼簿、鏡頭、麥克風、下載、擴充功能和 Chrome 的設定都碰不到。網頁的流量也全部經過 Lender 的檢查，所以連不到家裡的其他裝置。
+- 視窗開在 owner 正在用的程式後面，不搶走焦點。同時最多留 4 頁，沒人使用三十分鐘就結束，下次開啟時分頁和登入都還在。六十天沒用到，或換一個帳號登入，整份 profile 就刪除。
+- 需要 owner 親自登入或通過檢查時，`chat.ask_user` 帶 `"onOwnersComputer":true`。在 Mac App 裡，卡片上的 Open Chrome 直接叫出 bot 停住的那一頁。其他裝置的卡片說明要到那台 Mac 上處理。
+- 出借的 Mac 不只一台時固定用同一台，登入狀態才不會分散。
+
 ## 誰知道什麼
 
 1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。

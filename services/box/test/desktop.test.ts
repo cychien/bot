@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { ASKED_MS, CDP_PORT, Desktop, KEEP_MS, PROXY_PORT, driven, guard } from "../src/desktop/desktop.ts";
+import { ASKED_MS, CDP_PORT, Desktop, KEEP_MS, OWNERS_CDP_PORT, PROXY_PORT, driven, guard } from "../src/desktop/desktop.ts";
 import { FILL, RESTORE } from "../src/desktop/look.ts";
 import { FakeSystem } from "./desktop.ts";
 
@@ -292,7 +292,7 @@ describe("Desktop", () => {
 });
 
 test("the kernel keeps other users off Chrome's debugging port and its way to the owner's computer", () => {
-  assert.match(guard(1000), new RegExp(`tcp dport \\{ ${CDP_PORT}, ${PROXY_PORT} \\} meta skuid != 1000 reject`));
+  assert.match(guard(1000), new RegExp(`tcp dport \\{ ${CDP_PORT}, ${PROXY_PORT}, ${OWNERS_CDP_PORT} \\} meta skuid != 1000 reject`));
 });
 
 test("reads from the table of connections whether a program drives Chrome", () => {

@@ -19,6 +19,7 @@ const bucky: MacApp = {
   openAtLogin: (on) => ipcRenderer.invoke("open-at-login", on),
   signIn: () => ipcRenderer.invoke("sign-in"),
   onOpen: (heard) => on("open", heard),
+  showChrome: (bot) => ipcRenderer.invoke("show-chrome", bot),
 };
 
 if (location.origin === given("origin")) contextBridge.exposeInMainWorld("bucky", bucky);

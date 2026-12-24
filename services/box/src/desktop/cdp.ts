@@ -28,9 +28,9 @@ export class Cdp {
   }
 
   /** Null while Chrome does not run. */
-  static async connect(port: number): Promise<Cdp | null> {
+  static async connect(port: number, withinMs = ANSWER_MS): Promise<Cdp | null> {
     try {
-      const about = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(ANSWER_MS) });
+      const about = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(withinMs) });
       const socket = new WebSocket(((await about.json()) as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl);
       await new Promise((ready, fail) => ([socket.onopen, socket.onerror] = [ready, fail]));
       return new Cdp(socket);

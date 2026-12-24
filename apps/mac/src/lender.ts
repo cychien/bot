@@ -72,20 +72,36 @@ export class Lender {
     this.dial = parts.dial ?? dial;
   }
 
-  /** A bot's machine wants a connection to `target`, such as `tcp:www.example.com:443`. */
-  readonly asked = async (target: string, { accept, refuse }: Asked): Promise<void> => {
-    const [, host, port] = /^tcp:([a-z0-9._-]{1,253}):(\d{1,5})$/i.exec(target) ?? [];
-    if (!host || isIP(host) || !PORTS.has(Number(port))) return refuse("not allowed");
-    let far: Socket;
+  /** A connection to a website, or an error with the reason why there is none. */
+  async reach(host: string, port: number): Promise<Socket> {
+    if (!/^[a-z0-9._-]{1,253}$/i.test(host) || isIP(host) || !PORTS.has(port)) throw new Error("not allowed");
     try {
       const addresses = await this.lookUp(host);
       const reachable = addresses.filter((address) => isPublic(address));
-      if (reachable.length === 0) return refuse(addresses.length ? "not allowed" : "ENOTFOUND");
-      far = await this.dial(host, reachable, Number(port));
+      if (addresses.length && !reachable.length) throw new Error("not allowed");
+      const far = await this.dial(host, reachable, port);
+      this.count(host, far);
+      return far;
     } catch (error) {
-      return refuse((error as NodeJS.ErrnoException).code ?? "failed");
+      const { code, message } = error as NodeJS.ErrnoException;
+      throw new Error(code ?? message);
+    }
+  }
+
+  /** A bot's machine wants a connection to `target`, such as `tcp:www.example.com:443`. */
+  readonly asked = async (target: string, { accept, refuse }: Asked): Promise<void> => {
+    const [, host = "", port] = /^tcp:([^:]+):(\d{1,5})$/.exec(target) ?? [];
+    let far: Socket;
+    try {
+      far = await this.reach(host, Number(port));
+    } catch (error) {
+      return refuse((error as Error).message);
     }
     const near = accept();
+    await pipeline(near, far, near).catch(() => {});
+  };
+
+  private count(host: string, far: Socket): void {
     let counted = 0;
     const count = () => {
       const bytes = far.bytesRead + far.bytesWritten - counted;
@@ -93,8 +109,9 @@ export class Lender {
       if (bytes > 0) this.used(host, bytes);
     };
     const counting = setInterval(count, COUNT_MS);
-    await pipeline(near, far, near).catch(() => {});
-    clearInterval(counting);
-    count();
-  };
+    far.once("close", () => {
+      clearInterval(counting);
+      count();
+    });
+  }
 }

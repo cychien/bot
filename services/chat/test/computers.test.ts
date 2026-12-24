@@ -142,7 +142,7 @@ describe("the way from a bot's machine to a computer", () => {
     await vi.waitFor(() => expect(links(box)).toHaveLength(1));
     const ticket = links(box)[0]!;
     expect(ticket).toMatch(/^tc_[A-Za-z0-9_-]{22}$/);
-    expect(mac.got).toEqual([{ t: "companion", ticket }]);
+    expect(mac.got).toEqual([{ t: "companion", ticket, wants: "network", bot: { key: expect.stringMatching(/^brew-site-[a-z0-9]+$/), id: "brew-site", name: "brew-site" } }]);
 
     expect((await dial(`/v1/box/companion/${ticket}`, { authorization: "Bearer bot-seo" })).status).toBe(403);
     expect((await dial(`/v1/client/companion/${ticket}`, { origin: APP })).status).toBe(401);
@@ -162,6 +162,24 @@ describe("the way from a bot's machine to a computer", () => {
     await computer({ ready: false });
     await box.send({ t: "companion", wants: "network" });
     await vi.waitFor(() => expect(links(box)).toEqual([null, null]));
+  });
+
+  it("leads to one that lends what is wanted, and to the same one for as long as it is there", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["companion"] });
+    const mac = await computer({ lends: ["network", "chrome"] });
+    const laptop = await computer({ id: LAPTOP, name: "Laptop", lends: ["chrome"] });
+    await mac.say({ lends: ["network", "chrome"] });
+    const wanted = async (wants: "network" | "chrome") => {
+      const { length } = links(box);
+      await box.send({ t: "companion", wants });
+      await vi.waitFor(() => expect(links(box)).toHaveLength(length + 1));
+      return [mac, laptop].map(({ got }) => got.filter((f) => f.t === "companion").map(({ wants }) => wants));
+    };
+    expect(await wanted("chrome")).toEqual([["chrome"], []]);
+    await mac.say({ ready: false });
+    expect(await wanted("chrome")).toEqual([["chrome"], ["chrome"]]);
+    expect(await wanted("network")).toEqual([["chrome"], ["chrome"]]);
+    expect(links(box).at(-1)).toBeNull();
   });
 
   it("does not lead to a computer that went away without a word", async () => {

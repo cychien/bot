@@ -78,10 +78,13 @@ export class Computers {
     return { lends: all(views), here: all(views.filter(({ here }) => here)) };
   }
 
-  /** The link of a computer that lends `what` and is there. */
+  /** The link of the computer that lends `what` and is there. Of several it is always the same one, for a website knows a
+   * bot by where it came from, and by what that computer's Chrome keeps. */
   lender(what: Lent, now: number): WebSocket | null {
-    const lenders = new Set(this.views(now).filter(({ here, lends }) => here && lends.includes(what)).map(({ id }) => id));
-    return this.links(now).find(({ link }) => link.computer && lenders.has(link.computer.id))?.ws ?? null;
+    const here = new Map(this.links(now).flatMap(({ ws, link: { computer } }) => (computer?.ready ? [[computer.id, ws] as const] : [])));
+    const lenders = this.sql.exec<{ id: string; lends: string }>("SELECT id, lends FROM computers ORDER BY rowid").toArray();
+    const lender = lenders.find(({ id, lends }) => here.has(id) && (JSON.parse(lends) as Lent[]).includes(what));
+    return lender ? here.get(lender.id)! : null;
   }
 
   tell(notice: Notice, now: number): void {

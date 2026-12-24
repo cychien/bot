@@ -16,18 +16,26 @@
         "context": { "type": "longtext", "required": false },
         "options": { "type": "list", "required": false },
         "multi": { "type": "toggle", "required": false },
-        "screen": { "type": "toggle", "required": false }
+        "screen": { "type": "toggle", "required": false },
+        "chrome": { "type": "toggle", "required": false }
       },
       "outcomes": ["answered"],
       "view": {
         "root": "card",
         "elements": {
-          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["context", "divider", "question", "screen-row", "choices", "hint"] },
+          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["context", "divider", "question", "screen-row", "chrome-row", "chrome-elsewhere", "choices", "hint"] },
           "context": { "type": "Markdown", "props": { "text": { "$state": "/data/context" } }, "visible": { "$state": "/data/context" } },
           "divider": { "type": "Divider", "props": {}, "visible": { "$state": "/data/context" } },
           "question": { "type": "Markdown", "props": { "text": { "$state": "/data/question" } } },
           "screen-row": { "type": "Row", "props": {}, "children": ["screen"], "visible": [{ "$state": "/data/screen" }, { "$state": "/card/open" }, { "$state": "/card/screenClosed" }] },
           "screen": { "type": "Button", "props": { "label": "Open screen", "tone": "primary" }, "on": { "press": { "action": "bucky.screen" } } },
+          "chrome-row": { "type": "Row", "props": {}, "children": ["chrome"], "visible": [{ "$state": "/data/chrome" }, { "$state": "/card/open" }, { "$state": "/card/chromeHere" }] },
+          "chrome": { "type": "Button", "props": { "label": "Open Chrome", "tone": "primary" }, "on": { "press": { "action": "bucky.chrome" } } },
+          "chrome-elsewhere": {
+            "type": "Text",
+            "props": { "text": "This waits in Chrome on your Mac. Open this chat in the Bucky app there.", "tone": "muted" },
+            "visible": [{ "$state": "/data/chrome" }, { "$state": "/card/open" }, { "$state": "/card/chromeHere", "eq": false }]
+          },
           "choices": {
             "type": "Choices",
             "props": { "options": { "$state": "/data/options" }, "multi": { "$state": "/data/multi" }, "value": { "$bindState": "/ui/answer" } },

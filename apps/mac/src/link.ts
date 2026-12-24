@@ -1,9 +1,8 @@
 // This computer's link to the owner's Desk (services/chat/src/computers.ts). It says what the owner lends their bots from
 // here, brings notices, and tells when a bot's machine wants to come: that one gets a socket of its own (companion.ts there).
-import { Mux } from "../../../services/box/src/companion/mux.ts";
-import type { ComputerFrame, Notice, ToComputer } from "../../../services/chat/src/computerwire.ts";
-import { COMPANION_PING, COMPANION_PONG } from "../../../services/chat/src/wire.ts";
-import type { Lender } from "./lender.ts";
+import { type Asked, Mux } from "../../../services/box/src/companion/mux.ts";
+import type { Caller, ComputerFrame, Notice, ToComputer } from "../../../services/chat/src/computerwire.ts";
+import { COMPANION_PING, COMPANION_PONG, type Lent } from "../../../services/chat/src/wire.ts";
 
 /** Often enough for the Desk, which takes a computer that says nothing for a minute as gone. */
 const PING_MS = 20_000;
@@ -20,7 +19,8 @@ export interface LinkParts {
   session(): Promise<string | null>;
   /** What the owner lends from here, as it is now. */
   says(): Omit<ComputerFrame, "t">;
-  lender: Lender;
+  /** A bot's machine wants a connection to `target`, of what the owner lends as `wants`. */
+  asked(wants: Lent, bot: Caller, target: string, answer: Asked): void;
   notice(notice: Notice): void;
   /** The owner had this computer forgotten from another device. */
   forgotten(): void;
@@ -29,7 +29,8 @@ export interface LinkParts {
 export class ComputerLink {
   private readonly parts: LinkParts;
   private socket: WebSocket | null = null;
-  private readonly companions = new Set<WebSocket>();
+  /** The bots' machines that are here, and what each came for. */
+  private readonly companions = new Map<WebSocket, Lent>();
   private retry: NodeJS.Timeout | null = null;
   private beat: NodeJS.Timeout | null = null;
   private failed = 0;
@@ -57,12 +58,12 @@ export class ComputerLink {
   /** Says again what the owner lends. What they lend no more ends at once. */
   say(): void {
     const says = this.parts.says();
-    if (!says.ready || says.lends.length === 0) this.leave();
+    this.leave(says.ready ? says.lends : []);
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ t: "computer", ...says } satisfies ComputerFrame));
   }
 
-  private leave(): void {
-    for (const companion of this.companions) companion.close(1000, "bye");
+  private leave(still: readonly Lent[] = []): void {
+    for (const [companion, wants] of this.companions) if (!still.includes(wants)) companion.close(1000, "bye");
   }
 
   private async open(path: string): Promise<WebSocket | null> {
@@ -112,18 +113,18 @@ export class ComputerLink {
   private async told(frame: ToComputer): Promise<void> {
     if (frame.t === "notice") this.parts.notice(frame);
     else if (frame.t === "forgotten") this.parts.forgotten();
-    else if (frame.t === "companion") await this.serve(frame.ticket);
+    else if (frame.t === "companion") await this.serve(frame);
   }
 
   /** Carries what one bot's machine wants from here, until either side ends it. */
-  private async serve(ticket: string): Promise<void> {
+  private async serve({ ticket, wants, bot }: Extract<ToComputer, { t: "companion" }>): Promise<void> {
     const { lends, ready } = this.parts.says();
-    if (!ready || !lends.includes("network")) return;
+    if (!ready || !lends.includes(wants)) return;
     const socket = await this.open(`/v1/client/companion/${encodeURIComponent(ticket)}`);
     if (!socket) return;
-    this.companions.add(socket);
+    this.companions.set(socket, wants);
     socket.binaryType = "arraybuffer";
-    const mux = new Mux((message) => socket.readyState === WebSocket.OPEN && socket.send(message), (target, answer) => void this.parts.lender.asked(target, answer));
+    const mux = new Mux((message) => socket.readyState === WebSocket.OPEN && socket.send(message), (target, answer) => this.parts.asked(wants, bot, target, answer));
     socket.onmessage = ({ data }) => {
       if (data === COMPANION_PING) socket.send(COMPANION_PONG);
       else if (typeof data !== "string") mux.receive(Buffer.from(data as ArrayBuffer));

@@ -320,11 +320,11 @@ The state a view reads:
 |---|---|
 | `/data` | The card's data. |
 | `/config` | The ability's config on this bot, without secrets. |
-| `/card` | `{ id, open, outcome, shownAt, screenClosed }`. `screenClosed` says that this device does not show the bot's screen. |
+| `/card` | `{ id, open, outcome, shownAt, screenClosed, chromeHere }`. `screenClosed` says that this device does not show the bot's screen. `chromeHere` says that the bot has a Chrome of its own on this device, which only the Mac app offers. It is null until the app has said so. |
 | `/result/<command>` | The last result of that command run from this card: `{ ok, output, at }`. |
 | `/ui` | Scratch state the view's own inputs write with `$bindState`; it is kept per card. |
 
-A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. `bucky.screen` takes none and opens the bot's screen beside the chat. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
+A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. `bucky.screen` takes none and opens the bot's screen beside the chat. `bucky.chrome` takes none and brings the bot's Chrome on this Mac to the front. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
 
 ### The component catalog
 

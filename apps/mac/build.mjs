@@ -1,4 +1,4 @@
-// Builds what the app runs into dist/: its code, and the small program that watches the connection.
+// Builds what the app runs into dist/: its code, and the small programs for what only macOS knows.
 import { execFile } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { promisify } from "node:util";
@@ -13,8 +13,8 @@ rmSync("dist/app", { recursive: true, force: true });
 mkdirSync("dist/app", { recursive: true });
 for (const [from, to] of [["src/lost.html", "lost.html"], ["assets/bucky.png", "bucky.png"], ["assets/menubarTemplate.png", "menubarTemplate.png"], ["assets/menubarTemplate@2x.png", "menubarTemplate@2x.png"]]) copyFileSync(from, `dist/app/${to}`);
 
-async function helper() {
-  const [from, to] = ["native/connection.swift", "dist/connection"];
+async function helper(name) {
+  const [from, to] = [`native/${name}.swift`, `dist/${name}`];
   if (existsSync(to) && statSync(to).mtimeMs > statSync(from).mtimeMs) return;
   await Promise.all(ARCHES.map((arch) => run("swiftc", ["-O", "-target", `${arch}-apple-macos${MACOS}`, from, "-o", `${to}-${arch}`])));
   await run("lipo", ["-create", ...ARCHES.map((arch) => `${to}-${arch}`), "-output", to]);
@@ -22,5 +22,6 @@ async function helper() {
 
 await Promise.all([
   build({ entryPoints: ["src/main.ts", "src/preload.ts"], outdir: "dist/app", outExtension: { ".js": ".cjs" }, bundle: true, platform: "node", format: "cjs", target: "node24", external: ["electron"], logLevel: "warning" }),
-  helper(),
+  helper("connection"),
+  helper("front"),
 ]);

@@ -5,11 +5,13 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { type IpcMainInvokeEvent, Menu, Notification, app, ipcMain, powerMonitor, session, shell } from "electron";
-import type { Notice } from "../../../services/chat/src/computerwire.ts";
+import type { Caller, Notice } from "../../../services/chat/src/computerwire.ts";
 import type { MacState } from "../../../services/chat/src/macapp.ts";
-import { lent } from "../../../services/chat/src/wire.ts";
+import { type Lent, lent } from "../../../services/chat/src/wire.ts";
 import { sessionAccount } from "../../../services/gateway/src/identity.ts";
+import { Chromes } from "./chromes.ts";
 import { Connection } from "./connection.ts";
+import { Front } from "./front.ts";
 import { Lender } from "./lender.ts";
 import { ComputerLink } from "./link.ts";
 import { applicationMenu, menuBarItem } from "./menus.ts";
@@ -25,6 +27,9 @@ const TELL_MS = 300;
 /** macOS asks at an app's first notice whether it may show any. This one makes it ask at setup, not when a bot has something to say. */
 const FIRST_NOTICE = { title: "Your bots will reach you here", body: "When one has finished, or needs you.", url: "/" };
 
+/** A small program of the app's own, for what only macOS knows (native/). */
+const native = (name: string) => join(app.isPackaged ? process.resourcesPath : join(__dirname, ".."), name);
+
 function start(): void {
   const settings = new Settings(join(app.getPath("userData"), "settings.json"));
   const pages = session.defaultSession;
@@ -37,19 +42,24 @@ function start(): void {
   const state = (): MacState => {
     const { id, lends, asked } = settings.value;
     const { up, metered } = connection.state;
-    return { id, name, lends, asked, resting: !up ? "offline" : metered ? "metered" : null, today: settings.usedToday(), opensAtLogin: app.getLoginItemSettings().openAtLogin };
+    const open = new Set(chromes.open.map(({ key }) => key));
+    const chrome = { installed: chromes.installed, bots: chromes.all.map(({ key, id, name }) => ({ id, name, open: open.has(key) })) };
+    return { id, name, lends, asked, resting: !up ? "offline" : metered ? "metered" : null, today: settings.usedToday(), opensAtLogin: app.getLoginItemSettings().openAtLogin, chrome };
   };
+  const lending = () => (connection.state.up && !connection.state.metered ? settings.value.lends : []);
   const tell = () => {
     telling ??= setTimeout(() => {
       telling = null;
       window.tell("state", state());
     }, TELL_MS);
   };
-  const lend = (what: Parameters<Settings["lend"]>[0], on: boolean) => {
+  const lend = (what: Lent, on: boolean) => {
     settings.lend(what, on);
     link.say();
+    if (what === "chrome") chromes.lent(on);
     window.tell("state", state());
   };
+  const showChrome = (bot: Caller) => void chromes.show(bot).catch((error) => console.error("chrome:", error));
   const openAtLogin = (on: boolean) => {
     app.setLoginItemSettings({ openAtLogin: on });
     window.tell("state", state());
@@ -66,7 +76,11 @@ function start(): void {
   const sessionCookie = async () => {
     const [cookie] = await pages.cookies.get({ url: ORIGIN, name: SESSION_COOKIE });
     if (!cookie) return null;
-    if (settings.belongTo(sessionAccount(cookie.value))) window.tell("state", state());
+    if (settings.belongTo(sessionAccount(cookie.value))) {
+      chromes.forget();
+      window.tell("state", state());
+    }
+    chromes.lent(settings.value.lends.includes("chrome"));
     return `${SESSION_COOKIE}=${cookie.value}`;
   };
 
@@ -74,21 +88,30 @@ function start(): void {
     settings.used(host, bytes);
     tell();
   });
+  const front = new Front(native("front"));
+  const chromes = new Chromes({
+    folder: join(app.getPath("userData"), "chrome"),
+    reach: (host, port) => (lending().includes("chrome") ? lender.reach(host, port) : Promise.reject(new Error("not lent"))),
+    front,
+    changed: tell,
+  });
   const link = new ComputerLink({
     origin: ORIGIN,
     session: sessionCookie,
     says: () => ({ id: settings.value.id, name, lends: settings.value.lends, ready: connection.state.up && !connection.state.metered }),
-    lender,
+    asked: (wants, bot, target, answer) => void (wants === "chrome" ? chromes.asked(bot, answer) : lender.asked(target, answer)),
     notice: notify,
     forgotten: () => {
       settings.set({ lends: [] });
+      chromes.lent(false);
       link.say();
       window.tell("state", state());
     },
   });
   let network = "";
-  const connection = new Connection(join(app.isPackaged ? process.resourcesPath : join(__dirname, ".."), "connection"), () => {
+  const connection = new Connection(native("connection"), () => {
     const { up, by } = connection.state;
+    if (lending().length === 0) chromes.pause();
     if (up && by !== network) {
       network = by;
       link.start();
@@ -109,19 +132,24 @@ function start(): void {
   });
   answer("open-at-login", (on: unknown) => openAtLogin(on === true));
   answer("sign-in", () => signIn.begin());
+  answer("show-chrome", (asked: unknown) => {
+    const bot = chromes.all.find(({ id }) => id === asked);
+    if (bot) showChrome(bot);
+  });
 
   pages.setPermissionRequestHandler((_contents, permission, decide, { requestingUrl }) => decide(ALLOWED.has(permission) && window.isOurs(requestingUrl)));
   pages.setPermissionCheckHandler((_contents, permission, origin) => ALLOWED.has(permission) && window.isOurs(origin));
-  pages.cookies.on("changed", (_event, cookie, _cause, removed) => {
-    if (cookie.name !== SESSION_COOKIE) return;
-    if (removed) link.stop();
-    else link.start();
+  pages.cookies.on("changed", (_event, cookie, cause, removed) => {
+    if (cookie.name !== SESSION_COOKIE || cause === "overwrite") return;
+    if (!removed) return link.start();
+    link.stop();
+    chromes.lent(false);
   });
   powerMonitor.on("suspend", () => link.stop());
   powerMonitor.on("resume", () => link.start());
 
   Menu.setApplicationMenu(applicationMenu({ show: (path) => window.show(path) }));
-  const item = menuBarItem({ state, show: (path) => window.show(path), lendNetwork: (on) => lend("network", on), openAtLogin });
+  const item = menuBarItem({ state, show: (path) => window.show(path), lend, openAtLogin, chromes: () => chromes.all, showChrome });
   if (app.isPackaged) app.setAsDefaultProtocolClient("bucky");
   app.on("open-url", (event, url) => {
     event.preventDefault();
@@ -135,6 +163,7 @@ function start(): void {
     window.leaving = true;
     item.destroy();
     link.stop();
+    chromes.end();
     connection.stop();
     settings.write();
   });

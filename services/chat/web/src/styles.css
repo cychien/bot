@@ -398,6 +398,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .jr-tone-warn { color: var(--danger); }
 .jr-tone-good { color: var(--accent); }
 .jr-markdown { white-space: normal; color: var(--fg); }
+.jr-markdown a { color: inherit; text-decoration-color: var(--color-ink-3); text-underline-offset: 3px; }
 .jr-markdown > :first-child { margin-top: 0; }
 .jr-markdown > :last-child { margin-bottom: 0; }
 .jr-badge { align-self: flex-start; padding: 1px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.8rem; font-weight: 600; line-height: 1.35; }
