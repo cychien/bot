@@ -892,12 +892,13 @@ export class MachinePool extends DurableObject<Env> {
     const p = this.provider(cell);
     const hold = () => p.keepAwake(ref, Date.now() + HOLD_MS).then(() => true, () => false);
     this.wakingUp.add(ref.name);
+    let held = hold();
     try {
-      const held = hold();
-      const woke = await p.wake(ref, body).finally(() => held);
-      if (!(await held) && "woke" in woke && !(await hold())) this.leases.delete(ref.name);
+      const woke = await p.wake(ref, body);
+      if (!(await held) && "woke" in woke) held = hold();
       return woke;
     } finally {
+      if (!(await held)) this.leases.delete(ref.name);
       this.wakingUp.delete(ref.name);
       cell.state = awake(cell.state, ref.name, Date.now());
     }

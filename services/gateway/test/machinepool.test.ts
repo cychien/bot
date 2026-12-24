@@ -397,6 +397,18 @@ describe("the machine pool against Sprites", () => {
     expect(fly.log).toEqual(["doorbell bot-garden"]);
   });
 
+  it("holds a machine whose first wake got lost along with its lease, once a later one brings it", async () => {
+    await pool().report(who("garden"), ref("garden"), report(0, 1));
+    const handle = fly.handle.bind(fly);
+    fly.handle = () => Promise.reject(new TypeError("internal error; DNS lookup failed."));
+    expect(await pool().wake(who("garden"), ref("garden"), "message", "s1")).toMatchObject({ kind: "failed" });
+    fly.handle = handle;
+    expect(await pool().wake(who("garden"), ref("garden"), "message", "s1")).toEqual({ kind: "awake", generation: 1 });
+    await pool().report(who("garden"), ref("garden"), report(1, 1, { busy: ["turn"] }));
+    await vi.waitFor(() => expect(fly.log).toEqual(["doorbell bot-garden", "hold bot-garden"]));
+    expect(fly.leases.get("bot-garden")).toBeGreaterThan(9 * 60_000);
+  });
+
   it("refuses a machine another bot of the pool already holds", async () => {
     await pool().wake(who("garden"), ref("garden"), "message", null);
     expect(await pool().wake(who("other"), ref("garden"), "message", null)).toEqual({ kind: "failed", message: "bot-garden belongs to another bot." });
