@@ -31,6 +31,7 @@ const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
 const SignIn = lazy(() => import("./SignIn").then((m) => ({ default: m.SignIn })));
 const NewBot = lazy(() => import("./NewBot").then((m) => ({ default: m.NewBot })));
 const SettingsPage = lazy(() => import("./SharedSettings").then((m) => ({ default: m.SettingsPage })));
+const GetMac = lazy(() => import("./GetMac").then((m) => ({ default: m.GetMac })));
 const OpenApp = lazy(() => import("./OpenApp").then((m) => ({ default: m.OpenApp })));
 const Library = lazy(() => import("./Library").then((m) => ({ default: m.Library })));
 const Screen = lazy(() => import("./Screen").then((m) => ({ default: m.Screen })));
@@ -63,6 +64,7 @@ export function App() {
     }
   }, [auth]);
 
+  if (location.pathname === "/mac") return <Suspense fallback={loading}><GetMac /></Suspense>;
   if (auth === "checking") return <div className="splash" aria-busy="true" />;
   if (auth === "signed-out") return <Suspense fallback={loading}><SignIn onSignedIn={() => setAuth("signed-in")} /></Suspense>;
   const challenge = location.pathname === "/open-app" ? new URLSearchParams(location.search).get("challenge") : null;

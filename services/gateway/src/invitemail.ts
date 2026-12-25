@@ -2,17 +2,25 @@ import { INVITE_TTL_MS, betaRuns, claimInviteMail, settleInviteMail } from "./di
 import type { Env } from "./env";
 import { escapeHtml as e } from "./util";
 
-const SUBJECT = "Your place in Bucky is ready";
+const SUBJECT = "You’re invited to try Bucky";
+const ABOUT = "Make bots that each work on a computer of their own.";
 const KEPT = `We’ll keep your place for ${INVITE_TTL_MS / (24 * 3600_000)} days.`;
 const BETA = "Plus is free for you during the beta.";
+const WEB = "Open Bucky on the web";
+const MAC = "Download for Mac";
 const FONT = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
 
-/** The mail to someone let in from the waitlist. */
-export function placeReady(to: string, link: URL, beta: boolean): { subject: string; text: string; html: string } {
+/** The mail to someone let in from the waitlist. `link` opens Bucky on the web with their invite. The Mac app needs none:
+ * the invite is kept for their Google account. */
+export function inviteMail(to: string, link: URL, beta: boolean): { subject: string; text: string; html: string } {
+  const mac = new URL("/mac", link);
+  const terms = beta ? [BETA, KEPT] : [KEPT];
   const why = `You’re getting this email because you joined the waitlist at ${link.host}.`;
+  const button = (href: URL, label: string, look: string) =>
+    `<a href="${e(href.href)}" style="display:inline-block;margin:0 8px 10px 0;padding:11px 19px;border:1px solid;border-radius:10px;font-weight:600;text-decoration:none;${look}">${label}</a>`;
   return {
     subject: SUBJECT,
-    text: `${SUBJECT}\n\nContinue with the Google account ${to} to make your first bot:\n\n${link}\n\n${beta ? `${BETA} ` : ""}${KEPT}\n\n${why}\n`,
+    text: `${SUBJECT}\n\n${ABOUT} Sign in with Google as ${to} to start.\n\n${WEB}:\n${link}\n\n${MAC}:\n${mac}\n\n${terms.join(" ")}\n\n${why}\n`,
     html: `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${SUBJECT}</title></head>
@@ -21,9 +29,9 @@ export function placeReady(to: string, link: URL, beta: boolean): { subject: str
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border:1px solid #ececef;border-radius:16px"><tr><td style="padding:32px;${FONT};font-size:16px;line-height:1.5;color:#1d1d1f">
 <img src="${e(new URL("/icon-192.png", link).href)}" width="48" height="48" alt="Bucky" style="display:block">
 <h1 style="margin:20px 0 8px;font-size:22px;line-height:1.3;font-weight:650">${SUBJECT}</h1>
-<p style="margin:0 0 24px;color:#58585c;overflow-wrap:anywhere">Continue with the Google account <strong style="color:#1d1d1f;font-weight:600">${e(to)}</strong> to make your first bot.</p>
-<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="border-radius:10px;background:#1d1d1f"><a href="${e(link.href)}" style="display:inline-block;padding:12px 20px;color:#ffffff;font-weight:600;text-decoration:none">Open Bucky</a></td></tr></table>
-<p style="margin:24px 0 0;font-size:14px;color:#737377">${beta ? `${BETA} ` : ""}${KEPT}</p>
+<p style="margin:0 0 24px;color:#58585c;overflow-wrap:anywhere">${ABOUT} Sign in with Google as <strong style="color:#1d1d1f;font-weight:600">${e(to)}</strong> to start.</p>
+${button(link, WEB, "border-color:#1d1d1f;background:#1d1d1f;color:#ffffff")}${button(mac, MAC, "border-color:#d9d9de;background:#ffffff;color:#1d1d1f")}
+<p style="margin:14px 0 0;font-size:14px;color:#737377">${terms.join("<br>")}</p>
 </td></tr></table>
 <p style="max-width:480px;margin:16px 0 0;${FONT};font-size:12px;line-height:1.5;color:#737377">${why}</p>
 </td></tr></table>
@@ -35,7 +43,7 @@ export function placeReady(to: string, link: URL, beta: boolean): { subject: str
 
 async function send(env: Env, code: string, to: string): Promise<void> {
   const link = new URL(`/?invite=${code}`, env.APP_ORIGIN);
-  await env.EMAIL.send({ from: { name: "Bucky", email: env.EMAIL_FROM }, to, ...placeReady(to, link, await betaRuns(env)) });
+  await env.EMAIL.send({ from: { name: "Bucky", email: env.EMAIL_FROM }, to, ...inviteMail(to, link, await betaRuns(env)) });
 }
 
 function reason(error: unknown): string {
