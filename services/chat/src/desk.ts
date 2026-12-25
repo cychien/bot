@@ -2968,11 +2968,12 @@ export class Desk extends DurableObject<Env> {
     return this.sql.exec(`SELECT 1 FROM chat_messages WHERE tab = ? AND inbox IN (${REQUEST_KINDS}) AND at >= ? LIMIT 1`, tab, turn.queuedAt).toArray().length > 0;
   }
 
-  /** Whether the work goes on after the turn: the owner left it to the bot, and hears once its pull request merged. */
+  /** Whether the work goes on after the turn: the owner left it to the bot, and hears once its pull request merged, which
+   * can be before the turn that published it is over. */
   private stillLands(turn: Turn, tab: TabId): boolean {
     return turn.unattended !== undefined && this.sql.exec(
       `SELECT 1 FROM chat_messages m JOIN turns t ON t.id = m.turn WHERE m.tab = ? AND t.unattended = ?
-       AND json_extract(m.card, '$.ability') = 'coding' AND json_extract(m.card, '$.state') = 'open' LIMIT 1`, tab, turn.unattended,
+       AND json_extract(m.card, '$.ability') = 'coding' AND (json_extract(m.card, '$.state') = 'open' OR t.id = ?) LIMIT 1`, tab, turn.unattended, turn.id,
     ).toArray().length > 0;
   }
 
@@ -3591,7 +3592,10 @@ export class Desk extends DurableObject<Env> {
 
   private pullNews(bot: string, event: Extract<CodingEvent, { type: "merged" | "closed" | "blocked" }>, pr: string, prefix: string, now: number): boolean | "busy" {
     const asked = event.unattended ? this.turn(event.unattended) : null;
-    const working = !!asked && this.sql.exec("SELECT 1 FROM turns WHERE session = ? AND state != 'finished' AND unattended = ? LIMIT 1", asked.session, asked.id).toArray().length > 0;
+    const working = !!asked && this.sql.exec(
+      `SELECT 1 FROM turns WHERE project = ? AND state = 'started' AND unattended = ?
+       AND (session = ? OR session IN (SELECT session FROM turns WHERE id GLOB ?)) LIMIT 1`, bot, asked.id, asked.session, prefix + "*",
+    ).toArray().length > 0;
     const note = { bot, session: asked?.session ?? null, turn: asked?.id ?? null, role: "note" as const };
     if (event.type === "blocked") {
       // The turn that published it may be about to show the card.
@@ -3604,10 +3608,10 @@ export class Desk extends DurableObject<Env> {
     const outcome = event.type === "merged" ? "Merged" : "Closed";
     this.closePullCards(bot, event.repo, event.number, outcome, now);
     this.recordActivity(bot, "coding", prefix + event.type, `${outcome} · ${pr}`, now);
-    // A turn that still works on it tells its own end.
-    if (event.unattended && !working) {
-      this.finished(this.post({ ...note, text: event.type === "merged" ? `${pr} merged` : `${pr} closed without merging` }, now), false, now);
-    }
+    if (!event.unattended) return true;
+    // What the turn says last can be out of date by now, so the news comes after it.
+    if (working) return "busy";
+    this.finished(this.post({ ...note, text: event.type === "merged" ? `${pr} merged` : `${pr} closed without merging` }, now), false, now);
     return true;
   }
 
@@ -4758,7 +4762,7 @@ function withoutNative({ nativeUnavailable: _, ...outcome }: Outcome): Outcome {
 }
 
 function runView(run: StoredRun | null, tab: TabId): { run?: MessageRun } {
-  return run && run.tab !== tab ? { run: { automation: run.automation, title: run.title, tab: run.tab } } : {};
+  return run && run.tab !== tab ? { run: { kind: run.kind, automation: run.automation, title: run.title, tab: run.tab } } : {};
 }
 
 /** The name a session gets from its first message. */
