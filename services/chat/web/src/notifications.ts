@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { pushKey, registerPush } from "./api";
+import { macApp } from "./macApp";
 
-type Status = "unsupported" | "blocked" | "off" | "registering" | "on" | "failed";
+type Status = "unsupported" | "install" | "blocked" | "off" | "registering" | "on" | "failed";
 
 function initialStatus(): Status {
-  if (!("serviceWorker" in navigator && "PushManager" in window && "Notification" in window) || needsInstallation()) return "unsupported";
+  if (macApp) return "on";
+  if (needsInstallation()) return "install";
+  if (!("serviceWorker" in navigator && "PushManager" in window && "Notification" in window)) return "unsupported";
   if (Notification.permission === "denied") return "blocked";
   return Notification.permission === "granted" ? "registering" : "off";
 }
@@ -41,8 +44,20 @@ export function useNotifications() {
     }
   }
 
-  if (status === "unsupported") return null;
   return { status, turnOn, problem };
+}
+
+/** Takes back this device's notifications of what the owner has seen since, here or on another device. */
+export async function closeSeen(seen: Readonly<Record<string, number>>): Promise<void> {
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    for (const notification of (await registration?.getNotifications()) ?? []) {
+      const [, tab, message] = /\/tabs\/([^/?]+)\?message=(\d+)$/.exec(String(notification.data?.url)) ?? [];
+      if (tab && Number(message) <= (seen[decodeURIComponent(tab)] ?? 0)) notification.close();
+    }
+  } catch {
+    // they stay until the owner clears them
+  }
 }
 
 async function subscribe(): Promise<boolean> {

@@ -1337,7 +1337,7 @@ describe("push", () => {
     await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
     const toPhone = world.pushes.find((p) => p.endpoint === phoneSub.sub.endpoint)!;
     expect(JSON.parse(await phoneSub.read(toPhone.body))).toEqual({ bot: "brew-site", title: "brew-site · make it blue", body: "Needs your OK: reports · $1.00", url: `/bots/brew-site/tabs/main%3Abrew-site?message=${(await inbox()).items[0]!.id}` });
-    expect([toPhone.headers.get("content-encoding"), toPhone.headers.get("ttl"), toPhone.headers.get("urgency")]).toEqual(["aes128gcm", "3600", "high"]);
+    expect([toPhone.headers.get("content-encoding"), toPhone.headers.get("ttl"), toPhone.headers.get("urgency")]).toEqual(["aes128gcm", "86400", "high"]);
     expect(toPhone.headers.get("authorization")).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${env.VAPID_PUBLIC_KEY}$`));
     await vi.waitFor(async () => expect(await rows("SELECT endpoint FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone" }]));
   });

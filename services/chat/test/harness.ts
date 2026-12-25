@@ -5,7 +5,7 @@ import { exports } from "cloudflare:workers";
 import { vi } from "vitest";
 import { type Desk, desk } from "../src/desk";
 import type { InboxPage } from "../src/clientwire";
-import { type BoxFrame, type DeskFrame, parseDeskFrame } from "../src/wire";
+import { type BoxFrame, type BuckyAnswer, type BuckyTool, type DeskFrame, parseDeskFrame } from "../src/wire";
 
 // 09:00 in Asia/Taipei, years ahead: workerd fires an alarm that is already due by the real clock on its own.
 export const T0 = Date.UTC(2093, 11, 7, 1, 0);
@@ -140,6 +140,7 @@ export async function tick(ms: number): Promise<void> {
 /** The fake gateway's spec controls. */
 export function gateway(): {
   revoke(token: string): Promise<void>;
+  addSession(token: string, device: string): Promise<void>;
   restore(): Promise<void>;
   poolSeen(): Promise<{ op: string; machine: { origin: string }; warm: string | null }[]>;
   refuseBots(keys: string[]): Promise<void>;
@@ -176,7 +177,7 @@ export async function reset(): Promise<void> {
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "native_messages", "automations", "connections", "bot_storage", "context_documents", "context_catalog", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars", "computers", "checks"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "native_messages", "automations", "connections", "bot_storage", "context_documents", "context_catalog", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars", "computers", "checks", "untold"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
     state.storage.sql.exec("DELETE FROM message_terms");
@@ -221,13 +222,16 @@ export async function keepsOneConversation(bot: string, id: string): Promise<voi
   });
 }
 
-export async function finishSilently(turn: string) {
+/** One call of the bot's own tools, as its box relays it. */
+export async function bucky(turn: string, tool: BuckyTool, args: unknown = {}) {
   const res = await call("/v1/box/change", {
     method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" },
-    body: JSON.stringify({ id: "quiet", turn, tool: "finish_silently", args: {} }),
+    body: JSON.stringify({ id: crypto.randomUUID(), turn, tool, args }),
   });
-  return res.json<{ ok: boolean; text: string }>();
+  return res.json<BuckyAnswer>();
 }
+
+export const finishSilently = (turn: string) => bucky(turn, "finish_silently");
 
 export async function socket(session: string, query = "", path = "/v1/client/connect") {
   const res = await call(path + query, { session, headers: { upgrade: "websocket" } });

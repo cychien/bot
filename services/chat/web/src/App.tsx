@@ -1,7 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { type AttachmentRef, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { Front } from "./front";
+import { useHere } from "./here";
 import { TurnTimings } from "./latency";
 import { clear, load, save } from "./cache";
 import { LendNetwork } from "./LendNetwork";
@@ -14,7 +15,7 @@ import { PANEL_CLOSE_MS, Shell } from "./Shell";
 import { Spinner } from "./ui/spinner";
 import { INVITE, finishWindowSignIn } from "./signInWindow";
 import { Sidebar } from "./Sidebar";
-import { useNotifications } from "./notifications";
+import { closeSeen, useNotifications } from "./notifications";
 import type { SettingsPath } from "./SharedSettings";
 import { warmHero } from "./ui/mark";
 import { useLinger } from "./ui/motion";
@@ -353,7 +354,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   useEffect(() => {
     if (target && link === "open") readInbox(target, false);
   }, [target, link]);
-  const latest = visibleTab ? state.messages[visibleTab]?.at(-1)?.id ?? 0 : 0;
+  const here = useHere();
+  const latest = visibleTab && here ? state.messages[visibleTab]?.at(-1)?.id ?? 0 : 0;
   const seen = visibleTab ? state.seen[visibleTab] ?? 0 : 0;
   useLayoutEffect(() => {
     if (!visibleTab || latest <= seen) return;
@@ -362,9 +364,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     reads.current?.postMessage(update);
   }, [visibleTab, latest, seen]);
 
+  useEffect(() => void closeSeen(state.seen), [state.seen]);
+
+  const newest = useMemo(() => Math.max(0, ...Object.values(state.messages).map((list) => list.at(-1)?.id ?? 0)), [state.messages]);
   useEffect(() => {
-    if (link === "open") front.show(selected && visibleTab ? { bot: selected, tab: visibleTab } : null);
-  }, [front, selected, visibleTab, link]);
+    if (link === "open") front.show(selected && visibleTab ? { bot: selected, tab: visibleTab } : null, here);
+  }, [front, selected, visibleTab, link, here, newest]);
 
   useEffect(() => {
     const go = (url: string) => {
@@ -521,7 +526,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 onView={(view) => showView(bot.id, tab.id, view)}
                 notice={notice?.tab === tab.id ? notice.text : null}
                 onNotice={() => setNotice(null)}
-                onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, composing: true })}
+                onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, here: true, composing: true })}
                 onSend={sendHere}
                 onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
                 onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}

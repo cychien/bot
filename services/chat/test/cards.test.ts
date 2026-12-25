@@ -78,7 +78,7 @@ describe("the bot's show_card", () => {
   it("pushes once when an automatic pull request changes to a review in the focused chat", async () => {
     const { phone } = await working();
     const { sub, read } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     await phone.send({ t: "focus", bot: "brew-site", tab: "main:brew-site" });
     await bucky("show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: "a".repeat(40) } });
     const [card] = await shown();

@@ -89,7 +89,7 @@ export async function vapidAuthorization(endpoint: string, vapid: Vapid, now = D
 }
 
 /** POST one encrypted message; the push service's status comes back (201 sent, 404 or 410 gone). */
-export async function sendPush(sub: PushSubscription, message: unknown, vapid: Vapid, ttlSeconds = 3600): Promise<number> {
+export async function sendPush(sub: PushSubscription, message: unknown, vapid: Vapid, ttlSeconds = 86_400): Promise<number> {
   const body = await encrypt(enc.encode(JSON.stringify(message)), sub);
   const response = await fetch(sub.endpoint, {
     method: "POST",

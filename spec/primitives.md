@@ -332,13 +332,36 @@ Sidebar、session tab、History 和 Inbox 共用三種提示顏色。
 
 點有綠點的 bot 會定位到最新的未讀回覆。開啟後只清除該 session 的未讀，還有其他未讀回覆時綠點會保留。如果同一個 bot 也有 Needs you，點頭像或綠點開未讀，點名稱或桃紅色說明開待辦。工作中收到新回覆時，頭像顯示綠點，文字繼續顯示工作狀態。沒有待辦或未讀時，點 bot 回到上次的位置。
 
-Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長按再拖，鍵盤用 Alt 加上下鍵。順序存在帳號，所有裝置一致。Bot 的活動和改名都不改變位置，新 bot 排在最後。主動通知、執行失敗和貼回對話的結果，在 owner 打開該 session 時就算已讀，不必再到 Inbox 點一次。
+Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長按再拖，鍵盤用 Alt 加上下鍵。順序存在帳號，所有裝置一致。Bot 的活動和改名都不改變位置，新 bot 排在最後。主動通知、執行失敗、做完的工作和貼回對話的結果，在 owner 打開該 session 時就算已讀，不必再到 Inbox 點一次。看到哪裡存在帳號，在一台裝置看過，其他裝置的綠點也會消失。瀏覽器已跳出的通知會在 Bucky 開著或下次打開時收掉。
 
-在 Global settings 的 Notifications 開啟推播。裝置訂閱成功後會顯示「On for this device」，訂閱失敗可在原處重試。
+在 Global settings 的 Notifications 開啟推播。裝置訂閱成功後會顯示「On for this device」，訂閱失敗可在原處重試。iPhone 要先把 Bucky 加到主畫面。同一處有 Needs you 和 Finished work 兩個開關，整個帳號共用，預設都開啟。關閉後只停止推播，項目仍進 Inbox。條件提醒不受這兩個開關影響。
 
 每筆新的 Needs you 都會送進 Inbox，並通知已訂閱的裝置和已連線的 Mac App，即使 owner 正在看該 session、警告在送達時就已讀，或 PR 從可自動合併改為需要 review。每筆通知都連到自己的訊息。點推播後開啟對話，將對應項目標為已讀。提問、核准與 review 仍需處理才會移出 Needs you。若不想回答或執行要求，點提問卡的「Dismiss」只會從 Inbox 和 Needs you 移除該題。卡片保留在對話並標示為 Dismissed，不會送出回覆或啟動新的 turn。
 
-一般對話、Routine 和 Trigger 的普通成功結果都不推播，即使 owner 已離開。主動停止也不推播。需要 owner 決定或補資料時，Agent 要用 `chat.ask_user`。需要 owner 採取行動且 Agent 能繼續工作時用 `chat.notify_user`。既有的提問、核准和 review 不再另發通知。
+### 做完的工作
+
+owner 交辦的工作做完時會推播並進 Inbox，標為 Finished，不列入 Needs you。以下條件都要成立。
+
+- 工作來自 owner 的訊息、這段對話在背景跑完的工作，或單次 Routine。定期 Routine、Trigger 和 Slack 上其他人交辦的工作不算。
+- 距離 owner 在這段對話最後一次開口至少 60 秒。
+- 這次執行成功並有內容，也沒有留下等 owner 回覆的提問、核准、review 或連線請求。
+- owner 沒有看到結果。
+
+「看到」指視窗在最前面、顯示的就是這段對話，而且 60 秒內有操作。開著畫面去做別的事不算看到，回來操作後才變已讀。這只影響通知，不影響電腦何時醒來或休眠。
+
+裝置每收到一則回覆就會再回報一次 owner 是否還在。有裝置說 owner 在的時候，Desk 先等 5 秒。闔上的筆電或斷線的裝置不會回報，就當作沒人看到。
+
+| owner 在哪裡 | 推給誰 |
+| --- | --- |
+| 正在看這段對話 | 不推播 |
+| 正在用 Bucky 的其他畫面 | 只推那台裝置。它收不到推播時改推所有裝置 |
+| 沒有在用 Bucky | 所有裝置 |
+
+Needs you 仍一律推給所有裝置。同一段對話較新的 Finished 會取代舊的那則通知。
+
+owner 要求「做完通知我」時，Agent 在完成工作的那次執行呼叫 `bucky.execute` 的 `notify_finished`。不論花多久、owner 是否正在看，都推給所有裝置。背景工作結束但任務還沒做完時，Agent 用 `bucky.finish_silently` 略過這次通知，回覆仍留在對話。背景執行失敗和直接交辦失敗一樣列入 Needs you。
+
+一般對話、Routine 和 Trigger 的其他成功結果都不推播。主動停止也不推播。需要 owner 決定或補資料時，Agent 要用 `chat.ask_user`。需要 owner 採取行動且 Agent 能繼續工作時用 `chat.notify_user`。既有的提問、核准和 review 不再另發通知。
 
 ### 條件提醒
 

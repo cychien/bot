@@ -94,7 +94,7 @@ describe("alert delivery", () => {
 
   it("delivers a one-time alert after the schedule has been removed", async () => {
     const { sub } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     const box = await linked();
     const trigger = { on: "once", inMinutes: 10 };
     const saved = await change("brew-site", morning({ trigger, alert: { when: "Site is up" } }));
@@ -113,7 +113,7 @@ describe("alert delivery", () => {
 
   it("reports a restock once across new sessions, then rearms after a confirmed change", async () => {
     const { sub, read } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     const box = await linked();
     await holds(box, (await change("brew-site", morning({ inbox: false, alert: { when: "Size M is available" } }))).body);
     await tick(DUE - T0);
@@ -146,7 +146,7 @@ describe("alert delivery", () => {
 
   it("sends one alert per distinct matching event even when the events finish out of order", async () => {
     const { sub } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     const box = await Box.connect("bot-brew", { caps: ["config", "info"] });
     await desk(env).connectionChanged("brew-site", { id: "slack", provider: "slack", label: "Slack" }, "slack");
     const trigger = { on: "event", event: "slack.message", place: "C1", connection: "slack", from: "anyone", reply: "silent" };
@@ -198,7 +198,7 @@ describe("alert delivery", () => {
 
   it.each([true, false])("keeps a blocking question from generating another warning at completion (dismissed: %s)", async (dismiss) => {
     const { sub } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     const box = await linked();
     await holds(box, (await change("brew-site", morning({ inbox: false, alert: { when: "Order shipped" } }))).body);
     await tick(DUE - T0);
@@ -397,7 +397,7 @@ describe("routines", () => {
 
   it("keeps a background run out of Inbox even if the settings change while it runs", async () => {
     const { sub } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     const box = await linked();
     await holds(box, (await change("brew-site", morning({ inbox: false }))).body);
     await tick(DUE - T0);

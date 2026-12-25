@@ -1,4 +1,4 @@
-import { ArrowLeft01Icon, Notification01Icon } from "@hugeicons/core-free-icons";
+import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useId, useState } from "react";
 import type { BotView } from "../../src/clientwire";
 import type { ComputerView } from "../../src/computerwire";
@@ -6,12 +6,13 @@ import type { Change, Settings } from "../../src/config";
 import { ApiError, botInfo, changeInfo, COULD_NOT_SAVE } from "./api";
 import { Computers } from "./Computers";
 import { ModelSignIns } from "./ModelSignIns";
+import { Notifications } from "./NotificationSettings";
 import type { useNotifications } from "./notifications";
 import { Plan } from "./Plan";
 import { Skills } from "./Skills";
 import { Button, IconButton } from "./ui/button";
 import { Textarea } from "./ui/field";
-import { Group, Hint, Pill, Problem } from "./ui/panel";
+import { Group, Problem } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 
 const SCOPE = "*";
@@ -107,23 +108,7 @@ function GlobalSettings({ seq, offline, computers, onForget, notifications }: Pi
           <Skills info={info} onInfo={setInfo} offline={offline} busy={busy} apply={apply} onToggle={applyHere} />
         </>
       )}
-      {notifications && (
-        <Group title="Notifications" action={notifications.status === "on" && <Pill tone="connected">On for this device</Pill>}>
-          {notifications.problem && <Problem>{notifications.problem}</Problem>}
-          {notifications.status === "blocked" ? (
-            <Hint>Allow notifications for this site in your browser settings.</Hint>
-          ) : (
-            <>
-              {notifications.status !== "on" && (
-                <Button size="sm" icon={Notification01Icon} loading={notifications.status === "registering"} onClick={notifications.turnOn}>
-                  {notifications.status === "failed" ? "Try again" : "Turn on notifications"}
-                </Button>
-              )}
-              <Hint>Get a push for every Needs you item and alerts you set, even while Bucky is open. Other replies stay quiet.</Hint>
-            </>
-          )}
-        </Group>
-      )}
+      <Notifications device={notifications} offline={offline} />
     </>
   );
 }

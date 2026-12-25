@@ -290,7 +290,7 @@ describe("an alert of a routine that belongs to a chat", () => {
 
   it("reaches the chat once the condition is met, and other results do not", async () => {
     const { sub, read } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     const { box, phone } = await asked(morning({ title: "Size M", prompt: "Look at the shop", alert }));
     const before = await chat();
     await tick(DUE - T0);
@@ -326,7 +326,7 @@ describe("an alert of a routine that belongs to a chat", () => {
 
   it("leaves the other results to the owner's choice", async () => {
     const { sub } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     const { box } = await asked(morning({ title: "Size M", prompt: "Look at the shop", alert, inbox: true }));
     await tick(DUE - T0);
     await check(box, "clear", "Still sold out.");

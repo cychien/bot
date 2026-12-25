@@ -183,9 +183,14 @@ function withOrder(state: State, bots: string[]): State {
   return { ...state, bots: arranged(state.bots, bots, (bot) => bot.id) };
 }
 
+/** What the owner saw on another device is seen here too. */
+function seenIn(tabs: readonly TabView[]): State["seen"] {
+  return Object.fromEntries(tabs.flatMap(({ id, seen }) => (seen === undefined ? [] : [[id, seen]])));
+}
+
 function withTab(state: State, tab: TabView): State {
   const tabs = state.tabs.some((t) => t.id === tab.id) ? state.tabs.map((t) => (t.id === tab.id ? tab : t)) : [...state.tabs, tab];
-  const next = { ...state, tabs };
+  const next = { ...state, tabs, seen: mergeSeen(state.seen, seenIn([tab])) };
   if (tab.closedAt !== null) return closeTab(next, tab.bot, tab.id);
   if (tab.main && !Object.hasOwn(state.layouts, tab.bot)) return selectTab(next, tab.bot, tab.id);
   return next;
@@ -321,7 +326,7 @@ function frame(state: State, f: ServerFrame): State {
       const tabs = [...f.tabs, ...leftOut(state, f.tabs)];
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.tab] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, account, bots: f.bots, tabs, layouts: layoutsFor({ bots: f.bots, tabs }, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {}, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], inboxSeq: f.seq, computers: f.computers ?? [] };
+      let next: State = { ...state, seq: f.seq, account, bots: f.bots, tabs, layouts: layoutsFor({ bots: f.bots, tabs }, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {}, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], inboxSeq: f.seq, computers: f.computers ?? [], seen: mergeSeen(state.seen, seenIn(tabs)) };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
