@@ -905,7 +905,8 @@ export class MachinePool extends DurableObject<Env> {
     await this.flush([...this.endDue(now), ...this.sql.exec<PendingWork>("SELECT * FROM pending_work WHERE retryAt <= ?", now).toArray()]);
     await Promise.all([...this.cells.values()].map(async (cell) => {
       try {
-        if (now - cell.reconciledAt >= reconcileEveryMs(cell.state)) await this.reconcileCell(cell, now, false);
+        const visitsEnd = [...cell.state.residents.values()].some((r) => r.phase === "running" && r.awakeFor === "visitor" && visitsOver(r, now));
+        await this.reconcileCell(cell, now, visitsEnd);
         await this.renewLeases(cell, now);
         await this.renewPermits(cell, now);
         await this.sleepPass(cell);

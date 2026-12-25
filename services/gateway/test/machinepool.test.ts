@@ -742,6 +742,43 @@ describe("the machine pool against Sprites", () => {
       expect(closed).toHaveLength(1);
     });
 
+    it("adds up over several, also when the pool starts anew between them", async () => {
+      await asleep(who("garden"));
+      fly.visited("bot-garden", second(60));
+      at(62);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      fly.timedOut("bot-garden", second(60 + 2400));
+      await alarm(60 + 2400 + 20);
+      expect((await garden()).phase).toBe("asleep");
+      await reload();
+      fly.visited("bot-garden", second(3000));
+      at(3002);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      await alarm(3000 + 1199);
+      expect(closed).toEqual([]);
+      await alarm(3000 + 1200);
+      expect(closed).toEqual([{ account: FOUNDER, bot: "garden", why: "visits" }]);
+    });
+
+    it("starts a new hour only once the page is open to anyone again", async () => {
+      await asleep(who("garden"));
+      const visitAt = async (seconds: number) => {
+        fly.visited("bot-garden", second(seconds));
+        at(seconds + 2);
+        await pool().machineAwake(who("garden"), "bot-garden");
+      };
+      await visitAt(60);
+      await alarm(60 + 3600);
+      expect(closed).toHaveLength(1);
+      const set = (auth: "public" | "sprite") => pool().previewAuth(who("garden"), { sprite: "bot-garden", service: "draft-0123456789ab", auth });
+      expect(await set("sprite")).toMatchObject({ status: 200 });
+      fly.refusesPages = true;
+      expect(await set("public")).toMatchObject({ status: 502 });
+      fly.refusesPages = false;
+      await visitAt(5000);
+      expect(closed).toHaveLength(2);
+    });
+
     it("costs nothing more after that hour while its provider leaves the page open, which is tried again each time", async () => {
       await asleep(who("garden"));
       fly.visited("bot-garden", second(60));
