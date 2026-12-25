@@ -28,7 +28,7 @@ export async function newestPull(gateway: URL, token: string, slug: string, bran
 
 export async function cleanPreviews(agents: string, closed: (slug: string, number: number) => Promise<boolean>, removeDrafts = false, env = process.env) {
   const state = new StateDir(join(agents, "preview"));
-  if (state.list().some(h => h.state.pr === null || h.state.slug)) await connect(agents, env).collect(closed, removeDrafts);
+  if (state.list().length) await connect(agents, env).collect(closed, removeDrafts);
 }
 
 if (import.meta.main && process.argv[2] === "--remove") {

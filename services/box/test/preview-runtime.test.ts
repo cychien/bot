@@ -408,6 +408,33 @@ describe("working previews", () => {
   });
 });
 
+test("a preview outlives the release of the box that made it", async () => {
+  const world = new World();
+  const runtime = world.runtime();
+  const source = world.source(A, contract([{ name: "web" }]));
+  const pull = { repoDir: "/home/sprite/site", source, pr: 7, only: "web" };
+  await runtime.up({ ...pull, pr: null, draft: "123456abcdef", page: "/" });
+  await runtime.up(pull);
+  await runtime.up({ ...pull, pr: 8, slug: "owner/site" });
+  const names = ["draft-123456abcdef", "site-pr-7", "site-pr-8"];
+  const heads = () => names.map((name) => world.serving.get(world.services[name]!.endpoint.port));
+  const tend = () => runtime.collect(async () => false);
+  for (const name of names) {
+    world.services[name]!.process.argv[1] = "/an/older/release/jail.sh";
+    world.serving.delete(world.services[name]!.endpoint.port);
+  }
+  world.failStart = true;
+  await tend();
+  assert.deepEqual(heads(), [undefined, undefined, undefined]);
+  world.failStart = false;
+  await tend();
+  assert.deepEqual(heads(), [A, A, A]);
+  const running = names.map((name) => world.services[name]);
+  await tend();
+  assert.deepEqual(names.map((name) => world.services[name]!.process.argv[1]), [JAIL, JAIL, JAIL]);
+  assert.ok(names.every((name, i) => world.services[name] === running[i] && running[i]!.exposure === "public"), "none is registered twice");
+});
+
 describe("preview down and sweep", () => {
   test("collects only closed Coding pulls, once per repo and PR, without deleting a new deployment", async () => {
     const world = new World();

@@ -432,22 +432,31 @@ export class PreviewRuntime {
     if (state?.pr === null) await this.takeDown(service, state);
   }
 
+  /** Takes down the previews that are over, and keeps the others across releases of the box. */
   async collect(closed: (slug: string, number: number) => Promise<boolean>, removeDrafts = false) {
     const pulls = new Map<string, Promise<boolean>>();
+    const isOver = async ({ pr, slug, booted_at }: PreviewState) => {
+      if (pr === null) return removeDrafts || this.deps.now() - Date.parse(booted_at) >= DRAFT_LIFETIME_MS;
+      if (!slug) return false;
+      const key = `${slug}#${pr}`;
+      if (!pulls.has(key)) pulls.set(key, closed(slug, pr));
+      return pulls.get(key)!;
+    };
+    const registered = await this.deps.platform.list();
     for (const { service, state } of this.deps.state.list()) {
-      const key = state.pr === null ? service : `${state.slug}#${state.pr}`;
       try {
-        if (state.pr === null) {
-          if (removeDrafts || this.deps.now() - Date.parse(state.booted_at) >= DRAFT_LIFETIME_MS) await this.takeDown(service, state);
-          continue;
-        }
-        if (!state.slug) continue;
-        if (!pulls.has(key)) pulls.set(key, closed(state.slug, state.pr));
-        if (await pulls.get(key)) await this.takeDown(service, state);
+        if (await isOver(state)) await this.takeDown(service, state);
+        else await this.renew(service, state.port, registered);
       } catch (error) {
-        console.error(`Preview cleanup for ${key} will retry:`, (error as Error).message);
+        console.error(`Preview cleanup for ${service} will retry:`, (error as Error).message);
       }
     }
+  }
+
+  /** The script that a service runs goes with the release that registered it. */
+  private async renew(service: ServiceName, port: number, registered: readonly Registered[]): Promise<void> {
+    const have = registered.find((r) => r.name === service);
+    if (have && !this.deps.jail.isService(have.argv)) await this.deps.platform.start(service, this.deps.jail.serviceArgv(service, port), port);
   }
 
   async status(): Promise<StatusOk> {
