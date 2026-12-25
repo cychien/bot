@@ -312,6 +312,7 @@ export function light(step: Step): Step {
 
 /** The run of a routine whose result a message tells in the chat the routine belongs to. */
 export interface MessageRun {
+  kind: "routine" | "trigger" | "repair";
   automation: string;
   title: string;
   tab: string;

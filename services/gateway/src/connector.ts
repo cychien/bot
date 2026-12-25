@@ -77,7 +77,7 @@ export type CodingEvent = {
  * nothing about rules or who may ask: the Desk does, from its own record of the bot's connections. */
 export interface EventSink {
   /** False when the bot does not take it: Coding or GitHub is off, it waits for the owner's answer there, or the owner
-   * stopped its last repair of this commit. "busy" while it still works on a repair of this pull request. */
+   * stopped its last repair of this commit. "busy" while it still works on this pull request, to be told again later. */
   coding(account: AccountId, bot: BotId, event: CodingEvent): Promise<boolean | "busy">;
   /** The owner's message that asked for `/auto` in what `session` last worked on, or null. */
   unattended(account: AccountId, bot: BotId, session: string): Promise<string | null>;
