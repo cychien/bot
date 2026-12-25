@@ -426,7 +426,7 @@ export interface LibrarySync {
 
 /** Room for a pasted log or document, inside what one WebSocket message and one Desk row hold. */
 export const MESSAGE_LIMIT = 200_000;
-/** The page sends a 256px WebP; the limit leaves room for a PNG or JPEG of that size. */
+/** The longest data URL of a bot's picture. The page keeps its 256px picture within it, as WebP or else as JPEG. */
 export const AVATAR_LIMIT = 100 * 1024;
 
 const AVATAR_DATA_URL = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;

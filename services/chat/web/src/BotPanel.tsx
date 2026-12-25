@@ -71,7 +71,7 @@ export interface BotPanelProps {
   onOpenSession: (tab: TabView) => void;
   onHarness: (harness: HarnessId) => boolean;
   /** A new picture as a data URL, or null to remove it. */
-  onAvatar: (image: string | null) => void;
+  onAvatar: (image: string | null) => boolean;
   onDelete: () => void;
 }
 
@@ -285,7 +285,7 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: Ap
           const refused = changed ? await apply({ op: "put", item: { kind: "profile", key: "", body: next } }) : null;
           if (refused !== null) return refused;
           if (harness !== bot.harness && !onHarness(harness)) return COULD_NOT_SAVE;
-          if (picture) onAvatar(picture.image);
+          if (picture && !onAvatar(picture.image)) return COULD_NOT_SAVE;
           setEditing(false);
           return null;
         }}

@@ -558,7 +558,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               onBack={() => toggleInfo(bot.id)}
               onOpenSession={chat!.onOpenSession}
               onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) ?? false}
-              onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image })}
+              onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image }) ?? false}
               onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
             />
           </Suspense>
