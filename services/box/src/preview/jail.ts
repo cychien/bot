@@ -17,7 +17,7 @@ export const LOG_LINES = 40;
 export const LINE_MAX = 4096;
 /** A shoot frame carries one PNG in base64: 8 MB of image and its JSON. */
 export const FRAME_MAX = 12 * 1024 * 1024;
-/** Where jail.sh binds this folder read-only before it hides /home/sprite: the jailed side's only code. */
+/** Where jail.sh puts a read-only copy of this folder before it hides /home/sprite: the jailed side's only code. */
 export const RUNTIME_MOUNT = "/run/preview-runtime";
 
 /** What a service start runs. Resolved once by `up` from the owner's copy of the contract: a restart after a wake reads
