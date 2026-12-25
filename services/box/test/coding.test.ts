@@ -101,6 +101,7 @@ test("the installed package ships from both harnesses without changing the user'
   let closed = false;
   let armed = false;
   let callsToMerge = 0;
+  let breaks = 0;
   let base = "main";
   let pushed = head;
   let parent: number | undefined;
@@ -125,6 +126,7 @@ test("the installed package ships from both harnesses without changing the user'
     if (req.method === "PATCH" || url.pathname === api + "/pulls") {
       assert.equal(git("--git-dir", remote, "rev-parse", "topic"), head);
       pushed = head;
+      if (breaks-- > 0) return req.socket.destroy();
       base = data.base ?? base;
       body = data.body;
       return reply(pull());
@@ -170,15 +172,24 @@ test("the installed package ships from both harnesses without changing the user'
   assert.ok(body.includes("<!-- bucky:coding auto -->"));
   armed = true;
   await install(3, "all");
-  await assert.rejects(cli("--expected-head", "a".repeat(40)), /published head changed/);
   writeFileSync(join(dir, "fix.ts"), "export const value = 3;");
   git("commit", "-qam", "Follow up");
   head = git("rev-parse", "HEAD");
+  await assert.rejects(cli("--expected-head", "a".repeat(40)), /published head changed/);
   const waiting = await cli("--expected-head", pushed);
   assert.equal(disabled, true);
   assert.equal(waiting.state, "review");
   assert.equal(waiting.show_card.data.head, head);
   assert.ok(!waiting.show_card.data.preview);
+  for (const [value, times] of [[4, 1], [5, 2]] as const) {
+    writeFileSync(join(dir, "fix.ts"), `export const value = ${value};`);
+    git("commit", "-qam", "Lose the connection after the push");
+    head = git("rev-parse", "HEAD");
+    const expected = pushed;
+    breaks = times;
+    if (times === 2) await assert.rejects(cli("--expected-head", expected), /could not be reached\. Run this again/);
+    assert.equal((await cli("--expected-head", expected)).show_card.data.head, head);
+  }
   await install(4, "visible");
   assert.equal((await cli()).state, "review");
 
@@ -202,7 +213,7 @@ test("the installed package ships from both harnesses without changing the user'
     assert.equal(visual.state, "review");
     await assert.rejects(publish(options, "visible", () => ({ up: async () => ({ failed: { stage: "boot", target: "web", summary: "failed", log: [] } }) })), /preview failed/);
     await assert.rejects(cli(), /Include --page/);
-    assert.equal(callsToMerge, 5);
+    assert.equal(callsToMerge, 7);
     assert.equal(await pullClosed(gateway, "bot", repo, 12), false);
     closed = true;
     assert.equal(await pullClosed(gateway, "bot", repo, 12), true);

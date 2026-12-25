@@ -257,10 +257,10 @@ describe("the pull request of that work", () => {
   const repairs = () => rows("SELECT t.id, t.text, t.unattended, s.tab FROM turns t JOIN sessions s ON s.id = t.session WHERE t.id GLOB 'e:*:coding:*' ORDER BY t.rowid");
 
   /** The owner leaves a change to the bot in a side conversation, which publishes it. */
-  async function published(ms = 0): Promise<string> {
+  async function published(ms = 0, request = "/auto make the hero blue"): Promise<string> {
     await connect();
     await phone.send({ t: "tab", op: "open", bot: BOT, tab: "side" });
-    const turn = await say("/auto make the hero blue", "side");
+    const turn = await say(request, "side");
     await begin(turn);
     await bucky(turn, "show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: HEAD } });
     if (ms) await tick(ms);
@@ -273,7 +273,7 @@ describe("the pull request of that work", () => {
     expect(await news(repair("one", { unattended: asked }))).toBe(true);
     const [first] = await repairs();
     expect(first).toMatchObject({ unattended: asked });
-    expect(first!.text).toMatch(/left this PR to you with \/auto/);
+    expect(first!.text).toMatch(/left this PR to you with \/auto and counts on it to merge/);
     expect(first!.text).not.toMatch(/last repair/);
     expect(frame(String(first!.id)).unattended).toBe(true);
 
@@ -300,6 +300,75 @@ describe("the pull request of that work", () => {
     const plain = (await repairs())[2]!;
     expect(plain.unattended).toBeNull();
     expect(plain.text).not.toMatch(/\/auto|last repair/);
+  });
+
+  it.each([
+    ["the owner left to the bot", "/auto 把首圖改成藍色，不要動文案"],
+    ["the owner reviews", "把首圖改成藍色，不要動文案"],
+  ])("starts the repair of work %s from what they said where they asked", async (_, request) => {
+    const asked = await published(0, request);
+    await phone.send({ t: "tab", op: "open", bot: BOT, tab: "other" });
+    await run("read the logs", "other");
+    const unattended = request.startsWith("/auto") ? { unattended: asked } : {};
+    await news(repair("one", unattended));
+    const [first] = await repairs();
+    const { handoff } = frame(String(first!.id));
+    expect(handoff).toMatchObject({ kind: "seed", beside: true });
+    expect(handoff!.messages.map((m) => [m.role, m.text.replace(/^\[.*?\] /, "")])).toEqual([["owner", request], ["bot", "Done."]]);
+    await begin(String(first!.id));
+    expect((await bucky(String(first!.id), "read_conversation", {})).text).toContain("不要動文案");
+    await end(String(first!.id));
+
+    await news(repair("two", unattended));
+    expect(frame(String((await repairs())[1]!.id)).handoff).toBeUndefined();
+  });
+
+  const inSide = async () => (await rows("SELECT role, text, inbox, run FROM chat_messages WHERE tab = 'side' AND role != 'card' ORDER BY id")).map((r) => ({
+    role: r.role, text: r.text, inbox: r.inbox, run: r.run === null ? null : JSON.parse(String(r.run)),
+  }));
+
+  it("tells the owner where they asked what a repair did, as it merges with nobody looking", async () => {
+    const asked = await published();
+    await news(repair("one", { unattended: asked }));
+    const [first] = await repairs();
+    await begin(String(first!.id));
+    const did = "The hero is teal, not blue, as main had changed it too.";
+    await end(String(first!.id), did);
+    await news({ type: "merged", unattended: asked });
+    expect((await inSide()).slice(2)).toEqual([
+      { role: "bot", text: did, inbox: null, run: expect.objectContaining({ title: "cychien/brew-site#12", tab: first!.tab }) },
+      { role: "note", text: "cychien/brew-site#12 merged", inbox: "finished", run: null },
+    ]);
+
+    const next = await say("keep it teal", "side");
+    const [told] = frame(next).handoff!.messages;
+    expect(told!.text).toMatch(/^\[Result of your repair "cychien\/brew-site#12" \(.+\), which ran beside this conversation\.\]\n/);
+    expect(told!.text).toContain(did);
+  });
+
+  it("keeps a repair in its own conversation when the owner reviews the pull request, or deleted the one that asked", async () => {
+    await published(0, "make the hero blue");
+    await news(repair("one"));
+    const [first] = await repairs();
+    await begin(String(first!.id));
+    await end(String(first!.id), "The test waits for the image now.");
+    expect((await inSide()).map((m) => m.text)).toEqual(["make the hero blue", "Done."]);
+
+    const asked = await run("/auto make the hero blue", "side");
+    await news(repair("two", { unattended: asked, head: "b".repeat(40) }));
+    const second = (await repairs()).at(-1)!;
+    await begin(String(second.id));
+    await phone.send({ t: "tab", op: "delete", bot: BOT, tab: "side" });
+    await end(String(second.id), "The test waits for the image now.");
+    expect(await inSide()).toEqual([]);
+    expect(await rows("SELECT 1 FROM chat_messages WHERE tab = ? AND text LIKE 'The test waits%'", second.tab)).toHaveLength(2);
+  });
+
+  it("starts a repair with nothing to go by once the owner deleted the conversation that asked", async () => {
+    const asked = await published();
+    await phone.send({ t: "tab", op: "delete", bot: BOT, tab: "side" });
+    expect(await news(repair("one", { unattended: asked }))).toBe(true);
+    expect(frame(String((await repairs())[0]!.id)).handoff).toBeUndefined();
   });
 
   it.each([

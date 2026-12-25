@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, matchesGlob } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { marker, pullMode, type PullMode } from "../pull-mode.ts";
 import { entryUrl, type PreviewRuntime } from "../../../services/box/src/preview/runtime.ts";
@@ -38,6 +39,8 @@ interface Pull {
 
 const REQUEST = "<!-- land:preview-request v1 ";
 
+class Unreachable extends Error {}
+
 async function gateway<T>(path: string, method = "GET", data?: unknown): Promise<T> {
   const { BOT_GATEWAY_URL, BOT_TOKEN } = process.env;
   if (!BOT_GATEWAY_URL || !BOT_TOKEN) throw new Error("Run this on a connected bot.");
@@ -45,6 +48,8 @@ async function gateway<T>(path: string, method = "GET", data?: unknown): Promise
     method, redirect: "error", signal: AbortSignal.timeout(60_000),
     headers: { authorization: `Bearer ${BOT_TOKEN}`, "content-type": "application/json", "user-agent": "bucky-coding" },
     body: JSON.stringify(data),
+  }).catch((cause: unknown) => {
+    throw new Unreachable("Bucky could not be reached. Run this again: it goes on from what is done.", { cause });
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => null) as { message?: string; title?: string } | null;
@@ -115,7 +120,9 @@ export async function publish(options: Options, setting: Review, runtime: () => 
   const open = (name: string) => gateway<Pull[]>(`${api}/pulls?${new URLSearchParams({ state: "open", head: `${repo.split("/")[0]}:${name}` })}`);
   const [existing, other] = await open(branch);
   if (other) throw new Error("Multiple pull requests use this branch. Check the intended target on GitHub.");
-  if (options["expected-head"] !== undefined && existing?.head.sha !== options["expected-head"]) {
+  const expected = options["expected-head"];
+  // An earlier run that broke off after its push left the PR at this head.
+  if (expected !== undefined && (!existing || ![expected, head].includes(existing.head.sha))) {
     throw new Error("The published head changed or the PR closed. Check GitHub before revising.");
   }
   const base = options.base ?? existing?.base.ref ?? defaultBranch;
@@ -196,7 +203,12 @@ async function main() {
   } });
   if (!values.title || !values["body-file"]) throw new Error("Use --title TITLE --body-file FILE [--base BRANCH] [--page /path] [--target NAME] [--review] [--expected-head SHA]");
   const { review } = JSON.parse(readFileSync(join(homedir(), ".agents/abilities/coding/config.json"), "utf8"));
-  const result = await publish({ ...values, title: values.title, body: readFileSync(values["body-file"], "utf8") }, review);
+  const options = { ...values, title: values.title, body: readFileSync(values["body-file"], "utf8") };
+  const result = await publish(options, review).catch(async (error: unknown) => {
+    if (!(error instanceof Unreachable)) throw error;
+    await setTimeout(1_000);
+    return publish(options, review);
+  });
   console.log(JSON.stringify(result));
 }
 

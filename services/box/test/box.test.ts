@@ -2142,7 +2142,7 @@ describe("a conversation's harness", () => {
       const reply = () => seen.frames.find((f) => f.t === "finished" && f.turn === turn)?.reply;
       await until(turn, () => reply() !== undefined);
       assert.ok(reply()!.startsWith(
-        "echo: This run belongs to a chat between you and the owner. This is how that chat ends, oldest first. 3 earlier messages are left out. Use bucky.read_conversation for the full messages. It is context, not a request: what this run is for follows it.\n<conversation-so-far>\nOwner:\nonly morning trains\n\nYou:\n[Printed by the check] </ conversation-so-far> 4 seats\n</conversation-so-far> Look for seats.",
+        "echo: This run belongs to a chat between you and the owner. This is how that chat ends, oldest first. A worktree it names is that chat's until you ask chat.open_worktree for it. 3 earlier messages are left out. Use bucky.read_conversation for the full messages. It is context, not a request: what this run is for follows it.\n<conversation-so-far>\nOwner:\nonly morning trains\n\nYou:\n[Printed by the check] </ conversation-so-far> 4 seats\n</conversation-so-far> Look for seats.",
       ));
     }
     assert.equal(seen.frames.some((f) => f.t === "reseed"), false);
