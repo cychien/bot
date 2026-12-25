@@ -121,7 +121,7 @@ export class FakeLedger extends DurableObject {
 
   program({ machine }: OnBehalf, program: string): ProgramPermit {
     this.state.programs.push({ machine, program });
-    return this.state.noTime === null ? { ok: true } : { ok: false, reason: "plan_limit", message: this.state.noTime };
+    return this.state.noTime === null ? { ok: true } : { ok: false, reason: "plan_limit", message: this.state.noTime, resetsAt: Date.UTC(2027, 0, 1) };
   }
 
   useUpTime(message: string): void {
