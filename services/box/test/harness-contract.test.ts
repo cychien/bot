@@ -406,7 +406,7 @@ for (const [name, the] of HARNESSES) {
       const harness = make();
       const first = new Run(harness);
       first.session.send({ turn: "t1", content: "hello", choice: null });
-      await first.until("t1", () => first.finished("t1").length === 1);
+      await first.until("t1", () => first.finished("t1").length === 1 && first.events.some((e) => e.t === "catalog"));
       await first.session.close("wait");
       const second = new Run(harness, true, first.native());
       second.session.send({ turn: "t2", content: "hello", choice: null });
