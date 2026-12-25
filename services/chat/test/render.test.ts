@@ -24,6 +24,6 @@ describe("the Desk's own lines", () => {
   });
 
   it("the usage limit's line names when it ends", () => {
-    expect(limitedLine(Date.UTC(2026, 11, 7, 3, 0), TPE)).toBe("The usage limit lasts until Dec 7 11:00; this message runs then.");
+    expect(limitedLine(Date.UTC(2026, 11, 7, 3, 0), TPE)).toBe("The usage limit lasts until Dec 7 11:00, and the work goes on then.");
   });
 });

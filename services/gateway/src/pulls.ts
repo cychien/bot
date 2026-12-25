@@ -1,7 +1,7 @@
 import type { PullMode } from "../../../abilities/coding/pull-mode";
 import type { CodingEvent } from "./connector";
 import type { Env } from "./env";
-import { expect, github, repoName, type ConnectionToken } from "./github";
+import { GitHubFailure, expect, github, repoName, type ConnectionToken } from "./github";
 import type { AccountId, BotId } from "./identity";
 import { codingMode, enableMerge, mergeHead, paused, type Pull } from "./merge";
 
@@ -59,14 +59,40 @@ export function codingSignal(name: string, payload: unknown, delivery: string): 
 export type Publication = {
   account: AccountId; bot: BotId; installation: number; repo: number; slug: string; number: number;
   head: string; branch: string; base: string; parent: number | null; mode: PullMode;
+  /** The owner's message that asked for `/auto`: they are away until this merges. */
+  unattended: string | null;
+  /** Why one of theirs waits for their approval all the same, until they are told. */
+  held: string | null;
 };
 
 type Tracked = Publication & {
-  login: string; feedback: string | null; sent: string; attempts: number; pending: number; published: number;
+  login: string; feedback: string | null; sent: string; attempts: number; pending: number; published: number; due: number;
+  /** The published commit and every head Bucky made from it by merging the base. */
+  heads: string;
+  /** When the bot was last asked for a repair. */
+  asked: number;
+  /** What the owner was last told holds it up. */
+  told: string | null;
 };
+
+type Happened = CodingEvent extends infer E ? E extends CodingEvent ? Omit<E, "repo" | "number" | "head" | "unattended"> : never : never;
+
+/** What a pull request has against it that a repair can mend. */
+type Trouble = "review feedback" | "merge conflict" | "outdated branch" | "failed CI";
+
+/** What a pull request that nobody works on waits for, and how long that is nothing to tell its owner. */
+type Waits = { why: string; patience: number };
 
 const RETRY = 60_000;
 const RECHECK = 10 * RETRY;
+const STALL = 120 * RETRY;
+const REPAIRS = { attended: 3, unattended: 10 };
+
+const ADDED = {
+  published: "INTEGER DEFAULT 0", heads: "TEXT DEFAULT ''", asked: "INTEGER DEFAULT 0", told: "TEXT", unattended: "TEXT", held: "TEXT",
+};
+
+const ownHeads = (row: Tracked) => new Set([row.head, ...row.heads.split(",")]);
 
 async function approved(path: string, token: string, row: Tracked) {
   type Review = { user: { login: string } | null; state: string; commit_id: string };
@@ -79,34 +105,45 @@ async function approved(path: string, token: string, row: Tracked) {
       if (!login || !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(review.state)) continue;
       if (review.state === "CHANGES_REQUESTED") objections.add(login);
       else objections.delete(login);
-      if (row.mode !== "auto" && login === row.login.toLowerCase()) ok = review.state === "APPROVED" && review.commit_id === row.head;
+      if (row.mode !== "auto" && login === row.login.toLowerCase()) ok = review.state === "APPROVED" && ownHeads(row).has(review.commit_id);
     }
     if (reviews.length < 100) return ok && !objections.size;
   }
   return false;
 }
 
-async function checks(row: Tracked, token: string): Promise<"failed" | "waiting" | "passed"> {
+async function checks(row: Tracked, token: string): Promise<{ state: "failed" | "waiting" | "passed"; open: string[] }> {
   const path = `/repos/${row.slug}/commits/${row.head}`;
-  const status = await expect<{ state: string; total_count: number }>(await github(path + "/status", token), "commit status");
-  if (["failure", "error"].includes(status.state)) return "failed";
+  type Status = { state: string; total_count: number; statuses?: { context: string; state: string }[] };
+  const status = await expect<Status>(await github(path + "/status", token), "commit status");
+  const failed = { state: "failed" as const, open: [] };
+  if (["failure", "error"].includes(status.state)) return failed;
   let waiting = status.state !== "success" && status.total_count !== 0;
+  const open = waiting ? (status.statuses ?? []).filter((s) => s.state !== "success").map((s) => s.context) : [];
+  const passed = new Set<string>();
+  const cancelled = new Set<string>();
   type Check = { name: string; status?: string; conclusion: string | null };
   for (let page = 1; page <= 10; page++) {
     const { check_runs } = await expect<{ check_runs: Check[] }>(
       await github(`${path}/check-runs?filter=latest&per_page=100&page=${page}`, token), "checks");
-    for (const check of check_runs) {
-      if (check.status && check.status !== "completed") {
+    for (const { name, status, conclusion } of check_runs) {
+      const result = !status || status === "completed" ? conclusion ?? "" : "";
+      const ci = !["land/policy", "preview/boot"].includes(name);
+      if (ci && ["failure", "timed_out", "startup_failure"].includes(result)) return failed;
+      if (["success", "skipped", "neutral"].includes(result)) passed.add(name);
+      else if (ci && result === "cancelled") cancelled.add(name);
+      else {
         waiting = true;
-        continue;
+        open.push(name);
       }
-      const result = check.conclusion ?? "";
-      if (!["land/policy", "preview/boot"].includes(check.name) && ["failure", "timed_out", "startup_failure"].includes(result)) return "failed";
-      if (!["success", "skipped", "neutral"].includes(result)) waiting = true;
     }
-    if (check_runs.length < 100) return waiting ? "waiting" : "passed";
+    if (check_runs.length < 100) {
+      // One that a newer run of the same commit replaced has that run's result under its name.
+      if (!waiting && [...cancelled].some((name) => !passed.has(name))) return failed;
+      return { state: waiting ? "waiting" : "passed", open };
+    }
   }
-  return "waiting";
+  return { state: "waiting", open };
 }
 
 export class CodingPulls {
@@ -116,9 +153,8 @@ export class CodingPulls {
       head TEXT, branch TEXT, base TEXT, parent INTEGER, mode TEXT, login TEXT, due INTEGER,
       feedback TEXT, sent TEXT DEFAULT '', attempts INTEGER DEFAULT 0, pending INTEGER DEFAULT 0, published INTEGER DEFAULT 0,
       PRIMARY KEY (repo, number))`);
-    if (!sql.exec("SELECT 1 FROM pragma_table_info('coding_pulls') WHERE name = 'published'").toArray().length) {
-      sql.exec("ALTER TABLE coding_pulls ADD COLUMN published INTEGER DEFAULT 0");
-    }
+    const columns = new Set(sql.exec<{ name: string }>("SELECT name FROM pragma_table_info('coding_pulls')").toArray().map((c) => c.name));
+    for (const [name, type] of Object.entries(ADDED)) if (!columns.has(name)) sql.exec(`ALTER TABLE coding_pulls ADD COLUMN ${name} ${type}`);
     sql.exec("CREATE INDEX IF NOT EXISTS coding_due ON coding_pulls (due)");
     sql.exec("CREATE TABLE IF NOT EXISTS coding_feedback (id TEXT PRIMARY KEY, repo INTEGER, number INTEGER)");
   }
@@ -138,15 +174,20 @@ export class CodingPulls {
   }
 
   automatic(bot: BotId, slug: string, number: number, head: string): boolean {
-    return this.sql.exec("SELECT 1 FROM coding_pulls WHERE bot = ? AND slug = ? AND number = ? AND head = ? AND mode = 'auto' LIMIT 1",
-      bot, slug, number, head).toArray().length > 0;
+    return this.sql.exec("SELECT 1 FROM coding_pulls WHERE bot = ? AND slug = ? AND number = ? AND (head = ? OR instr(heads, ?) > 0) AND mode = 'auto' LIMIT 1",
+      bot, slug, number, head, head).toArray().length > 0;
+  }
+
+  unattended(bot: BotId, slug: string, number: number): string | null {
+    return this.sql.exec<{ unattended: string | null }>("SELECT unattended FROM coding_pulls WHERE bot = ? AND slug = ? AND number = ?", bot, slug, number)
+      .toArray()[0]?.unattended ?? null;
   }
 
   register(p: Publication, login: string, revise: boolean, pending: boolean): string | null {
     const old = this.get(p.repo, p.number);
     const matches = (r: Tracked) => r.bot === p.bot && r.installation === p.installation && r.login === login;
-    if (old && (!matches(old) || old.branch !== p.branch || (old.mode !== "auto" && p.mode === "auto") ||
-        (old.mode === "visual" && p.mode !== "visual"))) return "Check the original bot, branch and review request.";
+    const loosens = old && ((old.mode !== "auto" && p.mode === "auto") || (old.mode === "visual" && p.mode !== "visual"));
+    if (old && (!matches(old) || old.branch !== p.branch || (loosens && !p.unattended))) return "Check the original bot, branch and review request.";
     if (revise) {
       if (!old || old.head !== p.head || old.mode !== "auto") return "Only the publishing bot can revise this automatic pull request.";
       this.sql.exec("UPDATE coding_pulls SET pending = 0 WHERE repo = ? AND number = ?", p.repo, p.number);
@@ -156,12 +197,19 @@ export class CodingPulls {
       const lower = this.get(p.repo, p.parent);
       if (!lower || !matches(lower) || lower.branch !== p.base || (old && p.parent !== old.parent)) return "Use this bot's open parent pull request.";
     } else if (old?.parent) return "Wait for the parent pull request to merge first.";
-    this.sql.exec(`INSERT INTO coding_pulls (account, bot, installation, repo, slug, number, head, branch, base, parent, mode, login, due, pending, published)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(repo, number) DO UPDATE SET sent = CASE WHEN head = excluded.head THEN sent ELSE '' END,
-      feedback = CASE WHEN head = excluded.head THEN feedback END,
-      published = excluded.published, head = excluded.head, mode = excluded.mode, due = excluded.due, pending = excluded.pending`,
-      p.account, p.bot, p.installation, p.repo, p.slug, p.number, p.head, p.branch, p.base, p.parent, p.mode, login, Date.now() + 5000, Number(pending), Date.now());
+    const now = Date.now();
+    const same = old?.head === p.head;
+    // A repair publishes under the request it repairs, so anything else is the owner asking anew.
+    const anew = !old || p.unattended !== old.unattended;
+    const row: Tracked = {
+      ...p, login, heads: p.head, due: now + 5000, published: now, pending: Number(pending),
+      feedback: old?.feedback ?? null, sent: same ? old!.sent : "", asked: old?.asked ?? 0,
+      attempts: anew ? 0 : old.attempts, told: same && !anew ? old.told : null,
+      unattended: p.unattended ?? (p.mode === "auto" ? old?.unattended ?? null : null),
+      held: anew || old.mode === "auto" ? p.held : old.held,
+    };
+    const columns = Object.keys(row);
+    this.sql.exec(`INSERT OR REPLACE INTO coding_pulls (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`, ...Object.values(row));
     return null;
   }
 
@@ -172,9 +220,9 @@ export class CodingPulls {
     if (s.feedback && s.number) {
       const row = this.get(s.repo, s.number);
       if (!row || row.installation !== s.installation || row.slug.toLowerCase() !== s.slug.toLowerCase() ||
-          (s.head && s.head !== row.head) || (!s.feedback.collaborator && s.feedback.login.toLowerCase() !== row.login.toLowerCase())) return false;
+          (s.head && !ownHeads(row).has(s.head)) || (!s.feedback.collaborator && s.feedback.login.toLowerCase() !== row.login.toLowerCase())) return false;
       if (!this.sql.exec("INSERT OR IGNORE INTO coding_feedback VALUES (?, ?, ?)", s.feedback.id, s.repo, s.number).rowsWritten) return false;
-      this.sql.exec("UPDATE coding_pulls SET feedback = ?, due = min(due, ?), attempts = 0 WHERE repo = ? AND number = ?", s.feedback.id, at, s.repo, s.number);
+      this.sql.exec("UPDATE coding_pulls SET feedback = ?, due = min(due, ?), attempts = 0, told = NULL WHERE repo = ? AND number = ?", s.feedback.id, at, s.repo, s.number);
       return true;
     }
     return this.sql.exec(`UPDATE coding_pulls SET due = min(due, ?) WHERE ${where}
@@ -192,22 +240,80 @@ export class CodingPulls {
     for (const row of rows) {
       if (!this.sql.exec("UPDATE coding_pulls SET due = ? WHERE repo = ? AND number = ? AND head = ? AND due <= ?", now + RECHECK, row.repo, row.number, row.head, now).rowsWritten) continue;
       try {
-        const active = await this.env.NOTICES?.coding?.(row.account, row.bot, { type: "active", repo: row.slug, number: row.number, head: row.head });
+        const active = await this.notify(row, { type: "active" });
         if (!active) continue;
+        const busy = active === "busy";
         const token = await access(row, row.login);
-        if (token) await this.follow(row, token);
+        const waits = token ? await this.follow(row, token, busy) : { why: "the bot can no longer write to this repository", patience: RECHECK };
+        if (waits && !busy && row.unattended && Date.now() - Math.max(row.published, row.asked) > waits.patience) await this.tell(row, waits.why);
       } catch (error) {
         console.log(JSON.stringify({ "event.name": "gateway.coding_retry", status: (error as { status?: number })?.status }));
-        this.sql.exec("UPDATE coding_pulls SET due = min(due, ?) WHERE repo = ? AND number = ?", now + RETRY, row.repo, row.number);
+        this.lookAgain(row, now + RETRY);
       }
     }
   }
 
-  private async follow(row: Tracked, { token, managed }: ConnectionToken) {
-    const { repo, number, head, slug, bot, account } = row;
+  private lookAgain({ repo, number }: Tracked, at: number) {
+    this.sql.exec("UPDATE coding_pulls SET due = min(due, ?) WHERE repo = ? AND number = ?", at, repo, number);
+  }
+
+  private notify(row: Tracked, event: Happened) {
+    const { account, bot, slug, number, head, unattended } = row;
+    return this.env.NOTICES?.coding?.(account, bot, { repo: slug, number, head, ...(unattended && { unattended }), ...event });
+  }
+
+  /** Tells the owner once what holds it up. */
+  private async tell(row: Tracked, reason: string) {
+    if (row.told !== reason && await this.notify(row, { type: "blocked", reason })) {
+      this.sql.exec("UPDATE coding_pulls SET told = ?, held = NULL WHERE repo = ? AND number = ?", reason, row.repo, row.number);
+    }
+  }
+
+  /** Merges the base into the pull request's branch, as "Update branch" on GitHub does, and follows the commit that
+   * makes. Null when the branch is up to date now, else what is left for the bot. */
+  private async update(row: Tracked, base: string, token: string): Promise<Trouble | null> {
+    const response = await github(`/repos/${row.slug}/merges`, token, { method: "POST", body: { base: row.branch, head: base } });
+    if (response.status === 204) return null;
+    if (response.status !== 201) {
+      await response.body?.cancel();
+      if (response.status >= 500) throw new GitHubFailure(response.status, "update branch");
+      return response.status === 409 ? "merge conflict" : "outdated branch";
+    }
+    const merge = await response.json<{ sha: string; parents: { sha: string }[] }>();
+    const now = Date.now();
+    // A merge on top of a commit that nobody published is not the pull request as its bot left it.
+    this.sql.exec(`UPDATE coding_pulls SET head = ?, heads = heads || ',' || ?, sent = '', published = ?, due = ?,
+      pending = CASE WHEN mode = 'auto' THEN 1 ELSE pending END WHERE repo = ? AND number = ? AND head = ?`,
+      merge.sha, merge.sha, now, now + 5000, row.repo, row.number, merge.parents[0]!.sha);
+    return null;
+  }
+
+  /** Mends what it can, and asks the bot for the rest, again when a repair left it as it was. */
+  private async mend(row: Tracked, found: Trouble[], base: string, token: string, busy: boolean) {
+    const { repo, number, head } = row;
+    const sent = row.sent.split(",");
+    const asked = (t: Trouble) => t !== "review feedback" && sent.includes(t) && Date.now() < row.asked + RECHECK;
+    if (found.every(asked)) return;
+    if (busy) return this.lookAgain(row, Date.now() + RETRY);
+    let reasons = found;
+    // A held preview shows one commit, so only the bot can move it.
+    if (found.length === 1 && found[0] === "outdated branch" && row.mode !== "visual") {
+      const left = await this.update(row, base, token);
+      if (!left || asked(left)) return;
+      reasons = [left];
+    }
+    const limit = row.unattended ? REPAIRS.unattended : REPAIRS.attended;
+    if (row.attempts >= limit) return this.tell(row, `${reasons.join(", ")} after ${limit} repairs`);
+    const id = row.feedback ?? `${reasons.join(",")}:${row.asked}`;
+    if (await this.notify(row, { type: "repair", reasons, id }) !== true) return;
+    this.sql.exec(`UPDATE coding_pulls SET sent = ?, attempts = attempts + 1, asked = ?,
+      feedback = CASE WHEN feedback = ? THEN NULL ELSE feedback END WHERE repo = ? AND number = ? AND head = ?`,
+      [...new Set([...sent, ...reasons])].filter(Boolean).join(","), Date.now(), row.feedback, repo, number, head);
+  }
+
+  private async follow(row: Tracked, { token, managed }: ConnectionToken, busy: boolean): Promise<Waits | void> {
+    const { repo, number, head, slug } = row;
     const path = `/repos/${slug}/pulls/${number}`;
-    const notify = (event: CodingEvent) => this.env.NOTICES?.coding?.(account, bot, event);
-    const event = { repo: slug, number, head };
     const current = () => {
       const saved = this.get(repo, number);
       return saved?.head === head && saved.published === row.published && saved.mode === row.mode && saved.pending === row.pending && saved.feedback === row.feedback;
@@ -215,7 +321,7 @@ export class CodingPulls {
     const read = async () => expect<Pull>(await github(path, token), "pull request");
     let pull = await read();
     if (pull.state === "closed") {
-      if (await notify({ ...event, type: pull.merged ? "merged" : "closed" })) {
+      if (await this.notify(row, { type: pull.merged ? "merged" : "closed" })) {
         this.sql.exec("DELETE FROM coding_pulls WHERE repo = ? AND number = ? AND head = ?", repo, number, head);
         this.trim();
       }
@@ -223,7 +329,8 @@ export class CodingPulls {
     }
     const valid = (p: Pull) => p.state === "open" && p.head.sha === head && p.head.ref === row.branch &&
       codingMode(this.env, p, repo) === row.mode && !paused(p) && current();
-    if (!valid(pull)) return;
+    if (paused(pull) || !current()) return;
+    if (!valid(pull)) return { why: "it changed on GitHub since the bot published it", patience: STALL };
     const base = pull.base.repo.default_branch;
     if (managed && (managed.branch !== base || pull.auto_merge)) return;
     let waiting = false;
@@ -240,54 +347,44 @@ export class CodingPulls {
         }
       } else if (lower.state === "open") waiting = true;
       else {
-        if (await notify({ ...event, type: "blocked", reason: "parent closed without merging" })) {
+        if (await this.notify(row, { type: "blocked", reason: "parent closed without merging" })) {
           this.sql.exec("DELETE FROM coding_pulls WHERE repo = ? AND number = ? AND head = ?", repo, number, head);
           this.trim();
         }
         return;
       }
-    } else if (pull.base.ref !== base) return;
-    const reasons: string[] = [];
-    const sent = row.sent.split(",");
-    if (row.feedback) reasons.push("review feedback");
-    if (!waiting && (pull.mergeable === false || pull.mergeable_state === "dirty")) reasons.push("merge conflict");
-    else if (!waiting && pull.mergeable_state === "behind") reasons.push("outdated branch");
-    else if (row.parent && !waiting && pull.base.sha) {
+    } else if (pull.base.ref !== base) return { why: "its base branch changed on GitHub", patience: STALL };
+    if (row.held) await this.tell(row, row.held);
+    const conflict = !waiting && (pull.mergeable === false || pull.mergeable_state === "dirty");
+    let behind = !waiting && pull.mergeable_state === "behind";
+    if (row.parent && !waiting && !conflict && !behind && pull.base.sha) {
       const comparison = await expect<{ behind_by: number }>(
         await github(`/repos/${slug}/compare/${pull.base.sha}...${head}?per_page=1`, token), "stack base");
-      if (comparison.behind_by > 0) reasons.push("outdated branch");
+      behind = comparison.behind_by > 0;
     }
     const ci = await checks(row, token);
-    if (ci === "failed") reasons.push("failed CI");
     if (!current()) return;
     if (row.parent && !waiting) {
       this.sql.exec("UPDATE coding_pulls SET parent = NULL, base = ? WHERE repo = ? AND number = ?", base, repo, number);
     }
-    const fresh = reasons.filter(r => r === "review feedback" || !sent.includes(r));
-    if (fresh.length) {
-      const id = row.feedback ?? fresh.join(",");
-      const request: CodingEvent = row.attempts >= 3
-        ? { ...event, type: "blocked", reason: "automatic repairs need review" }
-        : { ...event, type: "repair", reasons, id };
-      if (await notify(request)) {
-        this.sql.exec(`UPDATE coding_pulls SET sent = ?, attempts = attempts + 1,
-          feedback = CASE WHEN feedback = ? THEN NULL ELSE feedback END WHERE repo = ? AND number = ? AND head = ?`,
-          [...new Set([...sent, ...fresh])].filter(Boolean).join(","), row.feedback, repo, number, head);
-      }
-      return;
-    }
-    if (waiting || reasons.length) return;
+    const found: Trouble[] = [];
+    if (row.feedback) found.push("review feedback");
+    if (conflict) found.push("merge conflict");
+    else if (behind) found.push("outdated branch");
+    if (ci.state === "failed") found.push("failed CI");
+    if (found.length) return this.mend(row, found, base, token, busy);
+    if (waiting) return;
     if (pull.mergeable === null || pull.mergeable_state === "unknown") {
-      this.sql.exec("UPDATE coding_pulls SET due = min(due, ?) WHERE repo = ? AND number = ?", Date.now() + 15_000, repo, number);
-      return;
+      this.lookAgain(row, Date.now() + 15_000);
+      return { why: "GitHub has not said whether it can merge", patience: STALL };
     }
+    const checking = { why: `its checks have not finished${ci.open.length ? `: ${ci.open.slice(0, 3).join(", ")}` : ""}`, patience: STALL };
     if (managed) {
       if (row.mode === "auto" && !row.pending) return;
       const eligible = row.published + RETRY;
-      if (ci === "waiting" || Date.now() < eligible) {
-        this.sql.exec("UPDATE coding_pulls SET due = min(due, ?) WHERE repo = ? AND number = ?",
-          Date.now() < eligible ? eligible : Date.now() + RETRY, repo, number);
-        return;
+      if (ci.state === "waiting" || Date.now() < eligible) {
+        this.lookAgain(row, Date.now() < eligible ? eligible : Date.now() + RETRY);
+        return checking;
       }
     }
     if (row.mode === "auto" && !managed) {
@@ -295,10 +392,19 @@ export class CodingPulls {
         const answer = await enableMerge(path, pull, token);
         if ("error" in answer) throw new Error(answer.error);
         this.sql.exec("UPDATE coding_pulls SET pending = 0 WHERE repo = ? AND number = ? AND head = ?", repo, number, head);
+        return;
       }
+      if (!pull.auto_merge) return { why: "auto-merge is off on GitHub", patience: STALL };
+      if (ci.state === "waiting") return checking;
+      if (pull.mergeable_state === "blocked") return { why: "GitHub requires something more before it merges, such as a review", patience: RECHECK };
+      // GitHub's auto-merge can miss the last check.
+      if (pull.mergeable_state === "clean") await mergeHead(path, head, token);
       return;
     }
-    if (!await approved(path, token, row) || !current()) return;
+    if (!await approved(path, token, row)) {
+      return row.mode === "auto" ? { why: "a reviewer's request for changes is still open on GitHub", patience: RECHECK } : undefined;
+    }
+    if (!current()) return;
     const latest = await read();
     if (!valid(latest) || latest.base.ref !== base || latest.auto_merge || !["clean", "has_hooks"].includes(latest.mergeable_state ?? "")) return;
     if (managed && (latest.mergeable !== true || latest.base.sha !== pull.base.sha)) return;

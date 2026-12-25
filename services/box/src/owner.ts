@@ -72,7 +72,7 @@ export const TOOLS = [
   },
 ] as const;
 
-type OwnerFrame = Extract<Emit, { t: "ask" | "notify" }>;
+export type OwnerFrame = Extract<Emit, { t: "ask" | "notify" }>;
 type AttachFile = (turn: TurnId, path: string) => Promise<BuckyAnswer>;
 
 /** The machine's screen, for the bot. */
@@ -157,8 +157,13 @@ async function openScreen(session: string, args: Record<string, unknown>, screen
   }
 }
 
-/** One JSON-RPC message to `chat` from `session`'s harness. */
-export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, attach?: AttachFile, screen?: Screen): object | Promise<object> | null {
+export const DECIDE =
+  "Nothing was asked. The owner left this work to you and is away until it is done, so decide it yourself. Take what serves the request and is easiest to undo, go on, and tell your choice and the reason where you report the work. " +
+  "For something only the owner can give, such as access or a credential, call notify_user once and finish what does not depend on it.";
+
+/** One JSON-RPC message to `chat` from `session`'s harness. `unattended`: the owner left its work to the bot, which then
+ * asks them only for a step that nobody else can take. */
+export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, attach?: AttachFile, screen?: Screen, unattended = false): object | Promise<object> | null {
   const r = rpc(message, "chat", TOOLS);
   if ("done" in r) return r.done;
   const reply = (result: object) => ({ jsonrpc: "2.0", id: r.id, result });
@@ -171,6 +176,7 @@ export function answer(message: Rpc, session: string, turnOf: (session: string) 
     return attach(turn, path).then(result => reply(text(result.text, !result.ok)));
   }
   if (r.name === "open_screen") return openScreen(session, r.args, screen).then(reply);
+  if (r.name === "ask_user" && unattended && r.args.screen !== true && r.args.onOwnersComputer !== true) return reply(text(DECIDE, true));
   return reply(call(r.name, r.args, turn, emit, screen));
 }
 
@@ -226,13 +232,15 @@ export class OwnerTools {
   private readonly bucky: (call: BuckyCall) => Promise<BuckyAnswer>;
   private readonly attach?: AttachFile;
   private readonly screen?: Screen;
+  private readonly unattended: (session: string) => boolean;
 
-  constructor(turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, bucky: (call: BuckyCall) => Promise<BuckyAnswer> = async () => unreachable("no Desk"), attach?: AttachFile, screen?: Screen) {
+  constructor(turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, bucky: (call: BuckyCall) => Promise<BuckyAnswer> = async () => unreachable("no Desk"), attach?: AttachFile, screen?: Screen, unattended: (session: string) => boolean = () => false) {
     this.turnOf = turnOf;
     this.emit = emit;
     this.bucky = bucky;
     this.attach = attach;
     this.screen = screen;
+    this.unattended = unattended;
   }
 
   listen(): Promise<OwnerChannel> {
@@ -248,7 +256,7 @@ export class OwnerTools {
       } catch {
         return res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Not JSON." } }));
       }
-      const reply = await (server === "bucky" ? buckyAnswer(message, session, this.turnOf, this.bucky) : answer(message, session, this.turnOf, this.emit, this.attach, this.screen));
+      const reply = await (server === "bucky" ? buckyAnswer(message, session, this.turnOf, this.bucky) : answer(message, session, this.turnOf, this.emit, this.attach, this.screen, this.unattended(session)));
       if (reply === null) return res.writeHead(202).end();
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
     });

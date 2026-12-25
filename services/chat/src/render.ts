@@ -25,7 +25,7 @@ export function askedLine(notice: Extract<Notice, { kind: "ticket" | "grant" }>)
 
 /** Said once when a message waits on the subscription's usage limit. */
 export function limitedLine(until: number, timezone: string): string {
-  return `The usage limit lasts until ${clock(until, timezone)}; this message runs then.`;
+  return `The usage limit lasts until ${clock(until, timezone)}, and the work goes on then.`;
 }
 
 /** When a paused bot goes on if its owner does nothing. */

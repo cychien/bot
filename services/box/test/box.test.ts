@@ -20,6 +20,7 @@ import { Journal } from "../src/journal.ts";
 import { DeskLink } from "../src/link.ts";
 import { ANSWER_MS } from "../src/modelsockets.ts";
 import { type Daemon, start } from "../src/main.ts";
+import { DECIDE } from "../src/owner.ts";
 import { type Outbound, Supervisor } from "../src/supervisor.ts";
 import { Desktop } from "../src/desktop/desktop.ts";
 import { FakeSystem } from "./desktop.ts";
@@ -122,7 +123,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze", "unattended"], harnesses: ["claude", "codex"] });
   });
 
   test("a reconnect says which settings it runs", async () => {
@@ -381,6 +382,42 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(desk.of(own.turn).map((f) => f.t), ["started", "progress", "finished"]);
     assert.equal(desk.finished(own.turn)!.reply, "the job ended");
     assert.ok(desk.finished("tg:1:9")!.seq < own.seq, "the turn that started the job ended before the job did");
+  });
+
+  test("work the owner left to the bot asks nothing, through what it starts itself and until a message takes it back", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected);
+    const session = { id: S1, fresh: true } as const;
+    const choice = { model: null, effort: null };
+    const asked = () => desk.frames.flatMap((f) => (f.t === "ask" ? [f.question] : []));
+    const run = async (turn: string, text: string, unattended?: true) => {
+      desk.send({ t: "turn", turn, session, text, choice, ...(unattended && { unattended }) });
+      await desk.until(turn, () => !!desk.finished(turn));
+    };
+    await run("c:left", "ask:A or B?", true);
+    await run("c:here", "ask:C or D?");
+    assert.deepEqual(asked(), ["C or D?"]);
+
+    const own = (n: number) => desk.frames.filter((f): f is Extract<BoxFrame, { t: "started" }> => f.t === "started" && f.own === true)[n]?.turn;
+    const asksLater = async (n: number, turn: string, unattended?: true) => {
+      await run(turn, "bgask:100:E or F?", unattended);
+      await desk.until("its own turn", () => own(n) !== undefined && !!desk.finished(own(n)!));
+    };
+    await asksLater(0, "c:job", true);
+    assert.deepEqual(asked(), ["C or D?"]);
+
+    const reads = async (turn: string, offer: string, unattended: boolean | undefined, start?: true) => {
+      desk.send({ t: "turn", turn, session, text: "stepsask:4:G or H?", choice, ...(start && { unattended: start }) });
+      await desk.until("working", () => desk.of(turn).some((f) => f.t === "progress"));
+      desk.send({ t: "steer", target: turn, session: S1, turn: offer, text: "go on", choice, ...(unattended !== undefined && { unattended }) });
+      await desk.until(turn, () => !!desk.finished(turn));
+      assert.deepEqual(desk.of(offer).map((f) => f.t), ["steered"]);
+    };
+    await reads("c:off", "c:plain", undefined, true);
+    await reads("c:hand", "c:over", true);
+    assert.deepEqual(asked(), ["C or D?"]);
+    await reads("c:auto", "c:back", false, true);
+    assert.deepEqual(asked(), ["C or D?", "G or H?"]);
   });
 
   test("on the gateway, a turn runs Claude Code with the gateway's placeholders and never the Sprite's own token", async () => {
@@ -1894,6 +1931,23 @@ describe("a conversation's harness", () => {
       ]);
       assert.doesNotMatch(JSON.stringify(seen.frames.filter((f) => f.t !== "ask")), /Which timezone/);
       assert.match(seen.frames.find((f) => f.turn === "ask" && f.t === "finished")!.reply!, /echo: ask/);
+    } finally {
+      await supervisor.shutdown();
+    }
+  });
+
+  test("has Codex decide what it asks in work the owner left to the bot, within the same turn", async () => {
+    const c = config();
+    const seen = recorder();
+    const supervisor = new Supervisor(c, Journal.open(join(c.home, "journal.jsonl")), seen.out, undefined, undefined, env());
+    try {
+      supervisor.turn({ t: "turn", turn: "c:left", session: { id: S1, fresh: true, harness: "codex" }, text: "ask-group", unattended: true });
+      await until("its end", () => seen.frames.some((f) => f.t === "finished"));
+      assert.deepEqual(seen.frames.filter((f) => f.t === "ask"), []);
+      assert.deepEqual(seen.frames.filter((f) => f.t === "finished").map((f) => [f.turn, f.reply]), [["c:left", `echo: ${DECIDE} (turn 1 of this process)`]]);
+      supervisor.turn({ t: "turn", turn: "c:stubborn", session: { id: S1, fresh: false, harness: "codex" }, text: "keeps asking", unattended: true });
+      await until("the owner hears", () => seen.frames.some((f) => f.t === "finished" && f.turn === "c:stubborn"));
+      assert.equal(seen.frames.filter((f) => f.t === "ask").length, 1);
     } finally {
       await supervisor.shutdown();
     }

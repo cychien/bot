@@ -49,6 +49,8 @@ export interface SkillEntry {
   label?: string;
   hint?: string;
   ask?: string;
+  /** A message that calls it is worked on to the end without its owner. */
+  unattended?: boolean;
 }
 
 export interface Command {

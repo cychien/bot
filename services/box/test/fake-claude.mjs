@@ -10,7 +10,8 @@
 // runs <ms>, then start a turn of their own when it ends, with the task events a real claude 2.1.286 printed, and so does
 // "bgsteps:<ms>:<turn ms>", whose own turn runs 4 commands,
 // "stream:<n>" streams its reply as n partial chunks 30 ms apart, "ask:<question>" asks the
-// owner through the box's `chat` MCP server, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes
+// owner through the box's `chat` MCP server, "stepsask:<n>:<question>" does so after the commands of "steps:<n>" and
+// "bgask:<ms>:<question>" in the turn a background job starts, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes
 // meanwhile between two of them (a slash command waits for the turn's end), "long:<ms>" runs one command that can go on in
 // the background, "both:<ms>" that and a tool that cannot, "answer first" says a long answer before it
 // works, "team" starts a subagent that talks and runs a command, "new work" calls a tool nobody has heard of, "model?"
@@ -306,14 +307,25 @@ async function work(message) {
     result("list_settings " + (performance.now() - started));
     return;
   }
-  if (text.startsWith("ask:")) {
+  async function ask(question) {
     const chat = JSON.parse(flag("--mcp-config")).mcpServers.chat;
     const authorization = chat.headers.Authorization.replace("${BOX_CHAT_SECRET}", process.env.BOX_CHAT_SECRET ?? "");
-    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_user", arguments: { question: text.slice(4), options: ["Yes", "No"], screen: false } } };
+    const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "ask_user", arguments: { question, options: ["Yes", "No"], screen: false } } };
     const res = await fetch(chat.url, { method: "POST", headers: { "content-type": "application/json", authorization }, body: JSON.stringify(call) });
     const reply = await res.json();
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "mcp__chat__ask_user", input: call.params.arguments }] } });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: reply.result.content[0].text }] } });
+  }
+  if (text.startsWith("ask:")) await ask(text.slice(4));
+  if (text.startsWith("stepsask:")) {
+    const [, n, question] = text.split(":");
+    text = await steps(Number(n), text);
+    await ask(question);
+  }
+  if (text.startsWith("bgask:")) {
+    const [, ms, question] = text.split(":");
+    out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "the job" }] });
+    setTimeout(() => ownTurn("b1", async () => ask(question).then(() => "the job ended")), Number(ms));
   }
   if (text.startsWith("bgsteps:")) {
     out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "the job" }] });

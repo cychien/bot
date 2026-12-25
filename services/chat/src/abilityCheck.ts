@@ -23,6 +23,7 @@ export function checkManifest(value: unknown, views: Readonly<Record<string, unk
   const connectors = new Set((m.requires.connectors ?? []).map((c) => c.id));
   const skills = new Set(m.skills.map((s) => skillName(s.use)));
   const manual = new Set(m.skills.filter((s) => s.invoke === "manual").map((s) => skillName(s.use)));
+  for (const s of m.skills) if (s.unattended && s.invoke !== "manual") problems.push(`skills: "${skillName(s.use)}" is unattended, which only the owner's own command can ask for`);
   const command = (where: string, id: string | undefined, param?: string) => {
     if (id === undefined) return;
     if (!commands[id]) problems.push(`${where}: no command "${id}"; declare it under commands`);

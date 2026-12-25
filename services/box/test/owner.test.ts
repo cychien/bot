@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { attachFile, sendFile } from "../src/artifacts.ts";
 import type { Page } from "../src/desktop/chrome.ts";
 import type { Way } from "../src/desktop/visits.ts";
-import { OwnerTools, type Screen, TOOLS, answer } from "../src/owner.ts";
+import { type OwnerFrame, OwnerTools, type Screen, TOOLS, answer } from "../src/owner.ts";
 
 const S = "0d7f3a52-6a8e-4c0b-9b0e-2f5d1c3e4a6b";
 
@@ -54,6 +54,20 @@ test("ask_user carries what the owner needs to know to answer, and says when it 
     [true, "context takes at most 8000 characters. Keep what the owner needs to answer."],
   ]);
   assert.equal(frames.length, 2);
+});
+
+test("work the owner left to the bot asks them only for a step nobody else can take", () => {
+  const told: string[] = [];
+  const tell = (frame: OwnerFrame) => told.push(frame.t === "ask" ? frame.question : frame.text);
+  const call = (name: string, args: object) =>
+    (answer({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, S, () => "turn-1", tell, undefined, undefined, true) as { result: { isError?: boolean; content: { text: string }[] } }).result;
+  const refused = call("ask_user", { question: "Tabs or spaces?", options: ["Tabs", "Spaces"], screen: false });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0]!.text, /^Nothing was asked\. .* decide it yourself/);
+  call("ask_user", { question: "Sign in?", screen: true });
+  call("ask_user", { question: "Pay?", screen: false, onOwnersComputer: true });
+  call("notify_user", { message: "Add the key." });
+  assert.deepEqual(told, ["Sign in?", "Pay?", "Add the key."]);
 });
 
 test("notify_user sends a note and lets the bot go on; a bad call or no running turn is an error to the bot", () => {

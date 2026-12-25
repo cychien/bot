@@ -98,6 +98,8 @@ export interface Turn {
   inbox?: boolean;
   /** The chat its routine belongs to, which is told this turn's reply too. */
   reportTo?: TabId;
+  /** The owner's message that asked for this work to be finished without them. */
+  unattended?: TurnId;
   id: TurnId;
   /** The turn whose work this one does: itself, or the one that asked for the connection it carries on after. */
   origin: TurnId;

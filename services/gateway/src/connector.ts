@@ -60,16 +60,26 @@ export interface Triggered {
   privateNote: string | null;
 }
 
-export type CodingEvent = { repo: string; number: number; head: string } & (
-  | { type: "active" | "merged" | "closed" }
-  | { type: "blocked"; reason: "parent closed without merging" | "automatic repairs need review" }
+export type CodingEvent = {
+  repo: string; number: number; head: string;
+  /** The owner's message that asked for `/auto`, when this pull request comes from one. */
+  unattended?: string;
+} & (
+  | { type: "active" }
+  | { type: "merged" | "closed" }
+  /** `reason`: what holds it up that the bot cannot mend, in words for the owner. */
+  | { type: "blocked"; reason: string }
   | { type: "repair"; id: string; reasons: string[] }
 );
 
 /** Implemented by chat's `ChatRpc`. The gateway answers the provider's webhook before this resolves, and decides
  * nothing about rules or who may ask: the Desk does, from its own record of the bot's connections. */
 export interface EventSink {
-  coding(account: AccountId, bot: BotId, event: CodingEvent): Promise<boolean>;
+  /** False when the bot does not take it: Coding or GitHub is off, it waits for the owner's answer there, or the owner
+   * stopped its last repair of this commit. "busy" while it still works on a repair of this pull request. */
+  coding(account: AccountId, bot: BotId, event: CodingEvent): Promise<boolean | "busy">;
+  /** The owner's message that asked for `/auto` in what `session` last worked on, or null. */
+  unattended(account: AccountId, bot: BotId, session: string): Promise<string | null>;
   trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]>;
 }
 

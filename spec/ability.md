@@ -204,6 +204,7 @@ A package can keep internal guides in its own directory. Only entries in the man
 - `invoke: "manual"` gives the owner a command. Library skills run from `~/.agents/manual/<name>/`. Package skills run from `~/.agents/abilities/<id>/package/skills/<name>/`, so references to private siblings resolve within the package. Box points the harness to the selected `SKILL.md` when the owner types the command.
 - `invoke: "auto"` puts a library skill with the bot's other skills. Without `invoke`, a library skill with `disable-model-invocation: true` is manual and any other is automatic.
 - A manual entry with a `label` appears in the composer's `/` menu. Keep the label short. The menu uses `hint` when supplied, and actions can use `ask` to request input. The owner can search for a command by ability name.
+- A manual entry with `unattended: true` hands the work of the owner's message over to the bot. It counts anywhere in the message, next to another command as well, and `/<name> off` takes it back. The Desk marks the turn and those that carry it on, `ask_user` tells the bot to decide itself, and the ability finishes without the owner. The Desk offers the entry, and puts it in the bot's settings, only when the machine's box knows such turns.
 - Bot info credits library skills to the ability. Package commands stay out of the standalone Skills list. An owner's skill of the same name takes precedence.
 
 ## Commands

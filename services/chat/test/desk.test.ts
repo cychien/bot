@@ -291,7 +291,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "handoff_through", "steer_target", "send_now", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping", "report_to", "tell"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "unattended", "handoff_through", "steer_target", "send_now", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping", "report_to", "tell"]);
       expect(sql.exec("SELECT id, session, state, silent_completion, alert FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent", silent_completion: 0, alert: null }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
@@ -752,7 +752,7 @@ describe("turns", () => {
     await ask(box, "two");
     await ask(box, "three", await newSession());
     expect(box.turns()).toHaveLength(1);
-    expect(notes()).toEqual(["The usage limit lasts until Dec 7 11:00; this message runs then."]);
+    expect(notes()).toEqual(["The usage limit lasts until Dec 7 11:00, and the work goes on then."]);
     await tick(until - now());
     expect(box.turns().map((x) => x.text)).toEqual(["one", "two", "three"]);
   });

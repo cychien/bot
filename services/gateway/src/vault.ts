@@ -350,6 +350,10 @@ export class Vault extends DurableObject<Env> {
     return this.pulls.automatic(bot, slug, number, head);
   }
 
+  unattendedPull(bot: BotId, slug: string, number: number) {
+    return this.pulls.unattended(bot, slug, number);
+  }
+
   async trackPull(publication: Publication, revise: boolean, pending: boolean) {
     const login = this.github().login(publication.bot);
     if (!login) return "Reconnect this GitHub installation.";

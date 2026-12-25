@@ -1,6 +1,6 @@
 # Coding
 
-The owner enables Coding on one bot. Ask for work in ordinary language. Type `/coding` in the composer to find `/feature`, `/architect`, `/bug-fix`, `/review`, `/verify`, `/preview` and `/pull-request`. The guides run inside the package. The setup, blast-radius and follow-up guides stay private. Coding adds no hooks. Box links the package and writes the effective review setting under `~/.agents/abilities/coding/`. The same short instruction points each harness to the [guides](skills/). Updating from v3 retires the managed gh launcher and drops only the library selections the ability installed.
+The owner enables Coding on one bot. Ask for work in ordinary language. Type `/coding` in the composer to find `/feature`, `/architect`, `/bug-fix`, `/review`, `/verify`, `/preview`, `/pull-request` and `/auto`. The guides run inside the package. The setup, blast-radius and follow-up guides stay private. Coding adds no hooks. Box links the package and writes the effective review setting under `~/.agents/abilities/coding/`. The same short instruction points each harness to the [guides](skills/). Updating from v3 retires the managed gh launcher and drops only the library selections the ability installed.
 
 ## Connecting a repository
 
@@ -36,11 +36,23 @@ On private repositories where Gateway manages merging, it waits at least one min
 
 Signed webhooks wake Gateway for tracked PRs. A periodic check catches missed status changes. It checks the current GitHub access, active ability, app author, branch, mode and SHA. A new commit needs publication and fresh approval where required. Disabling Coding stops follow-ups. GitHub can still complete auto-merge already enabled there.
 
-Failing checks, merge conflicts, outdated branches, changes requested and comments on the PR or diff can start an ordinary bot turn in a conversation for this PR. Comments must come from the owner or a human GitHub identifies as an owner, member or collaborator. No comment or log text goes into the trigger. The [follow-up guide](skills/follow-up/SKILL.md) covers investigation, testing and republishing. Duplicate events coalesce. Repeated CI failures on one head trigger once. After three automatic attempts the bot flags the PR for attention until new trusted feedback arrives.
+Gateway merges the default branch into an outdated PR itself, except where a preview shows the published commit. An approval of that commit stays valid for the merges Gateway makes on top of it. Failing or cancelled checks, merge conflicts, changes requested and comments on the PR or diff can start an ordinary bot turn in a conversation for this PR, and so can an update GitHub refuses. Comments must come from the owner or a human GitHub identifies as an owner, member or collaborator. No comment or log text goes into the trigger. The [follow-up guide](skills/follow-up/SKILL.md) covers investigation, testing and republishing. Duplicate events coalesce, and nothing new starts while the bot still works on the PR. When a repair leaves the same failure on the same commit, Gateway asks again after ten minutes, unless the bot told the owner what it needs or the owner stopped it. After three repairs the bot flags the PR for attention until new trusted feedback arrives.
 
 For a stack, publish the parent first, branch from its head and pass `--base parent-branch` for the child. Only the same bot's tracked PRs qualify. After the parent merges, Gateway retargets the next layer to the default branch and applies that layer's own checks and review requirement. If the parent closes without merging, the child stops.
 
 Box checks tracked previews once a minute while awake, including after wake. A closed PR, merged or abandoned, releases the preview service, files and port. An unavailable GitHub connection leaves the preview for the next check. Uninstall removes Coding previews independently of PR state.
+
+## Finishing without the owner
+
+`/auto` anywhere in the owner's message hands that work over: the bot builds it, publishes, repairs what CI finds and merges, and the owner hears once it has merged. `/auto off` takes it back. The [guide](skills/auto/SKILL.md) covers the bot's side. The rest does not depend on the bot:
+
+- The Desk marks the turn from the owner's own message. Turns that carry the work on inherit the mark: background work, an answer to what that turn asked, and every repair of its PRs. A routine, an event or the bot itself cannot set it. The publisher names its session, and Gateway asks the Desk whether that session is marked.
+- Its PRs skip the review preference and can release an earlier hold of the same PR. A change to workflows, to preview or merge settings, or to a path the repository itself wants reviewed still waits for the owner's approval.
+- `ask_user` answers that the bot decides itself, except for a step on a screen that only the owner can take. A question Codex asks by itself gets the same answer.
+- When the usage limit, the model or the machine cuts a turn short, the next turn goes on with the work: after the limit once it is over, after anything else at once and at most three times in a row. Then the owner hears of it.
+- Gateway asks for up to ten repairs instead of three. It tells the owner in the conversation where they asked, once per reason, when those run out, when a PR waits for their approval, and when one has stood still for two hours.
+
+The machine's box has to know such turns. Until it is updated, the Desk leaves `/auto` out of the composer and out of the bot's settings.
 
 ## Rollout
 

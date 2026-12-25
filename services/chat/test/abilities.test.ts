@@ -11,6 +11,8 @@ import { Desk, desk } from "../src/desk";
 import { Box, call, fakeWorld, reset, tick } from "./harness";
 
 const CODING_INSTALL = installOf(catalog().get("coding")!);
+/** What a box gets that knows nothing of work its owner leaves to the bot. */
+const ATTENDED_INSTALL = installOf(catalog().get("coding")!, {}, false);
 
 const CODING_VIEW = {
   id: "coding",
@@ -171,8 +173,9 @@ describe("installing an ability", () => {
     expect(added.body.abilities!.map((a) => [a.id, a.installed, a.setup!.steps[0]!.rows[0]!.state])).toEqual([["coding", CODING_INSTALL.version, "todo"]]);
     expect(added.body.history[0]).toMatchObject({ kind: "ability", key: "coding", added: true, author: "user" });
     const bundle = await pulled();
-    expect(bundle.abilities).toEqual([CODING_INSTALL]);
-    const names = ["feature", "architect", "bug-fix", "review", "verify", "pull-request", "preview"];
+    expect(bundle.abilities).toEqual([ATTENDED_INSTALL]);
+    const names = ["feature", "architect", "bug-fix", "review", "verify", "pull-request", "auto", "preview"];
+    expect(ATTENDED_INSTALL.skills.map(s => s.use)).toEqual(names.filter(name => name !== "auto").map(name => `./skills/${name}`));
     expect(CODING_INSTALL.skills.map(s => s.use)).toEqual(names.map(name => `./skills/${name}`));
     const offers = (enabled: boolean) => composerFor(new Map([["coding", { version: CODING_INSTALL.version, enabled }]])).skills;
     expect(offers(true)).toEqual(names.map(name => expect.objectContaining({ name, group: "Coding", label: expect.any(String) })));
@@ -188,7 +191,7 @@ describe("installing an ability", () => {
 
     const undone = await change({ op: "undo", id: removed.body.history[0]!.id });
     expect(undone.body.abilities!.map((a) => a.installed)).toEqual([CODING_INSTALL.version]);
-    expect((await pulled()).abilities).toEqual([CODING_INSTALL]);
+    expect((await pulled()).abilities).toEqual([ATTENDED_INSTALL]);
   });
 
   it("reads by the ability's name in a change's title", () => {

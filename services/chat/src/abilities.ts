@@ -107,6 +107,7 @@ export interface ManualSkill {
   label: string;
   hint: string;
   ask: string | null;
+  unattended?: true;
 }
 
 export interface ComposerOffers {
@@ -144,7 +145,10 @@ function boxCommand(m: AbilityManifest, id: string | undefined): BoxCommand | nu
 }
 
 /** `config` is what the owner set on this bot; each step's `when` is decided on it here. */
-export function installOf(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>> = {}): AbilityInstall {
+/** `unattended`: whether the bot's box knows a turn that goes on without the owner. Only such a box has these skills. */
+const skillsFor = (m: AbilityManifest, unattended: boolean) => m.skills.filter((s) => unattended || !s.unattended);
+
+export function installOf(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>> = {}, unattended = true): AbilityInstall {
   const commands = m.commands ?? {};
   const state = { config: configValues(m, config) };
   const machine = m.setup.flatMap((step) =>
@@ -169,7 +173,7 @@ export function installOf(m: AbilityManifest, config: Readonly<Record<string, Co
     };
   });
   const targets = Object.fromEntries(Object.entries(m.targets ?? {}).map(([name, t]) => [name, boxCommand(m, t.find)!]));
-  return { id: m.id, version: m.version, package: `abilities/${m.id}`, config: state.config, skills: m.skills, machine, steps, targets };
+  return { id: m.id, version: m.version, package: `abilities/${m.id}`, config: state.config, skills: skillsFor(m, unattended), machine, steps, targets };
 }
 
 /** A config field's value, checked against its type, or why it cannot be one. */
@@ -316,10 +320,10 @@ export function missingConnectors(manifest: AbilityManifest, providers: readonly
 
 /** The manual skills an ability names with a label. A bundle's skills are known only on the machine, which offers
  * them in the composer's / menu with every other skill it holds. */
-const manualSkills = (m: AbilityManifest): ManualSkill[] =>
-  m.skills
+const manualSkills = (m: AbilityManifest, unattended = true): ManualSkill[] =>
+  skillsFor(m, unattended)
     .filter((s) => s.invoke === "manual" && s.label !== undefined)
-    .map((s) => ({ name: skillName(s.use), group: m.name, label: s.label!, hint: s.hint ?? "", ask: s.ask ?? null }));
+    .map((s) => ({ name: skillName(s.use), group: m.name, label: s.label!, hint: s.hint ?? "", ask: s.ask ?? null, ...(s.unattended && { unattended: true }) }));
 
 /** The actions whose condition holds on the bot's config, in the shapes a device can carry out. */
 function actionViews(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>>): ActionView[] {
@@ -340,14 +344,14 @@ export function activeManifest(id: string, installation: Installed): AbilityMani
   return catalog().get(id);
 }
 
-export function composerFor(installed: ReadonlyMap<string, Installed>): ComposerOffers {
+export function composerFor(installed: ReadonlyMap<string, Installed>, unattended = true): ComposerOffers {
   const offers: ComposerOffers = { active: [], actions: [], skills: [] };
   for (const [id, item] of installed) {
     const m = activeManifest(id, item);
     if (!m) continue;
     offers.active.push(id);
     offers.actions.push(...actionViews(m, item.config ?? {}).filter((a) => a.where.includes("composer")));
-    offers.skills.push(...manualSkills(m));
+    offers.skills.push(...manualSkills(m, unattended));
   }
   return offers;
 }

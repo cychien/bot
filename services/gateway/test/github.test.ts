@@ -18,6 +18,9 @@ type Sent = { url: string; method: string; auth: string | null; body: string };
 let sent: Sent[] = [];
 let triggered: ConnectorEvent[][] = [];
 let notices: CodingEvent[] = [];
+let busy = false;
+let taken = true;
+let asks: Record<string, string> = {};
 const live = () => ({
   node_id: "pr12", body: `<!-- bucky:coding ${mode} -->`, user: { type: "Bot", login: "bucky-dev[bot]" }, state: "open",
   head: { sha: head, ref: "topic", repo: { id: 501 } }, base: { ref: "main", repo: { id: 501, default_branch: "main" } },
@@ -112,6 +115,9 @@ beforeEach(async () => {
   codingApi = undefined;
   sent = [];
   notices = [];
+  busy = false;
+  taken = true;
+  asks = {};
   triggered = [];
   userRepos = visible();
   repositoryStatus = 200;
@@ -119,9 +125,12 @@ beforeEach(async () => {
     connectionChanged: async () => {},
     coding: async (_account: string, bot: string, event: CodingEvent) => {
       if (bot !== "garden") return false;
-      if (event.type !== "active") notices.push(event);
+      if (event.type === "active") return busy ? "busy" : true;
+      if (event.type === "repair" && !taken) return false;
+      notices.push(event);
       return true;
     },
+    unattended: async (_account: string, bot: string, session: string) => (bot === "garden" ? asks[session] : null) ?? null,
     trigger: async (_account: string, events: ConnectorEvent[]) => {
       triggered.push(events);
       return events.map((e) => ({ event: e.id, runs: 1, privateNote: null }));
@@ -132,7 +141,7 @@ beforeEach(async () => {
   Object.assign(env, { GITHUB_APP_PRIVATE_KEY: appKeyPem, GITHUB_APP_SLUG: "bucky-dev", GITHUB_CLIENT_ID: "Iv1.client", GITHUB_CLIENT_SECRET: "client-secret" });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = input instanceof Request ? input : new Request(String(input), init);
-    if (!/^https:\/\/(github\.com|api\.github\.com)\//.test(request.url)) return realFetch(input, init);
+    if (!/^https:\/\/(github\.com|api\.github\.com|logs\.example)\//.test(request.url)) return realFetch(input, init);
     const one: Sent = { url: request.url, method: request.method, auth: request.headers.get("authorization"), body: request.body ? await request.text() : "" };
     sent.push(one);
     return fakeGithub(one);
@@ -414,6 +423,53 @@ const PULL = {
   installation: { id: 77 },
 };
 
+describe("what Actions keeps outside GitHub's API", () => {
+  const signed = "https://logs.example/job-77?sig=secret";
+
+  async function setup(location: string | null = signed) {
+    const session = await ledger(env).createClientSession("phone");
+    const headers = { authorization: "Bearer " + (await botToken("garden")) };
+    await installed();
+    await rpc.githubAttach(session, "garden", 77, [{ id: 501, access: "read" }]);
+    codingApi = ({ url }) => {
+      if (url === signed) return new Response("2093-12-07T01:00:00.0000000Z ##[error]expected 1, got 2\n", { headers: { "content-type": "text/plain" } });
+      if (/\/actions\/|\/contents\//.test(url)) return new Response(null, { status: 302, headers: location ? { location } : {} });
+      return undefined;
+    };
+    return (path: string, init: RequestInit = {}) => gateway("/github/api/repos/cychien/garden" + path, { headers, ...init });
+  }
+
+  it.each(["/actions/jobs/77/logs", "/actions/runs/7/logs", "/actions/runs/7/attempts/2/logs", "/actions/artifacts/9/zip"])("hands the bot %s without its token reaching the other host", async (path) => {
+    const api = await setup();
+    const response = await api(path);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("##[error]expected 1, got 2");
+    expect(response.headers.get("location")).toBeNull();
+    const asked = sent.filter((c) => c.url === signed);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.auth).toBeNull();
+  });
+
+  it("follows no other redirect, and none to a plain address", async () => {
+    const api = await setup();
+    expect((await api("/contents/README.md")).status).toBe(502);
+    expect(sent.some((c) => c.url === signed)).toBe(false);
+    const plain = await setup("http://logs.example/job-77");
+    expect((await plain("/actions/jobs/77/logs")).status).toBe(502);
+    const none = await setup(null);
+    expect((await none("/actions/jobs/77/logs")).status).toBe(502);
+  });
+
+  it("says so when the download itself fails", async () => {
+    const api = await setup();
+    const answer = codingApi!;
+    codingApi = (one) => (one.url === signed ? new Response("expired", { status: 403 }) : answer(one));
+    const response = await api("/actions/jobs/77/logs");
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ message: "GitHub did not hand out this download. Try again." });
+  });
+});
+
 describe("GitHub events, to the bots whose connection grants the repository", () => {
   it("keeps what a rule matches and a run reads, and drops what no rule takes", () => {
     expect(githubHappening("issues", ISSUE)).toEqual({
@@ -625,7 +681,7 @@ describe("Coding auto-merge", () => {
     expect(JSON.parse(merges[0]!.body)).toEqual({ sha: head, merge_method: "merge" });
   });
 
-  it("dispatches failing CI once without merging a private PR", async () => {
+  it("dispatches failing CI without merging a private PR", async () => {
     const { publish } = await setup();
     const { ci } = privateRepository();
     ci.check_runs[0] = { name: "test", status: "completed", conclusion: "failure" };
@@ -717,7 +773,12 @@ describe("Coding auto-merge", () => {
         if (one.method === "PATCH") base = JSON.parse(one.body).base;
         return Response.json({ ...pull, node_id: "pr13", base: { ...pull.base, ref: base, sha: baseSha }, head: { ...pull.head, ref: "layer", sha: childHead } });
       }
-      if (one.url.includes(`/compare/${baseSha}...${childHead}`)) return Response.json({ behind_by: outcome === "squashed" ? 1 : 0 });
+      if (one.url.includes(`/compare/${baseSha}...`)) return Response.json({ behind_by: outcome === "squashed" && childHead[0] === "b" ? 1 : 0 });
+      if (one.url.endsWith("/merges")) {
+        const parents = [{ sha: childHead }, { sha: baseSha }];
+        childHead = "d".repeat(40);
+        return Response.json({ sha: childHead, parents }, { status: 201 });
+      }
       return undefined;
     };
     const child = () => publish({ number: 13, parent: base === "main" ? undefined : 12, head: childHead });
@@ -741,10 +802,10 @@ describe("Coding auto-merge", () => {
     expect(notices).toContainEqual({ type: "merged", repo, number: 12, head });
     if (outcome === "squashed") {
       expect(armed()).toEqual(["pr12"]);
-      expect(notices).toContainEqual(expect.objectContaining({ type: "repair", number: 13, reasons: ["outdated branch"] }));
-      childHead = "d".repeat(40);
-      expect(await (await child()).json()).toEqual({ state: "armed" });
+      expect(JSON.parse(sent.find((c) => c.url.endsWith("/merges"))!.body)).toEqual({ base: "layer", head: "main" });
+      await run();
     }
+    expect(notices).not.toContainEqual(expect.objectContaining({ type: "repair" }));
     expect(armed()).toEqual(["pr12", "pr13"]);
     expect(JSON.parse(sent.filter(c => c.url.endsWith("/graphql")).at(-1)!.body).variables.head).toBe(childHead);
   });
@@ -824,6 +885,254 @@ describe("Coding auto-merge", () => {
     }
     expect(notices).toEqual([expect.objectContaining({ type: "repair", reasons: ["merge conflict"] })]);
     expect(sent.some(c => c.url.endsWith("/graphql"))).toBe(false);
+  });
+
+  /** A branch that the default branch moved past, and what GitHub answers when Bucky merges it. */
+  function outdated(merge: (at: string) => Response) {
+    const pr = { sha: head, state: "behind", ci: "success", reviews: [] as object[], armed: false };
+    codingApi = (c) => {
+      if (c.url.endsWith("/pulls/12")) return Response.json({ ...live(), mergeable_state: pr.state, head: { ...live().head, sha: pr.sha }, auto_merge: pr.armed ? {} : null });
+      if (c.url.endsWith("/status")) return Response.json({ state: pr.ci });
+      if (c.url.includes("/reviews?")) return Response.json(pr.reviews);
+      if (c.url.endsWith("/graphql")) pr.armed = true;
+      if (c.url.endsWith("/merges")) return merge(pr.sha);
+      return undefined;
+    };
+    return pr;
+  }
+  const merges = () => sent.filter((c) => c.url.endsWith("/merges"));
+  const graphql = () => sent.filter((c) => c.url.endsWith("/graphql")).map((c) => JSON.parse(c.body).variables.head);
+  const updated = "e".repeat(40);
+  const merged = (parent: string) => Response.json({ sha: updated, parents: [{ sha: parent }, { sha: "f".repeat(40) }] }, { status: 201 });
+
+  it("brings an outdated branch up to date itself, without a repair, and follows the new commit", async () => {
+    const { publish } = await setup();
+    const pr = outdated((at) => {
+      Object.assign(pr, { sha: updated, state: "blocked" });
+      return merged(at);
+    });
+    expect(await (await publish()).json()).toEqual({ state: "updating" });
+    await run();
+    expect(merges().map((c) => [c.auth, JSON.parse(c.body)])).toEqual([["Bearer ghs_501_write", { base: "topic", head: "main" }]]);
+    expect(graphql()).toEqual([]);
+    await run();
+    expect(graphql()).toEqual([updated]);
+    expect(notices).toEqual([]);
+    for (const sha of [head, updated]) expect(await rpc.githubAutoMerge(FOUNDER, "garden" as BotId, repo, 12, sha)).toBe(true);
+    pr.ci = "failure";
+    clock += 600_000;
+    await run();
+    expect(notices).toEqual([expect.objectContaining({ type: "repair", head: updated, reasons: ["failed CI"] })]);
+  });
+
+  it.each([[409, "merge conflict"], [403, "outdated branch"]])("asks the bot when GitHub answers its update with %s", async (status, reason) => {
+    const { publish } = await setup();
+    outdated(() => Response.json({ message: "no" }, { status }));
+    await publish();
+    await run();
+    expect(notices).toEqual([expect.objectContaining({ type: "repair", head, reasons: [reason] })]);
+  });
+
+  it("leaves the branch alone while the bot works on it or its checks failed", async () => {
+    const { publish } = await setup();
+    const pr = outdated(merged);
+    await publish();
+    busy = true;
+    await run();
+    expect([merges(), notices]).toEqual([[], []]);
+    busy = false;
+    pr.ci = "failure";
+    clock += 60_000;
+    await run();
+    expect(merges()).toEqual([]);
+    expect(notices).toEqual([expect.objectContaining({ reasons: ["outdated branch", "failed CI"] })]);
+  });
+
+  it("does not follow a merge made on a commit that nobody published", async () => {
+    const { publish } = await setup();
+    const pr = outdated(() => {
+      Object.assign(pr, { sha: updated, state: "blocked" });
+      return merged("9".repeat(40));
+    });
+    await publish();
+    await run();
+    clock += 600_000;
+    await run();
+    expect(graphql()).toEqual([]);
+    expect(notices).toEqual([]);
+  });
+
+  it("keeps the owner's approval through its own update, and leaves a preview to the bot", async () => {
+    const { publish } = await setup();
+    mode = "review";
+    const pr = outdated((at) => {
+      Object.assign(pr, { sha: updated, state: "clean" });
+      return merged(at);
+    });
+    await publish({ review: true });
+    pr.reviews.push({ user: { login: "cychien" }, state: "APPROVED", commit_id: head });
+    await run();
+    await run();
+    expect(JSON.parse(sent.find((c) => c.url.endsWith("/merge"))!.body)).toEqual({ sha: updated, merge_method: "squash" });
+    expect(notices).toEqual([]);
+  });
+
+  it("asks again when a repair left the failure as it was, not while the bot is at it, and tells the owner once", async () => {
+    const { publish } = await setup();
+    codingApi = (c) => (c.url.endsWith("/status") ? Response.json({ state: "failure" }) : undefined);
+    await publish();
+    const look = async (minutes: number) => {
+      clock += minutes * 60_000;
+      await deliver("check_run", { action: "completed", check_run: { head_sha: head } });
+      await run();
+      return notices.length;
+    };
+    expect(await look(0)).toBe(1);
+    expect(await look(5)).toBe(1);
+    busy = true;
+    expect(await look(10)).toBe(1);
+    busy = false;
+    expect(await look(1)).toBe(2);
+    taken = false;
+    expect(await look(20)).toBe(2);
+    taken = true;
+    expect(await look(1)).toBe(3);
+    expect(await look(11)).toBe(4);
+    for (let i = 0; i < 3; i++) await look(20);
+    expect(notices.map((n) => (n.type === "blocked" ? n.reason : n.type))).toEqual(["repair", "repair", "repair", "failed CI after 3 repairs"]);
+    const ids = notices.flatMap((n) => (n.type === "repair" ? [n.id] : []));
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("asks for feedback that came while the bot worked, on the commit it published meanwhile", async () => {
+    const { publish } = await setup();
+    let sha = head;
+    codingApi = (c) => (c.url.endsWith("/pulls/12") ? Response.json({ ...live(), head: { ...live().head, sha } }) : undefined);
+    await publish();
+    busy = true;
+    await deliver("issue_comment", { action: "created", issue: { number: 12, pull_request: {} }, comment: { body: "Make it darker" }, sender: { login: "cychien", type: "User" } }, "comment");
+    await run();
+    expect(notices).toEqual([]);
+    sha = "b".repeat(40);
+    await publish({ head: sha });
+    busy = false;
+    clock += 60_000;
+    await run();
+    expect(notices).toEqual([{ type: "repair", id: "comment", reasons: ["review feedback"], repo, number: 12, head: sha }]);
+    clock += 600_000;
+    await run();
+    expect(notices).toHaveLength(1);
+  });
+
+  describe("a pull request the owner asked to finish without them", () => {
+    const unattended = "c:owner-1";
+    const terms = async (token: string, search: string) =>
+      (await gateway("/github/auto-merge?" + search, { headers: { authorization: "Bearer " + token } })).json();
+    const reasons = () => notices.map((n) => (n.type === "blocked" ? n.reason : n.type));
+
+    it("takes the Desk's word for which session was asked, and the pull request keeps it", async () => {
+      const { publish, token } = await setup();
+      asks = { s1: unattended };
+      const about = `repo=${repo}&number=12`;
+      expect(await terms(token, about + "&session=s1")).toEqual({ unattended: true });
+      expect(await terms(token, about + "&session=s2")).toEqual({ unattended: false });
+      expect(await terms(await botToken("other"), about + "&session=s1")).toEqual({ unattended: false });
+      expect((await gateway("/github/auto-merge?" + about, {})).status).toBe(401);
+      await publish({ session: "s1" });
+      expect(await terms(token, about + "&session=s2")).toEqual({ unattended: true });
+      codingApi = (c) => (c.url.endsWith("/status") ? Response.json({ state: "failure" }) : undefined);
+      await run();
+      expect(notices).toEqual([expect.objectContaining({ type: "repair", unattended })]);
+    });
+
+    it("gets ten repairs across its commits, and a new request starts over", async () => {
+      const { publish } = await setup();
+      asks = { s1: unattended, s2: "c:owner-2" };
+      let sha = head;
+      codingApi = (c) => {
+        if (c.url.endsWith("/status")) return Response.json({ state: "failure" });
+        if (c.url.endsWith("/pulls/12")) return Response.json({ ...live(), head: { ...live().head, sha } });
+        return undefined;
+      };
+      for (let i = 0; i < 12; i++) {
+        sha = i.toString(16).repeat(40);
+        await publish({ head: sha, session: "s1" });
+        await run();
+      }
+      expect(reasons()).toEqual([...Array(10).fill("repair"), "failed CI after 10 repairs", "failed CI after 10 repairs"]);
+      notices = [];
+      await publish({ head: sha, session: "s2" });
+      clock += 600_000;
+      await run();
+      expect(notices).toEqual([expect.objectContaining({ type: "repair", unattended: "c:owner-2" })]);
+    });
+
+    it("tells the owner once why one waits for their approval all the same", async () => {
+      const { publish } = await setup();
+      asks = { s1: unattended };
+      mode = "review";
+      const held = "it changes how this repository merges";
+      await publish({ review: true, session: "s1", held });
+      await run();
+      clock += 600_000;
+      await run();
+      await publish({ review: true, session: "s1", held });
+      await run();
+      expect(notices).toEqual([expect.objectContaining({ type: "blocked", reason: `waits for your approval: ${held}`, unattended })]);
+    });
+
+    it("releases one that waited for approval, which nothing else can, until the owner wants to look again", async () => {
+      const { publish, token } = await setup();
+      mode = "review";
+      await publish({ review: true });
+      mode = "auto";
+      expect((await publish({ session: "s1" })).status).toBe(409);
+      asks = { s1: unattended };
+      expect(await (await publish({ session: "s1" })).json()).toEqual({ state: "armed" });
+      mode = "review";
+      await publish({ review: true });
+      expect(await terms(token, `repo=${repo}&number=12`)).toEqual({ unattended: false });
+      expect(notices).toEqual([]);
+    });
+
+    it.each([
+      ["checks that never finish", { ci: "pending", total: 1 }, 120, "its checks have not finished: build"],
+      ["an approval the repository requires", { ci: "success", merge: "blocked" }, 10, "GitHub requires something more before it merges, such as a review"],
+      ["a head that somebody else pushed", { ci: "success", sha: "7".repeat(40) }, 120, "it changed on GitHub since the bot published it"],
+    ])("tells the owner once about %s", async (_name, state, minutes, reason) => {
+      const { publish } = await setup();
+      asks = { s1: unattended };
+      let published = false;
+      codingApi = (c) => {
+        if (c.url.endsWith("/status")) return Response.json({ state: state.ci, total_count: "total" in state ? 1 : 0, statuses: [{ context: "build", state: state.ci }] });
+        if (c.url.endsWith("/pulls/12") && published) {
+          return Response.json({ ...live(), auto_merge: {}, mergeable_state: "merge" in state ? state.merge : "clean", head: { ...live().head, sha: "sha" in state ? state.sha : head } });
+        }
+        return undefined;
+      };
+      await publish({ session: "s1" });
+      published = true;
+      for (let at = 0; at < minutes; at += 10) await run().then(() => { clock += 600_000; });
+      expect(reasons()).toEqual([]);
+      busy = true;
+      await run();
+      expect(reasons()).toEqual([]);
+      busy = false;
+      for (let i = 0; i < 3; i++) await run().then(() => { clock += 600_000; });
+      expect(reasons()).toEqual([reason]);
+    });
+  });
+
+  it.each([
+    ["that nothing ran again", [{ name: "build", conclusion: "cancelled" }], ["repair"]],
+    ["that a newer run replaced", [{ name: "build", conclusion: "cancelled" }, { name: "build", conclusion: "success" }], []],
+    ["while others still run", [{ name: "build", conclusion: "cancelled" }, { name: "e2e", status: "in_progress", conclusion: null }], []],
+  ])("a cancelled check %s", async (_name, check_runs, expected) => {
+    const { publish } = await setup();
+    codingApi = (c) => (c.url.includes("/check-runs?") ? Response.json({ check_runs }) : undefined);
+    await publish();
+    await run();
+    expect(notices.map((n) => n.type)).toEqual(expected);
   });
 
   it("never arms a different head, an unconnected repo or a held PR even if clean", async () => {

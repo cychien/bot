@@ -56,17 +56,29 @@ function git(...args: string[]) {
   return execFileSync("git", args, { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
-function repositoryReview(repoDir: string, remote: string, base: string, policyBranch?: string) {
+function contains(commit: string, ancestor: string) {
+  try {
+    git("merge-base", "--is-ancestor", ancestor, commit);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Why the repository itself wants its owner's approval of this change, or null. */
+function repositoryReview(repoDir: string, remote: string, base: string, policyBranch?: string): string | null {
   if (policyBranch) git("fetch", "--no-tags", remote, `refs/heads/${policyBranch}`);
   const files = git("diff", "--name-only", "--no-renames", "-z", `${base}...HEAD`).split("\0").filter(Boolean);
   const protectedPaths = [".github/land.json", ".github/workflows/**", ".preview/control/**", ".preview/app.json"];
-  if (files.some(file => protectedPaths.some(pattern => matchesGlob(file, pattern)))) return true;
+  const gate = files.find(file => protectedPaths.some(pattern => matchesGlob(file, pattern)));
+  if (gate) return `${gate} decides what can merge here`;
   const present = git("-C", repoDir, "ls-tree", "--name-only", "FETCH_HEAD", "--", ".github/land.json", ".preview/app.json");
-  if (!present.includes(".github/land.json")) return false;
-  if (present.includes(".preview/app.json") && JSON.parse(git("show", "FETCH_HEAD:.preview/app.json")).version === 2) return false;
+  if (!present.includes(".github/land.json")) return null;
+  if (present.includes(".preview/app.json") && JSON.parse(git("show", "FETCH_HEAD:.preview/app.json")).version === 2) return null;
   const policy = JSON.parse(git("show", "FETCH_HEAD:.github/land.json"));
   const patterns: string[] = [...(policy.design ?? []), ...(policy.content ?? [])];
-  return files.some(file => patterns.some(pattern => matchesGlob(file, pattern)));
+  const reviewed = files.find(file => patterns.some(pattern => matchesGlob(file, pattern)));
+  return reviewed ? `this repository asks for a review of ${reviewed}` : null;
 }
 
 function description(body: string, mode: PullMode, page?: string, target?: string) {
@@ -117,25 +129,36 @@ export async function publish(options: Options, setting: Review, runtime: () => 
   }
   git("fetch", "--no-tags", remote, `refs/heads/${base}`);
   const baseHead = git("rev-parse", "FETCH_HEAD");
-  if (parent && !existing) git("merge-base", "--is-ancestor", baseHead, head);
+  if (parent && !existing && !contains(head, baseHead)) throw new Error(`Start this branch at the head of ${base}.`);
   const previous = pullMode(existing?.body);
   if (existing && (!previous || existing.draft || existing.user.type !== "Bot" || existing.head.repo?.full_name.toLowerCase() !== repo.toLowerCase())) {
     throw new Error("This branch already has a pull request outside Coding. Review it before publishing.");
   }
   if (existing?.labels.some(l => ["land:no-review", "land:parked", "land:no-preview", "do not merge"].includes(l.name))) throw new Error("Check the existing review or parking decision on GitHub.");
-  if (previous === "visual" && !page) throw new Error("Include --page to refresh the existing visual review.");
-  const previouslyHeld = previous === "review" || previous === "visual";
-  const review = !!options.review || previouslyHeld || setting === "all" || (setting === "visible" && !!page) || repositoryReview(repoDir, remote, baseHead, parent ? defaultBranch : undefined);
+  const session = process.env.BUCKY_SESSION;
+  const unattended = async () => {
+    const about = { repo, ...(existing && { number: String(existing.number) }), ...(session && { session }) };
+    return (await gateway<{ unattended: boolean }>(`/github/auto-merge?${new URLSearchParams(about)}`)).unattended;
+  };
+  const gate = repositoryReview(repoDir, remote, baseHead, parent ? defaultBranch : undefined);
+  const preferred = previous === "review" || previous === "visual" || setting === "all" || (setting === "visible" && !!page);
+  const review = !!options.review || !!gate || (preferred && !await unattended());
+  if (previous === "visual" && review && !page) throw new Error("Include --page to refresh the existing visual review.");
   const previewPage = review ? page : undefined;
   const app = previewPage ? previewApp(source, options["preview-config"]) : null;
   const site = app && (target ? app.targets.find(t => t.name === target) : app.targets[0]);
   if (app && !site) throw new Error(`No preview target named ${target}.`);
   const mode = previewPage ? "visual" : review ? "review" : "auto";
   const request = description(body, mode, previewPage, target);
-  if (existing && existing.head.sha !== head) git("merge-base", "--is-ancestor", existing.head.sha, head);
+  if (existing && existing.head.sha !== head) {
+    git("fetch", "--no-tags", remote, `refs/heads/${branch}`);
+    if (!contains(head, "FETCH_HEAD")) {
+      throw new Error(`${branch} has newer commits on GitHub, such as Bucky bringing it up to date. Run git merge FETCH_HEAD, verify, and publish again.`);
+    }
+  }
   if (existing?.auto_merge) {
-    if (previous !== "auto" || parent || (review && existing.head.sha === head)) throw new Error("Auto-merge is active. Check this PR on GitHub.");
-    if (existing.head.sha !== head) {
+    if (previous !== "auto" || parent) throw new Error("Auto-merge is active. Check this PR on GitHub.");
+    if (review || existing.head.sha !== head) {
       await gateway("/github/auto-merge", "POST", { repo, number: existing.number, head: existing.head.sha, review: false, action: "revise" });
       const latest = await gateway<Pull>(`${api}/pulls/${existing.number}`);
       if (latest.auto_merge || latest.head.sha !== existing.head.sha || latest.base.ref !== base || latest.state !== "open") {
@@ -157,7 +180,7 @@ export async function publish(options: Options, setting: Review, runtime: () => 
     if (live.head !== head || !live.targets[0]?.public) throw new Error(`${url} has no public preview of this commit.`);
     preview = entryUrl(new URL(live.url).origin, site, previewPage, "reviewer");
   }
-  const result = await gateway<{ state: "armed" | "merged" | "review" | "stacked" | "updating" | "watching" }>("/github/auto-merge", "POST", { repo, number, head, review, preview, parent, key: request.key });
+  const result = await gateway<{ state: "armed" | "merged" | "review" | "stacked" | "updating" | "watching" }>("/github/auto-merge", "POST", { repo, number, head, review, preview, parent, key: request.key, session, held: gate ?? undefined });
   const data = { repo, number, title, summary: body.trim(), url, head, preview, additions: pull.additions, deletions: pull.deletions };
   return { url, state: result.state, ...(result.state !== "merged" && { show_card: { ability: "coding", card: "change-ready", data } }) };
 }
