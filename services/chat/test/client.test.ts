@@ -1414,11 +1414,10 @@ describe("push", () => {
       await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Waiting for you.", usage: null, at: now() });
     }
     const { items } = await inbox();
-    expect(items).toMatchObject(kind === "error" ? [] : [{ kind }]);
+    expect(items).toMatchObject([{ kind }]);
     await tick(0);
     expect(world.pushes).toHaveLength(1);
-    const id = items[0]?.id ?? phone.events().findLast((e) => e.kind === "message")!.message.id;
-    expect(JSON.parse(await read(world.pushes[0]!.body)).url).toBe(`/bots/brew-site/tabs/main%3Abrew-site?message=${id}`);
+    expect(JSON.parse(await read(world.pushes[0]!.body)).url).toBe(`/bots/brew-site/tabs/main%3Abrew-site?message=${items[0]!.id}`);
   });
 
   it("keeps replies quiet even when another session is in focus", async () => {
@@ -1522,7 +1521,7 @@ describe("push", () => {
     await notify(42);
     expect(await inbox(`?before=${page.items.at(-1)!.id}`)).toMatchObject({ more: false, items: [{ summary: "Notification 1" }] });
     await phone.send({ t: "inbox-read", id: page.items[0]!.id, through: true });
-    expect((await inbox()).items).toMatchObject([{ summary: "Notification 42", read: false }]);
+    expect((await inbox()).items.map((item) => item.read)).toEqual([false, ...Array(39).fill(true)]);
   });
 
   it("pushes warnings even when read on arrival and skips the completion after a question", async () => {
@@ -1541,7 +1540,7 @@ describe("push", () => {
     expect(needs()).toMatchObject([{ kind: "question" }]);
     expect((await inbox()).items).toMatchObject([{ kind: "question" }, { kind: "notice" }]);
     await focus(phone, "brew-site");
-    expect((await inbox()).items).toMatchObject([{ kind: "question", read: true }]);
+    expect((await inbox()).items).toMatchObject([{ kind: "question", read: true }, { kind: "notice", read: true }]);
     await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
     await box.durable({ t: "notify", turn, text: "It moved again." });
     expect(needs()).toMatchObject([{ kind: "question" }]);
@@ -1595,7 +1594,7 @@ describe("push", () => {
     const { items } = await inbox();
     expect(items).toMatchObject([{ kind: "notice" }, { kind: "question" }]);
     await phone.send({ t: "inbox-read", id: items[0]!.id, through: true });
-    expect((await inbox()).items).toMatchObject([{ kind: "question", read: true }]);
+    expect((await inbox()).items).toMatchObject([{ kind: "notice", read: true }, { kind: "question", read: true }]);
     await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
     expect(await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body))).toEqual([
       "Asks: Which market should I research?",
@@ -1612,7 +1611,7 @@ describe("push", () => {
     await vi.waitFor(() => expect(cards().at(-1)).toMatchObject({ id: `q:${t.turn}:${seq}`, state: "closed", outcome: "Answered" }));
     await vi.waitFor(() => expect(box.turns()).toHaveLength(2));
     expect(box.turns()[1]!.text).toBe("Taiwan");
-    expect((await inbox()).items).toEqual([]);
+    expect((await inbox()).items).toMatchObject([{ kind: "notice", read: true }]);
   });
 
   it("pushes a question with the tab name and resolves it only in that tab", async () => {

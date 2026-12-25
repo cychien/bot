@@ -101,9 +101,16 @@ function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOp
     return () => { active = false; };
   }, [revision, offline, actions, pages, retry]);
 
-  // They leave here at once: the server's answer comes a moment later and says the same.
-  function keep(stays: (item: InboxItem) => boolean) {
-    setPage({ ...page!, items: page!.items.filter(stays) });
+  // Both show here at once: the server's answer comes a moment later and says the same.
+  const [cleared, setCleared] = useState<number[]>([]);
+  function readAll(through: number) {
+    setCleared(page!.items.filter((item) => !item.read && !needsOwner(item.kind)).map((item) => item.id));
+    setPage({ ...page!, items: page!.items.map((item) => ({ ...item, read: true })) });
+    onReadAll(through);
+  }
+  function dismiss(id: number) {
+    setPage({ ...page!, items: page!.items.filter((item) => item.id !== id) });
+    onDismiss(id);
   }
 
   const rows = useLeaving(page?.items ?? NONE);
@@ -119,10 +126,7 @@ function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOp
           ))}
         </div>
         {!actions && latest && unread > 0 ? (
-          <Button variant="ghost" size="sm" icon={TickDouble01Icon} disabled={offline || busy} onClick={() => {
-            keep((item) => needsOwner(item.kind));
-            onReadAll(latest);
-          }}
+          <Button variant="ghost" size="sm" icon={TickDouble01Icon} disabled={offline || busy} onClick={() => readAll(latest)}
             className="gap-1.5 px-1.5 text-12 text-ink-3">Mark all as read</Button>
         ) : null}
       </div>
@@ -132,19 +136,16 @@ function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOp
         {page && rows.length === 0 && !offline && (
           <div className="flex flex-col items-center gap-2 px-4 py-20 text-center">
             <Icon icon={InboxCheckIcon} size={32} className="mb-2 text-ink-3" />
-            <h3 className="m-0 text-15 font-medium">{actions ? "Nothing is waiting for you" : "You’re all caught up"}</h3>
+            <h3 className="m-0 text-15 font-medium">{actions ? "Nothing is waiting for you" : "Your inbox is empty"}</h3>
             <p className="m-0 max-w-80 text-14 leading-relaxed text-ink-3">
-              {actions ? "Questions, requests and anything else that keeps a bot from going on will appear here." : "Replies and results you haven’t seen, and anything a bot needs from you, will appear here."}
+              {actions ? "Questions, requests and anything else that keeps a bot from going on will appear here." : "Finished work, automation results and anything a bot needs from you will appear here."}
             </p>
           </div>
         )}
         <ol className="m-0 list-none p-0">
           {rows.map(({ item, gone }) => (
-            <InboxRow key={item.id} item={item} bot={byId.get(item.bot)} disabled={offline || gone} gone={gone} onOpen={onOpen}
-              onDismiss={(id) => {
-                keep((other) => other.id !== id);
-                onDismiss(id);
-              }} />
+            <InboxRow key={item.id} item={item} bot={byId.get(item.bot)} disabled={offline || gone} gone={gone} place={cleared.indexOf(item.id)}
+              onOpen={onOpen} onDismiss={dismiss} />
           ))}
         </ol>
         {error && !offline ? (
@@ -162,10 +163,22 @@ function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOp
   );
 }
 
-function InboxRow({ item, bot, disabled, gone, onOpen, onDismiss }: { item: InboxItem; bot?: BotView; disabled: boolean; gone: boolean } & Pick<InboxProps, "onOpen" | "onDismiss">) {
+/** Dots cleared together leave one after another, up to this many apart. */
+const WAVE_ROWS = 10;
+const WAVE_MS = 30;
+
+function InboxRow({ item, bot, disabled, gone, place, onOpen, onDismiss }: {
+  item: InboxItem;
+  bot?: BotView;
+  disabled: boolean;
+  gone: boolean;
+  /** Its place among the rows just cleared; below 0 for none. */
+  place: number;
+} & Pick<InboxProps, "onOpen" | "onDismiss">) {
   // A server newer than this page may send a kind that it does not know.
   const source = sources[item.kind] ?? sources.notice;
   const needsYou = needsOwner(item.kind);
+  const marked = needsYou || !item.read;
   const date = new Date(item.at);
   const today = new Date();
   const time = date.toDateString() === today.toDateString()
@@ -179,11 +192,17 @@ function InboxRow({ item, bot, disabled, gone, onOpen, onDismiss }: { item: Inbo
         className="group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-start gap-3 rounded-md border-0 bg-transparent px-2 py-4 text-left font-sans outline-none hover:bg-canvas focus-visible:shadow-focus disabled:cursor-default">
         <span className={cx("relative mt-0.5 grid size-8 shrink-0 place-items-center rounded-md", !("kind" in source) && "bg-subtle")}>
           {"kind" in source ? <RowIcon kind={source.kind} /> : <Icon icon={source.icon} size={17} className={item.kind === "error" ? "text-bad" : "text-ink-2"} />}
-          <span role="img" aria-label={needsYou ? "Needs you" : "New"} className={cx("absolute -top-px -right-px size-2 rounded-full ring-2 ring-white", needsYou ? "bg-attn" : "bg-ok")} />
+          <span
+            role={marked ? "img" : undefined}
+            aria-label={marked ? (needsYou ? "Needs you" : "Unread") : undefined}
+            aria-hidden={!marked}
+            style={{ transitionDelay: `${Math.max(0, Math.min(place, WAVE_ROWS)) * WAVE_MS}ms` }}
+            className={cx("absolute -top-px -right-px size-2 rounded-full ring-2 ring-white transition-[scale,opacity] duration-120 motion-reduce:transition-opacity", needsYou ? "bg-attn" : "bg-ok", !marked && "scale-0 opacity-0")}
+          />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2 text-12 text-ink-3">
-            <span className={"min-w-0 flex-1 truncate text-14 font-medium text-ink"}>{item.title || source.label}</span>
+            <span className={cx("min-w-0 flex-1 truncate text-14 text-ink", marked ? "font-semibold" : "font-medium")}>{item.title || source.label}</span>
             <time dateTime={date.toISOString()} title={date.toLocaleString()} className="shrink-0">{time}</time>
             <Icon icon={ArrowRight01Icon} size={14} className="text-ink-3 group-hover:text-ink" />
           </span>

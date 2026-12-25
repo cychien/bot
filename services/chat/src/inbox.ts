@@ -1,5 +1,5 @@
 import { cardLine } from "./catalog";
-import { cardInbox, type InboxItem, type InboxPage, IN_INBOX, type Need, NEEDS_OWNER, storedCard } from "./clientwire";
+import { cardInbox, type InboxItem, type InboxPage, type Need, NEEDS_OWNER, storedCard } from "./clientwire";
 import { cut, NATIVE_CONTINUATION, type Outcome } from "./wire";
 
 type Kind = InboxItem["kind"];
@@ -67,7 +67,7 @@ export function inboxPage(sql: SqlStorage, before: number, actions: boolean): In
   const rows = sql.exec<Entry>(
     `SELECT m.id, m.bot, m.tab, coalesce(json_extract(m.run, '$.title'), t.title) AS title, m.inbox AS kind, substr(m.text,1,1200) AS text, m.card, m.outcome, m.at, m.inbox_read
      FROM chat_messages m JOIN tabs t ON m.tab = t.id AND m.bot = t.bot
-     WHERE ${actions ? NEEDS_OWNER : IN_INBOX} AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
+     WHERE ${actions ? NEEDS_OWNER : "m.inbox IS NOT NULL"} AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
     before, limit + 1,
   ).toArray();
   return {

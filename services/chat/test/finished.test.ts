@@ -121,7 +121,7 @@ describe("work that is done", () => {
     await at(laptop, MAIN, false);
     expect(await items()).toEqual([["finished", "Done: the report is ready.", false]]);
     await at(laptop, MAIN);
-    expect(await items()).toEqual([]);
+    expect(await items()).toEqual([["finished", "Done: the report is ready.", true]]);
   });
 
   it("goes only to the device the owner uses for something else in Bucky", async () => {
@@ -197,7 +197,7 @@ describe("work that is done", () => {
     await at(laptop, null, false);
     await end(turn);
     expect(world.pushes).toHaveLength(4);
-    expect(await items()).toEqual([["finished", "Done: the report is ready.", false]]);
+    expect(await items()).toEqual([["finished", "Done: the report is ready.", false], ["notice", "Review the pull request.", true]]);
   });
 
   it("says nothing more when the bot already asked the owner for something", async () => {
@@ -249,7 +249,7 @@ describe("the owner asked to be told when it is done", () => {
     await end(turn, "It is up.");
     await at(laptop, MAIN);
     expect(told()).toEqual([LAPTOP, PHONE]);
-    expect(await items()).toEqual([]);
+    expect(await items()).toEqual([["finished", "It is up.", true]]);
   });
 
   it("is not for a run that reports a condition", async () => {
