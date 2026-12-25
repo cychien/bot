@@ -341,18 +341,22 @@ export class Worktrees {
   private async join(session: SessionId, repo: Repository, w: Worktree, notes: string[]): Promise<string> {
     const own = w.record.sessions.at(-1) === session;
     if (!own && this.taken(w)) refuse(`Another chat is working in ${w.path} now, so leave it alone. Finish without it, or begin a change of your own with name and from: "${branchAt(w.gitDir) ?? w.name}".`);
-    const behind = own ? [] : await this.catchUp(repo, w);
+    const news = await this.catchUp(repo, w);
     w.record.sessions = [...w.record.sessions.filter((other) => other !== session), session].slice(-SESSIONS_KEPT);
     w.record.openedAt = this.now();
     await this.refresh(w);
     const { changes } = w.record;
-    return this.answer(session, repo, w, `as ${own ? "this" : "another"} chat left it`, [...(changes ? [`It has ${count(changes, "file")} not committed.`] : []), ...behind, ...notes]);
+    return this.answer(session, repo, w, `as ${own ? "this" : "another"} chat left it`, [...(changes ? [`It has ${count(changes, "file")} not committed.`] : []), ...news, ...notes]);
   }
 
   private async catchUp(repo: Repository, w: Worktree): Promise<string[]> {
     const branch = branchAt(w.gitDir);
-    const behind = branch ? await repo.catchUp(w.path, branch) : 0;
-    return behind ? [`${repo.tracked(branch!)} has ${count(behind, "commit")} that this branch lacks.`] : [];
+    if (!branch) return [];
+    const { came, missing } = await repo.catchUp(w.path, branch);
+    return [
+      ...(came ? [`It now has ${count(came, "newer commit")} from ${repo.tracked(branch)}.`] : []),
+      ...(missing ? [`${repo.tracked(branch)} has ${count(missing, "commit")} that this branch lacks.`] : []),
+    ];
   }
 
   private async add(session: SessionId, repo: Repository, branch: string, start: string, options: string[]): Promise<Worktree> {

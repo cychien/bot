@@ -130,6 +130,7 @@ test("the installed package ships from both harnesses without changing the user'
       return reply(pull());
     }
     assert.equal(url.pathname, "/github/auto-merge");
+    if (req.method === "GET") return reply({ unattended: false });
     if (data.action === "revise") {
       assert.equal(data.head, pushed);
       disabled = true;
@@ -169,7 +170,6 @@ test("the installed package ships from both harnesses without changing the user'
   assert.ok(body.includes("<!-- bucky:coding auto -->"));
   armed = true;
   await install(3, "all");
-  await assert.rejects(cli(), /Auto-merge is active/);
   await assert.rejects(cli("--expected-head", "a".repeat(40)), /published head changed/);
   writeFileSync(join(dir, "fix.ts"), "export const value = 3;");
   git("commit", "-qam", "Follow up");
@@ -233,6 +233,90 @@ test("the installed package ships from both harnesses without changing the user'
   assert.ok(!existsSync(pkg) && !existsSync(join(codingDir, "config.json")));
   assert.equal(calls.length, 2);
   assert.deepEqual(calls.at(-1), ["python3", "scripts/machine_previews.py", "--remove"]);
+});
+
+test("a PR of a session the owner left with /auto skips their review setting, but not the repository's own", async t => {
+  const home = mkdtempSync(join(tmpdir(), "coding-auto-"));
+  const shared = join(home, "shared");
+  const dir = join(home, "site");
+  const remote = join(home, "remote.git");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const commit = (file: string, text: string) => {
+    mkdirSync(join(dir, file, ".."), { recursive: true });
+    writeFileSync(join(dir, file), text);
+    git("add", ".");
+    git("commit", "-qm", text);
+    return git("rev-parse", "HEAD");
+  };
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  execFileSync("git", ["init", "-q", "-b", "main", shared]);
+  execFileSync("git", ["-C", shared, "worktree", "add", "-q", "--orphan", "-b", "topic", dir]);
+  git("remote", "add", "origin", `https://github.com/${repo}.git`);
+  git("config", `url.${remote}.insteadOf`, `https://github.com/${repo}.git`);
+  commit("page.ts", "one");
+  git("push", "-q", "origin", "HEAD:main");
+  commit("page.ts", "two");
+
+  let pr: { body: string; auto_merge: object | null } | null = null;
+  let asked: string[] = [];
+  let posts: Record<string, unknown>[] = [];
+  const remoteHead = () => git("--git-dir", remote, "rev-parse", "topic");
+  const pull = () => ({ number: 12, user: { type: "Bot" }, draft: false, state: "open", base: { ref: "main" }, labels: [], head: { sha: remoteHead(), repo: { full_name: repo } }, ...pr });
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url!, "http://localhost");
+    let raw = "";
+    for await (const part of req) raw += part;
+    const data = raw ? JSON.parse(raw) : null;
+    const answer = () => {
+      if (url.pathname === api) return { default_branch: "main" };
+      if (url.pathname === "/github/auto-merge" && req.method === "GET") {
+        asked.push(url.search);
+        return { unattended: url.searchParams.get("session") === "left" };
+      }
+      if (url.pathname === "/github/auto-merge") {
+        posts.push(data);
+        pr!.auto_merge = data.review || data.action ? null : {};
+        return { state: data.review ? "review" : "armed" };
+      }
+      if (req.method !== "GET") pr = { auto_merge: pr?.auto_merge ?? null, body: data.body };
+      return url.pathname === api + "/pulls" && req.method === "GET" ? (pr ? [pull()] : []) : pull();
+    };
+    res.end(JSON.stringify(answer()));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const cwd = process.cwd();
+  const env = process.env;
+  t.after(() => {
+    process.chdir(cwd);
+    process.env = env;
+  });
+  process.chdir(dir);
+  const publishing = (session: string, setting: "visible" | "none", options: { page?: string; review?: boolean } = {}) => {
+    process.env = { ...env, BOT_TOKEN: "bot", BOT_GATEWAY_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, BUCKY_SESSION: session };
+    [asked, posts] = [[], []];
+    return publish({ title: "Change", body: "Tests passed.", ...options }, setting, () => ({ up: async () => assert.fail("no preview") }));
+  };
+
+  assert.equal((await publishing("left", "visible", { page: "/pricing" })).state, "armed");
+  assert.deepEqual(asked, [`?${new URLSearchParams({ repo, session: "left" })}`]);
+  assert.deepEqual([posts[0]!.review, posts[0]!.session, posts[0]!.preview], [false, "left", undefined]);
+  assert.ok(pr!.body.includes("<!-- bucky:coding auto -->"));
+
+  assert.equal((await publishing("here", "none", { review: true })).state, "review");
+  assert.deepEqual([asked, posts.map(p => p.action ?? "publish")], [[], ["revise", "publish"]]);
+  assert.equal((await publishing("here", "none")).state, "review");
+  assert.equal((await publishing("left", "none")).state, "armed");
+
+  const own = commit("page.ts", "three");
+  git("push", "-q", "origin", `${git("commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-m", "Bring up to date")}:refs/heads/topic`);
+  await assert.rejects(publishing("left", "none"), /topic has newer commits on GitHub.*git merge FETCH_HEAD/);
+  assert.equal(git("rev-parse", "FETCH_HEAD"), remoteHead());
+  git("push", "-qf", "origin", `${own}:refs/heads/topic`);
+
+  commit(".github/workflows/ci.yml", "name: CI");
+  assert.equal((await publishing("left", "none")).state, "review");
+  assert.equal(posts.at(-1)!.held, ".github/workflows/ci.yml decides what can merge here");
 });
 
 test("a visual PR uses the committed app, a temporary recipe or the existing contract without changing the repo", async () => {

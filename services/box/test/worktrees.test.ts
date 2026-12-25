@@ -318,10 +318,12 @@ describe("going on with a change", () => {
     commit(there, "one", { "one.txt": "1" });
     git(there, "push", "-qu", "origin", "theirs");
     assert.match(await open(A, { continue: "theirs" }), /on theirs, a branch that existed already\./);
-    const two = commit(there, "two", { "two.txt": "2" });
-    git(there, "push", "-q");
-    await open(B, { continue: "theirs" });
-    assert.equal(git(folder("theirs"), "rev-parse", "HEAD"), two);
+    for (const [chat, name, left] of [[A, "two", "this"], [B, "again", "another"]] as const) {
+      const newest = commit(there, name, { [`${name}.txt`]: "1" });
+      git(there, "push", "-q");
+      assert.match(await open(chat, { continue: "theirs" }), new RegExp(`as ${left} chat left it\\.[^]*It now has 1 newer commit from origin/theirs\\.`));
+      assert.equal(git(folder("theirs"), "rev-parse", "HEAD"), newest);
+    }
     commit(folder("theirs"), "mine", { "mine.txt": "3" });
     commit(there, "three", { "three.txt": "3" });
     git(there, "push", "-q");

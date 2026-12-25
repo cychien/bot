@@ -113,10 +113,12 @@ export type DeskFrame =
   /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
    * `attachments` is absent when there are none, so a box that predates them reads every other turn as before. `choice`
    * is the model the session runs the turn with: the box switches a live process to it before the turn. `handoff` is
-   * what the turn's harness has not seen of the conversation, absent in the common case. */
-  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; connectors?: string[]; rev?: number }
-  /** Offer a waiting message to the running turn. It stays as it is until the box confirms it with steered. */
-  | { t: "steer"; turn: TurnId; target: TurnId; session: SessionId; text: string; choice: ModelChoice; attachments?: AttachmentRef[] }
+   * what the turn's harness has not seen of the conversation, absent in the common case. `unattended`: the owner asked
+   * for this work to be finished without them, so nothing in it waits for a decision of theirs. */
+  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; connectors?: string[]; rev?: number; unattended?: true }
+  /** Offer a waiting message to the running turn. It stays as it is until the box confirms it with steered. `unattended`:
+   * once read, the turn goes on without the owner, or no longer does. */
+  | { t: "steer"; turn: TurnId; target: TurnId; session: SessionId; text: string; choice: ModelChoice; attachments?: AttachmentRef[]; unattended?: boolean }
   /** The owner does not wait for the running turn's next step: it reads `turns` now, or ends so that they run next. Only
    * for a box with the `steer-now` cap, which also takes more than one offer at a time. */
   | { t: "steer-now"; session: SessionId; target: TurnId; turns: TurnId[] }
@@ -827,7 +829,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       const choice = modelChoice(f.choice);
       const attachments = f.attachments === undefined ? [] : attachmentRefs(f.attachments);
       if (!id(f.session) || !id(f.turn) || !id(f.target) || f.target === f.turn || typeof f.text !== "string" || !choice || !attachments) return null;
-      return { t: "steer", turn: f.turn, target: f.target, session: f.session, text: f.text, choice, ...(attachments.length ? { attachments } : {}) };
+      return { t: "steer", turn: f.turn, target: f.target, session: f.session, text: f.text, choice, ...(attachments.length ? { attachments } : {}), ...(typeof f.unattended === "boolean" ? { unattended: f.unattended } : {}) };
     }
     case "steer-now":
       return id(f.session) && id(f.target) && Array.isArray(f.turns) && f.turns.length > 0 && f.turns.every(id) ? { t: "steer-now", session: f.session, target: f.target, turns: f.turns } : null;
@@ -850,6 +852,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
         ...(info.length ? { info } : {}),
         ...(Array.isArray(f.connectors) && f.connectors.every((c) => typeof c === "string" && /^[a-z0-9-]+(:[a-z0-9-]+)?$/.test(c)) ? { connectors: f.connectors } : {}),
         ...(count(f.rev) ? { rev: f.rev } : {}),
+        ...(f.unattended === true ? { unattended: true } : {}),
       };
     }
     case "sync":
@@ -928,7 +931,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "worktrees") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),

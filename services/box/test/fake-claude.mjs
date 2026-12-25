@@ -10,7 +10,9 @@
 // runs <ms>, then start a turn of their own when it ends, with the task events a real claude 2.1.286 printed, and so does
 // "bgsteps:<ms>:<turn ms>", whose own turn runs 4 commands,
 // "stream:<n>" streams its reply as n partial chunks 30 ms apart, "ask:<question>" asks the
-// owner through the box's `chat` MCP server, "worktree:<args>" says what its open_worktree answers, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes
+// owner through the box's `chat` MCP server, "worktree:<args>" says what its open_worktree answers,
+// "stepsask:<n>:<question>" asks after the commands of "steps:<n>" and "bgask:<ms>:<question>" in the turn a background
+// job starts, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes
 // meanwhile between two of them (a slash command waits for the turn's end), "long:<ms>" runs one command that can go on in
 // the background, "both:<ms>" that and a tool that cannot, "answer first" says a long answer before it
 // works, "team" starts a subagent that talks and runs a command, "new work" calls a tool nobody has heard of, "model?"
@@ -307,14 +309,26 @@ async function work(message) {
     result("list_settings " + (performance.now() - started));
     return;
   }
-  if (text.startsWith("ask:") || text.startsWith("worktree:")) {
+  async function useChat(name, input) {
     const { url, headers } = JSON.parse(flag("--mcp-config")).mcpServers.chat;
     const authorization = headers.Authorization.replace("${BOX_CHAT_SECRET}", process.env.BOX_CHAT_SECRET ?? "");
-    const [name, input] = text.startsWith("ask:") ? ["ask_user", { question: text.slice(4), options: ["Yes", "No"], screen: false }] : ["open_worktree", JSON.parse(text.slice(9))];
     const content = await callChat({ url, authorization }, name, input);
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: `mcp__chat__${name}`, input }] } });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content }] } });
-    if (name === "open_worktree") return result(content);
+    return content;
+  }
+  const ask = (question) => useChat("ask_user", { question, options: ["Yes", "No"], screen: false });
+  if (text.startsWith("worktree:")) return result(await useChat("open_worktree", JSON.parse(text.slice(9))));
+  if (text.startsWith("ask:")) await ask(text.slice(4));
+  if (text.startsWith("stepsask:")) {
+    const [, n, question] = text.split(":");
+    text = await steps(Number(n), text);
+    await ask(question);
+  }
+  if (text.startsWith("bgask:")) {
+    const [, ms, question] = text.split(":");
+    out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "the job" }] });
+    setTimeout(() => ownTurn("b1", async () => ask(question).then(() => "the job ended")), Number(ms));
   }
   if (text.startsWith("bgsteps:")) {
     out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "the job" }] });

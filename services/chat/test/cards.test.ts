@@ -129,7 +129,16 @@ describe("the bot's show_card", () => {
     await bucky("show_card", { ability: "coding", card: "change-ready", data: READY });
     await bucky("show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: event.head } });
     expect((await shown()).map(c => c.outcome)).toEqual(["Updated", null]);
-    for (const id of ["delivery", "delivery", "comment"]) expect(await deskBot.coding("brew-site", { ...repair, id })).toBe(true);
+    for (const id of ["delivery", "delivery"]) expect(await deskBot.coding("brew-site", { ...repair, id })).toBe(true);
+    expect(await deskBot.coding("brew-site", { ...repair, id: "comment" })).toBe("busy");
+    expect(await deskBot.coding("brew-site", { ...event, type: "active" })).toBe("busy");
+    const first = `e:brew-site:coding:${READY.repo}#${READY.number}:${event.head}:delivery`;
+    const { session } = (await rows("SELECT session FROM turns WHERE id = ?", first))[0]!;
+    await box.durable({ t: "accepted", turn: first });
+    await box.durable({ t: "started", turn: first, session, at: now() });
+    await box.durable({ t: "finished", turn: first, outcome: { kind: "done" }, reply: "Fixed.", usage: null, at: now() });
+    expect(await deskBot.coding("brew-site", { ...event, type: "active" })).toBe(true);
+    expect(await deskBot.coding("brew-site", { ...repair, id: "comment" })).toBe(true);
     const turns = await rows("SELECT text, session FROM turns WHERE id GLOB 'e:*:coding:*'");
     expect(turns).toHaveLength(2);
     expect(turns[0]!.session).toEqual(turns[1]!.session);

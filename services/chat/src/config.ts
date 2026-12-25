@@ -172,7 +172,7 @@ export function memoryContext(items: Item[]): string {
   return entries.length ? JSON.stringify(entries) : "";
 }
 
-export function bundle(shared: Pick<Settings, "items">, own: Pick<Settings, "items" | "rev" | "scope">, progressive = false): BotBundle {
+export function bundle(shared: Pick<Settings, "items">, own: Pick<Settings, "items" | "rev" | "scope"> & { unattended?: boolean }, progressive = false): BotBundle {
   const skills = new Map<string, Skill & { name: string }>();
   const instructions: string[] = [];
   const abilities: AbilityInstall[] = [];
@@ -185,7 +185,7 @@ export function bundle(shared: Pick<Settings, "items">, own: Pick<Settings, "ite
     else if (item.kind === "ability") {
       const manifest = activeManifest(item.key, item.body);
       if (manifest) {
-        abilities.push(installOf(manifest, item.body.config ?? {}));
+        abilities.push(installOf(manifest, item.body.config ?? {}, own.unattended));
         if (manifest.instructions) instructions.push(manifest.instructions);
       }
     } else if (item.kind === "role") instructions.push(item.body.text);

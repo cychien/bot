@@ -380,6 +380,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       chrome: () => (ownerChrome.here ? "lent" : ownerChrome.lent ? "away" : "not lent"),
       asked: () => desktop.asked(),
     },
+    (session) => supervisor.unattended(session),
     (session, args) => track(worktrees.open(session, args)),
   );
   ownerChannel = await owner.listen();

@@ -21,7 +21,7 @@ import {
 } from "../src/model";
 import { attachmentProblem, parseClientFrame, tabTitle, transcript } from "../src/clientwire";
 import { TEXT_LIMIT, type Step, WORKTREES_LIMIT, cut, parseBoxFrame, parseDeskFrame } from "../src/wire";
-import { commandTokens, inlineSkills, skillInput } from "../src/skillCommands";
+import { boxInput, commandTokens, handover, inlineSkills, skillInput, unattendedSkills } from "../src/skillCommands";
 import { commandHighlights, commandSummary, composerCommands, groupedSuggestions, suggest } from "../web/src/commands";
 import { activeLabel, activitySteps, activitySummary, parts, phrase, running } from "../web/src/toolGroups";
 
@@ -403,6 +403,27 @@ describe("slash commands in the composer", () => {
     for (const literal of ["請用 /seo-page", "see `/seo-data`", "/tmp/seo-data", "https://site/seo-data", "請用 /unknown"]) {
       expect(skillInput(literal, skills)).toBe(literal);
     }
+  });
+
+  it("puts who finishes the work before the skill a message calls, and leaves every other message as it was", () => {
+    const skill = (name: string, unattended?: true) => ({ name, group: "Coding", label: name, hint: "", ask: null, ...(unattended && { unattended }) });
+    const offers = { active: [], actions: [], skills: [skill("feature"), skill("auto", true)], skillDescriptions: { brief: "How to write a brief" } };
+    for (const [text, input, on] of [
+      ["/auto /feature add a page", "/auto /feature add a page", true],
+      ["/feature add a page，/auto", "/auto /feature add a page，", true],
+      ["add a page /feature /auto", "/auto /feature add a page", true],
+      ["write one /brief /auto", "/auto /brief write one", true],
+      ["/compact /auto", "/auto /compact", true],
+      ["ask me again /auto OFF", "/auto off ask me again", false],
+      ["/auto off", "/auto off", false],
+      ["/auto\noff the shelf parts", "/auto off the shelf parts", true],
+      ["/feature add a page", "/feature add a page", null],
+      ["use `/auto` or src/auto", "use `/auto` or src/auto", null],
+    ] as const) {
+      expect([text, boxInput(text, offers), handover(text, unattendedSkills(offers))?.on ?? null]).toEqual([text, input, on]);
+    }
+    expect(unattendedSkills({ ...offers, skillDescriptions: { auto: "Cars" } }).size).toBe(0);
+    expect(unattendedSkills({ ...offers, skillDescriptions: { auto: null } }).size).toBe(0);
   });
 
   it("finds commands at the start, middle and end without highlighting paths or code", () => {

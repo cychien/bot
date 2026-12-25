@@ -4,7 +4,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { type BoxTiming, type DeskFrame, HARNESS_NAMES, type HarnessId, type Locale, type ModelChoice, type ModelOption, type Outcome, type SessionId, type SessionRef, type Stall, type TurnId, locale } from "../../chat/src/wire.ts";
-import type { OwnerChannel } from "./owner.ts";
+import { DECIDE, type OwnerChannel } from "./owner.ts";
 import type { MachineAuth } from "./machineauth.ts";
 import type { ModelWatch } from "./outage.ts";
 import { AuthError, type Emit, NO_CHOICE } from "./claude.ts";
@@ -73,6 +73,13 @@ interface Hot {
   stale: boolean;
   /** The owner closed its tab: it ends once idle, unless a turn or a warm comes first. */
   released: boolean;
+  /** The owner left what it works on to the bot. */
+  unattended: boolean;
+  /** What messages offered to the turn in flight say about that, for when it reads them. */
+  handovers: Map<TurnId, boolean>;
+  /** How often the turn in flight ran into a question of the harness's own that the bot decides, and whether one is open. */
+  decisions: number;
+  undecided: boolean;
   gone: boolean;
 }
 
@@ -90,6 +97,8 @@ const BLIP_MS = 1_500;
 const LONGEST_OUTAGE_MS = 15 * 60_000;
 const MODEL_AWAY = "The model could not be reached for too long. Send a message to go on.";
 const SURPLUS_IDLE_MS = 5_000;
+/** A harness that keeps asking after this many reaches the owner after all. */
+const MOST_DECISIONS = 3;
 
 export class Supervisor implements ModelWatch {
   private readonly hot = new Map<SessionId, Hot>();
@@ -143,6 +152,7 @@ export class Supervisor implements ModelWatch {
   steer(frame: Extract<DeskFrame, { t: "steer" }>, content: string | UserBlock[]): void {
     const hot = this.hot.get(frame.session);
     if (!hot?.process.steer || !this.canSteer(frame.session, frame.target) || this.journal.turn(frame.turn)) return;
+    if (frame.unattended !== undefined) hot.handovers.set(frame.turn, frame.unattended);
     hot.process.steer({ turn: frame.turn, content: withSkillCommand(content, this.home, hot.process.harness), choice: frame.choice });
   }
 
@@ -317,6 +327,11 @@ export class Supervisor implements ModelWatch {
   working(session: SessionId): boolean {
     const hot = this.hot.get(session);
     return this.held.has(session) || (!!hot && this.occupied(hot));
+  }
+
+  /** Whether the owner left what `session` works on to the bot. */
+  unattended(session: SessionId): boolean {
+    return this.hot.get(session)?.unattended ?? false;
   }
 
   /** Where the owner is and what they read, as `session` was told it. */
@@ -502,10 +517,9 @@ export class Supervisor implements ModelWatch {
     hot.used = true;
     this.record(hot, frame.turn, now);
     this.out.emit({ t: "accepted", turn: frame.turn });
-    hot.inflight = frame.turn;
+    this.begin(hot, frame.turn, frame.unattended === true);
     hot.silentSince = null;
     hot.stall = null;
-    hot.reply = new TurnReply();
     const message = frame.content ?? frame.text;
     const content = frame.turn.startsWith("c:") ? withSkillCommand(message, this.home, hot.process.harness) : message;
     let input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
@@ -520,6 +534,10 @@ export class Supervisor implements ModelWatch {
     hot.process.send({ turn: frame.turn, content: input, choice: frame.choice ?? null });
   }
 
+  private begin(hot: Hot, turn: TurnId, unattended: boolean): void {
+    Object.assign(hot, { inflight: turn, reply: new TurnReply(), unattended, handovers: new Map(), decisions: 0, undecided: false } satisfies Partial<Hot>);
+  }
+
   /** Close the session's process so it can move to another harness; the turns waiting on it go there once it is gone. */
   private switchAway(hot: Hot): void {
     hot.ending = "switch";
@@ -528,7 +546,7 @@ export class Supervisor implements ModelWatch {
 
   private open(session: SessionRef, resume: boolean, harness: HarnessId, choice: ModelChoice = NO_CHOICE): Hot {
     this.makeRoom();
-    const hot = { session: session.id, ref: session, ready: false, used: false, inflight: null, silentSince: null, stall: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, released: false, gone: false } as Omit<Hot, "process"> as Hot;
+    const hot = { session: session.id, ref: session, ready: false, used: false, inflight: null, silentSince: null, stall: null, reply: new TurnReply(), waiting: [], unrecorded: !resume, ending: null, stale: false, released: false, unattended: false, handovers: new Map(), decisions: 0, undecided: false, gone: false } as Omit<Hot, "process"> as Hot;
     const native = this.journal.native(session.id, harness);
     // Native resumes can replay the original prompt even when the launch arguments changed.
     const instructions = this.owner && sessionInstructions(this.home);
@@ -562,22 +580,22 @@ export class Supervisor implements ModelWatch {
       case "steered":
         // It came as a turn too, behind one that the harness had started itself.
         hot.waiting = hot.waiting.filter((frame) => frame.turn !== event.turn);
+        hot.unattended = hot.handovers.get(event.turn) ?? hot.unattended;
         return this.out.emit({ ...event, session: hot.session });
       case "own":
         this.record(hot, event.turn, event.at);
         this.out.emit({ t: "started", turn: event.turn, session: hot.session, at: event.at, own: true });
-        hot.inflight = event.turn;
-        hot.reply = new TurnReply();
-        return;
+        return this.begin(hot, event.turn, hot.unattended);
       case "taken":
         this.record(hot, event.turn, event.at);
         this.out.emit({ t: "accepted", turn: event.turn });
         this.out.emit({ t: "started", turn: event.turn, session: hot.session, at: event.at });
-        hot.inflight = event.turn;
-        hot.reply = new TurnReply();
+        return this.begin(hot, event.turn, hot.handovers.get(event.turn) ?? false);
+      case "ask":
+        hot.undecided = hot.unattended && hot.decisions < MOST_DECISIONS;
+        if (!hot.undecided) this.out.emit(event);
         return;
       case "progress":
-      case "ask":
       case "delta":
         return this.out.emit(event);
       case "offers":
@@ -586,7 +604,10 @@ export class Supervisor implements ModelWatch {
       case "catalog":
         return this.out.models?.(event.catalog.models, hot.process.harness);
       case "finished":
-        return this.settle(hot, event);
+        if (!hot.undecided || event.outcome.kind !== "done" || hot.ending !== null || hot.process.closing) return this.settle(hot, event);
+        hot.undecided = false;
+        hot.decisions += 1;
+        return hot.process.send({ turn: event.turn, content: DECIDE, choice: null });
       case "exited":
         return this.exited(hot);
     }

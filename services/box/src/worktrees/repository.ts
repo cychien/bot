@@ -204,13 +204,13 @@ export class Repository {
     await this.run("branch", "-D", branch);
   }
 
-  /** Brings the branch in `dir` to what the remote has of it. Says how many commits stay behind, because the branch has
-   * others or changes stand in the way. */
-  async catchUp(dir: string, branch: string): Promise<number> {
-    if (!(await this.fetch(branch)) && !(await this.hasTracked(branch))) return 0;
+  /** Brings the branch in `dir` to what the remote has of it. `missing` are the commits that stay behind, because the
+   * branch has others or changes stand in the way. */
+  async catchUp(dir: string, branch: string): Promise<{ came: number; missing: number }> {
+    if (!(await this.fetch(branch)) && !(await this.hasTracked(branch))) return { came: 0, missing: 0 };
     const newest = `refs/remotes/${this.tracked(branch)}`;
     const behind = await this.commitsPast("HEAD", newest, dir);
-    if (!behind) return 0;
-    return (await this.git(dir, ["merge", "--ff-only", "--quiet", newest], { timeoutMs: CHECKOUT_MS })).ok ? 0 : behind;
+    const moved = behind > 0 && (await this.git(dir, ["merge", "--ff-only", "--quiet", newest], { timeoutMs: CHECKOUT_MS })).ok;
+    return { came: moved ? behind : 0, missing: moved ? 0 : behind };
   }
 }

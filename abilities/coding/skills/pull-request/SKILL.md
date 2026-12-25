@@ -18,7 +18,7 @@ node ~/.agents/abilities/coding/package/scripts/pull.ts --title "Describe the ch
 
 Use `--base BRANCH` to stack on another open Coding PR from this bot. Begin the next change with `chat.open_worktree` and that branch as `from`. Each PR waits for its parent to merge before targeting the default branch. A closed, unmerged parent needs a decision.
 
-The helper reads the owner's review preference. Repository protections always apply. To revise, use the same branch, keep the page for a visual review and pass `--expected-head SHA` with the previous published commit. The helper pauses active auto-merge before pushing a revision.
+The helper reads the owner's review preference, and skips it for work the owner handed over with [`/auto`](../auto/SKILL.md). Repository protections always apply. To revise, use the same branch, keep the page for a visual review and pass `--expected-head SHA` with the previous published commit. The helper pauses active auto-merge before pushing a revision.
 
 Call Bucky's `show_card` with the returned `show_card` object unchanged when present. If delivery fails, give the PR link and retry the card.
 

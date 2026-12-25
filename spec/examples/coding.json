@@ -2,10 +2,10 @@
   "$schema": "../ability.schema.json",
   "format": 1,
   "id": "coding",
-  "version": "4.2.2",
+  "version": "4.3.0",
   "name": "Coding",
   "summary": "Builds, fixes, and ships changes in your repositories.",
-  "description": "Plan, build and test changes. Coding follows CI and feedback on its pull requests. Choose which changes wait for your approval on GitHub.",
+  "description": "Plan, build and test changes. Coding follows CI and feedback on its pull requests. Choose which changes wait for your approval on GitHub, or add /auto to a message to have it built, fixed and merged without you.",
   "icon": "code",
   "requires": {
     "connectors": [
@@ -129,6 +129,12 @@
       "use": "./skills/pull-request",
       "invoke": "manual",
       "label": "Open a PR with auto-merge"
+    },
+    {
+      "use": "./skills/auto",
+      "invoke": "manual",
+      "label": "Finish and merge without asking",
+      "unattended": true
     },
     {
       "use": "./skills/preview",

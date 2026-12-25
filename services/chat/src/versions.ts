@@ -179,7 +179,7 @@ export class Versions {
   bundle(bot: string, progressive = false) {
     const own = this.snapshot(bot);
     if (!own?.project) return null;
-    return bundle(this.snapshot("*")!, { scope: bot, items: own.items, rev: Number(own.project.rev) }, progressive);
+    return bundle(this.snapshot("*")!, { scope: bot, items: own.items, rev: Number(own.project.rev), unattended: this.unattended(bot) }, progressive);
   }
 
   apply(scope: string, request: string, input: unknown, source: ConfigSource, base?: number, workplace?: Workplace): ConfigOutcome {
@@ -373,8 +373,12 @@ export class Versions {
     return [...this.installations(bot)].flatMap(([id, item]) => activeManifest(id, item) ? [id] : []);
   }
 
+  private unattended(bot: string): boolean {
+    return this.sql.exec("SELECT 1 FROM projects WHERE name = ? AND unattended = 1", bot).toArray().length > 0;
+  }
+
   composer(bot: string): ComposerOffers {
-    const offers = composerFor(this.installations(bot));
+    const offers = composerFor(this.installations(bot), this.unattended(bot));
     const skills = this.sql.exec<{ scope: string; key: string; body: string | null }>(
       `SELECT scope, key, body, max(version) FROM config_versions
        WHERE scope IN ('*', ?) AND kind = 'skill' AND state = 'applied'
