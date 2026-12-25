@@ -209,9 +209,14 @@ async function handle(m) {
     case "turn/start": {
       const id = `t-${randomUUID()}`;
       current = { id, steers: [] };
+      // The answer to turn/start and the end of the turn arrive in one read, as they can from a fast turn.
+      const together = wordsOf(p.input) === "ask-group";
+      if (together) process.stdout.cork();
       answer(m.id, { turn: { id, status: "inProgress", items: [], error: null } });
       writeFileSync(threadFile(thread), "x".repeat(turns + 1));
-      return run(id, p.input, p.clientUserMessageId, p.model, p.effort);
+      await run(id, p.input, p.clientUserMessageId, p.model, p.effort);
+      if (together) process.stdout.uncork();
+      return;
     }
     case "turn/steer": {
       if (!current || p.threadId !== thread || p.expectedTurnId !== current.id) return refuse(m.id, -32600, "turn mismatch");
