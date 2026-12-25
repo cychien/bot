@@ -275,9 +275,12 @@ export class PreviewRuntime {
       await this.deps.platform.start(service, this.deps.jail.serviceArgv(service, port), port);
       return;
     }
-    await this.close(service);
-    await this.task({ v: SPEC_VERSION, kind: "remove", service });
-    this.deps.state.remove(service);
+    try {
+      await this.close(service);
+    } finally {
+      await this.task({ v: SPEC_VERSION, kind: "remove", service });
+      this.deps.state.remove(service);
+    }
   }
 
   /** Private first, because the public setting stays with the name. Where the platform refuses that, the service goes all

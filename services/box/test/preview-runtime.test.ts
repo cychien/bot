@@ -378,6 +378,16 @@ describe("working previews", () => {
     assert.equal(world.trees.size, 0);
   });
 
+  test("a draft whose link Fly will not change leaves nothing behind, however often it is tried", async () => {
+    const world = new World();
+    world.restricted = true;
+    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft, page: "/" };
+    for (const attempt of ["first", "second"]) {
+      await assert.rejects(world.runtime().up(request), /the gateway answered 502/);
+      assert.deepEqual([world.services, world.state.launch(service), fs.readdirSync(join(world.state.root, "ports")), world.trees.size], [{}, null, [], 0], attempt);
+    }
+  });
+
   test("stop and uninstall affect only the intended drafts and cannot create private or misnamed links", async () => {
     const world = new World();
     const runtime = world.runtime();
