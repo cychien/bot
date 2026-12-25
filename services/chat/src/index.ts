@@ -11,6 +11,7 @@
 //   anything else             the client's static files (web/dist)
 import type { Identity } from "../../gateway/src/identity";
 import { resolveBot } from "../../gateway/src/principal";
+import { extension, mediaType } from "./fileTypes";
 import { attachmentKey, attachmentName, isBotAttachment } from "./attachments";
 import { clientRoute } from "./client";
 import { Desk, deskOf } from "./desk";
@@ -95,8 +96,7 @@ async function boxArtifact(request: Request, env: Env, url: URL): Promise<Respon
   if (size > ATTACHMENT_MAX_BYTES) return Response.json({ error: "The file is over 25 MB." }, { status: 413 });
   if (!env.FILES) return Response.json({ error: "Attachments are not set up." }, { status: 503 });
   if (!request.body && size > 0) return Response.json({ error: "The upload has no file body." }, { status: 400 });
-  const extension = /\.([^.]+)$/.exec(name)?.[1]?.toLowerCase() ?? "";
-  const mime = ARTIFACT_MIME.get(extension) ?? (request.headers.get("content-type") === "text/plain" ? "text/plain" : "application/octet-stream");
+  const mime = ARTIFACT_MIME.get(extension(name)) ?? mediaType(name) ?? (request.headers.get("content-type") === "text/plain" ? "text/plain" : "application/octet-stream");
   const ref: AttachmentRef = { key: attachmentKey(box.who.account, bot, name, id), name, mime, size };
   const denied = (error: string) => Response.json({ error }, { status: 409 });
   const admit = (stored: boolean) => (ask === null ? box.desk.boxArtifact(box.who, turn, ref, stored) : box.desk.boxFile(box.who, ask, ref, stored));
