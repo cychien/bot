@@ -234,7 +234,7 @@ describe("tabs in the client", () => {
   it("counts a result that a routine posted in a chat as that chat's new reply", () => {
     const a = tab("a");
     let state = reduce(snapshot([a], [message(1, "a")]), { kind: "seen", seen: { a: 1 } });
-    const run = { automation: "daily", title: "Daily", tab: "run" };
+    const run = { kind: "routine" as const, automation: "daily", title: "Daily", tab: "run" };
     state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(2, "a", { turn: null, run }) } });
     expect(markOf(state, a)).toBe("unread");
     expect(newestUnread(state, "brew")).toEqual({ tab: "a", message: 2 });

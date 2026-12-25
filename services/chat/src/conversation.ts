@@ -5,7 +5,6 @@ import { attachmentRefs, type BuckyAnswer, type Handoff, type HandoffMessage, ty
 
 /** The run a message tells of when the conversation it stands in did not write it. */
 export interface StoredRun extends MessageRun {
-  kind: "routine" | "trigger" | "repair";
   when: string;
   /** The check wrote it, and no model did. */
   printed?: true;

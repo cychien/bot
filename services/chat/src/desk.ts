@@ -4762,7 +4762,7 @@ function withoutNative({ nativeUnavailable: _, ...outcome }: Outcome): Outcome {
 }
 
 function runView(run: StoredRun | null, tab: TabId): { run?: MessageRun } {
-  return run && run.tab !== tab ? { run: { automation: run.automation, title: run.title, tab: run.tab } } : {};
+  return run && run.tab !== tab ? { run: { kind: run.kind, automation: run.automation, title: run.title, tab: run.tab } } : {};
 }
 
 /** The name a session gets from its first message. */
