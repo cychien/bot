@@ -71,7 +71,7 @@ export function Memory({ info, offline, busy, apply }: Props) {
                 <span className="mt-1 line-clamp-3 text-13 leading-[1.55] whitespace-pre-wrap text-ink-2">{entry.body.text}</span>
               </button>
               <Menu align="end" width={148} trigger={
-                <IconButton size="sm" icon={MoreHorizontalIcon} label={`Options for ${entry.body.title}`} disabled={offline || busy} className="absolute top-1.5 right-2 data-[popup-open]:bg-subtle pointer-coarse:top-0.5 pointer-coarse:right-1 pointer-coarse:size-8" />
+                <IconButton size="sm" icon={MoreHorizontalIcon} label={`Options for ${entry.body.title}`} disabled={offline || busy} className="absolute top-1.5 right-2 data-[popup-open]:bg-subtle pointer-coarse:top-0.5 pointer-coarse:right-1" />
               }>
                 <MenuItem icon={Delete02Icon} tone="danger" onSelect={() => open(entry, "delete")}>Delete</MenuItem>
               </Menu>

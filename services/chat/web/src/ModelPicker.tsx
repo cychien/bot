@@ -8,6 +8,7 @@ import { effortLabel, modelChoices, modelName } from "./models";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
 import { HarnessLogo } from "./ui/logos";
+import { POPUP } from "./ui/menu";
 
 interface Props {
   open: boolean;
@@ -31,7 +32,7 @@ export function ModelPicker(props: Props) {
         type="button"
         aria-label={`Model: ${name}${effort ? `, ${effort} effort` : ""}`}
         disabled={disabled}
-        className="m-0 flex h-6.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 font-sans text-13 text-ink-2 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45 data-[popup-open]:bg-subtle data-[popup-open]:text-ink"
+        className="m-0 flex h-6.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 font-sans text-13 text-ink-2 outline-none pointer-coarse:h-9 pointer-coarse:rounded-full hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45 data-[popup-open]:bg-subtle data-[popup-open]:text-ink"
       >
         <HarnessLogo harness={tab.harness} size={14} />
         <span className="truncate">{name}</span>
@@ -55,7 +56,7 @@ function ModelList({ catalogs, harnesses, tab, efforts, disabled, onPick, onOpen
       ref={popup}
       initialFocus={(type) => type === "keyboard" ? true : popup.current}
       aria-label="Model"
-      className="max-h-[min(var(--available-height),26rem)] w-88 max-w-full origin-(--transform-origin) overflow-y-auto overscroll-contain rounded-lg bg-white p-1 font-sans text-13 text-ink shadow-pop outline-none transition-[opacity,scale] duration-100 data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:opacity-0"
+      className={cx(POPUP, "max-h-[min(var(--available-height),26rem)] w-88 max-w-full overscroll-contain text-13 text-ink pointer-coarse:w-96")}
     >
       {choices.length === 0 && <p className="m-0 px-2.5 py-2 text-ink-2">Send this bot a message to load its models.</p>}
       {choices.map((choice) => (
@@ -89,7 +90,7 @@ function ModelRow({ choice, disabled, onPick }: {
     <Toolbar.Root
       aria-label={name}
       disabled={disabled}
-      className={cx("flex h-9 items-center rounded-md pr-2 hover:bg-subtle pointer-coarse:h-11", selected && "bg-subtle")}
+      className={cx("flex h-9 items-center rounded-md pr-2 hover:bg-subtle pointer-coarse:h-11 pointer-coarse:rounded-xl", selected && "bg-subtle")}
     >
       <Toolbar.Button
         type="button"

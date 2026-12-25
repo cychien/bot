@@ -1,4 +1,5 @@
-import { createContext, lazy, memo, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { createContext, memo, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { part } from "./part";
 import { type Live, liveReply } from "./store";
 import { FADE_MS, STAGGER_MS, TextReveal } from "./textReveal";
 
@@ -6,8 +7,8 @@ import { FADE_MS, STAGGER_MS, TextReveal } from "./textReveal";
 export const BotFiles = createContext<string | null>(null);
 
 const PlainText = ({ children }: { children: string }) => <span className="whitespace-pre-wrap">{children}</span>;
-const loadRichText = () => import("./RichText").catch(() => ({ default: PlainText }));
-const RichText = lazy(loadRichText);
+const RichText = part(() => import("./RichText").then((m) => m.default, () => PlainText));
+void RichText.ahead();
 
 export const MessageText = memo(function MessageText({ children }: { children: string }) {
   return (
@@ -29,7 +30,6 @@ export function useReplyTransition(live: Live | null) {
   useLayoutEffect(() => {
     if (turn) {
       setClosing(null);
-      void loadRichText();
       const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
       if (reduced.matches || !Element.prototype.animate) {
         setReveal(undefined);

@@ -431,10 +431,9 @@ export function recentSessions(state: State, bot: string): TabView[] {
   return openTabs(state, bot).filter((t) => inHistory(state, t)).sort((a, b) => b.lastActivityAt - a.lastActivityAt);
 }
 
-/** The loudest mark among the sessions this device has shut, which only History shows. */
-export function markElsewhere(state: State, bot: string): "needs" | "unread" | null {
-  const { open } = tabLayout(state, bot);
-  const marks = state.tabs.filter((t) => t.bot === bot && !open.includes(t.id) && inHistory(state, t)).map((t) => markOf(state, t));
+/** The loudest mark among the sessions out of view, which only History shows. */
+export function markElsewhere(state: State, bot: string, inView = tabLayout(state, bot).open): "needs" | "unread" | null {
+  const marks = state.tabs.filter((t) => t.bot === bot && !inView.includes(t.id) && inHistory(state, t)).map((t) => markOf(state, t));
   return marks.includes("needs") ? "needs" : marks.includes("unread") ? "unread" : null;
 }
 

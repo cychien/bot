@@ -1,5 +1,4 @@
 import { Autocomplete } from "@base-ui/react/autocomplete";
-import { Search01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionItem, TabView } from "../../src/clientwire";
 import { ago } from "./ago";
@@ -8,8 +7,8 @@ import { useSessionPages } from "./sessionPages";
 import { Button } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
-import { Input } from "./ui/field";
-import { Icon } from "./ui/icon";
+import { SearchInput } from "./ui/field";
+import { isTouch } from "./ui/media";
 import { Spinner } from "./ui/spinner";
 
 interface Props {
@@ -70,7 +69,7 @@ function SessionList({ bot, offline, isOpen, sessionOf, onOpenSession }: Props) 
   const search = useSettled(query.trim());
   const { items, next, loading, failed, retry, more } = useSessionPages(bot, "history", search);
   const [now] = useState(() => Date.now());
-  const [typing] = useState(() => !window.matchMedia("(pointer: coarse)").matches);
+  const [typing] = useState(() => !isTouch());
   const days = useMemo(() => byDay(items ?? [], now), [items, now]);
   const scroller = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -96,14 +95,10 @@ function SessionList({ bot, offline, isOpen, sessionOf, onOpenSession }: Props) 
       value={query}
       onValueChange={(value, { reason }) => reason !== "item-press" && setQuery(value)}
       itemToStringValue={({ tab }: SessionItem) => tabName(tab)}
-      autoHighlight="always"
+      autoHighlight={typing && "always"}
       keepHighlight
     >
-      <div className="relative">
-        <Icon icon={Search01Icon} size={17} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3" />
-        <Autocomplete.Input render={<Input className="px-9" />} placeholder="Search sessions" aria-label="Search sessions" maxLength={200} autoFocus={typing} />
-        {searching && <span className="absolute top-1/2 right-3 -translate-y-1/2"><Spinner size={15} /></span>}
-      </div>
+      <Autocomplete.Input render={<SearchInput trail={searching && <Spinner size={15} />} />} placeholder="Search sessions" aria-label="Search sessions" maxLength={200} autoFocus={typing} />
       <div ref={scroller} aria-busy={loading} className="-mx-2.5 h-[min(52dvh,460px)] scroll-py-1 overflow-y-auto overscroll-contain">
         <Autocomplete.List>
           {(day: Day) => (
@@ -120,7 +115,7 @@ function SessionList({ bot, offline, isOpen, sessionOf, onOpenSession }: Props) 
                       value={item}
                       disabled={offline && !shown}
                       onClick={() => onOpenSession(item.tab, item.message ?? undefined)}
-                      className="flex cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 outline-none select-none data-disabled:cursor-default data-disabled:opacity-45 data-highlighted:bg-subtle"
+                      className="flex cursor-pointer items-start gap-2.5 rounded-md px-2.5 py-2 outline-none select-none pointer-coarse:rounded-xl pointer-coarse:py-3 pointer-coarse:hover:bg-subtle data-disabled:cursor-default data-disabled:opacity-45 pointer-fine:data-highlighted:bg-subtle"
                     >
                       <span className="grid h-5 place-items-center"><SessionIcon mark={mark} /></span>
                       <span className="min-w-0 flex-1">

@@ -6,7 +6,7 @@ import type { ConnectionInfo, Settings } from "../../src/config";
 import { editConnector, explain, type ConnectorChange } from "./api";
 import type { AccountStatus, Authorization } from "./connectionState";
 import { Button } from "./ui/button";
-import { Dialog } from "./ui/dialog";
+import { Dialog, DialogActions } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
 import { Hint, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 
@@ -73,7 +73,7 @@ export function ConnectForm({ context, onSubmit, label, loading, disabled, probl
           {problem && <Problem>{problem}</Problem>}
         </>
       )}
-      <div className="flex items-center justify-end gap-2">
+      <DialogActions>
         {connection && !removing && !fromAbility && !onBack && (
           <Button variant="danger-ghost" className="-ml-3 mr-auto" disabled={busy} onClick={() => setRemoving(true)}>Remove</Button>
         )}
@@ -81,7 +81,7 @@ export function ConnectForm({ context, onSubmit, label, loading, disabled, probl
           {removing || (!fromAbility && !onBack) ? "Cancel" : "Back"}
         </Button>
         <Button variant={removing ? "danger" : "primary"} type="submit" loading={busy} disabled={blocked}>{removing ? "Remove" : label}</Button>
-      </div>
+      </DialogActions>
     </form>
   );
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { type AttachmentRef, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { Front } from "./front";
@@ -12,13 +12,17 @@ import { putBack } from "./drafts";
 import { useFreshPage } from "./useFreshPage";
 import type { Make } from "./NewBot";
 import { landFace, liftFace } from "./newBotFlight";
+import { layBeneath, onReturn, pagesBeneath, slide, visit } from "./pages";
+import { part } from "./part";
 import { PANEL_CLOSE_MS, Shell } from "./Shell";
 import { Spinner } from "./ui/spinner";
 import { INVITE, finishWindowSignIn } from "./signInWindow";
-import { Sidebar } from "./Sidebar";
+import { Bots, Sidebar } from "./Sidebar";
 import { closeSeen, useNotifications } from "./notifications";
 import type { SettingsPath } from "./SharedSettings";
+import { TabBar, type TabPath } from "./TabBar";
 import { warmHero } from "./ui/mark";
+import { isNarrow, useMedia, useNarrow } from "./ui/media";
 import { useLinger } from "./ui/motion";
 import { forgetSetup, useSetup } from "./setup";
 import { NoBots, Welcome } from "./Welcome";
@@ -28,16 +32,19 @@ import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
 import { EMPTY, type State, conversationOf, landing, liveTurn, mainTabOf, openQuestion, markOf, markElsewhere, openTabs, recentSessions, reduce, runningCount, tabLayout, unreadBy } from "./store";
 
-const Inbox = lazy(() => import("./Inbox").then((m) => ({ default: m.Inbox })));
-const Chat = lazy(() => import("./Chat").then((m) => ({ default: m.Chat })));
-const SignIn = lazy(() => import("./SignIn").then((m) => ({ default: m.SignIn })));
-const NewBot = lazy(() => import("./NewBot").then((m) => ({ default: m.NewBot })));
-const SettingsPage = lazy(() => import("./SharedSettings").then((m) => ({ default: m.SettingsPage })));
-const GetMac = lazy(() => import("./GetMac").then((m) => ({ default: m.GetMac })));
-const OpenApp = lazy(() => import("./OpenApp").then((m) => ({ default: m.OpenApp })));
-const Library = lazy(() => import("./Library").then((m) => ({ default: m.Library })));
-const Screen = lazy(() => import("./Screen").then((m) => ({ default: m.Screen })));
-const BotPanel = lazy(() => import("./BotPanel").then((m) => ({ default: m.BotPanel })));
+const Inbox = part(() => import("./Inbox").then((m) => m.Inbox));
+const Chat = part(() => import("./Chat").then((m) => m.Chat));
+const SignIn = part(() => import("./SignIn").then((m) => m.SignIn));
+const NewBot = part(() => import("./NewBot").then((m) => m.NewBot));
+const GlobalSettings = part(() => import("./SharedSettings").then((m) => m.GlobalSettings));
+const Billing = part(() => import("./SharedSettings").then((m) => m.Billing));
+const GetMac = part(() => import("./GetMac").then((m) => m.GetMac));
+const OpenApp = part(() => import("./OpenApp").then((m) => m.OpenApp));
+const Library = part(() => import("./Library").then((m) => m.Library));
+const Screen = part(() => import("./Screen").then((m) => m.Screen));
+const BotPanel = part(() => import("./BotPanel").then((m) => m.BotPanel));
+/** What a phone slides in whole: one still loading would slide in empty. */
+const PAGES = [Chat, Inbox, GlobalSettings, Billing, BotPanel, NewBot];
 const loading = <div className="grid h-full place-items-center"><Spinner size={20} /></div>;
 
 type Auth = "checking" | "signed-out" | "signed-in";
@@ -159,22 +166,43 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     };
   }, [loaded, onSignedOut, timings]);
 
+  function readPath() {
+    setPlace(placeInPath());
+    setMaking(false);
+    setPage(pageInPath());
+  }
+
+  useEffect(() => onReturn(readPath), []);
+
   useEffect(() => {
-    const onPop = () => {
-      setPlace(placeInPath());
-      setMaking(false);
-      setPage(pageInPath());
-    };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
+    if (narrow && loaded) for (const page of PAGES) void page.ahead().catch(() => undefined);
+  }, [narrow, loaded]);
+
+  useEffect(() => {
+    if (!isNarrow() || pagesBeneath() > 0) return;
+    if (place) layBeneath(pathOf(place.info || place.screen ? { ...place, info: false, screen: false } : null));
+    else if (page === "/billing") layBeneath("/settings");
   }, []);
 
   function open(bot: string | null, replace = false, tab: string | null = null, info = false, message?: number, screen = false) {
     const next = bot ? { bot, tab, info, message, screen } : null;
-    history[replace ? "replaceState" : "pushState"](null, "", pathOf(next));
-    setPlace(next);
-    setMaking(false);
-    setPage(null);
+    // A phone shows a bot's sessions in one page, so the next one takes the place of the last.
+    const swapped = replace || (narrow && place?.bot === bot && place.info === info && place.screen === screen);
+    visit(pathOf(next), swapped);
+    const show = () => {
+      setPlace(next);
+      setMaking(false);
+      setPage(null);
+    };
+    if (swapped) show();
+    else slide("in", show);
+  }
+
+  /** Back to the page beneath, or to `parent` where there is none. */
+  function goBack(parent: string) {
+    if (pagesBeneath() > 0) return history.back();
+    visit(parent, true);
+    slide("out", readPath);
   }
 
   useLayoutEffect(() => {
@@ -186,16 +214,27 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       if (wide) setInfoOpen(true);
       return open(bot, false, tabId, !wide);
     }
-    if (!wide) return open(bot, false, place?.tab ?? null, !place?.info, place?.message);
+    if (!wide && place?.info) return goBack(pathOf({ ...place, info: false }));
+    if (!wide) return open(bot, false, place?.tab ?? null, true, place?.message);
     localStorage.setItem("infoOpen", infoOpen ? "0" : "1");
     setInfoOpen(!infoOpen);
   }
 
   function openPage(path: SettingsPath | "/inbox", replace = false) {
-    if (location.pathname !== path) history[replace ? "replaceState" : "pushState"](null, "", path);
-    setPlace(null);
-    setMaking(false);
-    setPage(path);
+    if (location.pathname !== path) visit(path, replace);
+    const show = () => {
+      setPlace(null);
+      setMaking(false);
+      setPage(path);
+    };
+    if (replace) show();
+    else slide("in", show);
+  }
+
+  function goToTab(path: TabPath) {
+    if (path !== "/") return openPage(path, true);
+    visit("/", true);
+    readPath();
   }
 
   function startMaking() {
@@ -205,7 +244,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   // Until a harness is connected the app is its Welcome page: a bot made before would have nothing to think with.
   useEffect(() => {
     if (setup.done !== false) return;
-    if (location.pathname !== "/") history.replaceState(null, "", "/");
+    if (location.pathname !== "/") visit("/", true);
     setPlace(null);
     setMaking(false);
     setPage(null);
@@ -213,7 +252,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   // `/new` opens the New bot dialog over the home page; the dialog itself has no address.
   useEffect(() => {
-    if (location.pathname === "/new") history.replaceState(null, "", "/");
+    if (location.pathname === "/new") visit("/", true);
   }, []);
 
   function tabFrame(frame: Extract<Parameters<Link["send"]>[0], { t: "tab" }>): boolean {
@@ -269,7 +308,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         if (frame.t === "made") {
           const from = liftFace();
           setBorn(from && { bot: frame.bot.id, from });
-          open(frame.bot.id, true);
+          open(frame.bot.id, !narrow);
           resolve(null);
         } else if (frame.t === "refused") resolve(frame.reason);
       });
@@ -383,7 +422,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   useEffect(() => {
     const go = (url: string) => {
-      if (location.pathname + location.search !== url) history.pushState(null, "", url);
+      if (location.pathname + location.search !== url) visit(url, isNarrow() && placeInPath() !== null);
       const next = placeInPath();
       setPlace(next && { ...next, tab: next.tab ?? mainTabOf(next.bot) });
       setMaking(false);
@@ -411,7 +450,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   useEffect(() => {
     if (!place || state.seq === null) return;
-    if (!selected) open(null, true);
+    if (selected) return;
+    if (narrow && pagesBeneath() > 0) history.go(-pagesBeneath());
+    else open(null, true);
   }, [selected, place, state.seq]);
 
   // A session this device does not hold, such as one from a notification or an old link.
@@ -437,11 +478,17 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const toggleScreen = useCallback(() => {
     if (!selected || !tabId) return;
     if (watching && history.state?.overChat) return history.back();
+    if (watching && narrow) return goBack(pathOf({ bot: selected, tab: tabId, info: false, screen: false }));
     setScreenFull(false);
     open(selected, watching, tabId, false, undefined, !watching);
-    if (!watching) history.replaceState({ overChat: true }, "");
-  }, [selected, tabId, watching]);
+    if (!watching) history.replaceState({ ...history.state, overChat: true }, "");
+  }, [selected, tabId, watching, narrow]);
   const sidebar = narrow || !collapsed;
+  const tabPage = page === "/inbox" || page === "/settings" ? page : place || page ? null : "/";
+  const [lastTab, setLastTab] = useState<TabPath>("/");
+  if (tabPage && tabPage !== lastTab) setLastTab(tabPage);
+  /** The page of a phone's tab stays drawn beneath what was opened from it, where the owner left it. */
+  const kept = (path: TabPath) => page === path || (narrow && !tabPage && lastTab === path);
   function readInbox(id: number, through: boolean) {
     linkRef.current?.send({ t: "inbox-read", id, through });
   }
@@ -449,12 +496,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     bot,
     tabs: shown.map(sessionOf),
     recent: recentSessions(state, bot.id).map(sessionOf),
-    elsewhere: markElsewhere(state, bot.id),
+    elsewhere: markElsewhere(state, bot.id, narrow ? (tabId ? [tabId] : []) : undefined),
     sessionOf: (tab: TabView) => sessionOf(tabOf(tab.id) ?? tab),
     onCloseTab: closeTab,
     link,
     info: showInfo,
-    onBack: () => open(null),
+    onBack: () => goBack("/"),
     onInfo: () => toggleInfo(bot.id),
     screen: watching,
     onScreen: toggleScreen,
@@ -473,49 +520,69 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       sidebar={sidebar}
       panel={screenBeside ? "screen" : beside ? "info" : null}
     >
-      <Sidebar
-        state={state}
-        loaded={loaded}
-        link={link}
-        narrow={narrow}
-        selected={selected}
-        collapsed={!sidebar}
-        page={locked ? null : page}
-        setup={setup}
-        locked={locked}
-        onHome={() => open(null)}
-        onOpen={openFromList}
-        onOrder={orderBots}
-        onPage={openPage}
-        onNew={startMaking}
-        onCollapse={() => setCollapsed(!collapsed)}
-        onSignOut={() => void leave()}
-      />
+      {narrow ? (
+        <Bots state={state} loaded={loaded} link={link} setup={setup} locked={locked} hidden={!!place || page !== null} onOpen={openFromList} onOrder={orderBots} onNew={startMaking} />
+      ) : (
+        <Sidebar
+          state={state}
+          loaded={loaded}
+          link={link}
+          selected={selected}
+          collapsed={!sidebar}
+          page={locked ? null : page}
+          setup={setup}
+          locked={locked}
+          onHome={() => open(null)}
+          onOpen={openFromList}
+          onOrder={orderBots}
+          onPage={openPage}
+          onNew={startMaking}
+          onCollapse={() => setCollapsed(!collapsed)}
+          onSignOut={() => void leave()}
+        />
+      )}
       <main data-glide={chatting ? undefined : "center"} className={`pane${chatting || elsewhere || locked ? "" : " empty"}`}>
+        {!locked && kept("/inbox") && (
+          <div hidden={page !== "/inbox"} className="h-full">
+            <Suspense fallback={loading}>
+              <Inbox
+                bots={state.bots}
+                unread={state.inboxUnread}
+                needs={state.needs.length}
+                revision={state.inboxSeq}
+                offline={link !== "open"}
+                onRead={readInbox}
+                onOpen={(item) => open(item.bot, false, item.tab, false, item.id)}
+              />
+            </Suspense>
+          </div>
+        )}
+        {!locked && kept("/settings") && (
+          <div hidden={page !== "/settings"} className="h-full">
+            <Suspense fallback={loading}>
+              <GlobalSettings
+                notifications={notifications}
+                seq={state.infoSeq["*"]}
+                offline={link !== "open"}
+                computers={state.computers}
+                onForget={(id) => linkRef.current?.send({ t: "forget-computer", id })}
+                onBilling={() => openPage("/billing")}
+                onSignOut={() => void leave()}
+              />
+            </Suspense>
+          </div>
+        )}
         {locked ? (
           <Welcome offline={link !== "open"} setup={setup} onMake={startMaking} />
-        ) : page === "/inbox" ? (
+        ) : page === "/billing" ? (
           <Suspense fallback={loading}>
-            <Inbox
-              bots={state.bots}
-              unread={state.inboxUnread}
-              needs={state.needs.length}
-              revision={state.inboxSeq}
-              offline={link !== "open"}
-              onBack={() => open(null)}
-              onRead={readInbox}
-              onOpen={(item) => open(item.bot, false, item.tab, false, item.id)}
-            />
+            <Billing offline={link !== "open"} bots={state.bots} onBack={() => goBack("/settings")} />
           </Suspense>
         ) : page === "/library" ? (
           <Suspense fallback={loading}>
-            <Library sync={state.library} onSync={(sync) => dispatch({ kind: "frame", frame: { t: "library", sync } })} onBack={() => open(null)} />
+            <Library sync={state.library} onSync={(sync) => dispatch({ kind: "frame", frame: { t: "library", sync } })} onBack={() => goBack("/")} />
           </Suspense>
-        ) : page ? (
-          <Suspense fallback={loading}>
-            <SettingsPage key={page} path={page} notifications={notifications} seq={state.infoSeq["*"]} offline={link !== "open"} bots={state.bots} computers={state.computers} onForget={(id) => linkRef.current?.send({ t: "forget-computer", id })} onBack={() => open(null)} />
-          </Suspense>
-        ) : bot && chat ? (
+        ) : page ? null : bot && chat ? (
           <Suspense fallback={loading}>
             {tab ? (
               <Chat
@@ -555,6 +622,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           loading
         )}
       </main>
+      {narrow && !locked && tabPage && <TabBar current={tabPage} needs={state.needs.length} unread={state.inboxUnread} onGo={goToTab} />}
       {macApp && <LendNetwork app={macApp} open={mac?.asked === false && setup.done === true} />}
       {making !== null && (
         <Suspense fallback={null}>
@@ -639,11 +707,6 @@ function useWide(): boolean {
   return useMedia(WIDE);
 }
 
-/** Whether the screen shows one column at a time. */
-function useNarrow(): boolean {
-  return useMedia("(max-width: 767px)");
-}
-
 function subscribeFocus(changed: () => void) {
   document.addEventListener("visibilitychange", changed);
   window.addEventListener("focus", changed);
@@ -661,17 +724,6 @@ function windowFocused() {
 
 function useWindowFocus() {
   return useSyncExternalStore(subscribeFocus, windowFocused);
-}
-
-function useMedia(media: string): boolean {
-  const [matches, setMatches] = useState(() => window.matchMedia(media).matches);
-  useEffect(() => {
-    const query = window.matchMedia(media);
-    const change = () => setMatches(query.matches);
-    query.addEventListener("change", change);
-    return () => query.removeEventListener("change", change);
-  }, [media]);
-  return matches;
 }
 
 function pathOf(place: Place | null): string {

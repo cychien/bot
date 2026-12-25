@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { HARNESS_NAMES, TERMINAL_READY, TERMINAL_WAIT, type HarnessId } from "../../src/wire";
 import { holdTerminal, releaseTerminal, useHoldsTerminal } from "./terminalHold";
+import { terminalFont } from "./terminalSize";
 
 /** Dark in either color scheme: the agents' TUIs draw for a dark terminal. */
 const THEME = { background: "#1c1917", foreground: "#f5f5f4", cursor: "#2dd4bf", cursorAccent: "#1c1917", selectionBackground: "#115e59" };
@@ -32,7 +33,7 @@ export function TerminalView({ ticket, harness, standalone, onBack }: { ticket: 
     setState("connecting");
     const term = new XTerm({
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
-      fontSize: 13,
+      fontSize: terminalFont(),
       cursorBlink: true,
       scrollback: 5000,
       theme: THEME,
