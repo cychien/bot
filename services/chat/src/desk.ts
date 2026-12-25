@@ -3549,12 +3549,15 @@ export class Desk extends DurableObject<Env> {
     return publicKey && privateKey && subject ? { publicKey, privateKey, subject } : null;
   }
 
-  private closePullCards(bot: string, repo: string, number: number, outcome: string, now: number) {
-    const cards = this.sql.exec(`SELECT card_id FROM chat_messages WHERE bot = ? AND role = 'card'
+  private pullCards(bot: string, repo: string, number: number) {
+    return this.sql.exec<{ card_id: string; inbox: InboxItem["kind"] | null }>(`SELECT card_id, inbox FROM chat_messages WHERE bot = ? AND role = 'card'
       AND json_extract(card, '$.ability') = 'coding' AND json_extract(card, '$.card') = 'change-ready'
       AND json_extract(card, '$.state') = 'open' AND lower(json_extract(card, '$.data.repo')) = lower(?)
       AND json_extract(card, '$.data.number') = ?`, bot, repo, number).toArray();
-    for (const card of cards) this.settleCard(String(card.card_id), "closed", outcome, now);
+  }
+
+  private closePullCards(bot: string, repo: string, number: number, outcome: string, now: number) {
+    for (const card of this.pullCards(bot, repo, number)) this.settleCard(card.card_id, "closed", outcome, now);
   }
 
   async coding(bot: string, event: CodingEvent): Promise<boolean | "busy"> {
@@ -3563,10 +3566,7 @@ export class Desk extends DurableObject<Env> {
         !this.connections(bot).some(c => c.id === "github" && c.enabled !== false)) return false;
     const pr = `${event.repo}#${event.number}`;
     const prefix = `e:${bot}:coding:${pr.toLowerCase()}:`;
-    if (event.type !== "active" && event.type !== "repair") {
-      this.pullNews(bot, event, pr, prefix, Date.now());
-      return true;
-    }
+    if (event.type !== "active" && event.type !== "repair") return this.pullNews(bot, event, pr, prefix, Date.now());
     const last = this.sql.exec(
       `SELECT t.id, t.outcome, t.queued_at, s.tab, EXISTS (SELECT 1 FROM turns o JOIN sessions os ON os.id = o.session WHERE os.tab = s.tab AND o.state != 'finished') AS busy
        FROM turns t JOIN sessions s ON s.id = t.session WHERE t.project = ? AND t.id GLOB ? ORDER BY t.rowid DESC LIMIT 1`, bot, prefix + "*",
@@ -3575,21 +3575,26 @@ export class Desk extends DurableObject<Env> {
     return last?.busy === 1 ? "busy" : true;
   }
 
-  private pullNews(bot: string, event: Extract<CodingEvent, { type: "merged" | "closed" | "blocked" }>, pr: string, prefix: string, now: number): void {
+  private pullNews(bot: string, event: Extract<CodingEvent, { type: "merged" | "closed" | "blocked" }>, pr: string, prefix: string, now: number): boolean | "busy" {
     const asked = event.unattended ? this.turn(event.unattended) : null;
+    const working = !!asked && this.sql.exec("SELECT 1 FROM turns WHERE session = ? AND state != 'finished' AND unattended = ? LIMIT 1", asked.session, asked.id).toArray().length > 0;
     const note = { bot, session: asked?.session ?? null, turn: asked?.id ?? null, role: "note" as const };
     if (event.type === "blocked") {
+      // The turn that published it may be about to show the card.
+      if (event.approval && working) return "busy";
+      const asks = event.approval && this.pullCards(bot, event.repo, event.number).some((card) => card.inbox === "review");
       this.recordActivity(bot, "coding", `${prefix}blocked:${event.head}:${event.reason}`, `Needs attention · ${event.reason} · ${pr}`, now);
-      this.post({ ...note, inbox: "notice", text: `${pr} · ${event.reason}` }, now);
-      return;
+      this.post({ ...note, ...(!asks && { inbox: "notice" }), text: `${pr} · ${event.reason}` }, now);
+      return true;
     }
     const outcome = event.type === "merged" ? "Merged" : "Closed";
     this.closePullCards(bot, event.repo, event.number, outcome, now);
     this.recordActivity(bot, "coding", prefix + event.type, `${outcome} · ${pr}`, now);
-    if (!event.unattended) return;
     // A turn that still works on it tells its own end.
-    if (asked && this.sql.exec("SELECT 1 FROM turns WHERE session = ? AND state != 'finished' AND unattended = ? LIMIT 1", asked.session, asked.id).toArray().length) return;
-    this.finished(this.post({ ...note, text: event.type === "merged" ? `${pr} merged` : `${pr} closed without merging` }, now), false, now);
+    if (event.unattended && !working) {
+      this.finished(this.post({ ...note, text: event.type === "merged" ? `${pr} merged` : `${pr} closed without merging` }, now), false, now);
+    }
+    return true;
   }
 
   /** `last`: the bot's latest repair of this pull request. Feedback is somebody's new request; anything else asked again

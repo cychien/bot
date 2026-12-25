@@ -366,6 +366,23 @@ describe("the pull request of that work", () => {
     expect(await mark(await run("try once more", "side"))).toBe(asked);
   });
 
+  it("says why one waits for their approval beside the card that asks for it, and asks itself only without one", async () => {
+    await connect();
+    const asked = await say("/auto require the lint check");
+    await begin(asked);
+    const waits = { type: "blocked", reason: "waits for your approval: .github/land.json decides what can merge here", approval: true, unattended: asked };
+    expect(await news(waits)).toBe("busy");
+    await bucky(asked, "show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: "b".repeat(40) } });
+    await end(asked);
+    expect(await news(waits)).toBe(true);
+    await tick(0);
+    expect(await notes()).toEqual([[MAIN, `cychien/brew-site#12 · ${waits.reason}`, null]]);
+    expect(await pushed()).toEqual(["Review cychien/brew-site#12: Make the hero blue"]);
+    await news({ ...waits, number: 13 });
+    await tick(0);
+    expect((await pushed())[1]).toBe(`cychien/brew-site#13 · ${waits.reason}`);
+  });
+
   it("says in the bot's chat that a pull request closed whose conversation is gone, and nothing of one that waits for the owner anyway", async () => {
     const asked = await published();
     await phone.send({ t: "tab", op: "delete", bot: BOT, tab: "side" });

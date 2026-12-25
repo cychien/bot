@@ -263,10 +263,11 @@ export class CodingPulls {
   }
 
   /** Tells the owner once what holds it up. */
-  private async tell(row: Tracked, reason: string) {
-    if (row.told !== reason && await this.notify(row, { type: "blocked", reason })) {
-      this.sql.exec("UPDATE coding_pulls SET told = ?, held = NULL WHERE repo = ? AND number = ?", reason, row.repo, row.number);
-    }
+  private async tell(row: Tracked, reason: string, approval?: true) {
+    if (row.told === reason) return;
+    const told = await this.notify(row, { type: "blocked", reason, approval });
+    if (told === "busy") this.lookAgain(row, Date.now() + RETRY);
+    else if (told) this.sql.exec("UPDATE coding_pulls SET told = ?, held = NULL WHERE repo = ? AND number = ?", reason, row.repo, row.number);
   }
 
   /** Merges the base into the pull request's branch, as "Update branch" on GitHub does, and follows the commit that
@@ -292,14 +293,16 @@ export class CodingPulls {
   private async mend(row: Tracked, found: Trouble[], base: string, token: string, busy: boolean) {
     const { repo, number, head } = row;
     const sent = row.sent.split(",");
-    const asked = (t: Trouble) => t !== "review feedback" && sent.includes(t) && Date.now() < row.asked + RECHECK;
-    if (found.every(asked)) return;
+    const again = row.asked + RECHECK;
+    const asked = (t: Trouble) => t !== "review feedback" && sent.includes(t) && Date.now() < again;
+    if (found.every(asked)) return this.lookAgain(row, again);
     if (busy) return this.lookAgain(row, Date.now() + RETRY);
     let reasons = found;
     // A held preview shows one commit, so only the bot can move it.
     if (found.length === 1 && found[0] === "outdated branch" && row.mode !== "visual") {
       const left = await this.update(row, base, token);
-      if (!left || asked(left)) return;
+      if (!left) return;
+      if (asked(left)) return this.lookAgain(row, again);
       reasons = [left];
     }
     const limit = row.unattended ? REPAIRS.unattended : REPAIRS.attended;
@@ -354,7 +357,7 @@ export class CodingPulls {
         return;
       }
     } else if (pull.base.ref !== base) return { why: "its base branch changed on GitHub", patience: STALL };
-    if (row.held) await this.tell(row, row.held);
+    if (row.held) await this.tell(row, row.held, true);
     const conflict = !waiting && (pull.mergeable === false || pull.mergeable_state === "dirty");
     let behind = !waiting && pull.mergeable_state === "behind";
     if (row.parent && !waiting && !conflict && !behind && pull.base.sha) {

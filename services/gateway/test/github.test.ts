@@ -127,6 +127,7 @@ beforeEach(async () => {
       if (bot !== "garden") return false;
       if (event.type === "active") return busy ? "busy" : true;
       if (event.type === "repair" && !taken) return false;
+      if (event.type === "blocked" && event.approval && busy) return "busy";
       notices.push(event);
       return true;
     },
@@ -1004,6 +1005,24 @@ describe("Coding auto-merge", () => {
     expect(new Set(ids).size).toBe(3);
   });
 
+  it("asks again ten minutes after it asked, though asking itself takes time", async () => {
+    const { publish } = await setup();
+    const asked: number[] = [];
+    codingApi = (c) => {
+      clock += asked.length ? 100 : 900;
+      return c.url.endsWith("/status") ? Response.json({ state: "failure" }) : undefined;
+    };
+    await publish();
+    for (let looks = 0; looks < 5; looks++) {
+      await runInDurableObject(vault(env, FOUNDER), async (instance, state) => {
+        clock = (await state.storage.getAlarm())!;
+        await instance.alarm();
+      });
+      if (notices.length > asked.length) asked.push(clock);
+    }
+    expect(asked[1]! - asked[0]!).toBeLessThan(11 * 60_000);
+  });
+
   it("asks for feedback that came while the bot worked, on the commit it published meanwhile", async () => {
     const { publish } = await setup();
     let sha = head;
@@ -1072,13 +1091,19 @@ describe("Coding auto-merge", () => {
       asks = { s1: unattended };
       mode = "review";
       const held = "it changes how this repository merges";
+      busy = true;
       await publish({ review: true, session: "s1", held });
       await run();
+      expect(notices).toEqual([]);
+      busy = false;
+      clock += 60_000;
+      await run();
+      expect(notices).toHaveLength(1);
       clock += 600_000;
       await run();
       await publish({ review: true, session: "s1", held });
       await run();
-      expect(notices).toEqual([expect.objectContaining({ type: "blocked", reason: `waits for your approval: ${held}`, unattended })]);
+      expect(notices).toEqual([expect.objectContaining({ type: "blocked", approval: true, reason: `waits for your approval: ${held}`, unattended })]);
     });
 
     it("releases one that waited for approval, which nothing else can, until the owner wants to look again", async () => {

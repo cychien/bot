@@ -67,8 +67,9 @@ export type CodingEvent = {
 } & (
   | { type: "active" }
   | { type: "merged" | "closed" }
-  /** `reason`: what holds it up that the bot cannot mend, in words for the owner. */
-  | { type: "blocked"; reason: string }
+  /** `reason`: what holds it up that the bot cannot mend, in words for the owner. `approval`: only theirs is missing,
+   * which its card asks for too. */
+  | { type: "blocked"; reason: string; approval?: true }
   | { type: "repair"; id: string; reasons: string[] }
 );
 

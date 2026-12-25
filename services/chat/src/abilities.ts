@@ -144,10 +144,10 @@ function boxCommand(m: AbilityManifest, id: string | undefined): BoxCommand | nu
   return c ? { run: c.run, params: Object.keys(c.params ?? {}), timeoutS: c.timeout_s ?? DEFAULT_TIMEOUT_S } : null;
 }
 
-/** `config` is what the owner set on this bot; each step's `when` is decided on it here. */
 /** `unattended`: whether the bot's box knows a turn that goes on without the owner. Only such a box has these skills. */
 const skillsFor = (m: AbilityManifest, unattended: boolean) => m.skills.filter((s) => unattended || !s.unattended);
 
+/** `config` is what the owner set on this bot; each step's `when` is decided on it here. */
 export function installOf(m: AbilityManifest, config: Readonly<Record<string, ConfigValue>> = {}, unattended = true): AbilityInstall {
   const commands = m.commands ?? {};
   const state = { config: configValues(m, config) };
