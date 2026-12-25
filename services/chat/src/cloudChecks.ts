@@ -1,7 +1,7 @@
 // A check that needs only the web runs here, as JavaScript in an isolate, so its bot's computer sleeps on. Cloudflare
 // charges for each isolate once a day, however often that runs, so all such checks of a bot share one.
 import type { WorkerEntrypoint } from "cloudflare:workers";
-import type { ProgramPermit } from "../../gateway/src/meter";
+import type { ProgramPermit, Refusal } from "../../gateway/src/meter";
 import { CHECK_OUTPUT_LIMIT, CHECK_STATE_LIMIT, cut } from "./wire";
 
 /** One object may use 10 isolates at once, and batch reads take some. */
@@ -24,7 +24,7 @@ export interface CheckInput {
  * is no such function, or that cannot even be read. */
 export type CloudAnswer = { output: string; state: string; error?: undefined } | { output: string; error: string; starts: boolean };
 /** It did not run, as its account has no time left. */
-export type Refused = { refused: string };
+export type Refused = { refused: Refusal };
 
 /** Whose programs run: `id` names their isolates, and `count` is asked before each run in one. */
 export interface ProgramOwner {
@@ -123,7 +123,7 @@ export class CloudChecks {
     const modules = Object.fromEntries(Object.keys(programs).sort().map((name) => [`checks/${name}.js`, moduleOf(programs[name]!)]));
     const key = `${owner.id}:${await digest(JSON.stringify(modules))}`;
     const permit = await owner.count(key);
-    if (permit?.ok === false) return { refused: permit.message };
+    if (permit?.ok === false) return { refused: permit };
     return ask(this.loader.get(key, () => isolate(modules)), id, input, limitMs);
   }
 }

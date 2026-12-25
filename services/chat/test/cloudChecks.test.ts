@@ -107,8 +107,8 @@ describe("a check in the cloud", () => {
 
   it("does not run without time left for it", async () => {
     const web = () => ({ found: "never" });
-    const refused = { refused: "No time left this month." };
-    const bot = owner("acc:refused", async () => ({ ok: false, reason: "plan_limit", message: refused.refused }));
+    const refused = { refused: { ok: false, reason: "plan_limit", message: "No time left this month.", resetsAt: 1 } } as const;
+    const bot = owner("acc:refused", async () => refused.refused);
     const loader = { get: () => { throw new Error("It ran."); } } as unknown as WorkerLoader;
     expect(await new CloudChecks(loader).try(bot, "seats", String(web), none)).toEqual(refused);
     expect(await new CloudChecks(loader).run(bot, { seats: String(web) }, "seats", none)).toEqual(refused);

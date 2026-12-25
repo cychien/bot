@@ -1,5 +1,5 @@
-// The pool's pure rules (A26): each account's share of a cell, out of stock instead of overcommit, one decider for
-// slots, sleep from the Desk's reports.
+// The pool's pure rules (A26): how many of an account's bots run at once, where a new bot goes, one decider for slots,
+// sleep from the Desk's reports.
 import { describe, expect, it } from "vitest";
 import type { AccountId, BotId } from "../src/identity";
 import type { LivenessReport } from "../src/machine";
@@ -15,8 +15,8 @@ import {
   SETTLE_MS,
   SOUND_ASLEEP_MS,
   admit,
+  advanced,
   alerts,
-  hasRoomFor,
   left,
   moved,
   movesAt,
@@ -34,27 +34,31 @@ import {
   sleepsAt,
   sparesToMake,
   standing,
+  room,
   standingChangesAt,
   startMove,
   stillSlow,
-  stock,
   storedSettings,
   suspended,
+  takesBots,
   toMove,
   toSuspend,
+  unlined,
   usualWake,
   victim,
+  waitingForCell,
   woken,
 } from "../src/pool";
 
 const SLEEP = DEFAULT_SETTINGS.sleep;
 const OPEN: CellSettings = { reserve: 0, spares: 0, state: "open" };
+const upTo = (bots: number) => () => bots;
 /** Large enough that one account's share never binds, for the specs about the cell's own slots. */
-const SHARE = 10;
+const SHARE = upTo(10);
 const T = 1_000_000;
 
 function load(cell: string, over: Partial<CellLoad> = {}): CellLoad {
-  return { provider: "sprites", cell, settings: { ...OPEN }, stock: { sellable: 2, reserved: 1, free: 1 }, accountBots: 0, perAccount: 2, spares: 0, peakRunning: 0, runningLimit: 2, stillSlow: 0, ...over };
+  return { provider: "sprites", cell, settings: { ...OPEN }, slots: 2, free: 1, bots: 1, accountBots: 0, spares: 0, running: 1, runningLimit: 2, waiting: 0, stillSlow: 0, ...over };
 }
 
 function resident(machine: string, over: Partial<Resident> = {}, account = "owner"): Resident {
@@ -109,53 +113,58 @@ describe("settings", () => {
   });
 });
 
-describe("stock", () => {
-  it("reserves for each account its bots in the cell, up to its share, out of the limit less the reserve", () => {
-    const residents = [
-      ...["a1", "a2", "a3"].map((m) => resident(m, {}, "a")),
-      resident("b1", {}, "b"),
-      { ...resident("spare"), owner: null },
-    ];
-    expect(stock(cell(residents, 10, { ...OPEN, reserve: 2 }), 2)).toEqual({ sellable: 8, reserved: 3, free: 5 });
-    expect(stock(cell(residents, 4, { ...OPEN, reserve: 1 }), 2)).toEqual({ sellable: 3, reserved: 3, free: 0 });
-    expect(stock(cell(residents, 1, { ...OPEN, reserve: 2 }), 2)).toEqual({ sellable: 0, reserved: 3, free: 0 });
-    expect(stock({ ...cell(residents), providerLimit: undefined }, 2).sellable).toBe(0);
+describe("the reserve", () => {
+  const running = (m: string, over: Partial<Resident> = {}) => resident(m, { phase: "running", report: busyReport(0), ...over });
+
+  it("goes to no bot, and first to what is no bot's", () => {
+    const reserving = (residents: Resident[], limit: number, strays = 0): CellState => ({ ...cell(residents, limit, { ...OPEN, reserve: 2 }), strays });
+    expect(room(reserving([resident("m1")], 10))).toBe(8);
+    expect(room(reserving([running("m1"), running("spare", { owner: null })], 10, 1))).toBe(7);
+    expect(room(reserving([running("m1")], 10, 5))).toBe(4);
+    expect(room(reserving([running("m1"), running("m2")], 3))).toBe(-1);
+    expect(room({ ...cell([resident("m1")]), providerLimit: undefined })).toBe(0);
+  });
+
+  it("holds a bot's wake that would need it, and lets a spare's first boot through", () => {
+    const s = cell([running("m1"), resident("m2"), { ...resident("spare"), owner: null }], 2, { ...OPEN, reserve: 1 });
+    expect(admit(s, "m2", "message", null, SLEEP, SHARE, T).admission).toEqual({ kind: "wait", ahead: 0, behind: "cell" });
+    expect(admit(s, "spare", "create", null, SLEEP, SHARE, T).admission).toEqual({ kind: "go", generation: 1, evict: null });
   });
 });
 
 describe("placement", () => {
-  it("keeps an account in the cell it has bots in, else takes the cell with the most free, else is out of stock", () => {
-    const a = load("a", { stock: { sellable: 4, reserved: 3, free: 1 } });
-    const b = load("b", { stock: { sellable: 4, reserved: 1, free: 3 } });
+  it("keeps an account in the cell it has bots in, else takes the one with the most free, then the fewest bots", () => {
+    const a = load("a", { slots: 4, free: 1 });
+    const b = load("b", { slots: 4, free: 3 });
     expect(place([a, b])?.cell).toBe("b");
     expect(place([{ ...a, accountBots: 1 }, b])?.cell).toBe("a");
-    expect(place([load("a", { stock: { sellable: 2, reserved: 2, free: 0 } })])).toBe(null);
+    expect(place([{ ...a, free: 3, bots: 9 }, { ...b, bots: 4 }])?.cell).toBe("b");
+  });
+
+  it("takes any number of bots while one of them could run, and is out of stock otherwise", () => {
+    expect(takesBots(load("a", { free: 0, bots: 500 }))).toBe(true);
+    expect(place([load("a", { free: 0, bots: 500 })])?.cell).toBe("a");
+    expect(place([load("a", { slots: 0, free: 0 })])).toBe(null);
     expect(place([load("a", { settings: { ...OPEN, state: "draining" } })])).toBe(null);
   });
 
-  it("needs no free slot for an account that already holds its whole share", () => {
-    const full = load("a", { stock: { sellable: 2, reserved: 2, free: 0 }, accountBots: 2, perAccount: 2 });
-    expect(hasRoomFor(full)).toBe(true);
-    expect(hasRoomFor({ ...full, accountBots: 1 })).toBe(false);
-    expect(place([full])?.cell).toBe("a");
-  });
-
-  it("keeps spares only up to the slots left to sell", () => {
+  it("keeps the spares a cell is set to, while it takes bots", () => {
     const one = { ...OPEN, spares: 1 };
     expect(sparesToMake(load("a", { settings: one }))).toBe(1);
-    expect(sparesToMake(load("a", { settings: one, stock: { sellable: 2, reserved: 2, free: 0 } }))).toBe(0);
     expect(sparesToMake(load("a", { settings: one, spares: 1 }))).toBe(0);
     expect(sparesToMake(load("a", { settings: { ...one, state: "draining" } }))).toBe(0);
+    expect(sparesToMake(load("a", { settings: one, slots: 0 }))).toBe(0);
   });
 
-  it("alerts at the share sold, when sold out, and at the peak running", () => {
+  it("alerts at the share running, when bots wait for the cell, and when the reserve leaves them nothing", () => {
     const settings = DEFAULT_SETTINGS.pool;
-    expect(alerts([load("a", { stock: { sellable: 10, reserved: 6, free: 4 } })], settings)).toEqual([]);
-    expect(alerts([load("a", { stock: { sellable: 10, reserved: 7, free: 3 } })], settings)).toEqual(["a has 7 of 10 slots reserved (70%), at or above the 70% alert line."]);
-    expect(alerts([load("a", { stock: { sellable: 8, reserved: 8, free: 0 }, peakRunning: 8, runningLimit: 10 })], settings)).toEqual([
-      "a is out of stock: all 8 slots it can sell are reserved, so new accounts cannot make bots there. Ask the provider to raise its running limit, or hold less in reserve.",
-      "a ran 8 of 10 at peak (80%).",
+    expect(alerts([load("a", { running: 6, runningLimit: 10 })], settings)).toEqual([]);
+    expect(alerts([load("a", { running: 7, runningLimit: 10 })], settings)).toEqual(["a runs 7 of 10 machines (70%), at or above the 70% alert line."]);
+    expect(alerts([load("a", { slots: 8, waiting: 2, running: 8, runningLimit: 10 })], settings)).toEqual([
+      "a has 2 bots in line for one of its 8 slots. Ask the provider to raise its running limit, or register another cell.",
+      "a runs 8 of 10 machines (80%), at or above the 70% alert line.",
     ]);
+    expect(alerts([load("a", { slots: 0, running: 0, runningLimit: 2 })], settings)).toEqual(["a keeps all 2 of its slots in reserve, so no bot can run there."]);
   });
 });
 
@@ -237,7 +246,7 @@ describe("the cell's slots, with a provider limit of 2 (A26)", () => {
     let s = cell([resident("m1", { phase: "suspending", generation: 1 }), resident("m2", { phase: "running", generation: 1, report: busy }), resident("m3", { generation: 6 })]);
     const waited = admit(s, "m3", "message", null, SLEEP, SHARE, T);
     expect(waited.admission).toEqual({ kind: "wait", ahead: 0, behind: "cell" });
-    const done = suspended(waited.state, "m1", SHARE, T + 200);
+    const done = advanced(suspended(waited.state, "m1", T + 200), SHARE, T + 200);
     expect(done.admitted).toEqual([{ machine: "m3", generation: 7, why: "message", warm: null }]);
     expect(phases(done.state)).toEqual({ m1: "asleep/1", m2: "running/1", m3: "waking/7" });
     expect(done.state.waiting).toEqual([]);
@@ -250,18 +259,19 @@ describe("the cell's slots, with a provider limit of 2 (A26)", () => {
     const s = cell([resident("m1", { phase: "running", generation: 1, report: busy }), resident("m2", { phase: "running", generation: 1, report: busy }), resident("m3", { generation: 6 })]);
     const waited = admit(s, "m3", "message", null, SLEEP, SHARE, T);
     expect(waited.admission).toEqual({ kind: "wait", ahead: 0, behind: "cell" });
-    const done = left(waited.state, "m1", SHARE, T + 100);
+    const done = advanced(left(waited.state, "m1"), SHARE, T + 100);
     expect(done.admitted).toEqual([{ machine: "m3", generation: 7, why: "message", warm: null }]);
     expect(phases(done.state)).toEqual({ m2: "running/1", m3: "waking/7" });
     expect(done.state.waiting).toEqual([]);
-    expect(left(done.state, "gone", SHARE, T + 200)).toEqual({ state: done.state, admitted: [] });
+    expect(left(done.state, "gone")).toEqual(done.state);
   });
 
   it("lets a bot woken while it suspends wait behind its own suspend", () => {
     const s = cell([resident("m1", { phase: "suspending", generation: 3 }), resident("m2")]);
     const waited = admit(s, "m1", "message", null, SLEEP, SHARE, T);
     expect(waited.admission).toEqual({ kind: "wait", ahead: 0, behind: "cell" });
-    expect(suspended(waited.state, "m1", SHARE, T + 100).admitted).toEqual([{ machine: "m1", generation: 4, why: "message", warm: null }]);
+    expect(advanced(waited.state, SHARE, T + 100).admitted).toEqual([]);
+    expect(advanced(suspended(waited.state, "m1", T + 100), SHARE, T + 100).admitted).toEqual([{ machine: "m1", generation: 4, why: "message", warm: null }]);
   });
 });
 
@@ -282,21 +292,21 @@ describe("reports and sleep", () => {
   it("overlaps the watch and idle windows after a quick reply and protects new work", () => {
     const start = cell([resident("m1", { phase: "running", generation: 1, report: busyReport(1), since: T })]);
     const done = reported(start, "m1", { ...idleReport(1, 2), interactedAt: T }, SLEEP, T + 2_000).state;
-    expect(toSuspend(done, SLEEP, 0, T + 11_999)).toEqual([]);
-    expect(toSuspend(done, SLEEP, 0, T + 12_000)).toEqual(["m1"]);
+    expect(toSuspend(done, SLEEP, 0, SHARE, T + 11_999)).toEqual([]);
+    expect(toSuspend(done, SLEEP, 0, SHARE, T + 12_000)).toEqual(["m1"]);
     const more = reported(done, "m1", { ...busyReport(1), seq: 3 }, SLEEP, T + 9_000).state;
-    expect(toSuspend(more, SLEEP, 0, T + 60_000)).toEqual([]);
+    expect(toSuspend(more, SLEEP, 0, SHARE, T + 60_000)).toEqual([]);
   });
 
   it("holds a lingering bot's lease, and lets it sleep as its linger time or the person's stay ends", () => {
     const start = cell([resident("m1", { phase: "running", generation: 1, report: busyReport(1), since: T - 9_000 })]);
     const answered = reported(start, "m1", { ...idleReport(1, 2), answeredAt: T }, SLEEP, T);
     expect(answered.hold).toBe(T + HOLD_MS);
-    expect(toSuspend(answered.state, SLEEP, 0, T + 59_999)).toEqual([]);
-    expect(toSuspend(answered.state, SLEEP, 0, T + 60_000)).toEqual(["m1"]);
+    expect(toSuspend(answered.state, SLEEP, 0, SHARE, T + 59_999)).toEqual([]);
+    expect(toSuspend(answered.state, SLEEP, 0, SHARE, T + 60_000)).toEqual(["m1"]);
     const left = reported(answered.state, "m1", { ...idleReport(1, 3), answeredAt: null }, SLEEP, T + 20_000);
     expect(left.hold).toBe(null);
-    expect(toSuspend(left.state, SLEEP, 0, T + 20_000)).toEqual(["m1"]);
+    expect(toSuspend(left.state, SLEEP, 0, SHARE, T + 20_000)).toEqual(["m1"]);
   });
 
   it("gives up a lingering bot's slot to a need, after every idle one's", () => {
@@ -307,11 +317,11 @@ describe("reports and sleep", () => {
       resident("m3", {}, "other"),
       resident("m4", {}, "other"),
     ]);
-    expect(toSuspend(s, SLEEP, 1, T)).toEqual(["m2"]);
-    expect(toSuspend(s, SLEEP, 2, T)).toEqual(["m2", "m1"]);
+    expect(toSuspend(s, SLEEP, 1, SHARE, T)).toEqual(["m2"]);
+    expect(toSuspend(s, SLEEP, 2, SHARE, T)).toEqual(["m2", "m1"]);
     const first = admit(s, "m3", "intent", null, SLEEP, SHARE, T);
     expect(first.admission).toMatchObject({ kind: "go", evict: "m2" });
-    const second = admit(suspended(first.state, "m2", SHARE, T).state, "m4", "message", null, SLEEP, SHARE, T);
+    const second = admit(suspended(first.state, "m2", T), "m4", "message", null, SLEEP, SHARE, T);
     expect(second.admission).toMatchObject({ kind: "go", evict: "m1" });
   });
 
@@ -325,17 +335,17 @@ describe("reports and sleep", () => {
       ],
       4,
     );
-    expect(toSuspend(s, SLEEP, 0, T)).toEqual(["m1"]);
-    expect(toSuspend(s, SLEEP, 1, T)).toEqual(["m1"]);
-    expect(toSuspend(s, SLEEP, 2, T)).toEqual(["m1", "m2"]);
-    expect(toSuspend(s, SLEEP, 1, T - 1)).toEqual(["m1"]);
-    expect(toSuspend(s, SLEEP, 0, T - 1)).toEqual([]);
+    expect(toSuspend(s, SLEEP, 0, SHARE, T)).toEqual(["m1"]);
+    expect(toSuspend(s, SLEEP, 1, SHARE, T)).toEqual(["m1"]);
+    expect(toSuspend(s, SLEEP, 2, SHARE, T)).toEqual(["m1", "m2"]);
+    expect(toSuspend(s, SLEEP, 1, SHARE, T - 1)).toEqual(["m1"]);
+    expect(toSuspend(s, SLEEP, 0, SHARE, T - 1)).toEqual([]);
   });
 
   it("lets a bot that woke for a routine or an event sleep as soon as its work is done, unless a person came to it", () => {
     const woken = (why: Parameters<typeof admit>[2]) => admit(cell([resident("a")]), "a", why, null, SLEEP, SHARE, T).state;
     const says = (s: CellState, seq: number, at: number, over: Partial<LivenessReport> = {}) => reported(s, "a", { ...idleReport(1, seq), freezable: true, ...over }, SLEEP, at).state;
-    const sleepsNow = (s: CellState, at: number) => toSuspend(s, SLEEP, 0, at);
+    const sleepsNow = (s: CellState, at: number) => toSuspend(s, SLEEP, 0, SHARE, at);
     for (const [why, busy] of [["automation", ["check"]], ["automation", ["turn", "session"]], ["event", ["turn", "session"]]] as const) {
       const working = says(woken(why), 1, T + 3_000, { busy, interactedAt: T - 60_000 });
       expect(sleepsNow(working, T + 3_000)).toEqual([]);
@@ -361,7 +371,7 @@ describe("reports and sleep", () => {
     const admitted = (first: "automation" | "intent", second: "automation" | "intent") => {
       const one = admit(full, "a", first, null, SLEEP, SHARE, T).state;
       const both = admit(one, "a", second, null, SLEEP, SHARE, T + 1).state;
-      return suspended(both, "b", SHARE, T + 2);
+      return advanced(suspended(both, "b", T + 2), SHARE, T + 2);
     };
     for (const [first, second] of [["automation", "intent"], ["intent", "automation"]] as const) {
       const done = admitted(first, second);
@@ -375,8 +385,8 @@ describe("reports and sleep", () => {
     const r = resident("a", { phase: "running", generation: 1, report: { ...idleReport(1), freezable: true }, idleSince: T, awakeFor: "background" });
     expect(sleepsAt(r, SLEEP, new Map())).toBe(T);
     const updating = new Map([["a", T + 60_000]]);
-    expect(toSuspend(cell([r]), SLEEP, 0, T + 59_999, updating)).toEqual([]);
-    expect(toSuspend(cell([r]), SLEEP, 0, T + 60_000, updating)).toEqual(["a"]);
+    expect(toSuspend(cell([r]), SLEEP, 0, SHARE, T + 59_999, updating)).toEqual([]);
+    expect(toSuspend(cell([r]), SLEEP, 0, SHARE, T + 60_000, updating)).toEqual(["a"]);
     expect(sleepsAt({ ...r, awakeFor: "person" }, SLEEP, updating)).toBe(T + SLEEP.idleTimeoutMs);
   });
 
@@ -441,7 +451,7 @@ describe("reports and sleep", () => {
 
     it("leaves out a move, and a machine that nobody of the account woke, until one of them uses it", () => {
       expect(paid("move", [[3_000, { busy: ["library"] }], [5_000], [6_000, turn]]).map(([from]) => from)).toEqual([null, null, 6_000]);
-      const found = reconcile(cell([resident("a")]), { names: ["a"], running: 1, runningLimit: 2 }, SHARE, T).state;
+      const found = reconcile(cell([resident("a")]), { names: ["a"], running: 1, runningLimit: 2 }, T).state;
       const says = (s: CellState, over: Partial<LivenessReport>) => {
         const before = s.residents.get("a")!;
         return paidFrom(before, reported(s, "a", { ...idleReport(1), ...over }, SLEEP, T + 5_000).state.residents.get("a")!, T, T + 5_000);
@@ -459,7 +469,7 @@ describe("reports and sleep", () => {
     expect(mute(waking, T + HELLO_MS - 1)).toEqual([]);
     expect(mute(waking, T + HELLO_MS)).toEqual(["a"]);
     expect(mute(reported(waking, "a", busyReport(1), SLEEP, T + 5_000).state, T + HELLO_MS)).toEqual([]);
-    const byItself = reconcile(cell([resident("a")]), { names: ["a"], running: 1, runningLimit: 2 }, SHARE, T).state;
+    const byItself = reconcile(cell([resident("a")]), { names: ["a"], running: 1, runningLimit: 2 }, T).state;
     expect(mute(byItself, T + 10 * HELLO_MS)).toEqual([]);
     expect(byItself.residents.get("a")).toMatchObject({ phase: "running", awakeFor: "pool" });
   });
@@ -468,12 +478,12 @@ describe("reports and sleep", () => {
     const s = cell([resident("m1", { phase: "suspending", generation: 3, since: T }), resident("m2", { phase: "suspending", generation: 5, since: T })]);
     const listed = { names: ["m2"], running: 1, runningLimit: 2 };
     const waited = admit(s, "m1", "message", null, SLEEP, SHARE, T).state;
-    const under = reconcile(waited, listed, SHARE, T + SETTLE_MS.suspending - 1);
+    const under = reconcile(waited, listed, T + SETTLE_MS.suspending - 1);
     expect(phases(under.state)).toEqual({ m1: "suspending/3", m2: "suspending/5" });
-    expect([under.admitted, under.ended]).toEqual([[], []]);
-    const over = reconcile(waited, listed, SHARE, T + SETTLE_MS.suspending);
-    expect(phases(over.state)).toEqual({ m1: "waking/4", m2: "running/6" });
-    expect(over.admitted).toEqual([{ machine: "m1", generation: 4, why: "message", warm: null }]);
+    expect(under.ended).toEqual([]);
+    const over = reconcile(waited, listed, T + SETTLE_MS.suspending);
+    expect(phases(over.state)).toEqual({ m1: "asleep/3", m2: "running/6" });
+    expect(advanced(over.state, SHARE, T + SETTLE_MS.suspending).admitted).toEqual([{ machine: "m1", generation: 4, why: "message", warm: null }]);
   });
 
   it("trusts no list on a machine that changed after it was asked for, or whose slow wake may still be under way", () => {
@@ -485,7 +495,7 @@ describe("reports and sleep", () => {
       ],
       4,
     );
-    const r = reconcile(s, { names: ["m2"], running: 1, runningLimit: 4 }, SHARE, T);
+    const r = reconcile(s, { names: ["m2"], running: 1, runningLimit: 4 }, T);
     expect(phases(r.state)).toEqual({ m1: "running/2", m2: "asleep/5", m3: "waking/7" });
     expect(r.ended).toEqual([]);
   });
@@ -498,30 +508,32 @@ describe("reports and sleep", () => {
       resident("m4", { generation: 8 }),
     ]);
     const waited = admit({ ...s, waiting: [] }, "m4", "message", null, SLEEP, SHARE, T).state;
-    const r = reconcile(waited, { names: ["m3"], running: 2, runningLimit: 2 }, SHARE, T);
+    const r = reconcile(waited, { names: ["m3"], running: 2, runningLimit: 2 }, T);
     expect(r.ended).toEqual([{ machine: "m1", generation: 2, at: T }]);
     expect(phases(r.state)).toEqual({ m1: "asleep/2", m2: "waking/5", m3: "running/2", m4: "asleep/8" });
-    expect(r.admitted).toEqual([]);
+    expect(advanced(r.state, SHARE, T).admitted).toEqual([]);
     expect(r.drift).toBe(0);
-    const later = reconcile(r.state, { names: ["m3"], running: 1, runningLimit: 2 }, SHARE, T + SETTLE_MS.waking);
+    const later = reconcile(r.state, { names: ["m3"], running: 1, runningLimit: 2 }, T + SETTLE_MS.waking);
     expect(later.ended).toEqual([{ machine: "m2", generation: 5, at: T + SETTLE_MS.waking }]);
-    expect(later.admitted).toEqual([{ machine: "m4", generation: 9, why: "message", warm: null }]);
-    expect(reconcileEveryMs(later.state)).toBe(30_000);
+    const after = advanced(later.state, SHARE, T + SETTLE_MS.waking);
+    expect(after.admitted).toEqual([{ machine: "m4", generation: 9, why: "message", warm: null }]);
+    expect(reconcileEveryMs(after.state)).toBe(30_000);
     expect(reconcileEveryMs(cell([resident("m1")]))).toBe(600_000);
+    expect(reconcileEveryMs({ ...cell([resident("m1")]), waiting: [{ machine: "m1", why: "message", warm: null, at: T }] })).toBe(30_000);
   });
 });
 
 describe("machines the pool does not hold", () => {
   it("counts Sprites running outside the pool as taken slots, so a wake waits instead of overcommitting", () => {
-    const seen = reconcile(cell([resident("m1")]), { names: ["stray-a", "stray-b"], running: 2, runningLimit: 2 }, SHARE, T);
+    const seen = reconcile(cell([resident("m1")]), { names: ["stray-a", "stray-b"], running: 2, runningLimit: 2 }, T);
     expect(seen.state.strays).toBe(2);
     expect(occupied(seen.state)).toBe(2);
     expect(admit(seen.state, "m1", "message", null, SLEEP, SHARE, T).admission).toEqual({ kind: "wait", ahead: 0, behind: "cell" });
   });
 
   it("frees a stray's slot once the provider stops running it", () => {
-    const seen = reconcile(cell([resident("m1")]), { names: ["stray-a"], running: 1, runningLimit: 2 }, SHARE, T);
-    const gone = reconcile(seen.state, { names: [], running: 0, runningLimit: 2 }, SHARE, T + 1);
+    const seen = reconcile(cell([resident("m1")]), { names: ["stray-a"], running: 1, runningLimit: 2 }, T);
+    const gone = reconcile(seen.state, { names: [], running: 0, runningLimit: 2 }, T + 1);
     expect(gone.state.strays).toBe(0);
   });
 
@@ -540,19 +552,19 @@ describe("an account's share: its bots wait only behind its own", () => {
 
   it("holds a wake behind the account's running share while the cell has room, and lets another account by", () => {
     const s = cell([running("a1", "a"), running("a2", "a"), resident("a3", {}, "a"), resident("b1", {}, "b")], 4);
-    const held = admit(s, "a3", "automation", null, SLEEP, 2, T);
+    const held = admit(s, "a3", "automation", null, SLEEP, upTo(2), T);
     expect(held.admission).toEqual({ kind: "wait", ahead: 0, behind: "account" });
-    const other = admit(held.state, "b1", "message", null, SLEEP, 2, T + 1);
+    const other = admit(held.state, "b1", "message", null, SLEEP, upTo(2), T + 1);
     expect(other.admission).toEqual({ kind: "go", generation: 1, evict: null });
     expect(phases(other.state)).toMatchObject({ a3: "asleep/0", b1: "waking/1" });
   });
 
   it("keeps an account's wakes in order, counting only its own ahead", () => {
     let s = cell([running("a1", "a"), resident("a2", {}, "a"), resident("a3", {}, "a"), running("b1", "b"), resident("b2", {}, "b")], 4);
-    s = admit(s, "a2", "message", null, SLEEP, 1, T).state;
-    const b = admit(s, "b2", "message", null, SLEEP, 1, T + 1);
+    s = admit(s, "a2", "message", null, SLEEP, upTo(1), T).state;
+    const b = admit(s, "b2", "message", null, SLEEP, upTo(1), T + 1);
     expect(b.admission).toEqual({ kind: "wait", ahead: 0, behind: "account" });
-    const a = admit(b.state, "a3", "message", null, SLEEP, 1, T + 2);
+    const a = admit(b.state, "a3", "message", null, SLEEP, upTo(1), T + 2);
     expect(a.admission).toEqual({ kind: "wait", ahead: 1, behind: "account" });
   });
 
@@ -560,38 +572,60 @@ describe("an account's share: its bots wait only behind its own", () => {
     const watched = { ...idleReport(1), interactedAt: T - 5_000 };
     const due = { ...idleReport(1), workDueAt: T + 5_000 };
     const s = cell([running("a1", "a", watched), running("a2", "a", due), resident("a3", {}, "a"), running("b1", "b", idleReport(1), { idleSince: T - 60_000 })], 4);
-    expect(admit(s, "a3", "intent", null, SLEEP, 2, T).admission).toEqual({ kind: "wait", ahead: 0, behind: "account" });
-    const go = admit(s, "a3", "automation", null, SLEEP, 2, T);
+    expect(admit(s, "a3", "intent", null, SLEEP, upTo(2), T).admission).toEqual({ kind: "wait", ahead: 0, behind: "account" });
+    const go = admit(s, "a3", "automation", null, SLEEP, upTo(2), T);
     expect(go.admission).toEqual({ kind: "go", generation: 1, evict: "a1" });
     expect(phases(go.state)).toMatchObject({ a1: "suspending/1", a2: "running/1", a3: "waking/1", b1: "running/1" });
     const idle = cell([running("a1", "a", watched), running("a2", "a", idleReport(1), { idleSince: T - 1_000 }), resident("a3", {}, "a")], 4);
-    expect(admit(idle, "a3", "intent", null, SLEEP, 2, T).admission).toEqual({ kind: "go", generation: 1, evict: "a2" });
+    expect(admit(idle, "a3", "intent", null, SLEEP, upTo(2), T).admission).toEqual({ kind: "go", generation: 1, evict: "a2" });
     expect(victim(cell([running("a1", "a"), running("a2", "a", due)], 4), SLEEP, T, { account: "a" as AccountId, watched: true })).toBe(null);
   });
 
   it("lets a freed share admit the account's next wake past another account's held one", () => {
     let s = cell([running("a1", "a"), resident("a2", {}, "a"), running("b1", "b"), resident("b2", {}, "b")], 4);
-    s = admit(s, "b2", "message", null, SLEEP, 1, T).state;
-    s = admit(s, "a2", "message", null, SLEEP, 1, T + 1).state;
+    s = admit(s, "b2", "message", null, SLEEP, upTo(1), T).state;
+    s = admit(s, "a2", "message", null, SLEEP, upTo(1), T + 1).state;
     expect(s.waiting.map((w) => w.machine)).toEqual(["b2", "a2"]);
-    const done = suspended({ ...s, residents: new Map(s.residents).set("a1", { ...s.residents.get("a1")!, phase: "suspending" }) }, "a1", 1, T + 2);
+    const done = advanced(suspended(s, "a1", T + 2), upTo(1), T + 2);
     expect(done.admitted.map((a) => a.machine)).toEqual(["a2"]);
     expect(done.state.waiting.map((w) => w.machine)).toEqual(["b2"]);
   });
 
-  it("never waits on another account when every account holds no more than its share of what the cell sells", () => {
-    const share = 2;
-    const residents = ["a", "b", "c"].flatMap((acc) => [1, 2, 3].map((i) => resident(`${acc}${i}`, {}, acc)));
-    let s = cell(residents, 7, { ...OPEN, reserve: 1 });
-    expect(stock(s, share)).toEqual({ sellable: 6, reserved: 6, free: 0 });
+  it("runs as many of each account's bots as its own plan does, and lets the rest go once the plan runs more", () => {
+    const plans: Record<string, number> = { free: 3, plus: 10 };
+    const share = (account: AccountId) => plans[account]!;
+    const residents = [...[1, 2, 3, 4].map((i) => resident(`f${i}`, {}, "free")), ...Array.from({ length: 11 }, (_, i) => resident(`p${i}`, {}, "plus"))];
+    let s = cell(residents, 100);
     const answers = residents.map((r) => {
       const next = admit(s, r.machine, "automation", null, SLEEP, share, T);
       s = next.state;
       return next.admission;
     });
-    expect(answers.filter((a) => a.kind === "go")).toHaveLength(6);
-    expect(answers.filter((a) => a.kind === "wait").every((a) => a.kind === "wait" && a.behind === "account")).toBe(true);
-    expect(occupied(s)).toBe(6);
+    expect(answers.filter((a) => a.kind === "go")).toHaveLength(13);
+    expect(answers.filter((a) => a.kind === "wait")).toEqual([{ kind: "wait", ahead: 0, behind: "account" }, { kind: "wait", ahead: 0, behind: "account" }]);
+    expect(advanced(s, share, T).admitted).toEqual([]);
+    expect(waitingForCell(s, share)).toBe(0);
+    plans.free = 10;
+    expect(advanced(s, share, T).admitted.map((a) => a.machine)).toEqual(["f4"]);
+  });
+
+  it("puts the account's bots to sleep for its wakes in line as soon as they are idle, as many as it takes", () => {
+    const lingering = { ...idleReport(1), answeredAt: T - 1_000 };
+    const mine = [running("a1", "a", lingering, { idleSince: T - 1_000 }), running("a2", "a", idleReport(1), { idleSince: T - 500 }), running("a3", "a"), running("b1", "b", idleReport(1), { idleSince: T - 5_000 })];
+    const s = (...waiting: string[]): CellState => ({ ...cell([...mine, resident("a4", {}, "a"), resident("a5", {}, "a"), resident("a6", {}, "a")], 100), waiting: waiting.map((machine) => ({ machine, why: "message", warm: null, at: T })) });
+    expect(toSuspend(s(), SLEEP, 0, upTo(3), T)).toEqual([]);
+    expect(toSuspend(s("a4"), SLEEP, 0, upTo(3), T)).toEqual(["a2"]);
+    expect(toSuspend(s("a4", "a5", "a6"), SLEEP, 0, upTo(3), T)).toEqual(["a2", "a1"]);
+    expect(toSuspend(s("a4"), SLEEP, 0, upTo(4), T)).toEqual([]);
+    const waits = s("a4");
+    const going = { ...waits, residents: new Map(waits.residents).set("a2", { ...waits.residents.get("a2")!, phase: "suspending" }) };
+    expect(toSuspend(going, SLEEP, 0, upTo(3), T)).toEqual([]);
+  });
+
+  it("starts nothing for a wake that was called off", () => {
+    let s = cell([running("a1", "a"), resident("a2", {}, "a")], 4);
+    s = unlined(admit(s, "a2", "message", null, SLEEP, upTo(1), T).state, "a2");
+    expect(advanced(suspended(s, "a1", T), upTo(1), T)).toMatchObject({ admitted: [], state: { waiting: [] } });
   });
 });
 
@@ -658,14 +692,14 @@ describe("bots on slow hosts", () => {
     expect(asked.admission).toMatchObject({ kind: "wait" });
     const there = moved(asked.state, "m1", NOW + 2);
     expect(there.residents.get("m1")!.host).toEqual(host([], 2, NOW + 2));
-    const done = suspended(there, "m1", SHARE, NOW + 2);
+    const done = advanced(suspended(there, "m1", NOW + 2), SHARE, NOW + 2);
     expect(done.admitted).toEqual([{ machine: "m1", generation: 5, why: "message", warm: "s1" }]);
     expect(done.state.residents.get("m1")).toMatchObject({ phase: "waking", restartable: false });
   });
 
   it("asks no more of one that stayed after all, until its next sleep", () => {
     const s = cell([slept("m1")]);
-    const stayed = suspended(startMove(s, "m1", NOW), "m1", SHARE, NOW).state.residents.get("m1")!;
+    const stayed = suspended(startMove(s, "m1", NOW), "m1", NOW).residents.get("m1")!;
     expect(stayed).toMatchObject({ phase: "asleep", host: s.residents.get("m1")!.host });
     expect(movesAt(stayed, SLEEP, NOW)).toBe(null);
   });

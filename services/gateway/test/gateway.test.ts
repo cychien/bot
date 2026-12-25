@@ -1,3 +1,4 @@
+import { betaRuns, setBeta } from "../src/directory";
 import { applyD1Migrations, createExecutionContext, env, reset, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -201,9 +202,36 @@ const upstreamCalls = () => calls.filter((c) => c.url.startsWith("https://metere
 const requests = () => told.filter((n): n is Exclude<Notice, { kind: "decided" }> => n.kind !== "decided");
 
 describe("invites", () => {
+  type Mail = { from: { name: string; email: string }; to: string; subject: string; text: string; html: string };
+  let mails: Mail[];
+  /** What Cloudflare Email Sending answers. */
+  let accepts: () => Promise<{ messageId: string }>;
+
+  beforeEach(async () => {
+    mails = [];
+    accepts = async () => ({ messageId: "<1@example.com>" });
+    await setBeta(env as unknown as GatewayEnv, false);
+    vi.spyOn(env.EMAIL, "send").mockImplementation(async (mail: unknown) => {
+      mails.push(mail as Mail);
+      return accepts();
+    });
+  });
+
+  const page = async () => (await asOwner("/admin")).text();
+  /** The invites table's row for one person: its status, its link's code, and the form that mails them. */
+  const rowOf = async (email: string) => {
+    const row = (await page()).split("<tr>").find((r) => r.startsWith(`<td>${email}<br>`) && r.includes("?invite="))!;
+    const [, code] = /\?invite=([A-Z2-7]{12})/.exec(row)!;
+    const [, seen] = /name="seen" value="(\d*)"/.exec(row)!;
+    const status = row.split("<td>")[2]!.replace("<br>", " | ").replace(/<[^>]+>/g, "").replace(/\d{4}-\d\d-\d\d \d\d:\d\d UTC/g, "<time>");
+    return { code: code!, seen: seen!, status, button: /formaction="[^"]+\/mail">([^<]+)</.exec(row)![1]! };
+  };
+  const waits = (subject: string, email: string, name = email) =>
+    env.DIRECTORY.prepare("INSERT INTO waitlist (subject, email, name, joined_at) VALUES (?, ?, ?, 1)").bind(subject, email, name).run();
+
   const listed = async () => {
-    const page = await (await asOwner("/admin")).text();
-    return [...page.matchAll(/<tr><td>([^<]*)<\/td><td>(.*?)<\/td><td>([^<]*)<\/td>/g)].map((m) => [m[1], /value="([^"]+)"/.exec(m[2]!)?.[1] ?? m[2]!.replace(/<[^>]+>/g, ""), m[3]]);
+    const rows = (await page()).matchAll(/<tr><td>([^<]*)<br><span class="muted">([A-Z2-7]{12})<\/span><\/td><td>([^<]*).*?<\/td><td>(.*?)<\/td>/g);
+    return [...rows].map(([, note, code, status, actions]) => [note, /data-link="([^"]+)"/.exec(actions!)?.[1] ?? code, status]);
   };
 
   it("lets the owner make an invite link for someone, see it used, and revoke an unused one", async () => {
@@ -224,6 +252,100 @@ describe("invites", () => {
     expect((await asOwner(`/admin/invites/${dana}/revoke`, form({}))).status).toBe(303);
     expect((await asOwner(`/admin/invites/${lee}/revoke`, form({}))).status).toBe(303);
     expect(await listed()).toEqual([["Lee", lee, "Expired"], ["Dana", dana, "Joined 2026-12-20 09:30 UTC"]]);
+  });
+
+  it("ends and starts the beta for the owner alone, and says on /admin what that does", async () => {
+    const admin = async () => (await asOwner("/admin")).text();
+    await setBeta(env as unknown as GatewayEnv, true);
+    expect(await admin()).toContain("Everyone you invite is on Plus and pays nothing: 120 compute hours a month and 10 bots running at once.");
+    expect((await gateway("/admin/beta", form({ beta: "off" }))).status).toBe(401);
+    expect((await asOwner("/admin/beta", form({ beta: "maybe" }))).status).toBe(400);
+    expect(await betaRuns(env as unknown as GatewayEnv)).toBe(true);
+    expect((await asOwner("/admin/beta", form({ beta: "off" }))).headers.get("location")).toBe(`${ORIGIN}/admin#beta`);
+    expect(await betaRuns(env as unknown as GatewayEnv)).toBe(false);
+    expect(await admin()).toContain("Everyone who pays for no plan is on Free: 15 compute hours a month and 3 bots running at once.");
+    await asOwner("/admin/beta", form({ beta: "on" }));
+    expect(await betaRuns(env as unknown as GatewayEnv)).toBe(true);
+    await waits("s-6", "bea@example.com");
+    await asOwner("/admin/waitlist", form({ subject: "s-6", do: "invite" }));
+    for (const body of [mails[0]!.text, mails[0]!.html]) expect(body).toContain("Plus is free for you during the beta. We’ll keep your place for 14 days.");
+  });
+
+  it("lets someone in from the waitlist, and holds the rest once the free places are taken", async () => {
+    await waits("s-1", "kim@example.com", "Kim <b>");
+    await waits("s-2", "lou@example.com");
+    const accounts = (await env.DIRECTORY.prepare("SELECT count(*) AS n FROM accounts WHERE plan = 'free'").first<{ n: number }>())!.n;
+    expect((await gateway("/admin/waitlist", form({ subject: "s-1", do: "invite" }))).status).toBe(401);
+    expect(await (await asOwner("/admin/places", form({ places: "-3" }))).text()).toContain("Places are a whole number");
+    expect((await asOwner("/admin/places", form({ places: String(accounts + 1) }))).headers.get("location")).toBe(`${ORIGIN}/admin#invites`);
+    expect(await page()).toContain("Kim &lt;b&gt;");
+
+    expect((await asOwner("/admin/waitlist", form({ subject: "s-1", do: "invite" }))).headers.get("location")).toBe(`${ORIGIN}/admin#waitlist`);
+    const full = await page();
+    expect(full).toContain(`<strong>${accounts + 1} of ${accounts + 1}</strong> free places taken`);
+    expect(full).toContain('value="invite" disabled');
+    expect(await (await asOwner("/admin/waitlist", form({ subject: "s-2", do: "invite" }))).text()).toContain("Every place is taken");
+    expect(await (await asOwner("/admin/invites", form({ note: "Max" }))).text()).toContain("Every place is taken");
+
+    await asOwner("/admin/waitlist", form({ subject: "s-2", do: "remove" }));
+    await asOwner("/admin/places", form({ places: "" }));
+    const open = await page();
+    expect(open).toContain("No limit on free places");
+    expect(open).toContain("Nobody is waiting.");
+    expect(mails.map((m) => m.to)).toEqual(["kim@example.com"]);
+    expect((await asOwner("/admin/waitlist", form({ subject: "s-2", do: "invite" }))).headers.get("location")).toBe(`${ORIGIN}/admin#waitlist`);
+    expect(mails).toHaveLength(1);
+  });
+
+  it("emails whoever is let in their link, once however often the button is pressed", async () => {
+    await waits("s-3", "o'neil+a&b@example.com");
+    await Promise.all([1, 2].map(() => asOwner("/admin/waitlist", form({ subject: "s-3", do: "invite" }))));
+    await asOwner("/admin/waitlist", form({ subject: "s-3", do: "invite" }));
+
+    const { code, status, button } = await rowOf("o&#39;neil+a&amp;b@example.com");
+    expect([status, button]).toEqual(["Open until <time> | Emailed <time>", "Resend"]);
+    expect(mails).toEqual([{ from: { name: "Bucky", email: "no-reply@example.com" }, to: "o'neil+a&b@example.com", subject: "Your place in Bucky is ready", text: expect.any(String), html: expect.any(String) }]);
+    expect(mails[0]!.text).toBe(
+      `Your place in Bucky is ready\n\nContinue with the Google account o'neil+a&b@example.com to make your first bot:\n\nhttps://app.example.com/?invite=${code}\n\nWe’ll keep your place for 14 days.\n\nYou’re getting this email because you joined the waitlist at app.example.com.\n`,
+    );
+    expect(mails[0]!.html).toContain(`href="https://app.example.com/?invite=${code}"`);
+    expect(mails[0]!.html).toContain("o&#39;neil+a&amp;b@example.com</strong>");
+  });
+
+  it("keeps an invite whose email did not go out, says why, and sends it again when asked", async () => {
+    await waits("s-4", "ann@example.com");
+    accepts = async () => Promise.reject(Object.assign(new Error("domain <not> ready"), { code: "E_SENDER_DOMAIN_NOT_AVAILABLE" }));
+    expect((await asOwner("/admin/waitlist", form({ subject: "s-4", do: "invite" }))).headers.get("location")).toBe(`${ORIGIN}/admin#invites`);
+    const failed = await rowOf("ann@example.com");
+    expect([failed.status, failed.button]).toEqual(["Open until <time> | Email not sent: domain &lt;not&gt; ready (E_SENDER_DOMAIN_NOT_AVAILABLE)", "Send"]);
+
+    accepts = async () => ({ messageId: "<2@example.com>" });
+    const again = `/admin/invites/${failed.code}/mail`;
+    expect((await gateway(again, form({ seen: failed.seen }))).status).toBe(401);
+    await env.DIRECTORY.prepare("UPDATE invites SET expires_at = ? WHERE code = ?").bind(Date.now() + 60_000, failed.code).run();
+    expect((await asOwner(again, form({ seen: failed.seen }))).headers.get("location")).toBe(`${ORIGIN}/admin#invites`);
+    await asOwner(again, form({ seen: failed.seen }));
+    expect(mails).toHaveLength(2);
+    const sent = await rowOf("ann@example.com");
+    expect([sent.code, sent.status, sent.button]).toEqual([failed.code, "Open until <time> | Emailed <time>", "Resend"]);
+    const { expires_at, mail_at } = (await env.DIRECTORY.prepare("SELECT expires_at, mail_at FROM invites WHERE code = ?").bind(failed.code).first<{ expires_at: number; mail_at: number }>())!;
+    expect(expires_at - mail_at).toBe(14 * 24 * 3600_000);
+
+    await asOwner(again, form({ seen: sent.seen }));
+    expect(mails).toHaveLength(3);
+  });
+
+  it("emails nobody about an invite made by hand, revoked or used", async () => {
+    await waits("s-5", "joe@example.com");
+    await asOwner("/admin/waitlist", form({ subject: "s-5", do: "invite" }));
+    const { code, seen } = await rowOf("joe@example.com");
+    await asOwner("/admin/invites", form({ note: "Max" }));
+    const byHand = (await listed()).find((r) => r[0] === "Max")![1]!.slice(-12);
+    await asOwner(`/admin/invites/${byHand}/mail`, form({ seen: "" }));
+    await asOwner(`/admin/invites/${code}/revoke`, form({}));
+    await asOwner(`/admin/invites/${code}/mail`, form({ seen }));
+    expect(mails).toHaveLength(1);
+    expect((await env.DIRECTORY.prepare("SELECT count(*) AS n FROM invites WHERE code = ? AND expires_at > ?").bind(code, Date.now()).first<{ n: number }>())!.n).toBe(0);
   });
 });
 

@@ -21,6 +21,7 @@ interface Props {
   startedAt?: number;
   hasReply: boolean;
   onRetry?: () => void;
+  onBilling?: () => void;
 }
 
 function Elapsed({ startedAt, durationMs }: { startedAt?: number; durationMs?: number }) {
@@ -70,7 +71,7 @@ function TryAgain({ onRetry }: { onRetry: () => void }) {
 const LIVE_GROUPS = 3;
 const FINISHED_GROUPS = 6;
 
-export function Process({ turn, process, status, halted, startedAt, hasReply, onRetry }: Props) {
+export function Process({ turn, process, status, halted, startedAt, hasReply, onRetry, onBilling }: Props) {
   const live = status !== undefined;
   const [open, setOpen] = useState(live || !hasReply);
   const [limit, setLimit] = useState(live ? LIVE_GROUPS : FINISHED_GROUPS);
@@ -163,6 +164,7 @@ export function Process({ turn, process, status, halted, startedAt, hasReply, on
           {live && process && <Icon icon={ArrowRight01Icon} size={14} className="process-chevron" />}
         </button>
         {onRetry && <TryAgain onRetry={onRetry} />}
+        {onBilling && <TextAction label="Go to Billing" onClick={onBilling} />}
       </div>
       {live && <span role="status" className="sr-only">{current}</span>}
       <Fold open={open && process !== null}>{() => process && steps(process)}</Fold>

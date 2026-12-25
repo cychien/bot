@@ -59,7 +59,22 @@ Client calls need a token. The owner's pages require Access and approvals on tho
 
 **Machines.** On `/admin`, create one bot token per machine, then connect the machine with `python3 <guard>/scripts/guard.py gateway connect --url <gateway> --token <token>`. It keeps them in `~/.agents/gateway/config.json`; a cloud sandbox gets `BOT_GATEWAY_URL` and `BOT_TOKEN` instead, and its run token as `BOT_RUN_TOKEN`. Remove `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` from every machine. Revoking a machine's token on `/admin` also ends its open grants and expires its open tickets, so a token issued again under the same name starts with no approval; the ledger checks the token behind every call, so a Worker that cached it spends nothing with it.
 
-**Invites.** Bots is invite-only. On `/admin`, under Invites, make an invite named for the person it is for and send them its link, `APP_ORIGIN/?invite=<code>` (`APP_ORIGIN` is a var in `wrangler.jsonc`). It signs one person up with Google, once, within 14 days, into a new account on the free plan; the table shows when it was used, and Revoke ends an unused one.
+**Invites and the waitlist.** Bucky is invite-only. On `/admin`, under Invites, make an invite named for the person it is for and send them its link, `APP_ORIGIN/?invite=<code>` (`APP_ORIGIN` is a var in `wrangler.jsonc`). It signs one person up with Google, once, within 14 days, into a new account; the table shows when it was used, and Revoke ends an unused one. Whoever signs in with Google without an invite joins the waitlist instead, once per Google account. Let in makes an invite only that Google account can use and emails them its link. The table says when the email went out, or why it did not: the invite is good either way, and Send tries again. Every email starts the 14 days anew. An invite nobody used in time puts its person back in their old place in line. Places, unset for no limit, is how many accounts that pay for no plan and open invites there may be in all: once they are taken, no more invites can be made, and those already made stay good.
+
+**The beta.** It runs from the first deploy (migration `0005_beta.sql`): every account that pays for no plan is on Plus, nobody is asked to pay, and only an admin can invite. End the beta, on `/admin`, moves those accounts to Free at once. They start with a whole month of Free's hours, bots at work past Free's three finish first, and nothing they made is deleted. The same button starts it again.
+
+**Email.** The gateway sends through [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/) (the `EMAIL` binding), from `EMAIL_FROM` in `wrangler.jsonc`. Set it up once: in the Cloudflare dashboard, open Compute, Email Service, Email Sending, choose Onboard Domain and `hirebucky.com`, and let it add its DNS records. Writing to people outside the Cloudflare account needs the Workers Paid plan. Until both are in place, `/admin` shows Cloudflare's refusal on each invite. The domain takes no mail, so nobody reads a reply. A local run sends nothing: wrangler prints each email and keeps it in a file.
+
+**Billing.** Polar sells Plus and the 60-hour add-on, and is the merchant of record. While these are unset, or the beta runs, nothing is for sale: every account stays on Free, or on the beta's Plus (the founder's is unmetered), and a bot that runs out of compute hours waits for the next month.
+
+| Secret | Value |
+|---|---|
+| `POLAR_TOKEN` | An organization access token with the scopes `checkouts:write` and `customer_sessions:write` |
+| `POLAR_PLUS_PRODUCT` | The id of a product that costs $20 every month |
+| `POLAR_PACK_PRODUCT` | The id of a one-time product that costs $10 |
+| `POLAR_WEBHOOK_SECRET` | The secret of a webhook endpoint at `https://gateway.hirebucky.com/hooks/polar`, format Raw, API version 2026-10, with the events `subscription.updated`, `order.created`, `order.updated`, `order.paid` and `order.refunded` |
+
+What each plan includes is in `src/meter.ts`, and the prices there are only what the client says: change both together. A plan follows its subscription's newest state, whatever order the webhooks arrive in; add-on hours arrive once per paid order, and a refund takes back what is left of them. Keep one subscription per customer in Polar's settings.
 
 ## Telemetry
 

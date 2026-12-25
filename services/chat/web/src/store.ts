@@ -57,7 +57,9 @@ export interface State {
   inboxSeq: number;
   /** The seq of each scope's last `info` event: a panel showing that scope reloads when it moves. */
   infoSeq: Record<string, number>;
+  /** The last event this device has, and the account whose log it counts in; null until the Desk said. */
   seq: number | null;
+  account: string | null;
   bots: BotView[];
   /** The sessions this device knows of: each bot's recent ones, and any it opened. The server keeps the rest. */
   tabs: TabView[];
@@ -81,7 +83,7 @@ export interface State {
   computers: ComputerView[];
 }
 
-export const EMPTY: State = { seq: null, bots: [], tabs: [], layouts: {}, messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {}, inboxUnread: 0, needs: [], inboxSeq: 0, computers: [] };
+export const EMPTY: State = { seq: null, account: null, bots: [], tabs: [], layouts: {}, messages: {}, live: {}, pending: [], complete: {}, commands: {}, models: {}, catalogs: {}, seen: {}, library: null, infoSeq: {}, inboxUnread: 0, needs: [], inboxSeq: 0, computers: [] };
 
 /** The shape `saved` keeps a state in. */
 const FORMAT = 2;
@@ -270,10 +272,11 @@ export function reduce(state: State, action: Action): State {
       }
       return {
         ...without(action.state, "format"),
+        account: action.state.account ?? null,
         needs: action.state.needs ?? [],
         inboxSeq: 0,
         seen: mergeSeen(action.state.seen ?? {}, state.seen),
-        seq: action.state.bots.some((bot) => !bot.avatarSeed) ? null : action.state.seq,
+        seq: !action.state.account || action.state.bots.some((bot) => !bot.avatarSeed) ? null : action.state.seq,
         layouts: layoutsFor(action.state, action.state.layouts),
         library: null,
         computers: [],
@@ -313,10 +316,12 @@ export function reduce(state: State, action: Action): State {
 function frame(state: State, f: ServerFrame): State {
   switch (f.t) {
     case "snapshot": {
+      const account = f.account ?? state.account;
+      if (state.account !== null && account !== state.account) return frame(EMPTY, f);
       const tabs = [...f.tabs, ...leftOut(state, f.tabs)];
       const messages: Record<string, MessageView[]> = {};
       for (const m of f.messages) (messages[m.tab] ??= []).push(m);
-      let next: State = { ...state, seq: f.seq, bots: f.bots, tabs, layouts: layoutsFor({ bots: f.bots, tabs }, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {}, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], inboxSeq: f.seq, computers: f.computers ?? [] };
+      let next: State = { ...state, seq: f.seq, account, bots: f.bots, tabs, layouts: layoutsFor({ bots: f.bots, tabs }, state.layouts), messages, live: {}, complete: {}, commands: f.commands ?? {}, models: f.models ?? {}, catalogs: f.catalogs ?? {}, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], inboxSeq: f.seq, computers: f.computers ?? [] };
       for (const t of f.turns) next = withTurn(next, t);
       const known = new Set(f.messages.map((m) => m.clientId));
       return { ...next, pending: state.pending.filter((p) => !known.has(p.clientId)) };
@@ -340,7 +345,7 @@ function frame(state: State, f: ServerFrame): State {
     case "made":
       return withBot(state, f.bot);
     case "ready": {
-      let next: State = { ...state, seq: f.seq, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], computers: f.computers ?? [] };
+      let next: State = { ...state, seq: f.seq, account: f.account ?? state.account, inboxUnread: f.inboxUnread ?? 0, needs: f.needs ?? [], computers: f.computers ?? [] };
       for (const turn of f.turns ?? []) next = withTurn(next, turn);
       return next;
     }

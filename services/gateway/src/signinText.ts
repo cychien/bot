@@ -4,10 +4,11 @@ export const SIGN_IN_REFUSALS = {
   not_configured: "Google sign-in is not set up yet.",
   signin_expired: "That sign-in expired or was started in another browser. Sign in again.",
   google_rejected: "Google did not confirm this sign-in. Try again.",
-  invite_required: "Bucky is invite-only for now. Sign in with the link from your invite.",
-  invite_unknown: "That invite code is not one we issued. Check the link in your invite.",
-  invite_used: "That invite was already used. Ask for a new one.",
-  invite_expired: "That invite expired. Ask for a new one.",
+  waitlisted: "You’re on the waitlist. We’ll email you when a place opens up.",
+  invite_unknown: "That invite link is not one we sent. Check the link in your email.",
+  invite_used: "That invite was already used. Each one works once.",
+  invite_expired: "That invite has expired. Continue with Google to join the waitlist.",
+  invite_other: "That invite is for another Google account. Continue with the one it was sent to.",
 } as const;
 
 export type SignInReason = keyof typeof SIGN_IN_REFUSALS;

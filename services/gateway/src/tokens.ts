@@ -1,4 +1,3 @@
-import { botLimit } from "./directory";
 import type { OnBehalf } from "./contract";
 import type { Env } from "./env";
 import { ACCOUNT_ID, BOT_ID, FOUNDER, REVOCATION_LAG_MS, legacyIdentity, type AccountId, type BotId, type Identity, type TokenClaims } from "./identity";
@@ -100,10 +99,9 @@ export async function identify(env: Env, token: string, now: number): Promise<Id
 
 export async function issueBotToken(env: Env, who: Identity) {
   const keys = await tokenKeys(env);
-  const result = await vault(env, who.account).raiseEpoch(who.bot, await botLimit(env, who.account));
-  if ("error" in result) return result;
+  const epoch = await vault(env, who.account).raiseEpoch(who.bot);
   epochs.delete(who.account);
-  return { ...result, token: await mintBotToken(keys, who, result.epoch) };
+  return { epoch, token: await mintBotToken(keys, who, epoch) };
 }
 
 export async function revokeBot(env: Env, who: Identity): Promise<void> {

@@ -67,7 +67,7 @@ it("counts each run in the isolate that its program shares with the next one, an
       skill: () => undefined, active: () => true, connector: () => proposal,
       count: async (isolate: string) => {
         counted.push(isolate);
-        return refused ? { ok: false as const, reason: "plan_limit" as const, message: "No time left this month." } : { ok: true as const };
+        return refused ? { ok: false as const, reason: "plan_limit" as const, message: "No time left this month.", resetsAt: 1 } : { ok: true as const };
       },
     };
     let calls = 0;

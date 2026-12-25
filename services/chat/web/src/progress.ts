@@ -21,19 +21,23 @@ export const LOST_AFTER_MS = 3_000;
 /** What the row of an unfinished turn says: what the bot does, or else what it waits for. */
 export function progressOf(bot: BotView, { turn, steps }: Pick<Live, "turn" | "steps">, running: number, writing: boolean, { offline, lost }: Down): Progress {
   if (offline) return { status: taken(turn) ? `You’re offline. ${bot.name} keeps working` : "You’re offline", halted: "offline" };
-  const unreachable = !bot.online && bot.unreachable && bot.waiting === undefined;
-  if (turn.stopping) return bot.online ? { status: "Stopping" } : { status: `Stopping once ${bot.name} is back`, halted: unreachable ? "unreachable" : "reconnecting" };
-  if (unreachable) return { status: `Waiting for ${bot.name}`, halted: "unreachable" };
+  const held = bot.online ? null : heldBy(bot);
+  if (turn.stopping) return bot.online ? { status: "Stopping" } : { status: `Stopping once ${bot.name} is back`, halted: held?.halted ?? "reconnecting" };
+  if (held) return held;
   if (taken(turn)) {
     if (lost || turn.stalled === "unreachable") return { status: "Reconnecting", halted: "reconnecting" };
     if (turn.stalled === "busy") return { status: "The model is busy, trying again", halted: "busy" };
   }
   if (writing) return { status: "Writing" };
   if (steps.length) return { status: "Working" };
-  if (turn.state === "queued") {
-    if (bot.paused && !bot.online) return { status: "Paused", halted: "paused" };
-    if (running >= RUNNING_TABS) return { status: `Waiting for ${running} running sessions` };
-  }
-  if (bot.online || bot.waiting === undefined || turn.state === "started") return { status: "Thinking" };
-  return { status: bot.waiting === 1 ? "Waiting for your other bot" : `Waiting for ${bot.waiting} other bots` };
+  if (turn.state === "queued" && running >= RUNNING_TABS) return { status: `Waiting for ${running} running sessions` };
+  return { status: "Thinking" };
+}
+
+/** What keeps an offline bot from its work, or null. */
+function heldBy(bot: BotView): Progress | null {
+  if (bot.paused) return { status: "Out of compute hours", halted: "paused" };
+  if (bot.waiting !== undefined) return { status: bot.waiting === 1 ? "Waiting for your other bot" : `Waiting for ${bot.waiting} other bots` };
+  if (bot.queued) return { status: "Waiting for a free computer" };
+  return bot.unreachable ? { status: `Waiting for ${bot.name}`, halted: "unreachable" } : null;
 }

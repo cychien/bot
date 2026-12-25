@@ -21,11 +21,12 @@ export interface BotView {
   /** Its box holds a link to the Desk now; otherwise a message rings its doorbell first. */
   online: boolean;
   state: BotState;
-  /** Its account has no awake time left this month, so it is not woken for a message. */
+  /** Its account has no compute time left, so its work waits until some is back. */
   paused: boolean;
-  /** Set while it waits to wake because this many of the account's bots on its computer run already (their share);
-   * absent otherwise, and from a Desk built before shares. */
+  /** Set while it waits to run because this many of the account's bots run already, as many as its plan runs at once. */
   waiting?: number;
+  /** Set while it waits to run because no machine is free. */
+  queued?: true;
   /** Set while work waits for it and nobody there says anything. */
   unreachable?: true;
   /** What the owner made it for; null for a project registered outside the client. */
@@ -393,12 +394,13 @@ export type ClientFrame =
   | { t: "delete"; bot: string };
 
 export type ServerFrame =
-  /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. */
-  | { t: "snapshot"; seq: number; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs>; inboxUnread?: number; needs?: Need[]; computers?: ComputerView[] }
-  /** One durable change, in order. A device keeps the last `seq` and says it in its next hello. */
+  /** Everything a device needs to draw: the bots, each bot's latest messages, and turns still running. `account`: whose
+   * log `seq` counts in. */
+  | { t: "snapshot"; seq: number; account?: string; bots: BotView[]; tabs: TabView[]; messages: MessageView[]; turns: TurnView[]; commands: Record<string, Command[]>; models: Record<string, ModelOption[]>; catalogs?: Record<string, Catalogs>; inboxUnread?: number; needs?: Need[]; computers?: ComputerView[] }
+  /** One durable change, in order. A device keeps the last `seq` and says it, and its `account`, when it connects again. */
   | ({ t: "event"; seq: number } & EventBody)
   /** Steps aren't in the event log, so catch-up also refreshes unfinished turns. */
-  | { t: "ready"; seq: number; turns?: TurnView[]; inboxUnread?: number; needs?: Need[]; computers?: ComputerView[] }
+  | { t: "ready"; seq: number; account?: string; turns?: TurnView[]; inboxUnread?: number; needs?: Need[]; computers?: ComputerView[] }
   /** The owner's message is stored; the device swaps its pending copy for `message`. */
   | { t: "sent"; clientId: string; message: MessageView }
   /** The bot a `make` asked for is being set up; the device opens its chat. */
