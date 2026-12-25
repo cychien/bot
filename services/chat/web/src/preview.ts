@@ -11,8 +11,13 @@ const KINDS = {
   text: "txt text log rst",
   code: "json jsonl ndjson yaml yml toml xml ini cfg conf css scss less sql py js mjs cjs ts mts cts sh zsh bash ps1 rb rs go java kt swift c h cpp hpp cs php lua r diff patch graphql vue svelte dart scala pl tex",
   pdf: "pdf",
-  office: "docx xlsx pptx",
+  document: "docx",
+  sheet: "xlsx",
+  slides: "pptx",
 } as const;
+
+/** What a running component's page tells its parent when nothing of it is left to see. */
+export const BLANK = "preview-blank";
 
 export type PreviewKind = keyof typeof KINDS | "video" | "audio";
 

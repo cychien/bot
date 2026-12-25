@@ -18,7 +18,7 @@ export function useCopy(): { readonly copied: boolean; readonly copy: (value: st
   };
 }
 
-export function CopyButton({ value, label = "Copy" }: { readonly value: string; readonly label?: string }) {
+export function CopyButton({ value, label = "Copy", size = "sm" }: { readonly value: string; readonly label?: string; readonly size?: "sm" | "md" }) {
   const { copied, copy } = useCopy();
-  return <IconButton size="sm" icon={copied ? CheckIcon : Copy01Icon} label={copied ? "Copied" : label} className={copied ? "text-ok-ink hover:text-ok-ink" : undefined} onClick={() => copy(value)} />;
+  return <IconButton size={size} icon={copied ? CheckIcon : Copy01Icon} label={copied ? "Copied" : label} className={copied ? "text-ok-ink hover:text-ok-ink" : undefined} onClick={() => copy(value)} />;
 }

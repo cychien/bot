@@ -1,15 +1,16 @@
 import {
-  ArrowLeft01Icon, ArrowRight01Icon, Cancel01Icon, Download01Icon, File02Icon, Image01Icon,
-  ArrowExpand01Icon, ArrowShrink01Icon, MusicNote01Icon, PlayCircleIcon, SourceCodeIcon, Table01Icon,
+  ArrowLeft01Icon, ArrowRight01Icon, BrowserIcon, Cancel01Icon, Doc01Icon, Download01Icon, File02Icon, GridTableIcon, Image01Icon,
+  ArrowExpand01Icon, ArrowShrink01Icon, MusicNote01Icon, Pdf01Icon, PlayCircleIcon, Ppt01Icon, SourceCodeIcon, WorkflowSquare01Icon,
 } from "@hugeicons/core-free-icons";
 import { Component, createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { AttachmentRef } from "../../src/clientwire";
 import { extension } from "../../src/fileTypes";
 import { previewKind, type PreviewKind } from "./preview";
+import { Loading } from "./previewFile";
 import { attachmentUrl, fileSize, previewable } from "./uploads";
 import { Button, IconButton } from "./ui/button";
+import { CopyButton } from "./ui/copy";
 import { Icon } from "./ui/icon";
-import { Spinner } from "./ui/spinner";
 
 class PreviewBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -31,9 +32,14 @@ function fileIcon(kind?: PreviewKind) {
   switch (kind) {
     case "audio": return MusicNote01Icon;
     case "video": return PlayCircleIcon;
-    case "image": case "svg": case "diagram": return Image01Icon;
-    case "code": case "html": case "react": return SourceCodeIcon;
-    case "table": return Table01Icon;
+    case "image": case "svg": return Image01Icon;
+    case "diagram": return WorkflowSquare01Icon;
+    case "html": case "react": return BrowserIcon;
+    case "code": return SourceCodeIcon;
+    case "table": case "sheet": return GridTableIcon;
+    case "pdf": return Pdf01Icon;
+    case "document": return Doc01Icon;
+    case "slides": return Ppt01Icon;
     default: return File02Icon;
   }
 }
@@ -123,27 +129,27 @@ function PreviewPanel({ selection, select }: { selection: Selection; select: (va
           if (event.key === "ArrowRight" && index + 1 < files.length) move(1);
         }
       }}>
-      <FileView key={"key" in source ? source.key : source.url} source={source} actions={
+      <FileView key={"key" in source ? source.key : source.url} source={source} position={files.length > 1 && (
+        <div className="flex shrink-0 items-center text-12 text-ink-3 tabular-nums">
+          <IconButton label="Previous file" icon={ArrowLeft01Icon} disabled={index === 0} onClick={() => move(-1)} />
+          {index + 1} / {files.length}
+          <IconButton label="Next file" icon={ArrowRight01Icon} disabled={index === files.length - 1} onClick={() => move(1)} />
+        </div>
+      )} actions={
         <>
           {!compact && <IconButton icon={expanded ? ArrowShrink01Icon : ArrowExpand01Icon} label={expanded ? "Show chat" : "Expand preview"} onClick={() => expand(!expanded)} />}
           <IconButton icon={Cancel01Icon} label="Close preview" onClick={() => select(null)} />
         </>
       } />
-      {files.length > 1 && (
-        <div className="flex shrink-0 items-center justify-center gap-3 border-0 border-t border-solid border-line py-2 text-13 text-ink-2">
-          <IconButton label="Previous file" icon={ArrowLeft01Icon} disabled={index === 0} onClick={() => move(-1)} />
-          {index + 1} / {files.length}
-          <IconButton label="Next file" icon={ArrowRight01Icon} disabled={index === files.length - 1} onClick={() => move(1)} />
-        </div>
-      )}
     </dialog>
   );
 }
 
-function FileView({ source, actions }: { source: FileSource; actions: ReactNode }) {
+function FileView({ source, position, actions }: { source: FileSource; position: ReactNode; actions: ReactNode }) {
   const [file, setFile] = useState<AttachmentRef | null>("key" in source ? source : null);
   const [error, fail] = useState("");
   const [attempt, retry] = useState(0);
+  const [text, setText] = useState("");
 
   useEffect(() => {
     if ("key" in source || file) return;
@@ -162,25 +168,22 @@ function FileView({ source, actions }: { source: FileSource; actions: ReactNode 
   }, [source, file, attempt]);
 
   const kind = previewKind(file ?? source);
-  const loading = (
-    <div role="status" aria-label="Loading preview" className="m-auto flex items-center gap-3 text-14 text-ink-2">
-      <Spinner size={20} />
-      {!file && "Opening from the bot’s computer…"}
-    </div>
-  );
+  const loading = <Loading>{!file && "Opening from the bot’s computer…"}</Loading>;
   return (
     <>
-      <div className="flex shrink-0 items-center gap-2 border-0 border-b border-solid border-line px-4 py-3">
-        <Icon icon={fileIcon(kind)} size={20} className="text-ink-2" />
-        <h2 className="m-0 mr-auto min-w-0 truncate text-14 font-semibold" title={source.name}>{source.name}</h2>
+      <header className="flex h-11 shrink-0 items-center gap-1 border-0 border-b border-solid border-line pr-2 pl-4 pointer-coarse:h-13">
+        <Icon icon={fileIcon(kind)} size={18} className="mr-1.5 text-ink-2" />
+        <h2 className="m-0 mr-auto min-w-0 truncate text-14 font-medium" title={source.name}>{source.name}</h2>
+        {position}
+        {text && <CopyButton size="md" value={text} label="Copy text" />}
         {file && (
           <a href={attachmentUrl(file.key)} download={file.name} aria-label="Download original" title={`Download original (${fileSize(file.size)})`}
-            className="grid size-7 shrink-0 place-items-center rounded-sm text-ink-2 hover:bg-subtle pointer-coarse:size-9">
+            className="reach grid size-6.5 shrink-0 place-items-center rounded-sm text-ink-3 outline-none hover:bg-subtle hover:text-ink focus-visible:shadow-focus pointer-coarse:size-9 pointer-coarse:rounded-full pointer-coarse:[&>svg]:size-6">
             <Icon icon={Download01Icon} />
           </a>
         )}
         {actions}
-      </div>
+      </header>
       {error || !kind ? (
         <div className="m-auto max-w-96 p-6 text-center">
           <p role="alert" className="mt-0 text-14 text-ink-2">{error || "No preview available for this file."}</p>
@@ -188,7 +191,7 @@ function FileView({ source, actions }: { source: FileSource; actions: ReactNode 
         </div>
       ) : file ? (
         <PreviewBoundary>
-          <Suspense fallback={loading}><Content file={file} kind={kind} fail={fail} /></Suspense>
+          <Suspense fallback={loading}><Content file={file} kind={kind} fail={fail} onText={setText} /></Suspense>
         </PreviewBoundary>
       ) : loading}
     </>

@@ -5,7 +5,7 @@ describe("in-chat file previews", () => {
   it.each([
     ["clip.MP4", "video"], ["track.mp3", "audio"], ["report.Markdown", "markdown"], ["demo.htm", "html"],
     ["design.tsx", "react"], ["plan.mmd", "diagram"], ["plot.svg", "svg"], ["print.pdf", "pdf"], ["orders.csv", "table"],
-    ["data.tsv", "table"], ["proposal.docx", "office"], ["code.ts", "code"], ["readme.txt", "text"], ["a.png", "image"],
+    ["data.tsv", "table"], ["proposal.docx", "document"], ["budget.xlsx", "sheet"], ["deck.pptx", "slides"], ["code.ts", "code"], ["readme.txt", "text"], ["a.png", "image"],
     ["page.html.zip", undefined], ["binary", undefined], ["unknown.exe", undefined],
   ])("routes %s even when the bot sent a generic MIME type", (name, expected) => {
     expect(previewKind({ name, mime: "application/octet-stream" })).toBe(expected);

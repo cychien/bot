@@ -20,3 +20,10 @@ it("shows quoted delimiters, line breaks and markup as cell text", () => {
   expect(html).toContain("&lt;script&gt;\nline two");
   expect(html).not.toContain("<script>");
 });
+
+it("keeps the first line of a table as its header and lines numbers up", () => {
+  const html = renderToStaticMarkup(createElement(TablePreview, { text: "city,total\nTaipei,\"1,200.50\"\nTokyo,98%", separator: "," }));
+  expect(html).toMatch(/<th scope="col"[^>]*>total<\/th>/);
+  expect(html).toMatch(/<td style="text-align:right[^>]*><div[^>]*>1,200.50/);
+  expect(html).toMatch(/<td class[^>]*><div[^>]*>Taipei/);
+});
