@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, verify } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -338,6 +338,12 @@ test("a bad checksum never stops the active box", async (t) => {
   assert.equal(desk.connections, 1);
 });
 
+/** Another version of a stand-in at `path`, beside the module that it imports. */
+function release(cli: string, path: string, old: string, now: string) {
+  copyFileSync(join(import.meta.dirname, "fake-chat.mjs"), join(path, "../fake-chat.mjs"));
+  writeFileSync(path, readFileSync(cli, "utf8").replaceAll(old, now), { mode: 0o700 });
+}
+
 test("a Codex-only update refreshes the catalog and resumes the thread while Claude works", async (t) => {
   const { desk, child, codex, claude, home, box, turn } = await machine(t, "harness");
   turn("first", "hello", true, "codex");
@@ -345,7 +351,7 @@ test("a Codex-only update refreshes the catalog and resumes the thread while Cla
   const slot = join(box, "runtime/slots/codex-new");
   mkdirSync(slot, { recursive: true });
   const path = join(slot, "codex.mjs");
-  writeFileSync(path, readFileSync(codex, "utf8").replaceAll("gpt-6.3-astra", "new-model"), { mode: 0o700 });
+  release(codex, path, "gpt-6.3-astra", "new-model");
   let applied = false;
   child.on("message", (msg: Answer) => {
     if (msg.t === "confirm") child.send({ t: "approve", revision: msg.revision });
@@ -361,7 +367,7 @@ test("a Codex-only update refreshes the catalog and resumes the thread while Cla
   await desk.until("claude", () => !!desk.finished("one"));
   assert.equal(desk.finished("one")!.outcome.kind, "done");
   const second = join(home, "claude.mjs");
-  writeFileSync(second, readFileSync(claude, "utf8").replaceAll("Sonnet 5.5", "New Sonnet"), { mode: 0o700 });
+  release(claude, second, "Sonnet 5.5", "New Sonnet");
   applied = false;
   child.send({ t: "offer", offer: { box: false, changed: ["claude"], paths: { claude: second, codex: path }, revision: 3 } });
   await desk.until("Claude catalog", () => applied && desk.frames.some((f) => f.t === "models" && JSON.stringify(f).includes("New Sonnet")));
