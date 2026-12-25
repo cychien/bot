@@ -11,10 +11,9 @@
 // long answer before it works, "team" starts an agent that talks, runs a command and outlives the turn, "new work"
 // reports an item nobody has heard of, "stream:<n>" streams n words 30 ms apart, "model?" says the model and effort of
 // the turn, "last words?" says the last message put into the thread's history, "worktree:<args>" says what the box's
-// open_worktree answers, "deaf" never ends and ignores an interrupt, "ask" and "ask-group" ask the owner, "ask-group" all
-// in one piece from the turn's start to its end, as a box that was busy for a moment reads it, "keeps asking" asks in
-// every turn from then on; anything else is echoed. Like the real one, it accepts a steer at once, says that it read it
-// once it did, and an interrupt makes it forget the steers it had not read and the message it was writing.
+// open_worktree answers, "deaf" never ends and ignores an interrupt, "ask" and "ask-group" ask the owner, "keeps asking"
+// does so in every turn from then on; anything else is echoed. Like the real one, it accepts a steer at once, says that
+// it read it once it did, and an interrupt makes it forget the steers it had not read and the message it was writing.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -215,13 +214,14 @@ async function handle(m) {
     case "turn/start": {
       const id = `t-${randomUUID()}`;
       current = { id, steers: [] };
-      if (wordsOf(p.input) === "ask-group") {
-        process.stdout.cork();
-        setImmediate(() => process.stdout.uncork());
-      }
+      // The answer to turn/start and the end of the turn arrive in one read, as they can from a fast turn.
+      const together = wordsOf(p.input) === "ask-group";
+      if (together) process.stdout.cork();
       answer(m.id, { turn: { id, status: "inProgress", items: [], error: null } });
       writeFileSync(threadFile(thread), "x".repeat(turns + 1));
-      return run(id, p.input, p.clientUserMessageId, p.model, p.effort);
+      await run(id, p.input, p.clientUserMessageId, p.model, p.effort);
+      if (together) process.stdout.uncork();
+      return;
     }
     case "turn/steer": {
       if (!current || p.threadId !== thread || p.expectedTurnId !== current.id) return refuse(m.id, -32600, "turn mismatch");

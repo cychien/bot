@@ -283,7 +283,8 @@ class CodexSession implements HarnessSession {
   private inflight: TurnId | null = null;
   /** Codex's id for the turn in flight, once it says it. */
   private codexTurn: string | null = null;
-  private starts = 0;
+  /** Counts what is sent, because one turn can be sent twice and a late answer belongs to the first. */
+  private sends = 0;
   /** The messages offered to the turn in flight that nothing says it read; `read` waits for a turn being cut to end. */
   private offered: (TurnInput & { read?: true })[] = [];
   /** The turn in flight is cut for them. */
@@ -365,6 +366,7 @@ class CodexSession implements HarnessSession {
 
   private begun(turn: TurnId, started: boolean): void {
     this.inflight = turn;
+    this.sends += 1;
     this.started = started;
     this.codexTurn = null;
     this.draft = "";
@@ -377,9 +379,8 @@ class CodexSession implements HarnessSession {
   private start(messages: [TurnInput, ...TurnInput[]]): void {
     const { turn, choice } = messages[0];
     this.choice = choice ?? this.choice;
-    // A turn that asks in work left to the bot starts again under its id, and the first answer can come after that.
-    const nth = ++this.starts;
-    const current = () => this.inflight === turn && this.starts === nth;
+    const send = this.sends;
+    const current = () => this.inflight === turn && this.sends === send;
     this.call("turn/start", { threadId: this.native, clientUserMessageId: turn, input: messages.flatMap((m) => input(m.content)), model: this.choice.model, effort: this.choice.effort })
       .then((result) => {
         const id = (result.turn as { id?: unknown } | undefined)?.id;
