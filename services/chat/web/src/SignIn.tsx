@@ -16,8 +16,8 @@ const SPENT_INVITE = new Set(["invite_unknown", "invite_used", "invite_expired"]
 interface Arrival {
   invite: string | null;
   refused: string | null;
-  /** The refusal was for signing up without an invite. */
-  uninvited: boolean;
+  /** They signed up without an invite, so they wait for a place. */
+  waitlisted: boolean;
 }
 
 /** What the sign-in page was opened with: an invite link's code, and why the last sign-in did not happen. Both are
@@ -34,14 +34,16 @@ function arrival(): Arrival {
     query.delete("signin_error");
     history.replaceState(null, "", `${location.pathname}${query.size ? `?${query}` : ""}`);
   }
-  return { invite: sessionStorage.getItem(INVITE), refused: signInRefusal(reason), uninvited: reason === "invite_required" };
+  const waitlisted = reason === "waitlisted";
+  return { invite: sessionStorage.getItem(INVITE), refused: waitlisted ? null : signInRefusal(reason), waitlisted };
 }
 
-/** One way in: Google, which also makes the account. A passkey and an enroll code remain only where Google sign-in is
+/** One way in: Google, which also makes the account of whoever has an invite and puts anyone else on the waitlist. A passkey and an enroll code remain only where Google sign-in is
  * not set up. */
 export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
-  const [{ invite, refused, uninvited }] = useState(arrival);
+  const [{ invite, refused, waitlisted }] = useState(arrival);
   const [google, setGoogle] = useState<boolean | null>(null);
+  const [beta, setBeta] = useState<boolean | null>(null);
   const [enrolling, setEnrolling] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -59,7 +61,10 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
 
   useEffect(() => {
     signInMethods().then(
-      (m) => setGoogle(m.google),
+      (m) => {
+        setGoogle(m.google);
+        setBeta(m.beta);
+      },
       () => setGoogle(false),
     );
   }, []);
@@ -78,18 +83,23 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   }
 
   const invited = invite !== null && !error;
+  const [title, lead, foot] = invited
+    ? ["You’re invited", "Sign up with Google to make your first bot.", null]
+    : waitlisted
+      ? ["You’re on the waitlist", "We’ll email you when a place opens up.", "Have an account or an invite already? Continue with that Google account, or open the invite’s link."]
+      : ["Sign in to Bucky", "Your bots, each on its own computer.", "New here? Bucky is invite-only for now. Without an invite, you join the waitlist."];
   const next = location.pathname + location.search;
   return (
     <div className="flex min-h-full flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
       <header className="flex items-center justify-between px-5 pt-[max(--spacing(5),calc(var(--title-bar)+--spacing(1)),var(--inset-top))] pb-5 sm:px-8 sm:pt-[max(--spacing(6),calc(var(--title-bar)+--spacing(1)))] sm:pb-6">
         <Lockup />
-        <span className="text-13 text-ink-3 max-sm:hidden">Invite-only beta</span>
+        {beta !== null && <span className="animate-fade-in text-13 text-ink-3 max-sm:hidden">{beta ? "Invite-only beta" : "Invite-only"}</span>}
       </header>
       <main className="grid flex-1 place-items-center px-6 pb-18">
         <div className="flex w-full max-w-85 flex-col items-center text-center">
           <BuckyMark size={64} className="max-sm:size-14 max-sm:h-auto" />
-          <h1 className="m-0 mt-6 text-28 font-semibold tracking-[-0.025em] text-ink">{invited ? "You’re invited" : "Sign in to Bucky"}</h1>
-          <p className="m-0 mt-2 text-ink-2">{invited ? "Sign up with Google to make your first bot." : "Your bots, each on its own computer."}</p>
+          <h1 className="m-0 mt-6 text-28 font-semibold tracking-[-0.025em] text-ink">{title}</h1>
+          <p role={waitlisted ? "status" : undefined} className="m-0 mt-2 text-ink-2">{lead}</p>
           {error ? (
             <Notice tone="error">{error}</Notice>
           ) : invited ? (
@@ -160,7 +170,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
               Dev: sign in as the owner
             </ButtonAnchor>
           )}
-          {(google || macApp) && <p className="m-0 mt-4 text-12 text-ink-3">{uninvited ? "Have an invite? Open the link from your email." : "New here? The same button creates your account."}</p>}
+          {(google || macApp) && foot && <p className="m-0 mt-4 text-12 text-balance text-ink-3">{foot}</p>}
         </div>
       </main>
     </div>

@@ -23,12 +23,14 @@ import {
   type Host,
   type Resident,
   type Settings,
-  type Stock,
+  type ShareOf,
   type Updating,
+  accountAwake,
   admit,
+  advanced,
   alerts,
   awake,
-  hasRoomFor,
+  botSlots,
   idleAt,
   moved,
   movesAt,
@@ -38,7 +40,6 @@ import {
   perAccount,
   place,
   runningLimit,
-  stock,
   storedCellSettings,
   storedSettings,
   sparesToMake,
@@ -47,6 +48,7 @@ import {
   refused,
   left,
   reported,
+  room,
   settingsProblems,
   sleepsAt,
   sleepsWithRoom,
@@ -55,9 +57,12 @@ import {
   startMove,
   stillSlow,
   suspended,
+  takesBots,
   toMove,
   toSuspend,
+  unlined,
   usualWake,
+  waitingForCell,
   woken,
 } from "./pool";
 import { kek, seal, unseal } from "./seal";
@@ -65,12 +70,21 @@ import { kek, seal, unseal } from "./seal";
 const SPARE_RETRY_MS = 10 * 60_000;
 const LIMIT_RECHECK_MS = 60_000;
 const METER_RETRY_MS = 10_000;
+/** A deploy resets a Durable Object under a call to it; the next one gets its answer. */
+const PERMIT_TRIES = 3;
+const NO_PERMIT = "This account's compute time could not be checked. Try again in a minute.";
 const MOVE_RETRY_MS = 60_000;
 /** What of a machine's reasons to be busy is the bot's own work, which counts as active time. */
 const WORK = ["turn", "session", "land", "check"];
 type PendingWork = WorkInterval & { account: AccountId; machine: MachineName };
 /** `since`: when the machine first reported this revision. */
 type RuntimeReport = Report & { at: number; since?: number };
+/** Compute time a bot holds, and when to ask for more. */
+interface Permit {
+  until: number;
+  askAt: number;
+}
+type PermitReply = "granted" | "unanswered" | Refusal;
 /** How many names a new bot's fork tries: its own, then fresh ones beside machines the pool does not own. */
 const NAME_TRIES = 3;
 
@@ -106,7 +120,8 @@ export interface PoolView {
     cell: CellId;
     settings: CellSettings;
     providerLimit: number | null;
-    stock: Stock;
+    slots: number;
+    free: number;
     residents: { machine: MachineName; bot: string | null; phase: Resident["phase"]; standing: string | null; wakeMs: number | null; runtime?: Report & { at: number } }[];
     waiting: number;
   }[];
@@ -144,9 +159,9 @@ export class MachinePool extends DurableObject<Env> {
   /** Rung with no answer yet, which takes long for one that had just begun to fall asleep. Not idle meanwhile. */
   private readonly wakingUp = new Set<MachineName>();
   private moving = false;
-  /** Until when each running bot may stay awake before the pool asks its account's Ledger for more. */
-  private readonly permits = new Map<MachineName, number>();
-  private readonly finalPermits = new Set<MachineName>();
+  private readonly permits = new Map<MachineName, Permit>();
+  /** How many of an account's bots its plan runs at once, as its Ledger last said; null sets no number. */
+  private readonly running = new Map<AccountId, number | null>();
   /** After a spare could not be made, the next try waits this long, so a failing provider is not called every second. */
   private sparesRetryAt = 0;
 
@@ -169,6 +184,7 @@ export class MachinePool extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS pending_forks (machine TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS pending_starts (machine TEXT PRIMARY KEY, spec TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS waiting (machine TEXT PRIMARY KEY, why TEXT NOT NULL, warm TEXT, at INTEGER NOT NULL, place INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS shares (account TEXT PRIMARY KEY, running INTEGER);
       `);
       if (!this.sql.exec<{ name: string }>("PRAGMA table_info(residents)").toArray().some((c) => c.name === "permit_until")) {
         this.sql.exec("ALTER TABLE residents ADD COLUMN permit_until INTEGER");
@@ -190,8 +206,8 @@ export class MachinePool extends DurableObject<Env> {
   }
 
   private load(): void {
-    for (const map of [this.cells, this.refs, this.leases, this.awakeFrom, this.permits, this.sleepAgainAt]) map.clear();
-    this.finalPermits.clear();
+    for (const map of [this.cells, this.refs, this.leases, this.awakeFrom, this.permits, this.running, this.sleepAgainAt]) map.clear();
+    for (const s of this.sql.exec<{ account: string; running: number | null }>("SELECT * FROM shares").toArray()) this.running.set(s.account as AccountId, s.running);
     const body = this.sql.exec("SELECT body FROM settings WHERE id = 1").toArray()[0]?.body;
     this.config = body ? storedSettings(JSON.parse(String(body))) : DEFAULT_SETTINGS;
     for (const c of this.sql.exec("SELECT * FROM cells").toArray()) {
@@ -222,7 +238,7 @@ export class MachinePool extends DurableObject<Env> {
       this.refs.set(machine, { provider: cell.provider, cell: cell.cell, name: machine, origin: String(r.origin) });
       if (r.lease_until !== null) this.leases.set(machine, Number(r.lease_until));
       if (r.awake_from !== null) this.awakeFrom.set(machine, Number(r.awake_from));
-      if (r.permit_until !== null) this.permits.set(machine, Number(r.permit_until));
+      if (r.permit_until !== null) this.permits.set(machine, { until: Number(r.permit_until), askAt: Number(r.permit_until) - RENEW_BEFORE_MS });
     }
     for (const w of this.sql.exec("SELECT * FROM waiting ORDER BY place").toArray()) {
       const ref = this.refs.get(String(w.machine));
@@ -242,7 +258,7 @@ export class MachinePool extends DurableObject<Env> {
            idle_since = excluded.idle_since, since = excluded.since, lease_until = excluded.lease_until, awake_from = excluded.awake_from,
            permit_until = excluded.permit_until, host = excluded.host, restartable = excluded.restartable, unattended = excluded.unattended`,
         r.machine, cell.provider, cell.cell, ref.origin, r.owner?.account ?? null, r.owner?.bot ?? null, r.phase, r.generation,
-        r.report === null ? null : JSON.stringify(r.report), r.idleSince, r.since, this.leases.get(r.machine) ?? null, this.awakeFrom.get(r.machine) ?? null, this.permits.get(r.machine) ?? null,
+        r.report === null ? null : JSON.stringify(r.report), r.idleSince, r.since, this.leases.get(r.machine) ?? null, this.awakeFrom.get(r.machine) ?? null, this.permits.get(r.machine)?.until ?? null,
         JSON.stringify(r.host), Number(r.restartable), Number(r.unattended),
       );
     }
@@ -395,7 +411,7 @@ export class MachinePool extends DurableObject<Env> {
 
   async view(): Promise<PoolView> {
     this.founderCell();
-    await this.readLimits(null, null);
+    await this.readLimits(null);
     const now = Date.now();
     const reports = new Map(this.sql.exec<{ machine: string; body: string }>("SELECT * FROM runtime_reports").toArray()
       .map((row) => [row.machine, JSON.parse(row.body) as RuntimeReport]));
@@ -407,7 +423,8 @@ export class MachinePool extends DurableObject<Env> {
         cell: c.cell,
         settings: c.state.settings,
         providerLimit: c.state.providerLimit ?? null,
-        stock: stock(c.state, perAccount(this.config, c.provider)),
+        slots: botSlots(c.state),
+        free: Math.max(0, room(c.state)),
         residents: [...c.state.residents.values()].map((r) => ({
           machine: r.machine,
           runtime: reports.get(r.machine),
@@ -421,16 +438,16 @@ export class MachinePool extends DurableObject<Env> {
     };
   }
 
-  /** The providers a new bot of the account can go to, each out of stock when no cell of it can sell the account
-   * another slot. A cell whose provider never answered is read first, since its limit decides its stock. */
-  async options(account: AccountId): Promise<MachineOption[]> {
+  /** The providers a new bot can go to, each out of stock when no cell of it takes bots. A cell whose provider never
+   * answered is read first, since its limit decides. `running`: how many bots the account's plan runs at once. */
+  async options(running: number | null): Promise<MachineOption[]> {
     this.founderCell();
-    await this.readLimits(account, null);
+    await this.readLimits(null);
     const ids = [...new Set([...Object.keys(this.config.providers), ...[...this.cells.values()].map((c) => c.provider)])].filter((id) =>
       [...this.cells.values()].some((c) => c.provider === id && c.state.settings.state !== "retired"),
     );
-    const loads = this.loads(account);
-    return ids.map((id) => ({ provider: id, name: providerName(id), perAccount: perAccount(this.config, id), available: loads.some((l) => l.provider === id && hasRoomFor(l)) }));
+    const loads = this.loads(null);
+    return ids.map((id) => ({ provider: id, name: providerName(id), perAccount: Math.min(perAccount(this.config, id), running ?? Infinity), available: loads.some((l) => l.provider === id && takesBots(l)) }));
   }
 
   /** The admin page's edit, refused with `settingsProblems`. Placement and admission read it on their next decision. */
@@ -490,10 +507,15 @@ export class MachinePool extends DurableObject<Env> {
       if (sleepsWithRoom(cell.state, ref.name)) this.ctx.waitUntil(read);
       else await read;
     }
-    const resident = cell.state.residents.get(ref.name);
-    if (resident?.owner && resident.phase !== "running" && !this.permits.has(ref.name)) {
-      const refusal = await this.permit(resident.owner, ref.name, Date.now());
-      if (refusal) return { kind: "paused", ...refusal };
+    if (cell.state.residents.get(ref.name)?.phase !== "running" && !this.permitted(ref.name)) {
+      const reply = await this.permit(who, ref.name);
+      if (!cell.state.residents.has(ref.name)) return { kind: "failed", message: `${ref.name} is gone.` };
+      if (reply === "unanswered") return { kind: "failed", message: NO_PERMIT };
+      if (reply !== "granted") {
+        cell.state = unlined(cell.state, ref.name);
+        this.save(cell);
+        return { kind: "paused", ...reply };
+      }
     }
     const now = Date.now();
     const asleepSince = cell.state.residents.get(ref.name)!.since;
@@ -503,6 +525,7 @@ export class MachinePool extends DurableObject<Env> {
       this.awakeFrom.set(ref.name, now);
       this.leases.set(ref.name, now + HOLD_MS);
     }
+    if (admission.kind === "wait") this.giveBack(cell, ref.name);
     this.save(cell);
     const body = doorbellBody(warm);
     try {
@@ -510,7 +533,7 @@ export class MachinePool extends DurableObject<Env> {
         await this.provider(cell).wake(ref, body);
         return { kind: "awake", generation: state.residents.get(ref.name)!.generation };
       }
-      if (admission.kind === "wait") return this.queued(cell, admission.ahead, admission.behind);
+      if (admission.kind === "wait") return this.queued(cell, who.account, admission.ahead, admission.behind);
       if (admission.evict) await this.evict(cell, admission.evict);
       const p = this.provider(cell);
       const rangAt = Date.now();
@@ -519,11 +542,12 @@ export class MachinePool extends DurableObject<Env> {
         cell.state = refused(cell.state, ref.name, why, warm, Date.now());
         this.leases.delete(ref.name);
         this.awakeFrom.delete(ref.name);
+        this.giveBack(cell, ref.name);
         await p.keepAwake(ref, null).catch(() => {});
         this.save(cell);
         await this.reconcileCell(cell, Date.now(), true);
         const ahead = cell.state.waiting.findIndex((w) => w.machine === ref.name);
-        return ahead >= 0 ? this.queued(cell, ahead, "cell") : { kind: "waking", generation: cell.state.residents.get(ref.name)!.generation };
+        return ahead >= 0 ? this.queued(cell, who.account, ahead, "cell") : { kind: "waking", generation: cell.state.residents.get(ref.name)!.generation };
       }
       const ms = Date.now() - rangAt;
       cell.state = woken(cell.state, ref.name, ms, now - asleepSince);
@@ -538,28 +562,68 @@ export class MachinePool extends DurableObject<Env> {
     }
   }
 
-  /** Reads again the running limit of each open cell (of `providerId`, or of any) that would turn `account` away, or
-   * that has nothing free when no account asks, unless it was read in the last minute: a sleeping cell reconciles
-   * rarely, and a limit the provider raised meanwhile must not leave it out of stock. */
-  private async readLimits(account: AccountId | null, providerId: ProviderId | null): Promise<void> {
+  /** Work the bot was woken for was dropped while it still waited in line. */
+  async cancelWake(who: Identity, name: string): Promise<void> {
+    const ref = await this.ownedMachine(who, name);
+    const cell = ref && this.cells.get(key(ref.provider, ref.cell));
+    if (!cell || !cell.state.waiting.some((w) => w.machine === name && w.why !== "create")) return;
+    cell.state = unlined(cell.state, name);
+    this.sql.exec("DELETE FROM waiting WHERE machine = ?", name);
+  }
+
+  /** Reads again the running limit of each open cell (of `providerId`, or of any) that takes no bots, unless it was
+   * read in the last minute: a sleeping cell reconciles rarely, and a limit the provider raised meanwhile must not
+   * leave it out of stock. */
+  private async readLimits(providerId: ProviderId | null): Promise<void> {
     const now = Date.now();
-    for (const load of this.loads(account)) {
-      const cell = this.cells.get(key(load.provider, load.cell))!;
+    for (const cell of this.cells.values()) {
       if (cell.state.settings.state !== "open" || (providerId !== null && cell.provider !== providerId)) continue;
-      const short = account === null ? load.stock.free === 0 : !hasRoomFor(load);
-      if (cell.state.providerLimit !== undefined && !(short && now - cell.reconciledAt >= LIMIT_RECHECK_MS)) continue;
+      if (cell.state.providerLimit !== undefined && (botSlots(cell.state) > 0 || now - cell.reconciledAt < LIMIT_RECHECK_MS)) continue;
       await this.reconcileCell(cell, now, true).catch((error: unknown) => console.log(JSON.stringify({ event: "pool.limit_unread", cell: cell.cell, message: String(error) })));
     }
   }
 
   /** A wake held in line, saying whether it waits for its account's share or for the cell. */
-  private queued(cell: Cell, ahead: number, behind: "account" | "cell"): Extract<WakeAnswer, { kind: "queued" }> {
-    return behind === "account" ? { kind: "queued", ahead, behind, share: this.share(cell) } : { kind: "queued", ahead, behind };
+  private queued(cell: Cell, account: AccountId, ahead: number, behind: "account" | "cell"): Extract<WakeAnswer, { kind: "queued" }> {
+    if (behind === "cell") return { kind: "queued", ahead, behind };
+    return { kind: "queued", ahead, behind, share: Math.min(perAccount(this.config, cell.provider), this.running.get(account) ?? Infinity) };
   }
 
-  /** How many of one account's bots in the cell may run at once. */
-  private share(cell: Cell): number {
-    return perAccount(this.config, cell.provider);
+  /** How many of an account's bots may run in the cell at once: what its plan runs, less those awake in other cells,
+   * up to the provider's own number. */
+  private share(cell: Cell): ShareOf {
+    const most = perAccount(this.config, cell.provider);
+    return (account) => {
+      const running = this.running.get(account) ?? null;
+      if (running === null) return most;
+      const elsewhere = [...this.cells.values()].reduce((sum, c) => (c === cell ? sum : sum + accountAwake(c.state, account)), 0);
+      return Math.min(most, Math.max(0, running - elsewhere));
+    };
+  }
+
+  private learnShare(account: AccountId, running: number | null): void {
+    if (this.running.get(account) === running) return;
+    this.running.set(account, running);
+    this.sql.exec("INSERT INTO shares (account, running) VALUES (?, ?) ON CONFLICT (account) DO UPDATE SET running = excluded.running", account, running);
+  }
+
+  /** The account's plan changed. On a plan that runs more at once its waiting bots start; on one that runs fewer, those
+   * at work finish first. */
+  async setShare(account: AccountId, running: number | null): Promise<void> {
+    this.learnShare(account, running);
+    this.ctx.waitUntil(this.advance().then(() => this.schedule()));
+  }
+
+  /** Starts every wake that can now leave its line. An account's share counts its bots in every cell, so a slot given
+   * up in one may let a wake out of another's line. */
+  private async advance(): Promise<void> {
+    for (const cell of this.cells.values()) {
+      if (!cell.state.waiting.length) continue;
+      const { state, admitted } = advanced(cell.state, this.share(cell), Date.now());
+      cell.state = state;
+      this.save(cell);
+      for (const a of admitted) await this.started(cell, a);
+    }
   }
 
   /** Each cell as placement sees it for `account` (null: for no account in particular, as the admin page does). */
@@ -571,35 +635,31 @@ export class MachinePool extends DurableObject<Env> {
         provider: c.provider,
         cell: c.cell,
         settings: c.state.settings,
-        stock: stock(c.state, this.share(c)),
+        slots: botSlots(c.state),
+        free: Math.max(0, room(c.state)),
+        bots: residents.filter((r) => r.owner !== null).length,
         accountBots: account === null ? 0 : residents.filter((r) => r.owner?.account === account).length,
-        perAccount: this.share(c),
         spares: residents.filter((r) => r.owner === null).length,
-        peakRunning: occupied(c.state),
+        running: occupied(c.state),
         runningLimit: runningLimit(c.state),
+        waiting: waitingForCell(c.state, this.share(c)),
         stillSlow: residents.filter((r) => stillSlow(r, this.config.sleep, now)).length,
       };
     });
   }
 
   /** Where a new bot's machine goes: a spare claimed in the chosen cell, else a fork named `preferred` (or a fresh name
-   * beside it when another machine has it), of the provider the account chose. Answered before its box starts, so the Desk records the machine's name before the box can say
-   * hello. Idempotent on `who`. The claim is recorded before the fork, so two creates at once never share a last slot. */
-  async placeMachine(who: Identity, preferred: MachineName, providerId: ProviderId = SPRITES, limit = Infinity): Promise<Placed> {
+   * beside it when another machine has it), of the provider the account chose. It takes no running slot. Answered before
+   * its box starts, so the Desk records the machine's name before the box can say hello. Idempotent on `who`. */
+  async placeMachine(who: Identity, preferred: MachineName, providerId: ProviderId = SPRITES): Promise<Placed> {
     this.founderCell();
-    await this.readLimits(who.account, providerId);
-    let count = 0;
+    await this.readLimits(providerId);
     for (const c of this.cells.values()) {
       for (const r of c.state.residents.values()) {
-        if (r.owner?.account !== who.account) continue;
-        if (r.owner.bot === who.bot) {
-          if (this.forking(r.machine)) return { error: "The machine is still being created." };
-          return { machine: this.refs.get(r.machine)! };
-        }
-        count++;
+        if (r.owner?.account !== who.account || r.owner.bot !== who.bot) continue;
+        return this.forking(r.machine) ? { error: "The machine is still being created." } : { machine: this.refs.get(r.machine)! };
       }
     }
-    if (count >= limit) return { error: "This account has reached its bot limit." };
     const chosen = place(this.loads(who.account).filter((l) => l.provider === providerId));
     if (chosen === null) return { error: `${providerName(providerId)} is out of stock right now, so this bot cannot be made there.`, code: OUT_OF_STOCK };
     const cell = this.cells.get(key(chosen.provider, chosen.cell))!;
@@ -645,22 +705,37 @@ export class MachinePool extends DurableObject<Env> {
     return { machine: ref };
   }
 
-  /** A placed machine's first start: a slot through the same admission as any wake, then the bot token and its box,
-   * which says hello to its Desk once it runs. The token reaches only the machine. */
+  /** A placed machine's first start: compute time and a slot as for any wake, then the bot token and its box, which
+   * says hello to its Desk once it runs. The token reaches only the machine. */
   async makeMachine(who: Identity, ref: MachineRef, spec: MachineSpec, token: string, start: BoxStart): Promise<MadeMachine> {
     const cell = this.cells.get(key(ref.provider, ref.cell));
-    const resident = cell?.state.residents.get(ref.name);
-    if (!cell || !resident || resident.owner?.account !== who.account || resident.owner.bot !== who.bot) return { error: "provider", message: `${ref.name} is not this bot's machine.` };
+    const owned = () => {
+      const owner = cell?.state.residents.get(ref.name)?.owner;
+      return owner?.account === who.account && owner.bot === who.bot;
+    };
+    const notOwned = { error: "provider", message: `${ref.name} is not this bot's machine.` } as const;
+    if (!cell || !owned()) return notOwned;
+    const startLater = () => this.sql.exec("INSERT OR REPLACE INTO pending_starts VALUES (?, ?)", ref.name, JSON.stringify(spec));
+    if (!this.permitted(ref.name)) {
+      const reply = await this.permit(who, ref.name);
+      if (!owned()) return notOwned;
+      if (reply === "unanswered") return { error: "provider", message: NO_PERMIT };
+      if (reply !== "granted") {
+        startLater();
+        return { kind: "paused", ...reply };
+      }
+    }
     const now = Date.now();
     const { state, admission } = admit(cell.state, ref.name, "create", spec.warm, this.config.sleep, this.share(cell), now);
     cell.state = state;
     const held = this.leases.has(ref.name);
     if (admission.kind === "go") this.awakeFrom.set(ref.name, now);
-    if (admission.kind !== "wait") this.leases.set(ref.name, Math.max(this.leases.get(ref.name) ?? 0, now + HOLD_MS));
+    if (admission.kind === "wait") this.giveBack(cell, ref.name);
+    else this.leases.set(ref.name, Math.max(this.leases.get(ref.name) ?? 0, now + HOLD_MS));
     this.save(cell);
     if (admission.kind === "wait") {
-      this.sql.exec("INSERT OR REPLACE INTO pending_starts VALUES (?, ?)", ref.name, JSON.stringify(spec));
-      return { ...this.queued(cell, admission.ahead, admission.behind), kind: "waiting" };
+      startLater();
+      return { ...this.queued(cell, who.account, admission.ahead, admission.behind), kind: "waiting" };
     }
     this.sql.exec("DELETE FROM pending_starts WHERE machine = ?", ref.name);
     const p = this.provider(cell);
@@ -732,7 +807,7 @@ export class MachinePool extends DurableObject<Env> {
           .catch((error: unknown) => console.log(JSON.stringify({ event: "pool.lease_failed", machine: ref.name, message: String(error) }))),
       );
     }
-    if (applied.hold === null) this.ctx.waitUntil(this.sleepPass(cell).then(() => this.schedule()));
+    if (applied.hold === null || cell.state.waiting.length) this.ctx.waitUntil(this.sleepPass(cell).then(() => this.schedule()));
     await Promise.all([usage, this.schedule()]);
     return { generation: resident.generation, held: applied.hold !== null };
   }
@@ -775,8 +850,7 @@ export class MachinePool extends DurableObject<Env> {
     const resident = cell?.state.residents.get(ref.name);
     if (!cell || !resident) return;
     await this.endStretch(resident, Date.now());
-    const done = left(cell.state, ref.name, this.share(cell), Date.now());
-    cell.state = done.state;
+    cell.state = left(cell.state, ref.name);
     this.sql.exec("DELETE FROM runtime_reports WHERE machine = ?", ref.name);
     this.sql.exec("DELETE FROM residents WHERE machine = ?", ref.name);
     this.sql.exec("DELETE FROM waiting WHERE machine = ?", ref.name);
@@ -784,8 +858,8 @@ export class MachinePool extends DurableObject<Env> {
     this.refs.delete(ref.name);
     this.leases.delete(ref.name);
     this.save(cell);
-    for (const a of done.admitted) await this.started(cell, a);
     this.retireIfEmpty(cell);
+    await this.advance();
     await this.schedule();
   }
 
@@ -838,10 +912,9 @@ export class MachinePool extends DurableObject<Env> {
     await p.suspend(ref);
     const resident = cell.state.residents.get(machine)!;
     await this.endStretch(resident, Date.now(), waitedMs);
-    const done = suspended(cell.state, machine, this.share(cell), Date.now());
-    cell.state = done.state;
+    cell.state = suspended(cell.state, machine, Date.now());
     this.save(cell);
-    for (const a of done.admitted) await this.started(cell, a);
+    await this.advance();
   }
 
   /** An eviction chosen by `admit`: the victim's slot is already promised, so a busy answer only logs. */
@@ -859,7 +932,7 @@ export class MachinePool extends DurableObject<Env> {
   private async sleepPass(cell: Cell): Promise<void> {
     const now = Date.now();
     const silent = mute(cell.state, now);
-    const idle = toSuspend(cell.state, this.config.sleep, this.config.pool.freeSlotMargin, now, this.updating());
+    const idle = toSuspend(cell.state, this.config.sleep, this.config.pool.freeSlotMargin, this.share(cell), now, this.updating());
     const due = [...silent, ...idle].filter((m) => !this.fallingAsleep.has(m) && !this.wakingUp.has(m) && (this.sleepAgainAt.get(m) ?? 0) <= now);
     await Promise.all(due.map(async (machine) => {
       this.fallingAsleep.add(machine);
@@ -904,26 +977,28 @@ export class MachinePool extends DurableObject<Env> {
    * pays for none of it. */
   private async move(cell: Cell, machine: MachineName): Promise<void> {
     const resident = cell.state.residents.get(machine)!;
-    const refusal = await this.permit(resident.owner!, machine, Date.now());
+    const reply = await this.permit(resident.owner!, machine);
     if (cell.state.residents.get(machine) !== resident) return;
     const startedAt = Date.now();
     cell.state = startMove(cell.state, machine, startedAt);
     this.save(cell);
-    const stopped = !refusal && (await this.provider(cell).stop(this.refs.get(machine)!, resident.since).catch((error: unknown) => {
+    const stopped = reply === "granted" && (await this.provider(cell).stop(this.refs.get(machine)!, resident.since).catch((error: unknown) => {
       console.log(JSON.stringify({ event: "pool.move_failed", machine, message: String(error) }));
       return false;
     }));
     if (stopped) cell.state = moved(cell.state, machine, Date.now());
-    const done = suspended(cell.state, machine, this.share(cell), Date.now());
-    cell.state = done.state;
+    cell.state = suspended(cell.state, machine, Date.now());
     this.save(cell);
-    for (const a of done.admitted) await this.started(cell, a);
-    if (!stopped) return;
-    const { state, admission } = admit(cell.state, machine, "intent", null, this.config.sleep, this.share(cell), Date.now());
-    if (admission.kind === "go" && !admission.evict) {
-      cell.state = state;
-      await this.started(cell, { machine, generation: admission.generation, why: "intent", warm: null });
+    await this.advance();
+    if (stopped && cell.state.residents.has(machine)) {
+      const { state, admission } = admit(cell.state, machine, "intent", null, this.config.sleep, this.share(cell), Date.now());
+      if (admission.kind === "go" && !admission.evict) {
+        cell.state = state;
+        await this.started(cell, { machine, generation: admission.generation, why: "intent", warm: null });
+      }
     }
+    this.giveBack(cell, machine);
+    if (!stopped) return;
     console.log(JSON.stringify({ event: "pool.moved", machine, wakes: resident.host.wakes, ms: Date.now() - startedAt }));
   }
 
@@ -946,10 +1021,18 @@ export class MachinePool extends DurableObject<Env> {
   }
 
   /** A machine admitted from the line: hold it, ring it, and tell its Desk, at once, as the Desk turns away a box that
-   * says hello while its wake still waits, and one can before its doorbell answers. */
-  private async started(cell: Cell, { machine, generation, why, warm }: Admitted): Promise<void> {
+   * says hello while its wake still waits, and one can before its doorbell answers. It held no compute time while it
+   * waited, so it asks for some first. */
+  private async started(cell: Cell, admitted: Admitted): Promise<void> {
+    const { machine, generation, why, warm } = admitted;
     const ref = this.refs.get(machine)!;
     const resident = cell.state.residents.get(machine)!;
+    if (resident.owner && !this.permitted(machine)) {
+      const reply = await this.permit(resident.owner, machine);
+      const current = cell.state.residents.get(machine);
+      if (current?.phase !== "waking" || current.generation !== generation) return;
+      if (reply !== "granted") return this.heldBack(cell, admitted, reply);
+    }
     const now = Date.now();
     this.awakeFrom.set(machine, now);
     this.leases.set(machine, now + HOLD_MS);
@@ -957,10 +1040,10 @@ export class MachinePool extends DurableObject<Env> {
     const p = this.provider(cell);
     if (why === "create") {
       await p.keepAwake(ref, now + HOLD_MS).catch(() => {});
-      if (resident.owner) await this.sink()?.machineState?.(resident.owner.account, resident.owner.bot, { kind: "admitted", generation, why }).catch(() => {});
+      if (resident.owner) await this.tell(resident.owner, { kind: "admitted", generation, why });
       return;
     }
-    const told = resident.owner && this.sink()?.machineState?.(resident.owner.account, resident.owner.bot, { kind: "admitted", generation }).catch(() => {});
+    const told = resident.owner && this.tell(resident.owner, { kind: "admitted", generation });
     const woke = await this.rouse(cell, ref, doorbellBody(warm)).catch((error: unknown) => {
       console.log(JSON.stringify({ event: "pool.doorbell_failed", machine, message: String(error) }));
       return { woke: true as const };
@@ -970,16 +1053,35 @@ export class MachinePool extends DurableObject<Env> {
       cell.state = refused(cell.state, machine, why, warm, Date.now());
       this.leases.delete(machine);
       this.awakeFrom.delete(machine);
+      this.giveBack(cell, machine);
       await p.keepAwake(ref, null).catch(() => {});
     }
     this.save(cell);
+  }
+
+  /** The turn came of a bot that may not run: its slot goes on to the next in line. Refused, it leaves the line and its
+   * Desk hears why; unanswered, it keeps its place for the next try. */
+  private async heldBack(cell: Cell, { machine, why, warm }: Admitted, reply: Exclude<PermitReply, "granted">): Promise<void> {
+    if (reply === "unanswered") {
+      cell.state = refused(cell.state, machine, why, warm, Date.now());
+      this.save(cell);
+      return;
+    }
+    cell.state = suspended(cell.state, machine, Date.now());
+    this.save(cell);
+    await this.tell(cell.state.residents.get(machine)!.owner!, { kind: "paused", ...reply });
+    await this.advance();
+  }
+
+  private async tell({ account, bot }: Identity, state: Parameters<MachineSink["machineState"]>[2]): Promise<void> {
+    await this.sink()?.machineState?.(account, bot, state).catch(() => {});
   }
 
   private async reconcileCell(cell: Cell, now: number, force: boolean): Promise<void> {
     if (!force && now - cell.reconciledAt < reconcileEveryMs(cell.state)) return;
     const occupancy = await this.provider(cell).occupancy(cell.cell);
     cell.reconciledAt = now;
-    const done = reconcile(cell.state, occupancy, this.share(cell), now);
+    const done = reconcile(cell.state, occupancy, now);
     cell.state = done.state;
     if (cell.state.providerLimit !== undefined) this.sql.exec("UPDATE cells SET provider_limit = ? WHERE provider = ? AND cell = ?", cell.state.providerLimit, cell.provider, cell.cell);
     for (const r of cell.state.residents.values()) if (r.phase === "running" && !this.awakeFrom.has(r.machine)) this.awakeFrom.set(r.machine, now);
@@ -989,7 +1091,7 @@ export class MachinePool extends DurableObject<Env> {
       if (resident) await this.endStretch({ ...resident, generation: ended.generation }, ended.at);
     }
     this.save(cell);
-    for (const a of done.admitted) await this.started(cell, a);
+    await this.advance();
   }
 
   /** Renews the lease of every bot that is not idle before it lapses. */
@@ -1004,42 +1106,60 @@ export class MachinePool extends DurableObject<Env> {
     this.save(cell);
   }
 
-  /** A window of awake time from the account's Ledger, or the words saying why there is none. A Ledger that does not
-   * answer refuses nothing: the pool asks again a minute later, so a failure neither strands a bot nor skips the cap. */
-  private async permit(owner: { account: AccountId; bot: BotId }, machine: MachineName, now: number): Promise<Refusal | null> {
-    const answer = await ledger(this.env, owner.account).permit(owner.account, owner.bot, now).catch((error: unknown) => {
-      console.log(JSON.stringify({ event: "pool.permit_failed", machine, message: String(error) }));
-      return null;
-    });
-    if (answer !== null && !answer.ok) return { reason: answer.reason, message: answer.message };
-    this.finalPermits.delete(machine);
-    this.permits.set(machine, answer?.until ?? now + RENEW_BEFORE_MS + 60_000);
-    return null;
+  private permitted(machine: MachineName): boolean {
+    return (this.permits.get(machine)?.until ?? 0) > Date.now();
   }
 
-  private renewAt(machine: MachineName, until: number): number {
-    return this.finalPermits.has(machine) ? until : until - RENEW_BEFORE_MS;
+  /** Asks the account's Ledger for a window of compute time. No answer is no permit: without one nothing starts, and
+   * what runs stops at the end of its last. */
+  private async permit({ account, bot }: Identity, machine: MachineName): Promise<PermitReply> {
+    for (let tries = 1; ; tries++) {
+      try {
+        const answer = await ledger(this.env, account).permit(account, bot, Date.now());
+        if (!answer.ok) return { reason: answer.reason, message: answer.message, resetsAt: answer.resetsAt };
+        if (answer.running !== undefined) this.learnShare(account, answer.running);
+        this.permits.set(machine, { until: answer.until, askAt: answer.until - RENEW_BEFORE_MS });
+        return "granted";
+      } catch (error) {
+        if (tries < PERMIT_TRIES) continue;
+        console.log(JSON.stringify({ event: "pool.permit_failed", machine, message: String(error) }));
+        return "unanswered";
+      }
+    }
   }
 
-  /** Asks for more awake time for each running bot whose permit is about to end, or that runs without one (it woke
-   * before the meter), and pauses one that has none left: the limit is the owner's own, so it does not wait for idle. */
+  /** A bot that sleeps on holds no compute time, so the account's others can have it. */
+  private giveBack(cell: Cell, machine: MachineName): void {
+    const resident = cell.state.residents.get(machine);
+    const permit = this.permits.get(machine);
+    if (!permit || !resident?.owner || resident.phase !== "asleep") return;
+    this.permits.delete(machine);
+    this.ctx.waitUntil(
+      ledger(this.env, resident.owner.account)
+        .releasePermit(resident.owner.bot, permit.until)
+        .catch((error: unknown) => console.log(JSON.stringify({ event: "pool.release_failed", machine, message: String(error) }))),
+    );
+  }
+
+  /** Asks for more compute time for each running bot whose permit is about to end, or that runs without one, and stops
+   * one that gets none by the end of its last: the limit is the account's own, so it does not wait for idle. */
   private async renewPermits(cell: Cell, now: number): Promise<void> {
     for (const r of [...cell.state.residents.values()]) {
-      const until = this.permits.get(r.machine);
-      if (r.phase !== "running" || !r.owner || (until !== undefined && this.renewAt(r.machine, until) > now)) continue;
-      const refusal = await this.permit(r.owner, r.machine, now);
-      if (!refusal) continue;
-      if (until !== undefined && now < until) {
-        this.finalPermits.add(r.machine);
-        continue;
-      }
-      console.log(JSON.stringify({ event: "pool.paused", machine: r.machine, reason: refusal.reason }));
+      const held = this.permits.get(r.machine);
+      if (!r.owner || !(r.phase === "running" || (r.phase === "waking" && held)) || (held && held.askAt > now)) continue;
+      const reply = await this.permit(r.owner, r.machine);
+      if (reply === "granted") continue;
+      const until = held?.until ?? now;
+      const again = Date.now() + METER_RETRY_MS;
+      this.permits.set(r.machine, { until, askAt: until > now ? Math.min(until, reply === "unanswered" ? again : until) : again });
+      if (until > now) continue;
+      console.log(JSON.stringify({ event: "pool.paused", machine: r.machine, reason: reply === "unanswered" ? reply : reply.reason }));
       try {
         await this.suspendOne(cell, r.machine);
       } catch (error) {
         console.log(JSON.stringify({ event: "pool.suspend_failed", machine: r.machine, message: (error as Error).message }));
       }
-      await this.sink()?.machineState?.(r.owner.account, r.owner.bot, { kind: "paused", ...refusal }).catch(() => {});
+      await this.tell(r.owner, reply === "unanswered" ? { kind: "stopped" } : { kind: "paused", ...reply });
     }
     this.save(cell);
   }
@@ -1055,7 +1175,7 @@ export class MachinePool extends DurableObject<Env> {
         ).toArray()[0]
       : this.sql.exec<PendingWork>(
           "UPDATE pending_work SET toMs = MAX(fromMs, ?), retryAt = ? WHERE machine = ? AND generation = ? AND toMs IS NULL RETURNING *",
-          Math.min(now, this.permits.get(machine) ?? now), Date.now() + METER_RETRY_MS, machine, generation,
+          Math.min(now, this.permits.get(machine)?.until ?? now), Date.now() + METER_RETRY_MS, machine, generation,
         ).toArray()[0];
     if (row) await this.flushWork(row);
   }
@@ -1081,7 +1201,6 @@ export class MachinePool extends DurableObject<Env> {
     this.sleepAgainAt.delete(resident.machine);
     const usage = this.trackWork(resident, false, at);
     this.permits.delete(resident.machine);
-    this.finalPermits.delete(resident.machine);
     await usage;
     if (from === undefined || !resident.owner) return;
     await ledger(this.env, resident.owner.account)
@@ -1097,17 +1216,18 @@ export class MachinePool extends DurableObject<Env> {
     if (retry !== null) due.push(retry);
     const updating = this.updating();
     for (const cell of this.cells.values()) {
-      if ([...cell.state.residents.values()].some((r) => r.phase !== "asleep")) due.push(cell.reconciledAt + reconcileEveryMs(cell.state));
+      if (cell.state.waiting.length || [...cell.state.residents.values()].some((r) => r.phase !== "asleep")) due.push(cell.reconciledAt + reconcileEveryMs(cell.state));
       for (const r of cell.state.residents.values()) {
         const moves = movesAt(r, this.config.sleep, now);
         if (moves !== null) due.push(Math.max(moves, now + MOVE_RETRY_MS));
         const again = this.sleepAgainAt.get(r.machine) ?? 0;
+        const permit = this.permits.get(r.machine);
         if (r.phase === "waking" && !this.wakingUp.has(r.machine)) due.push(Math.max(r.since + HELLO_MS, again));
+        if (r.phase === "waking" && permit) due.push(permit.askAt);
         if (r.phase !== "running") continue;
         const lease = this.leases.get(r.machine);
         if (lease !== undefined) due.push(lease - RENEW_LEASE_MS);
-        const permit = this.permits.get(r.machine);
-        if (permit !== undefined) due.push(this.renewAt(r.machine, permit));
+        if (r.owner) due.push(permit?.askAt ?? now);
         const change = standingChangesAt(r.report, this.config.sleep, now);
         if (change !== null) due.push(change);
         if (standing(r.report, this.config.sleep, now) === "idle" && !this.wakingUp.has(r.machine)) due.push(Math.max(sleepsAt(r, this.config.sleep, updating), again));

@@ -14,14 +14,15 @@ import { PasskeyError, assertionOptions, gatewaySite, register, registrationOpti
 import type { CellId, ProviderId } from "./machine";
 import { machinePool, machineSettings } from "./machinepool";
 import { SPRITES } from "./machines/sprites";
-import { adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
-import { invites, issueInvite, revokeInvite } from "./directory";
+import { type Signups, adminPage, approvalPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
+import { betaRuns, freePlaces, invites, issueInvite, leaveWaitlist, letIn, revokeInvite, setFreePlaces, waitlist } from "./directory";
+import { mailInvite } from "./invitemail";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
 import { SESSION_HEADER, json, sha256, unauthorized } from "./util";
 import { GITHUB_INSTALLED, githubInstalled, githubSignedIn, googleConnected, googlePushed, isSlackHook, slackHooks } from "./hooks";
 import { GITHUB_SIGNED_IN } from "./connectors/github";
-import { polarWebhook } from "./polar";
+import { polarWebhook, switchBeta } from "./billing";
 import { GOOGLE_CONNECTED } from "./connectors/google";
 
 export { Ledger };
@@ -137,6 +138,13 @@ async function approval(request: Request, env: Env, ctx: ExecutionContext, path:
   }
 }
 
+const NO_PLACE = "Every place is taken. Raise the number of places, or revoke an open invite.";
+
+async function signups(env: Env, now: number): Promise<Signups> {
+  const [sent, waiting, places, beta] = await Promise.all([invites(env, now), waitlist(env, now), freePlaces(env, now), betaRuns(env)]);
+  return { invites: sent, waitlist: waiting, places, beta };
+}
+
 async function owner(request: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {
   let email: string;
   try {
@@ -151,6 +159,12 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
     console.log(JSON.stringify({ "event.name": "gateway.passkeys_reset", mark: env.PASSKEY_RESET, by: email }));
   }
   const hasPasskey = async () => ((await book.passkeys(gatewaySite(request, env.RP_ID).rpID)) as Passkey[]).length > 0;
+  const mail = (code: string, seen: number | null) => {
+    const sent = mailInvite(env, code, seen, Date.now());
+    // Closing the page must not stop what is under way.
+    ctx.waitUntil(sent);
+    return sent;
+  };
   try {
     if (path === "/admin/passkeys/options" && request.method === "POST") {
       const name = String((await jsonBody(request)).name ?? "passkey");
@@ -188,7 +202,7 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
         clientDevices: await book.clientSessions(),
         pool: await machinePool(env).view(),
         target: await runtimeTarget(env).catch(() => undefined),
-        invites: await invites(env).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) })),
+        signups: await signups(env, Date.now()).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) })),
         appOrigin: env.APP_ORIGIN ?? null,
         now: Date.now(),
       });
@@ -197,6 +211,7 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
       const note = String((await request.formData()).get("note") ?? "").trim();
       if (!note) return messagePage("Could not do that", "Say who the invite is for, so you know it again on this page.", 400);
       const issued = await issueInvite(env, note, Date.now());
+      if (!issued) return messagePage("Could not do that", NO_PLACE, 409);
       console.log(JSON.stringify({ "event.name": "gateway.invite_issued", "gateway.invite": issued.code, by: email }));
       return Response.redirect(new URL("/admin#invites", request.url).toString(), 303);
     }
@@ -204,6 +219,39 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
     if (endInvite && request.method === "POST") {
       await revokeInvite(env, endInvite[1], Date.now());
       return Response.redirect(new URL("/admin#invites", request.url).toString(), 303);
+    }
+    const mailAgain = /^\/admin\/invites\/([A-Z2-7]{12})\/mail$/.exec(path);
+    if (mailAgain && request.method === "POST") {
+      const seen = String((await request.formData()).get("seen") ?? "");
+      await mail(mailAgain[1], seen ? Number(seen) : null);
+      return Response.redirect(new URL("/admin#invites", request.url).toString(), 303);
+    }
+    if (path === "/admin/places" && request.method === "POST") {
+      const typed = String((await request.formData()).get("places") ?? "").trim();
+      if (typed && !/^\d{1,7}$/.test(typed)) return messagePage("Could not do that", "Places are a whole number, or empty for no limit.", 400);
+      await setFreePlaces(env, typed ? Number(typed) : null);
+      return Response.redirect(new URL("/admin#invites", request.url).toString(), 303);
+    }
+    if (path === "/admin/beta" && request.method === "POST") {
+      const asked = (await request.formData()).get("beta");
+      if (asked !== "on" && asked !== "off") return messagePage("Could not do that", "The beta is on or off.", 400);
+      console.log(JSON.stringify({ "event.name": "gateway.beta_asked", beta: asked, by: email }));
+      const switched = switchBeta(env, asked === "on");
+      ctx.waitUntil(switched);
+      await switched;
+      return Response.redirect(new URL("/admin#beta", request.url).toString(), 303);
+    }
+    if (path === "/admin/waitlist" && request.method === "POST") {
+      const form = await request.formData();
+      const subject = String(form.get("subject") ?? "");
+      if (form.get("do") === "remove") {
+        await leaveWaitlist(env, subject);
+      } else {
+        const kept = await letIn(env, subject, Date.now());
+        if (kept === "full") return messagePage("Could not do that", NO_PLACE, 409);
+        if (kept !== "gone" && !(await mail(kept.code, null))) return Response.redirect(new URL("/admin#invites", request.url).toString(), 303);
+      }
+      return Response.redirect(new URL("/admin#waitlist", request.url).toString(), 303);
     }
     if (path === "/admin/machines/settings" && request.method === "POST") {
       const pool = machinePool(env);

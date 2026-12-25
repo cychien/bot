@@ -9,8 +9,6 @@ const botCalls = [];
 const revoked = new Set();
 let LIBRARY_HEAD = "b".repeat(40);
 const sessions = new Map([["cs_phone", "iPhone Safari"]]);
-// Plan limits a spec set, by account; 15 otherwise.
-const limits = new Map();
 const accountOf = (token) => (token.startsWith("cs2.") ? token.split(".")[1] : "owner");
 
 const setupPermits = [];
@@ -25,6 +23,11 @@ async function wakeMachine(account, bot, machine, why, warm) {
   while (pool.late) await new Promise((later) => setTimeout(later, 5));
   if (unavailable) throw new Error("pool unavailable");
   return wake;
+}
+
+async function cancelWake(account, bot, machine) {
+  while (pool.lateCancel) await new Promise((later) => setTimeout(later, 5));
+  poolCalls.push({ op: "cancel", account, bot, machine });
 }
 
 async function placeMachine(account, bot, preferred, provider, session) {
@@ -45,6 +48,7 @@ async function makeMachine(account, bot, machine, spec, session) {
   botCalls.push(["make", bot]);
   if (refuse.has(`make:${bot}`)) return { error: "provider", message: "forking the template: quota_exceeded" };
   poolCalls.push({ op: "make", account, bot, machine, spec });
+  if (pool.unavailable) throw new Error("pool unavailable");
   return pool.make ?? { kind: "made", machine, generation: 1 };
 }
 
@@ -101,19 +105,11 @@ export class GatewayRpc extends WorkerEntrypoint {
     return found && { account: accountOf(token), session: found.id, device: found.device };
   }
 
-  async botLimit(account) {
-    return limits.get(account) ?? 15;
-  }
-
-  /** Spec control: the account's plan limit. */
   /** Spec control: the account's model sign-ins. */
   async useModelLogins(logins) {
     modelLogins.splice(0, modelLogins.length, ...logins);
   }
 
-  async setBotLimit(account, limit) {
-    limits.set(account, limit);
-  }
 
   /** Spec control: a device signed in to `token`'s account. */
   async addSession(token, device) {
@@ -125,10 +121,10 @@ export class GatewayRpc extends WorkerEntrypoint {
   }
 
   async signInMethods() {
-    return { google: true };
+    return { google: true, beta: true };
   }
 
-  /** Google as a code per person: `g-owner` signs the owner in, `g-stranger` has no invite. */
+  /** Google as a code per person: `g-owner` signs the owner in, `g-stranger` joins the waitlist. */
   async googleStart(site, ask) {
     const state = btoa(JSON.stringify({ nonce: ask.nonce, invite: ask.invite, device: ask.device, next: ask.next }));
     return { url: `https://accounts.google.com/o/oauth2/v2/auth?redirect_uri=${encodeURIComponent(site.origin + "/v1/client/signin/callback")}&state=${state}` };
@@ -137,7 +133,7 @@ export class GatewayRpc extends WorkerEntrypoint {
   async googleFinish(site, back) {
     const state = JSON.parse(atob(back.state));
     if (state.nonce !== back.nonce) return { reason: "signin_expired", error: "That sign-in expired or was started in another browser. Sign in again." };
-    if (back.code !== "g-owner") return { reason: "invite_required", error: "Bots is invite-only for now. Sign in with the link from your invite." };
+    if (back.code !== "g-owner") return { reason: "waitlisted", error: "You’re on the waitlist. We’ll email you when a place opens up." };
     const token = "cs2.owner." + "g".repeat(43);
     sessions.set(token, state.device);
     return { session: token, next: state.next };
@@ -253,16 +249,14 @@ export class GatewayRpc extends WorkerEntrypoint {
 
   async plan(token) {
     if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
-    return { plan: "free", name: "Free", periodEnd: 1, usedSeconds: 3600, includedSeconds: 54000, overageUsd: 0, overageUsdPerHour: null, capUsd: null, byBot: [], billing: true };
+    return {
+      plan: "free", name: "Free", periodEnd: 1, endsAt: null, paymentDue: false, beta: false, usedSeconds: 3600, includedSeconds: 54000, addOnSeconds: 0,
+      running: 3, byBot: [], credited: [], offers: { plus: true, hours: false, manage: false },
+    };
   }
 
-  async setCap(token, capUsd) {
-    botCalls.push(["setCap", capUsd]);
-    return { error: "A cap is for extra hours on Plus." };
-  }
-
-  async billingLink(token, returnUrl) {
-    botCalls.push(["billingLink", returnUrl]);
+  async billingLink(token, returnUrl, what) {
+    botCalls.push(["billingLink", returnUrl, what]);
     return { url: "https://polar.test/checkout/ch_1" };
   }
 
@@ -295,6 +289,7 @@ export class GatewayRpc extends WorkerEntrypoint {
   async usePool(answers) {
     pool = answers;
     GatewayRpc.prototype.wakeMachine = wakeMachine;
+    GatewayRpc.prototype.cancelWake = cancelWake;
     GatewayRpc.prototype.reportMachine = reportMachine;
     GatewayRpc.prototype.placeMachine = placeMachine;
     GatewayRpc.prototype.makeMachine = makeMachine;
@@ -451,7 +446,6 @@ export class GatewayRpc extends WorkerEntrypoint {
     setupPermits.length = 0;
     modelLogins.splice(0, modelLogins.length, CLAUDE_LOGIN);
     revoked.clear();
-    limits.clear();
     sessions.clear();
     sessions.set("cs_phone", "iPhone Safari");
   }

@@ -2,7 +2,8 @@ import type { Release } from "../../box/src/runtime/release";
 import type { PoolView } from "./machinepool";
 import { providerName } from "./machines";
 import type { ClientSession, GrantStatus, Passkey, Ticket } from "./ledger";
-import type { Invite } from "./directory";
+import type { FreePlaces, Invite, Waiting } from "./directory";
+import { PLANS, type PlanId } from "./meter";
 import type { menu } from "./operations";
 import { escapeHtml as e, grantAsks, usd } from "./util";
 
@@ -22,22 +23,32 @@ button { padding: 10px 18px; border-radius: 8px; border: 1px solid var(--line); 
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
 button.danger { color: var(--danger); border-color: var(--danger); }
 ul.alerts { margin: 0 0 12px; padding: 10px 14px 10px 30px; border: 1px solid var(--danger); border-radius: 8px; color: var(--danger); }
-button:disabled { opacity: 0.5; cursor: wait; }
+button:disabled { opacity: 0.5; cursor: default; }
 table { width: 100%; border-collapse: collapse; font-size: 0.9rem; } th, td { text-align: left; padding: 6px 8px 6px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 500; } .scroll { overflow-x: auto; }
 form.inline { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 form.settings td { vertical-align: middle; } form.settings table input { width: 4.5em; padding: 4px 6px; }
-form.settings table button { padding: 4px 10px; margin-left: 6px; font-size: 0.85rem; }
+table button { padding: 4px 10px; font-size: 0.85rem; white-space: nowrap; } form.settings table button { margin-left: 6px; }
 form.settings th, form.settings td { white-space: nowrap; } form.settings td .wrap { white-space: normal; } .with-cap { display: flex; align-items: center; gap: 6px; }
 .cap { font-size: 0.8rem; white-space: nowrap; }
 .setting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px 16px; margin: 16px 0; align-items: end; }
 .setting { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; } .setting span:empty { display: none; } .setting span { color: var(--muted); }
 details { margin-top: 24px; } summary { cursor: pointer; color: var(--muted); } details table { margin-top: 8px; }
-.copy { display: flex; gap: 6px; } .copy input { min-width: 0; flex: 1; font-size: 0.85rem; } .copy button { padding: 4px 10px; font-size: 0.85rem; }
+td:last-child:has(> form) { padding-right: 0; text-align: right; } td > form { margin: -4px 0; }
+.people td:first-child { min-width: 13rem; overflow-wrap: anywhere; } .people td:nth-child(2) { white-space: nowrap; }
+.people form { flex-wrap: nowrap; justify-content: flex-end; } .copy-link { min-width: 5rem; }
 .nowrap, .runtime th, .runtime td:last-child { white-space: nowrap; } .runtime td:first-child { overflow-wrap: anywhere; }
-.runtime .failed { color: var(--danger); }
+.failed { color: var(--danger); overflow-wrap: anywhere; white-space: normal; }
 .runtime .current { color: var(--accent); }
 @media (max-width: 640px) {
+  .people table, .people tbody, .people tr, .people td { display: block; }
+  .people tr:first-child { display: none; }
+  .people tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .people td { padding: 0; border: none; }
+  .people form { flex-wrap: wrap; justify-content: flex-start; margin: 10px 0 0; }
+  .people button { padding: 8px 14px; }
+  .waiting td:nth-child(2)::before { content: "Since "; }
+  form.settings td .wrap { display: block; min-width: 12rem; }
   .runtime table, .runtime tbody { display: block; }
   .runtime tr:first-child { display: none; }
   .runtime tr { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 10px; border-bottom: 1px solid var(--line); padding: 12px 0; }
@@ -206,29 +217,81 @@ interface AdminData {
   clientDevices: ClientSession[];
   pool: PoolView;
   target?: Release | null;
-  invites: Invite[] | { error: string };
+  signups: Signups | { error: string };
   appOrigin: string | null;
   now: number;
 }
 
-/** Who may join: each invite opens one account, once, within 14 days. */
-function invitesSection(invites: Invite[] | { error: string }, appOrigin: string | null, now: number): string {
-  if ("error" in invites) return `<h2 id="invites">Invites</h2><p class="muted">Invites cannot be read right now: ${e(invites.error)}</p>`;
+export interface Signups {
+  invites: Invite[];
+  waitlist: { people: Waiting[]; total: number };
+  places: FreePlaces;
+  beta: boolean;
+}
+
+const counted = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function mailStatus(i: Invite): string {
+  if (i.email === null) return "";
+  if (i.mailResult === "sent") return `<br><span class="muted">Emailed ${when(i.mailAt)}</span>`;
+  return `<br><span class="failed">${i.mailResult === null ? "Not emailed yet" : `Email not sent: ${e(i.mailResult)}`}</span>`;
+}
+
+const terms = (id: PlanId) => `${PLANS[id].includedSeconds! / 3600} compute hours a month and ${PLANS[id].running} bots running at once`;
+
+function betaSection({ beta, places: { accounts } }: Signups): string {
+  const who = counted(accounts, "account");
+  const [now, change, button, ask] = beta
+    ? [`<strong>On.</strong> Everyone you invite is on Plus and pays nothing: ${terms("plus")}.`,
+       `Ending it puts them on Free at once: ${terms("free")}. Their bots and files stay.`,
+       `<button class="danger" name="beta" value="off">End the beta</button>`,
+       `End the beta? ${who} ${accounts === 1 ? "moves" : "move"} from Plus to Free now.`]
+    : [`<strong>Off.</strong> Everyone who pays for no plan is on Free: ${terms("free")}.`,
+       `Starting it gives them Plus for nothing until you end it: ${terms("plus")}.`,
+       `<button name="beta" value="on">Start the beta</button>`,
+       `Start the beta? ${who} ${accounts === 1 ? "gets" : "get"} Plus for nothing now.`];
+  return `<h2 id="beta">Beta</h2>
+     <p>${now}</p>
+     <p class="muted">${change}</p>
+     <form method="post" action="/admin/beta" data-ask="${e(ask)}">${button}</form>`;
+}
+
+/** Who may join: each invite opens one account, once, within 14 days, while a free place is left. Everyone else who
+ * signs in with Google waits here. */
+function signupsSection(signups: Signups | { error: string }, appOrigin: string | null, now: number): string {
+  if ("error" in signups) return `<h2 id="invites">Invites</h2><p class="muted">Invites cannot be read right now: ${e(signups.error)}</p>`;
+  const { invites, waitlist, places, beta } = signups;
+  const free = beta ? "" : "free ";
+  const taken = places.accounts + places.invites;
+  const full = places.limit !== null && taken >= places.limit;
   const rows = invites.map((i) => {
     const open = i.usedBy === null && i.expiresAt > now;
-    const link = `${appOrigin ?? ""}/?invite=${i.code}`;
     const status = i.usedBy !== null ? `Joined ${when(i.usedAt)}` : open ? `Open until ${when(i.expiresAt)}` : "Expired";
+    const mail = i.email === null ? "" : `<input type="hidden" name="seen" value="${i.mailAt ?? ""}"><button formaction="/admin/invites/${i.code}/mail">${i.mailResult === "sent" ? "Resend" : "Send"}</button>`;
+    const copy = `<button type="button" class="copy-link" data-link="${e(`${appOrigin ?? ""}/?invite=${i.code}`)}">Copy link</button>`;
     return [
-      e(i.note),
-      open ? `<span class="copy"><input readonly value="${e(link)}" aria-label="Invite link for ${e(i.note)}"><button type="button" class="copy-link">Copy</button></span>` : `<span class="muted">${e(i.code)}</span>`,
-      e(status),
-      open ? `<form method="post" action="/admin/invites/${encodeURIComponent(i.code)}/revoke"><button class="danger">Revoke</button></form>` : "",
+      `${e(i.note)}<br><span class="muted">${i.code}</span>`,
+      status + mailStatus(i),
+      open ? `<form method="post" action="/admin/invites/${i.code}/revoke" class="inline">${copy}${mail}<button class="danger">Revoke</button></form>` : "",
     ];
   });
-  return `<h2 id="invites">Invites</h2>
-     <p class="muted">Each invite link signs one person up with Google, once, within 14 days. A new account starts on the free plan.</p>
-     ${table(["For", "Link", "Status", ""], rows, "No invites yet.")}
-     <form method="post" action="/admin/invites" class="inline" style="margin-top:12px"><input name="note" placeholder="who it is for, e.g. Dana" required maxlength="200"><button>Make an invite</button></form>`;
+  const waiting = waitlist.people.map((w) => [
+    `${e(w.email)}${w.name === w.email ? "" : `<br><span class="muted">${e(w.name)}</span>`}`,
+    `${when(w.joinedAt)}${w.lapsedAt === null ? "" : `<br><span class="muted">Invite expired ${when(w.lapsedAt)}</span>`}`,
+    `<form method="post" action="/admin/waitlist" class="inline"><input type="hidden" name="subject" value="${e(w.subject)}"><button name="do" value="invite"${full ? " disabled" : ""}>Let in</button><button class="danger" name="do" value="remove">Remove</button></form>`,
+  ]);
+  const held = `${counted(places.accounts, `${free}account`)} and ${counted(places.invites, "open invite")}`;
+  return `${betaSection(signups)}
+     <h2 id="invites">Invites</h2>
+     <p class="muted">Each invite link signs one person up with Google, once, within 14 days. A new account starts on ${beta ? "Plus, free during the beta" : "the free plan"}.</p>
+     <p>${places.limit === null ? `No limit on ${free}places: ${held}.` : `<strong>${taken} of ${places.limit}</strong> ${free}places taken: ${held}.`}${full ? " New invites wait until you raise the number or revoke an open one." : ""}</p>
+     <div class="people">${table(["For", "Status", ""], rows, "No invites yet.")}</div>
+     <form method="post" action="/admin/invites" class="inline" style="margin-top:12px"><input name="note" placeholder="who it is for, e.g. Dana" aria-label="Who the invite is for" required maxlength="200"><button${full ? " disabled" : ""}>Make an invite</button></form>
+     <form method="post" action="/admin/places" class="inline" style="margin-top:12px"><input name="places" inputmode="numeric" pattern="[0-9]{1,7}" placeholder="${free}accounts at most, empty for no limit" aria-label="Most ${free}accounts" value="${places.limit ?? ""}"><button>Set the ${free}places</button></form>
+     <h2 id="waitlist">Waitlist</h2>
+     <p class="muted">Who signed in with Google without an invite, longest waiting first. Let in keeps an invite for that Google account, emails them its link and moves them to the table above.</p>
+     <div class="people waiting">${table(["Who", "Since", ""], waiting, "Nobody is waiting.")}</div>
+     ${waitlist.total > waitlist.people.length ? `<p class="muted">The first ${waitlist.people.length} of ${waitlist.total}.</p>` : ""}`;
 }
 
 const seconds = (ms: number) => String(ms / 1000);
@@ -260,12 +323,12 @@ function machinesSection(pool: PoolView): string {
   const field = (name: string, label: string, value: number | string, step = "1") =>
     `<label class="setting"><span>${e(label)}</span><input name="${name}" inputmode="decimal" step="${step}" value="${e(String(value))}"></label>`;
   const cells = table(
-    ["Cell", "Limit", "Reserve", "Reserved", "Spares", "State", "Bots", "Awake", "In line"],
+    ["Cell", "Limit", "Reserve", "Free now", "Spares", "State", "Bots", "Awake", "In line"],
     pool.cells.map((c) => [
       e(c.cell),
       c.providerLimit === null ? `<span class="muted">not read yet</span>` : String(c.providerLimit),
       field(`cell.${c.provider}.${c.cell}.reserve`, "", c.settings.reserve),
-      c.stock.free === 0 ? `<strong>${c.stock.reserved} of ${c.stock.sellable}</strong>` : `${c.stock.reserved} of ${c.stock.sellable}`,
+      c.free === 0 ? `<strong>0 of ${c.slots}</strong>` : `${c.free} of ${c.slots}`,
       field(`cell.${c.provider}.${c.cell}.spares`, "", c.settings.spares),
       e(c.settings.state) +
         (c.settings.state === "open"
@@ -278,7 +341,7 @@ function machinesSection(pool: PoolView): string {
     "No cell yet. The gateway's own Sprites organization becomes the first one when a bot is first made or woken through the pool.",
   );
   const providers = Object.entries(s.providers)
-    .map(([id, p]) => field(`provider.${id}.perAccount`, `Bots of one account running at once on ${providerName(id)}`, p.perAccount))
+    .map(([id, p]) => field(`provider.${id}.perAccount`, `Most bots of one account running at once on ${providerName(id)}`, p.perAccount))
     .join("");
   const alerts = pool.alerts.length ? `<ul class="alerts">${pool.alerts.map((a) => `<li>${e(a)}</li>`).join("")}</ul>` : "";
   return `<h2>Machines</h2>
@@ -297,7 +360,7 @@ function machinesSection(pool: PoolView): string {
        </div>
        <button>Save machine settings</button>
      </form>
-     <p class="muted">Each account holds a share of a cell's running limit, less its reserve: its bots there, up to the number above. Reserved counts the slots those shares hold of the ones the cell can sell, in bold once none is left. A new bot that needs a share no cell has left is refused as out of stock, so no account ever waits for another's bots. The running limit is the provider's own, read at every reconcile; ask the provider to raise it. A retired cell takes no new bots and keeps the ones it has; it is retired for good once its last bot is deleted, and Reopen undoes it.</p>
+     <p class="muted">An account may make any number of bots. Its plan says how many run at once, up to the number above; the rest wait behind them. Bots run in a cell's running limit less its reserve. While none of those slots is free, a wake waits in line until a bot there sleeps. The running limit is the provider's own, read at every reconcile; ask the provider to raise it. A retired cell takes no new bots and keeps the ones it has; it is retired for good once its last bot is deleted, and Reopen undoes it.</p>
      <form method="post" action="/admin/machines/cells" class="inline" style="margin-top:12px">
        <input name="cell" placeholder="Fly organization slug" required pattern="[a-z0-9-]{1,40}">
        <input name="token" type="password" placeholder="its Sprites token" required autocomplete="off">
@@ -379,7 +442,7 @@ export function adminPage(data: AdminData): Response {
      <h2>Chat client</h2>${devices}
      <div class="actions"><button id="clientcode">Make a code for a new device</button></div>
      <p class="muted" id="clientcodeout">A device whose browser has no passkey for the client yet signs in once with this code, good for five minutes. It asks for your passkey first.</p>
-     ${invitesSection(data.invites, data.appOrigin, data.now)}
+     ${signupsSection(data.signups, data.appOrigin, data.now)}
      <h2>Autonomous grants</h2>${grants}
      <p>${data.ceiling === null ? "No daily limit: each run is held only by the amount you allowed it." : `Runs may spend at most ${usd(data.ceiling)} a day in all; past that, each call asks you again.`}</p>
      <form method="post" action="/admin/ceiling" class="inline"><input name="usd" inputmode="decimal" placeholder="dollars a day, empty for none" value="${data.ceiling === null ? "" : data.ceiling}"><button>Set the daily limit</button></form>
@@ -395,11 +458,11 @@ export function adminPage(data: AdminData): Response {
        if (step.authorize) step = await post("/admin/passkeys/authorize", { challengeId: step.challengeId, response: await assert(step.options), name });
        return post("/admin/passkeys/register", { challengeId: step.challengeId, response: await create(step.options) });
      }));
+     for (const form of document.querySelectorAll("form[data-ask]")) form.addEventListener("submit", (ev) => { if (!confirm(form.dataset.ask)) ev.preventDefault(); });
      for (const button of document.querySelectorAll(".copy-link")) button.addEventListener("click", async () => {
-       const field = button.previousElementSibling;
-       field.select();
-       try { await navigator.clipboard.writeText(field.value); button.textContent = "Copied"; } catch { button.textContent = "Select and copy"; }
-       setTimeout(() => { button.textContent = "Copy"; }, 2000);
+       try { await navigator.clipboard.writeText(button.dataset.link); } catch { return prompt("Copy this link", button.dataset.link); }
+       button.textContent = "Copied";
+       setTimeout(() => { button.textContent = "Copy link"; }, 2000);
      });
      document.getElementById("clientcode").addEventListener("click", async (ev) => {
        const button = ev.currentTarget; button.disabled = true; say("", button);

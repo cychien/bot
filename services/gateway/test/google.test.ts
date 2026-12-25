@@ -71,7 +71,6 @@ async function connected(code = "good", bot = "garden"): Promise<Response> {
 
 async function asBot(bot: string): Promise<OnBehalf> {
   const issued = await issueBotToken(env, { account: FOUNDER, bot: bot as BotId });
-  if ("error" in issued) throw new Error(issued.message);
   return { account: FOUNDER, machine: bot, credential: await sha256(issued.token), session: null, agent: "claude", runToken: null };
 }
 

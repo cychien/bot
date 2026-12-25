@@ -306,11 +306,10 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   }
   if (path === "/v1/client/machines" && method === "GET") return answered(await env.GATEWAY.clientMachineOptions(token));
   if (path === "/v1/client/plan" && method === "GET") return answered(await env.GATEWAY.plan(token));
-  if (path === "/v1/client/plan/cap" && method === "POST") {
-    const cap = (await body(request)).capUsd;
-    return answered(await env.GATEWAY.setCap(token, typeof cap === "number" ? cap : null));
+  if (path === "/v1/client/plan/billing" && method === "POST") {
+    const { what } = await body(request);
+    return answered(await env.GATEWAY.billingLink(token, `${site.origin}/billing`, what === "hours" || what === "manage" ? what : "plus"));
   }
-  if (path === "/v1/client/plan/billing" && method === "POST") return answered(await env.GATEWAY.billingLink(token, `${site.origin}/billing`));
   const setup = /^\/v1\/client\/bots\/([^/]+)\/abilities\/([a-z0-9-]+)\/setup$/.exec(path);
   if (setup && method === "POST") {
     const b = await body(request);

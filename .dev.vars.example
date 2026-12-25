@@ -14,11 +14,13 @@ SPRITES_ORG=
 SPRITES_TOKEN=
 BOT_TEMPLATE=
 
-# Polar sandbox (optional; without POLAR_TOKEN billing is off): an organization token from sandbox.polar.sh, its Plus
-# product, and the secret of a webhook endpoint at https://dev-gateway.hirebucky.com/hooks/polar.
+# Polar sandbox (optional; nothing is for sale until all four are set): an organization token from sandbox.polar.sh, its
+# Plus and 60-hour add-on products, and the secret of a webhook endpoint at https://dev-gateway.hirebucky.com/hooks/polar.
+# services/gateway/README.md, Billing, says how to set each up.
 POLAR_API=https://sandbox-api.polar.sh
 POLAR_TOKEN=
 POLAR_PLUS_PRODUCT=
+POLAR_PACK_PRODUCT=
 POLAR_WEBHOOK_SECRET=
 
 # Cloudflare tunnel (required): the bucky-dev tunnel's token, which routes dev-app, dev-gateway, dev-tools and

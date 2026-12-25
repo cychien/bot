@@ -35,7 +35,6 @@ function jwt(claims: Record<string, unknown>): string {
 
 async function bot(name: string, of = account): Promise<string> {
   const issued = await issueBotToken(env, { account: of, bot: name as BotId });
-  if ("error" in issued) throw new Error(issued.message);
   return issued.token;
 }
 

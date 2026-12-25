@@ -86,7 +86,6 @@ function gateway(path: string, init: RequestInit = {}) {
 
 async function botToken(bot: string): Promise<string> {
   const issued = await issueBotToken(env, { account: FOUNDER, bot: bot as BotId });
-  if ("error" in issued) throw new Error(issued.message);
   return issued.token;
 }
 

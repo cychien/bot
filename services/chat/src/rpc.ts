@@ -1,6 +1,6 @@
 // What the gateway may tell chat, over its `NOTICES` service binding, and the land relay, over its `CHAT` binding. Only the account owner can deploy those bindings, as with the gateway's own `GatewayRpc`.
 import { FOUNDER, type AccountId, type BotId } from "../../gateway/src/identity";
-import type { Generation, IdleAnswer } from "../../gateway/src/machine";
+import type { Generation, IdleAnswer, MachineSink } from "../../gateway/src/machine";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
 import type { CodingEvent, ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, ConnectorId, EventSink, Triggered } from "../../gateway/src/connector";
@@ -8,7 +8,7 @@ import type { LandReview, LandWorkSink } from "../../relay/src/env";
 import type { Env } from "./env";
 import { deskOf } from "./desk";
 
-export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWorkSink, EventSink, ConnectionSink {
+export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, MachineSink, LandWorkSink, EventSink, ConnectionSink {
   async notice(notice: Notice, account: AccountId = FOUNDER): Promise<void> {
     await deskOf(this.env, account).notice(notice);
   }
@@ -17,8 +17,12 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, LandWo
     return deskOf(this.env, account).confirmIdle(bot, generation);
   }
 
-  async machineState(account: AccountId, bot: BotId, state: { kind: string; generation?: Generation; why?: string; message?: string }): Promise<void> {
+  async machineState(account: AccountId, bot: BotId, state: Parameters<MachineSink["machineState"]>[2]): Promise<void> {
     await deskOf(this.env, account).machineState(bot, state);
+  }
+
+  async hoursBack(account: AccountId): Promise<void> {
+    await deskOf(this.env, account).hoursBack();
   }
 
   async landWork(repos: string[], account: AccountId = FOUNDER): Promise<void> {

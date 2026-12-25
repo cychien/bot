@@ -15,6 +15,11 @@ export interface Setup {
   reload: () => void;
 }
 
+/** The next account to sign in on this device starts with its own first step. */
+export function forgetSetup(): void {
+  localStorage.removeItem(REMEMBERED);
+}
+
 export function useSetup(): Setup {
   const [logins, setLogins] = useState<ModelLoginView[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);

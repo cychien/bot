@@ -20,7 +20,6 @@ beforeAll(async () => {
 it("retires every shared Google and DataForSEO operation for signed-in founder and tenant callers", async () => {
   const token = await ledger(env).createToken("owner-laptop");
   const issued = await issueBotToken(env, { account, bot: "retirement" as BotId });
-  if ("error" in issued) throw new Error(issued.message);
   const callers = [
     { account: FOUNDER, machine: "owner-laptop", credential: await sha256(token) },
     { account, machine: "retirement", credential: await sha256(issued.token) },
@@ -80,12 +79,8 @@ it("rotates signing keys and rejects malformed, edited and noncanonical tokens",
   }
 });
 
-it("limits concurrent issuance and never resurrects a tombstoned epoch", async () => {
-  const [first, second] = await Promise.all(["one", "two"].map((name) => vault(env, account).raiseEpoch(name as BotId, 1)));
-  expect([first, second]).toEqual(expect.arrayContaining([{ epoch: 1 }, { error: "bot_limit", message: "This plan allows 1 bot." }]));
-  for (const name of ["one", "two"]) await vault(env, account).endBot(name as BotId);
+it("never resurrects a tombstoned epoch", async () => {
   const initial = await issueBotToken(env, who);
-  if ("error" in initial) throw new Error(initial.message);
   expect(await rpc.identify(initial.token)).toEqual({ account: "aaaaaaaaaaaaaaaa", bot: "engineer" });
   expect(await vault(env, FOUNDER).epochs()).toEqual({});
   await revokeBot(env, who);
@@ -97,7 +92,6 @@ it("limits concurrent issuance and never resurrects a tombstoned epoch", async (
 
 it("never sends a valid self-routing token or a new session to founder-only endpoints", async () => {
   const issued = await issueBotToken(env, { account: FOUNDER, bot });
-  if ("error" in issued) throw new Error(issued.message);
   const { token } = issued;
   expect(await rpc.identify(token)).toEqual({ account: "owner", bot: "engineer" });
   expect(await rpc.machineToken(token)).toBeNull();
@@ -148,8 +142,6 @@ describe("a second account's bots and approvals (A10, A12)", () => {
   it("checks the session and placement before issuing any token", async () => {
     const owner = await ledger(env).createClientSession("phone");
     const session = await ledger(env, second).createClientSession("phone", `cs2.${second}.`);
-    expect(await rpc.botLimit(FOUNDER)).toBe(15);
-    expect(await rpc.botLimit(second)).toBe(1);
     const ref = machine("bot-k3j9qa2b7c4d");
     for (const token of [owner, session, null]) {
       expect(await rpc.makeMachine(second, bot, ref, spec, token)).toHaveProperty("error", "provider");

@@ -51,8 +51,8 @@ export interface CellFull {
 export interface CellInfo {
   cell: CellId;
   /** Every cell has its own template: checkpoints, forks and images are scoped to one Fly organization. */
-  /** What the provider lets run at once, as its API reports it; null when it does not say. The pool sells this, less
-   * the cell's reserve, and reads it again at every reconcile. */
+  /** What the provider lets run at once, as its API reports it; null when it does not say. Bots run in this, less the
+   * cell's reserve, and the pool reads it again at every reconcile. */
   runningLimit: number | null;
   template: string;
 }
@@ -103,7 +103,7 @@ export interface MachineOption {
   name: string;
   /** How many of the account's bots there run at once. */
   perAccount: number;
-  /** False when a new bot would need a slot no cell of the provider has left: out of stock. */
+  /** False when no cell of the provider takes new bots: out of stock. */
   available: boolean;
 }
 
@@ -117,7 +117,7 @@ export class MachineNameTaken extends Error {
   }
 }
 
-/** A create refused because no cell of the provider can sell the account another slot. */
+/** A create refused because no cell of the provider takes new bots. */
 export const OUT_OF_STOCK = "out_of_stock";
 
 /** Where a new bot's machine went, or why it went nowhere. */
@@ -140,9 +140,12 @@ export type WakeAnswer =
    * `MachineSink`. `behind: "account"`: `share` of the account's own bots are running, and one of them must sleep
    * first. `cell` (or absent, from an older pool): every slot of its cell is held by a bot with work or a watcher. */
   | { kind: "queued"; ahead: number; behind?: "account" | "cell"; share?: number }
-  /** The account's plan or its own monthly cap has no awake time left to reserve: the bot stays asleep (A20). */
-  | { kind: "paused"; reason: "plan_limit" | "monthly_cap"; message: string }
+  | Paused
   | { kind: "failed"; message: string };
+
+/** The account has no compute time left to promise, so the bot stays asleep. `resetsAt`: when its plan gives it time
+ * again; absent from an older pool. */
+export type Paused = { kind: "paused"; reason: "plan_limit"; message: string; resetsAt?: number };
 
 /** The Desk's facts about one awake bot, sent on every change and only then. The Desk is the one reporter per bot;
  * the pool turns these into busy, watched, or idle with its own runtime settings, so the watch window and the idle
@@ -188,16 +191,17 @@ export interface MachineSpec {
 export type MadeMachine =
   /** Placed, with the bot token on it and its box started; its hello tells the Desk it is ready. */
   | { kind: "made"; machine: MachineRef; generation: Generation }
-  /** Placed, but its first start waits in line for a slot, as a wake would (the account's share is running); the Desk
-   * hears `admitted` on its `MachineSink` and calls again. A cell with no slot left to sell refuses at placement
-   * instead (`out_of_stock`), so this never waits on another account. */
+  /** Placed, but its first start waits in line for a slot, as a wake would; the Desk hears `admitted` on its
+   * `MachineSink` and calls again. */
   | { kind: "waiting"; ahead: number; behind?: "account" | "cell"; share?: number }
-  | { error: "bot_limit" | "provider"; message: string };
+  /** Placed, but its first start waits for compute time; the Desk calls again once it hears of some (`hoursBack`). */
+  | Paused
+  | { error: "provider"; message: string };
 
 export interface MachineContract {
   /** A machine for a new bot, with its bot token on it and its box started. Idempotent on `who`.
    *
-   *   issueBotToken(who)                    -> bot_limit refusal says why (A12)
+   *   issueBotToken(who)
    *   pool.make(who, spec)                  -> one decider places it: a spare in the chosen cell, else a fork
    *   writeFile(token, box config) + exec(start box), through the same admission as any wake
    *
@@ -226,7 +230,10 @@ export interface MachineSink {
    * interaction arrived since the last report, so the pool leaves it running and takes another victim or none. The
    * answer takes seconds, while the machine gets ready to wake quickly. */
   confirmIdle(account: AccountId, bot: BotId, generation: Generation): Promise<IdleAnswer>;
-  /** A queued wake was admitted, a waiting create was made, or a running bot was paused because its awake time could
-   * not be renewed (A20). The Desk updates what devices show. */
-  machineState(account: AccountId, bot: BotId, state: { kind: "admitted"; generation: Generation; why?: WakeReason } | { kind: "made"; machine: MachineRef; generation: Generation } | { kind: "paused"; reason: "plan_limit" | "monthly_cap"; message: string }): Promise<void>;
+  /** A queued wake was admitted, a bot was paused as its account has no compute time left (A20), or it was `stopped`
+   * with its work unfinished because nobody could say whether there is any: the Desk rings that one again. The Desk
+   * updates what devices show. */
+  machineState(account: AccountId, bot: BotId, state: { kind: "admitted"; generation: Generation; why?: WakeReason } | Paused | { kind: "stopped" }): Promise<void>;
+  /** The account has compute time again, bought or with a new period: its paused bots with work go on. */
+  hoursBack(account: AccountId): Promise<void>;
 }

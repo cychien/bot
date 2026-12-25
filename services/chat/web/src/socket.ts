@@ -11,6 +11,11 @@ const FIRST_ANSWER_MS = 60_000;
  * socket whose network went away, or that its device slept through, looks open for minutes. */
 const PING_MS = 15_000;
 const ANSWER_MS = 5_000;
+/** The last event this device has, and the account whose log it counts in. */
+export interface Cursor {
+  seq: number | null;
+  account: string | null;
+}
 
 /** The client's one WebSocket to the Desk: it says hello on every open and reconnects with backoff until closed. */
 export class Link {
@@ -26,7 +31,7 @@ export class Link {
   constructor(
     private readonly onFrame: (frame: ServerFrame) => void,
     onState: (state: LinkState) => void,
-    private readonly since: () => number | null,
+    private readonly cursor: () => Cursor,
   ) {
     this.status = new LinkStatus(onState);
   }
@@ -102,11 +107,12 @@ export class Link {
   private open(): void {
     clearTimeout(this.timer);
     this.status.connecting();
-    const since = this.since();
+    const { seq: since, account } = this.cursor();
     const url = new URL("/v1/client/connect", location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("hello", "info");
     if (since !== null) url.searchParams.set("since", String(since));
+    if (account !== null) url.searchParams.set("account", account);
     this.ws?.close();
     const ws = new WebSocket(url);
     this.ws = ws;

@@ -27,3 +27,9 @@ export function askedLine(notice: Extract<Notice, { kind: "ticket" | "grant" }>)
 export function limitedLine(until: number, timezone: string): string {
   return `The usage limit lasts until ${clock(until, timezone)}; this message runs then.`;
 }
+
+/** When a paused bot goes on if its owner does nothing. */
+export function resumesLine(firstStart: boolean, resetsAt: number, timezone: string): string {
+  const day = new Intl.DateTimeFormat("en-US", { timeZone: timezone, month: "short", day: "numeric" }).format(resetsAt);
+  return firstStart ? `It starts by itself when your hours reset on ${day}.` : `Its work is saved and goes on by itself when your hours reset on ${day}.`;
+}
