@@ -50,7 +50,7 @@ Box checks tracked previews once a minute while awake, including after wake. A c
 - Its PRs skip the review preference and can release an earlier hold of the same PR. A change to workflows, to preview or merge settings, or to a path the repository itself wants reviewed still waits for the owner's approval.
 - `ask_user` answers that the bot decides itself, except for a step on a screen that only the owner can take. A question Codex asks by itself gets the same answer.
 - When the usage limit, the model or the machine cuts a turn short, the next turn goes on with the work: after the limit once it is over, after anything else at once and at most three times in a row. Then the owner hears of it.
-- Gateway asks for up to ten repairs instead of three, though for no more than three that leave the commit as it was. It tells the owner in the conversation where they asked, once per reason, when those run out, when a PR waits for their approval, and when one has stood still for two hours.
+- Gateway asks for up to ten repairs instead of three, though for no more than three that leave the commit as it was. It tells the owner in the conversation where they asked, once per reason, when those run out, when a PR waits for their approval, and when one has stood still for two hours. What a repair did is told there too, since it merges with nobody looking.
 
 The machine's box has to know such turns. Until it is updated, the Desk leaves `/auto` out of the composer and out of the bot's settings.
 

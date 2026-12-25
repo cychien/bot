@@ -323,6 +323,47 @@ describe("the pull request of that work", () => {
     expect(frame(String((await repairs())[1]!.id)).handoff).toBeUndefined();
   });
 
+  const inSide = async () => (await rows("SELECT role, text, inbox, run FROM chat_messages WHERE tab = 'side' AND role != 'card' ORDER BY id")).map((r) => ({
+    role: r.role, text: r.text, inbox: r.inbox, run: r.run === null ? null : JSON.parse(String(r.run)),
+  }));
+
+  it("tells the owner where they asked what a repair did, as it merges with nobody looking", async () => {
+    const asked = await published();
+    await news(repair("one", { unattended: asked }));
+    const [first] = await repairs();
+    await begin(String(first!.id));
+    const did = "The hero is teal, not blue, as main had changed it too.";
+    await end(String(first!.id), did);
+    await news({ type: "merged", unattended: asked });
+    expect((await inSide()).slice(2)).toEqual([
+      { role: "bot", text: did, inbox: null, run: expect.objectContaining({ title: "cychien/brew-site#12", tab: first!.tab }) },
+      { role: "note", text: "cychien/brew-site#12 merged", inbox: "finished", run: null },
+    ]);
+
+    const next = await say("keep it teal", "side");
+    const [told] = frame(next).handoff!.messages;
+    expect(told!.text).toMatch(/^\[Result of your repair "cychien\/brew-site#12" \(.+\), which ran beside this conversation\.\]\n/);
+    expect(told!.text).toContain(did);
+  });
+
+  it("keeps a repair in its own conversation when the owner reviews the pull request, or deleted the one that asked", async () => {
+    await published(0, "make the hero blue");
+    await news(repair("one"));
+    const [first] = await repairs();
+    await begin(String(first!.id));
+    await end(String(first!.id), "The test waits for the image now.");
+    expect((await inSide()).map((m) => m.text)).toEqual(["make the hero blue", "Done."]);
+
+    const asked = await run("/auto make the hero blue", "side");
+    await news(repair("two", { unattended: asked, head: "b".repeat(40) }));
+    const second = (await repairs()).at(-1)!;
+    await begin(String(second.id));
+    await phone.send({ t: "tab", op: "delete", bot: BOT, tab: "side" });
+    await end(String(second.id), "The test waits for the image now.");
+    expect(await inSide()).toEqual([]);
+    expect(await rows("SELECT 1 FROM chat_messages WHERE tab = ? AND text LIKE 'The test waits%'", second.tab)).toHaveLength(2);
+  });
+
   it("starts a repair with nothing to go by once the owner deleted the conversation that asked", async () => {
     const asked = await published();
     await phone.send({ t: "tab", op: "delete", bot: BOT, tab: "side" });
