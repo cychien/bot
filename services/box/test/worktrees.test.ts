@@ -172,9 +172,8 @@ describe("a change of its own", () => {
 
   test("a call that the harness repeats before the first is done gets the same worktree", async (t) => {
     const { open, last } = workspace(t);
-    const [first, second] = await Promise.all([open(A, { name: "red" }), open(A, { name: "red" })]);
-    assert.match(first, /a new branch from/);
-    assert.match(second, /as this chat left it/);
+    const answers = await Promise.all([open(A, { name: "red" }), open(A, { name: "red" })]);
+    assert.deepEqual(answers.map((text) => /a new branch from|as this chat left it/.exec(text)?.[0]).sort(), ["a new branch from", "as this chat left it"]);
     assert.equal(last().length, 1);
   });
 
