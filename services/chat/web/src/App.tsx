@@ -30,7 +30,7 @@ import { type Cursor, Link, type LinkState } from "./socket";
 import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
-import { EMPTY, type State, conversationOf, landing, liveTurn, mainTabOf, openQuestion, markOf, markElsewhere, openTabs, recentSessions, reduce, runningCount, tabLayout, unreadBy } from "./store";
+import { EMPTY, type State, conversationOf, landing, liveTurn, mainTabOf, openQuestion, markOf, markElsewhere, recentSessions, reduce, runningCount, tabLayout, unreadBy } from "./store";
 
 const Inbox = part(() => import("./Inbox").then((m) => m.Inbox));
 const Chat = part(() => import("./Chat").then((m) => m.Chat));
@@ -637,13 +637,15 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               key={bot.id}
               bot={bot}
               seq={state.infoSeq[bot.id]}
-              working={openTabs(state, bot.id).some((tab) => tab.running || tab.view === "terminal" || tab.view === "returning")}
+              working={new Set(state.tabs.filter((tab) => tab.bot === bot.id && (tab.running || tab.view === "terminal" || tab.view === "returning")).map(({ id }) => id))}
               offline={link !== "open"}
               wide={wide}
               onBack={() => toggleInfo(bot.id)}
               onOpenSession={chat!.onOpenSession}
+              onOpenTab={chat!.onOpenTab}
               onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) ?? false}
               onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image }) ?? false}
+              onDeleteWorktree={(id) => linkRef.current?.send({ t: "worktree-remove", bot: bot.id, id })}
               onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
             />
           </Suspense>

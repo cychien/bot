@@ -118,7 +118,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     git: gitOf(env, signedIn),
     working: (session) => supervisor.working(session),
     pull: (slug, branch) => newestPull(client.gateway, client.botToken, slug, branch),
-    report: (list) => link.sendOffer({ t: "worktrees", list }),
+    report: (list, removal) => link.sendOffer({ t: "worktrees", list, ...(removal === undefined ? {} : { removal }) }),
+    changed: () => queueMicrotask(reportBusy),
     ...machine(agents, config.spriteEnv, env),
   });
   const supervisor: Supervisor = new Supervisor(
@@ -441,7 +442,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   }
   if (retire) process.on("message", command);
   function reportBusy(): boolean {
-    const why = busyWhy({ session: supervisor.busy() || terminals.busy() || screens.busy(), land: land.busy(), library: library.busy(), settings: settings.busy(), check: checks.busy() });
+    const why = busyWhy({ session: supervisor.busy() || terminals.busy() || screens.busy() || worktrees.busy(), land: land.busy(), library: library.busy(), settings: settings.busy(), check: checks.busy() });
     if (!sameWhy(toldWhy, why) && link.sendOffer({ t: "busy", why })) toldWhy = why;
     return why.length > 0;
   }

@@ -58,6 +58,7 @@ import { Spinner } from "./ui/spinner";
 import { TextAction } from "./ui/textAction";
 import { type Live, type Pending, conversationStarted, liveReply, visibleInChat } from "./store";
 import { type Upload, attachmentUrl, fileSize, newUpload, previewable, uploadFile } from "./uploads";
+import { WorktreeLine } from "./Worktrees";
 
 interface SessionProps {
   bot: BotView;
@@ -447,6 +448,7 @@ function Conversation(props: Props) {
   }
 
   const terminal = tab.view === "terminal" && !!tab.ticket;
+  const worktree = bot.worktrees?.find((w) => w.tab === tab.id);
   const actions = useComposerOffers(bot.id, props.infoSeq);
   const commands = useMemo(() => composerCommands(props.commands, actions), [props.commands, actions]);
   const skills = useMemo(() => inlineSkills(actions), [actions]);
@@ -661,6 +663,7 @@ function Conversation(props: Props) {
         </Banner>
       )}
       {!terminal && asked !== undefined && <NotifyOffer key={live!.turn.id} device={props.notifications} asked={asked} />}
+      {!terminal && worktree && <WorktreeLine worktree={worktree} />}
       {!terminal && (
         <Composer
           bot={bot.id}

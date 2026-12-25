@@ -43,6 +43,24 @@ export interface BotView {
   /** Where its picture loads from, or null for the generated avatar. */
   avatar: string | null;
   avatarSeed: string;
+  /** The worktrees on its machine, the last used first; absent while it has none. */
+  worktrees?: WorktreeView[];
+}
+
+/** A folder with one change to a repository, made for one session at a time. */
+export interface WorktreeView {
+  id: string;
+  /** The repository's folder on the bot's machine. */
+  repo: string;
+  /** Its branch, or its folder's name while it is on none. */
+  name: string;
+  /** The session that has it, or null once that was deleted. */
+  tab: string | null;
+  usedAt: number;
+  /** The files that are only in it. */
+  changes: number;
+  /** A copy of it anyone with the link can open, and until when. */
+  preview: { url: string; until: number } | null;
 }
 
 const BOTS_ORDERED = 1_000;
@@ -416,6 +434,8 @@ export type ClientFrame =
   | { t: "order"; bots: string[] }
   /** A bot's picture as an `AVATAR_TYPES` data URL, or null to remove it. */
   | { t: "avatar"; bot: string; image: string | null }
+  /** Delete a worktree, with what is only in it. */
+  | { t: "worktree-remove"; bot: string; id: string }
   | { t: "delete"; bot: string };
 
 export type ServerFrame =
@@ -596,6 +616,10 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return { t: "order", bots: frame.bots };
     case "avatar":
       return bot && (frame.image === null || avatarImage(frame.image)) ? { t: "avatar", bot, image: frame.image as string | null } : null;
+    case "worktree-remove": {
+      const id = text(frame.id, 64);
+      return bot && id ? { t: "worktree-remove", bot, id } : null;
+    }
     case "delete":
       return bot ? { t: "delete", bot } : null;
     default:

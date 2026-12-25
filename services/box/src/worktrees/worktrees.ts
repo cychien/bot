@@ -46,8 +46,10 @@ export interface WorktreeHost {
   services: (folder: string) => Promise<string[]>;
   endService: (name: string) => Promise<void>;
   endPrograms: (folder: string) => Promise<void>;
-  /** Tells the Desk, and says whether that went. */
-  report: (worktrees: WorktreeReport[]) => boolean;
+  /** Tells the Desk, in answer to the removal it asked for if one is given, and says whether that went. */
+  report: (worktrees: WorktreeReport[], removal?: string) => boolean;
+  /** `busy` may have changed. */
+  changed?: () => void;
   now?: () => number;
 }
 
@@ -83,6 +85,7 @@ export class Worktrees {
   private readonly loaded: Promise<void>;
   private told: string | null = null;
   private cleanedAt = 0;
+  private tended = 0;
 
   constructor(host: WorktreeHost) {
     this.host = host;
@@ -133,37 +136,44 @@ export class Worktrees {
   }
 
   /** A turn of `session` ended: looks at what it left in its worktrees, and now and then at what is done with. */
-  async settled(session: SessionId): Promise<void> {
-    await this.loaded;
-    for (const w of this.of(session)) await this.careful(w, () => this.refresh(w));
-    await this.tell();
-    if (this.now() - this.cleanedAt < CLEANED_EVERY_MS) return;
-    this.cleanedAt = this.now();
-    await this.clean();
+  settled(session: SessionId): Promise<void> {
+    return this.tend(async () => {
+      for (const w of this.of(session)) await this.careful(w, () => this.refresh(w));
+      await this.tell();
+      if (this.now() - this.cleanedAt < CLEANED_EVERY_MS) return;
+      this.cleanedAt = this.now();
+      await this.clean();
+    });
+  }
+
+  /** Whether it looks after worktrees now, which a machine that sleeps would cut off. */
+  busy(): boolean {
+    return this.tended > 0;
   }
 
   /** Tells the Desk of the worktrees when that is news, or `again` to one that may have missed it. */
-  async tell(again = false): Promise<void> {
+  async tell(again = false, removal?: string): Promise<void> {
     await this.loaded;
     const list = this.reports();
     const text = JSON.stringify(list);
-    if ((again || text !== this.told) && this.host.report(list)) this.told = text;
+    if ((again || text !== this.told) && this.host.report(list, removal)) this.told = text;
   }
 
-  /** The owner deletes one, with everything that is only in its folder. */
-  async remove(id: string): Promise<void> {
-    await this.loaded;
-    const w = [...this.all.values()].find((one) => one.record.id === id);
-    if (w) {
-      await this.careful(w, async () => {
-        if (this.busy(w)) return;
-        await this.refresh(w);
-        if (!this.all.has(w.path)) return;
-        for (const service of await this.host.services(w.path)) await this.host.endService(service);
-        await this.take(w, { landed: false, force: true });
-      });
-    }
-    await this.tell(true);
+  /** The owner deletes one, with everything that is only in its folder. One whose chat is at work stays. */
+  remove(id: string): Promise<void> {
+    return this.tend(async () => {
+      const w = [...this.all.values()].find((one) => one.record.id === id);
+      if (w) {
+        await this.careful(w, async () => {
+          if (this.taken(w)) return;
+          await this.refresh(w);
+          if (!this.all.has(w.path)) return;
+          for (const service of await this.host.services(w.path)) await this.host.endService(service);
+          await this.take(w, { landed: false, force: true });
+        });
+      }
+      await this.tell(true, id);
+    });
   }
 
   /** Removes the worktrees that are done with and hold nothing that would be lost. */
@@ -171,7 +181,7 @@ export class Worktrees {
     await this.loaded;
     for (const w of [...this.all.values()]) {
       await this.careful(w, async () => {
-        if (this.busy(w)) return;
+        if (this.taken(w)) return;
         const landed = await this.landed(w);
         if (!landed && this.now() - this.usedAt(w) < UNUSED_MS) return;
         await this.refresh(w);
@@ -180,6 +190,17 @@ export class Worktrees {
       });
     }
     await this.tell();
+  }
+
+  private async tend(work: () => Promise<void>): Promise<void> {
+    this.tended++;
+    try {
+      await this.loaded;
+      await work();
+    } finally {
+      this.tended--;
+      this.host.changed?.();
+    }
   }
 
   private async load(dir: string, depth: number): Promise<void> {
@@ -204,8 +225,8 @@ export class Worktrees {
   }
 
   private reports(): WorktreeReport[] {
-    return this.byUse([...this.all.values()]).slice(0, WORKTREES_LIMIT).map(({ path, gitDir, main, name, record: { id, sessions, usedAt, changes, commits } }) => (
-      { id, repo: this.nameOf(main), name, branch: branchAt(gitDir), session: sessions.at(-1)!, usedAt, changes, commits, preview: this.host.preview(path) }
+    return this.byUse([...this.all.values()]).slice(0, WORKTREES_LIMIT).map(({ path, gitDir, main, name, record: { id, sessions, usedAt, changes } }) => (
+      { id, repo: this.nameOf(main), name, branch: branchAt(gitDir), session: sessions.at(-1)!, usedAt, changes, preview: this.host.preview(path) }
     ));
   }
 
@@ -233,7 +254,7 @@ export class Worktrees {
   }
 
   /** Whether the chat that has it is at work now. */
-  private busy(w: Worktree): boolean {
+  private taken(w: Worktree): boolean {
     return this.host.working(w.record.sessions.at(-1)!);
   }
 
@@ -314,7 +335,7 @@ export class Worktrees {
 
   private async join(session: SessionId, repo: Repository, w: Worktree, notes: string[]): Promise<string> {
     const own = w.record.sessions.at(-1) === session;
-    if (!own && this.busy(w)) refuse(`Another chat is working in ${w.path} now, so leave it alone. Finish without it, or begin a change of your own with name and from: "${branchAt(w.gitDir) ?? w.name}".`);
+    if (!own && this.taken(w)) refuse(`Another chat is working in ${w.path} now, so leave it alone. Finish without it, or begin a change of your own with name and from: "${branchAt(w.gitDir) ?? w.name}".`);
     const behind = own ? [] : await this.catchUp(repo, w);
     w.record.sessions = [...w.record.sessions.filter((other) => other !== session), session].slice(-SESSIONS_KEPT);
     w.record.openedAt = this.now();
@@ -405,7 +426,7 @@ export class Worktrees {
     const rows = this.byUse(this.in(main).filter((w) => w !== besides)).slice(0, OTHERS_SHOWN).map((w) => {
       const branch = branchAt(w.gitDir);
       const own = w.record.sessions.at(-1) === session;
-      const now = !own && this.busy(w) ? "another chat is working in it now" : `${own ? "this chat" : "another chat"} used it ${ago(this.now() - w.record.usedAt)}`;
+      const now = !own && this.taken(w) ? "another chat is working in it now" : `${own ? "this chat" : "another chat"} used it ${ago(this.now() - w.record.usedAt)}`;
       return `- ${w.name}${branch && branch !== w.name ? ` on ${branch}` : ""}: ${now}`;
     });
     return rows.length ? `\nOther worktrees of ${this.nameOf(main)}:\n${rows.join("\n")}` : "";

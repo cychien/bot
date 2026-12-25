@@ -57,10 +57,12 @@ function workspace(t: TestContext, { remote = true } = {}) {
   const world = {
     working: new Set<string>(),
     pulls: new Map<string, Pull>(),
-    previews: new Map<string, { url: string; at: number }>(),
+    previews: new Map<string, WorktreeReport["preview"]>(),
     services: [] as string[],
     log: [] as string[],
     reports: [] as WorktreeReport[][],
+    removals: [] as (string | undefined)[],
+    busy: [] as boolean[],
     online: true,
     now: Date.now(),
   };
@@ -77,11 +79,12 @@ function workspace(t: TestContext, { remote = true } = {}) {
     services: async () => world.services,
     endService: async (name) => void world.log.push(`ended the service ${name}`),
     endPrograms: async (folder) => void world.log.push(`ended programs in ${basename(folder)}`),
-    report: (list) => (world.reports.push(list), true),
+    report: (list, removal) => (world.reports.push(list), world.removals.push(removal), true),
+    changed: () => world.busy.push(worktrees.busy()),
     now: () => world.now,
   };
   const start = () => new Worktrees(host);
-  const worktrees = start();
+  const worktrees: Worktrees = start();
   const folder = (name: string) => join(work, ".worktrees", "shop", name);
   const open = async (session: string, args: object) => {
     const answer = await worktrees.open(session, { repo: "shop", ...args });
@@ -349,13 +352,16 @@ describe("what the Desk hears", () => {
   test("each worktree with its state after every turn, only when that is news, and all of it after a restart", async (t) => {
     const { world, worktrees, start, folder, open, last } = workspace(t);
     await open(A, { name: "red" });
-    assert.deepEqual(last().map(({ repo, name, branch, session, changes, commits, preview }) => ({ repo, name, branch, session, changes, commits, preview })),
-      [{ repo: "shop", name: "red", branch: "red", session: A, changes: 0, commits: 0, preview: null }]);
+    assert.deepEqual(last().map(({ id: _id, usedAt: _usedAt, ...said }) => said), [{ repo: "shop", name: "red", branch: "red", session: A, changes: 0, preview: null }]);
     commit(folder("red"), "red", { "page.txt": "red\n" });
     put(folder("red"), { "page.txt": "redder\n", "new.txt": "x" });
-    world.previews.set(folder("red"), { url: "https://draft.sprites.app/", at: 5 });
-    await worktrees.settled(A);
-    assert.deepEqual([last()[0]!.changes, last()[0]!.commits, last()[0]!.preview], [2, 1, { url: "https://draft.sprites.app/", at: 5 }]);
+    const preview = { url: "https://draft.sprites.app/", at: 5, until: 6 };
+    world.previews.set(folder("red"), preview);
+    const looking = worktrees.settled(A);
+    assert.equal(worktrees.busy(), true, "the machine may not sleep before the Desk has heard");
+    await looking;
+    assert.deepEqual([worktrees.busy(), world.busy], [false, [false]]);
+    assert.deepEqual([last()[0]!.changes, last()[0]!.preview], [2, preview]);
     const told = world.reports.length;
     await worktrees.settled(A);
     await worktrees.settled(C);
@@ -364,13 +370,14 @@ describe("what the Desk hears", () => {
     assert.deepEqual(last(), world.reports.at(-2));
   });
 
-  test("a commit that was pushed is not only here any more", async (t) => {
-    const { worktrees, folder, open, last } = workspace(t);
+  test("a commit counts as only here until it is pushed", async (t) => {
+    const { worktrees, folder, open } = workspace(t);
     await open(A, { name: "red" });
+    const commits = async () => (await worktrees.settled(A), readRecord(linkedGitDir(folder("red"))!)!.commits);
     commit(folder("red"), "red", { "page.txt": "red\n" });
+    assert.equal(await commits(), 1);
     git(folder("red"), "push", "-qu", "origin", "red");
-    await worktrees.settled(A);
-    assert.equal(last()[0]!.commits, 0);
+    assert.equal(await commits(), 0);
   });
 });
 
@@ -389,7 +396,7 @@ describe("removing", () => {
     await w.open(A, { name: "red" });
     await w.open(B, { name: "blue" });
     await merged(w, "red");
-    w.world.previews.set(w.folder("red"), { url: "https://x.sprites.app/", at: 1 });
+    w.world.previews.set(w.folder("red"), { url: "https://x.sprites.app/", at: 1, until: 2 });
     w.world.working.add(A);
     await w.worktrees.clean();
     assert.ok(existsSync(w.folder("red")), "its chat is at work");
@@ -460,6 +467,7 @@ describe("removing", () => {
     w.world.working.add(A);
     await w.worktrees.remove(id);
     assert.ok(existsSync(w.folder("red")), "its chat is at work");
+    assert.deepEqual([w.last().length, w.world.removals.at(-1)], [1, id], "the Desk hears that it stays");
     w.world.working.clear();
     await w.worktrees.remove(id);
     assert.ok(!existsSync(w.folder("red")));
@@ -470,6 +478,7 @@ describe("removing", () => {
     const told = w.world.reports.length;
     await w.worktrees.remove(id);
     assert.equal(w.world.reports.length, told + 1, "a Desk that asks again hears that it is gone");
+    assert.equal(w.world.removals.at(-1), id);
   });
 });
 

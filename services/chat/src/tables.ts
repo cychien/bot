@@ -42,6 +42,10 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, bot TEXT NOT NULL, automation TEXT NOT NULL, due INTEGER,
      missed INTEGER NOT NULL DEFAULT 0, event TEXT, standing TEXT, sent INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS checks_bot ON checks (bot, automation)`,
+  // The worktrees on each bot's machine as its box last told of them (wire.ts WorktreeReport). `removing` from when the
+  // owner deletes one until the box answers.
+  `CREATE TABLE IF NOT EXISTS worktrees (bot TEXT NOT NULL, id TEXT NOT NULL, report TEXT NOT NULL, removing INTEGER NOT NULL DEFAULT 0,
+     PRIMARY KEY (bot, id))`,
 ] as const;
 
 const COLUMNS = [
@@ -75,6 +79,7 @@ const COLUMNS = [
   ["projects", "opened_at", "INTEGER"],
   ["projects", "limited_until", "INTEGER"],
   ["projects", "position", "INTEGER"],
+  ["projects", "pages_closed_at", "INTEGER"],
   ["sessions", "harness", "TEXT NOT NULL DEFAULT 'claude'"],
   ["sessions", "context_seq", "INTEGER NOT NULL DEFAULT 0"],
   ["sessions", "writer", "TEXT NOT NULL DEFAULT 'chat'"],

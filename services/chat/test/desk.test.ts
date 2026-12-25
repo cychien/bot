@@ -287,6 +287,7 @@ describe("boxes", () => {
         "turns",
         "turns_session",
         "untold",
+        "worktrees",
       ]);
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");

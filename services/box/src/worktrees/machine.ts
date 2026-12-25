@@ -1,7 +1,7 @@
 // What a worktree has on the machine beside its folder: its drafts, the services that run from it, and its programs.
 import { join } from "node:path";
 import { runFile } from "../preview/platform.ts";
-import { connect } from "../preview/runtime.ts";
+import { connect, DRAFT_LIFETIME_MS } from "../preview/runtime.ts";
 import { type PreviewState, StateDir } from "../preview/state.ts";
 import { endProgramsIn } from "../processes.ts";
 import type { WorktreeHost } from "./worktrees.ts";
@@ -25,7 +25,7 @@ export function machine(agents: string, spriteEnv: string | null, env: NodeJS.Pr
   return {
     preview: (folder) => {
       const [draft] = draftsIn(agents, folder);
-      return draft ? { url: draft.url, at: bootedAt(draft) } : null;
+      return draft ? { url: draft.url, at: bootedAt(draft), until: bootedAt(draft) + DRAFT_LIFETIME_MS } : null;
     },
     stopPreviews: async (folder) => {
       for (const draft of draftsIn(agents, folder)) await connect(agents, env).stopDraft(draft.repo);

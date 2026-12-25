@@ -1229,13 +1229,14 @@ describe("box against a fake Desk", () => {
     git(folder("red"), "add", "-A");
     git(folder("red"), "commit", "-qm", "red");
     assert.match(await run("w3", S2, "codex", 'worktree:{"repo":"shop","continue":"red"}'), /on red, as another chat left it/);
-    await desk.until("the commit", () => held().some((w) => w.name === "red" && w.commits === 1 && w.session === S2));
+    await desk.until("the chat that has it now", () => held().some((w) => w.name === "red" && w.session === S2));
     assert.ok((await run("w4", S1, "claude", "and the header")).startsWith(`echo: The state of the workspace, from Bucky. The current request follows it.\nAnother chat went on with ${folder("red")}.`));
     const moved = await run("w5", S2, "claude", "go on", { kind: "seed", omitted: 0, messages: [{ role: "owner", text: "make it red", at: 1, via: null }] });
     assert.ok(moved.includes(`This chat makes its change on red in ${folder("red")}.`), moved);
 
-    desk.send({ t: "worktree-remove", id: held().find((w) => w.name === "blue")!.id });
-    await desk.until("the removal", () => held().length === 1);
+    const { id } = held().find((w) => w.name === "blue")!;
+    desk.send({ t: "worktree-remove", id });
+    await desk.until("the answer", () => desk.frames.some((f) => f.t === "worktrees" && f.removal === id && f.list.length === 1));
     assert.deepEqual([existsSync(folder("blue")), existsSync(folder("red"))], [false, true]);
     assert.equal(git(shop, "status", "--porcelain"), "");
     assert.equal(git(shop, "branch", "--format=%(refname:short)"), "main\nred");

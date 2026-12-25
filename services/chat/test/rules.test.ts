@@ -19,8 +19,8 @@ import {
   reach,
   resendOnHello,
 } from "../src/model";
-import { attachmentProblem, tabTitle, transcript } from "../src/clientwire";
-import { TEXT_LIMIT, type Step, cut, parseBoxFrame, parseDeskFrame } from "../src/wire";
+import { attachmentProblem, parseClientFrame, tabTitle, transcript } from "../src/clientwire";
+import { TEXT_LIMIT, type Step, WORKTREES_LIMIT, cut, parseBoxFrame, parseDeskFrame } from "../src/wire";
 import { commandTokens, inlineSkills, skillInput } from "../src/skillCommands";
 import { commandHighlights, commandSummary, composerCommands, groupedSuggestions, suggest } from "../web/src/commands";
 import { activeLabel, activitySteps, activitySummary, parts, phrase, running } from "../web/src/toolGroups";
@@ -277,6 +277,9 @@ describe("a process as the client reads it", () => {
     expect(activeLabel(tool("Bash", "npm test"))).toBe("Running a command");
     expect(activeLabel(tool("WebSearch", "query"))).toBe("Searching the web");
     expect(activeLabel(tool("bucky.list_settings"))).toBe("Checking settings");
+    expect(activeLabel(tool("chat.open_worktree"))).toBe("Opening a worktree");
+    expect(phrase([tool("chat.open_worktree"), tool("Edit")])).toBe("Opened a worktree · Edited 1 file");
+    expect(phrase([tool("chat.open_worktree"), tool("chat.open_worktree")])).toBe("Opened 2 worktrees");
     expect(phrase([tool("bucky.change_setting", "", true)])).toBe("Requested a settings change");
     expect(running([tool("Bash", "ls", null), { kind: "text", text: "Done" }])).toBeNull();
   });
@@ -464,6 +467,23 @@ describe("wire", () => {
     expect(parseBoxFrame('{"t":"rested"}')).toEqual({ t: "rested" });
     expect(parseBoxFrame('{"t":"rested","restartable":true}')).toEqual({ t: "rested", restartable: true });
     expect(parseBoxFrame('{"t":"rested","restartable":"yes"}')).toEqual({ t: "rested" });
+  });
+
+  it("a box's worktrees parse whole, or not at all, and only a preview anyone can open is one", () => {
+    const one = { id: "0a1b2c3d4e5f", repo: "shop", name: "fix-red", branch: "fix/red", session: "s", usedAt: 5, changes: 2, preview: { url: "https://draft-1.sprites.app/pricing", at: 1, until: 2 } };
+    const list = (...of: unknown[]) => parseBoxFrame(JSON.stringify({ t: "worktrees", list: of }));
+    const loose = { ...one, branch: null, preview: null };
+    expect(list(one, { ...loose, commits: 3 })).toEqual({ t: "worktrees", list: [one, loose] });
+    expect(parseBoxFrame(JSON.stringify({ t: "worktrees", list: [], removal: one.id }))).toEqual({ t: "worktrees", list: [], removal: one.id });
+    for (const bad of [{ id: "" }, { repo: "" }, { name: 3 }, { branch: "" }, { session: null }, { usedAt: "5" }, { changes: -1 }, { preview: {} }, { preview: { ...one.preview, url: "javascript:alert(1)" } }, { preview: { ...one.preview, url: "http://x.example/" } }, { preview: { ...one.preview, until: null } }]) {
+      expect(list(one, { ...one, ...bad }), JSON.stringify(bad)).toBeNull();
+    }
+    expect(parseBoxFrame('{"t":"worktrees"}')).toBeNull();
+    expect(list(...Array.from({ length: WORKTREES_LIMIT + 1 }, () => one))).toMatchObject({ list: { length: WORKTREES_LIMIT } });
+    expect(parseDeskFrame('{"t":"worktree-remove","id":"a"}')).toEqual({ t: "worktree-remove", id: "a" });
+    expect(parseDeskFrame('{"t":"worktree-remove"}')).toBeNull();
+    expect(parseClientFrame('{"t":"worktree-remove","bot":"b","id":"a","x":1}')).toEqual({ t: "worktree-remove", bot: "b", id: "a" });
+    for (const bad of ['{"t":"worktree-remove","bot":"b"}', '{"t":"worktree-remove","id":"a"}']) expect(parseClientFrame(bad)).toBeNull();
   });
 
   it("a box's stalled turns parse whole, or not at all", () => {

@@ -48,7 +48,7 @@ import { inlineSkills, skillInput } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { arranged, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isWarning, LONG_WORK_MS, type LibrarySync, type Need, needsOwner, NOTIFICATIONS, type NotificationKind, type NotificationSettings, REQUEST_KINDS, WARNING_KINDS, type SessionPage, type TabView, tabTitle, type MessageRun, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
+import { arranged, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isWarning, LONG_WORK_MS, type LibrarySync, type Need, needsOwner, NOTIFICATIONS, type NotificationKind, type NotificationSettings, REQUEST_KINDS, WARNING_KINDS, type SessionPage, type TabView, tabTitle, type MessageRun, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, type WorktreeView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -89,7 +89,7 @@ import { COMPUTERS_TABLE, type ComputerLink, Computers, isComputer, send as tell
 import { parseComputerFrame } from "./computerwire";
 import { newScreenTicket, screen } from "./screen";
 import { newTicket, terminal } from "./terminal";
-import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type Lent, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Stall, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, cut, locale, parseBoxFrame } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type Lent, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Stall, type Step, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, type WorktreeReport, cut, locale, parseBoxFrame } from "./wire";
 import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
@@ -126,6 +126,8 @@ interface Attachment {
   check?: boolean;
   /** The box's machine may be frozen the moment it has nothing to do (its hello's `freeze` cap). */
   freeze?: boolean;
+  /** The box gives each change to a repository a folder of its own (its hello's `worktrees` cap). */
+  worktrees?: boolean;
   /** No conversation had a process as the box said hello: it started anew. */
   anew?: boolean;
   synced?: number;
@@ -528,6 +530,9 @@ export class Desk extends DurableObject<Env> {
         break;
       case "avatar":
         await this.clientAvatar(frame.bot, frame.image);
+        break;
+      case "worktree-remove":
+        this.clientRemoveWorktree(frame.bot, frame.id, now);
         break;
       case "delete":
         await this.clientDelete(ws, frame.bot);
@@ -2184,7 +2189,7 @@ export class Desk extends DurableObject<Env> {
   /** The bot's view after its link changed; `closing` is a socket on its way out, which no longer counts. */
   private botChanged(name: string, closing: WebSocket | null = null): void {
     const project = this.project(name);
-    if (project) this.event(name, { kind: "bot", bot: botView(project, this.socket(project.sprite, closing) !== null) }, Date.now());
+    if (project) this.event(name, { kind: "bot", bot: this.botView(project, this.socket(project.sprite, closing) !== null) }, Date.now());
   }
 
   /** A new bot with its own Sprite: listed at once as making, then set up by the gateway; its box's hello makes it
@@ -2193,7 +2198,7 @@ export class Desk extends DurableObject<Env> {
     const label = name.trim();
     if (!label) return send(ws, { t: "refused", clientId, reason: "A bot needs a name." });
     const known = this.sql.exec("SELECT * FROM projects WHERE made_by = ?", clientId).toArray()[0];
-    if (known) return send(ws, { t: "made", clientId, bot: botView(toProject(known), false) });
+    if (known) return send(ws, { t: "made", clientId, bot: this.botView(toProject(known), false) });
     const token = (ws.deserializeAttachment() as ClientAttachment).token;
     const full = (await this.outOfStock(provider)) ?? (await this.unconnected(token, harness));
     if (full) return send(ws, { t: "refused", clientId, reason: full });
@@ -2220,7 +2225,7 @@ export class Desk extends DurableObject<Env> {
     this.ensureMain(id, null, now);
     // The tab first: the device opens the bot on `made`, straight into its session.
     this.tabChanged(mainTab(id));
-    send(ws, { t: "made", clientId, bot: botView(this.project(id)!, false) });
+    send(ws, { t: "made", clientId, bot: this.botView(this.project(id)!, false) });
     this.botChanged(id);
     await this.provision(id, token);
   }
@@ -2351,7 +2356,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
     this.discovery.invalidate(bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
-    for (const table of ["automations", "connections", "bot_storage", "ability_activity", "outbox", "ability_setup", "setup_asks", "asks", "deleted_event_runs", "checks"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
+    for (const table of ["automations", "connections", "bot_storage", "ability_activity", "outbox", "ability_setup", "setup_asks", "asks", "deleted_event_runs", "checks", "worktrees"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
     this.event(bot, { kind: "gone", id: bot }, Date.now());
     if (hadInbox) this.inboxChanged(Date.now());
@@ -2379,7 +2384,57 @@ export class Desk extends DurableObject<Env> {
   }
 
   private botViews(): BotView[] {
-    return this.projects().map((p) => botView(p, this.socket(p.sprite) !== null));
+    return this.projects().map((p) => this.botView(p, this.socket(p.sprite) !== null));
+  }
+
+  private botView(project: Project, online: boolean): BotView {
+    const worktrees = this.worktrees(project.name);
+    return { ...botView(project, online), ...(worktrees.length ? { worktrees } : {}) };
+  }
+
+  /** The bot's worktrees as its owner sees them, without the ones they deleted. */
+  private worktrees(bot: string): WorktreeView[] {
+    const closedAt = num(this.projectRow(bot)?.pages_closed_at ?? null) ?? 0;
+    return this.sql.exec<{ report: string; tab: string | null }>(
+      `SELECT w.report, s.tab FROM worktrees w LEFT JOIN sessions s ON s.id = json_extract(w.report, '$.session')
+       WHERE w.bot = ? AND w.removing = 0 ORDER BY json_extract(w.report, '$.usedAt') DESC`, bot,
+    ).toArray().map(({ report, tab }) => {
+      const { id, repo, name, branch, usedAt, changes, preview } = JSON.parse(report) as WorktreeReport;
+      return { id, repo, name: branch ?? name, tab, usedAt, changes, preview: preview && preview.at > closedAt ? { url: preview.url, until: preview.until } : null };
+    });
+  }
+
+  /** From a box: every worktree on its machine. One the owner deleted stays out of their sight until this answers it. */
+  private worktreesOf(sprite: string, { list, removal }: Extract<BoxFrame, { t: "worktrees" }>): void {
+    const bot = this.projectOfSprite(sprite)?.name;
+    if (!bot) return;
+    const shown = JSON.stringify(this.worktrees(bot));
+    this.ctx.storage.transactionSync(() => {
+      const removing = new Set(this.removingWorktrees(bot).filter((id) => id !== removal));
+      this.sql.exec("DELETE FROM worktrees WHERE bot = ?", bot);
+      for (const w of list) this.sql.exec("INSERT OR REPLACE INTO worktrees (bot, id, report, removing) VALUES (?, ?, ?, ?)", bot, w.id, JSON.stringify(w), Number(removing.has(w.id)));
+    });
+    if (JSON.stringify(this.worktrees(bot)) !== shown) this.botChanged(bot);
+  }
+
+  private removingWorktrees(bot: string): string[] {
+    return this.sql.exec<{ id: string }>("SELECT id FROM worktrees WHERE bot = ? AND removing = 1", bot).toArray().map(({ id }) => id);
+  }
+
+  private removeWorktrees(bot: string, ws: WebSocket): void {
+    for (const id of this.removingWorktrees(bot)) this.send(ws, { t: "worktree-remove", id });
+  }
+
+  /** The owner deletes a worktree. Its machine takes it away once it runs, which is now where a preview is still open. */
+  private clientRemoveWorktree(bot: string, id: string, now: number): void {
+    const project = this.project(bot);
+    const worktree = this.worktrees(bot).find((w) => w.id === id);
+    if (!project || !worktree) return;
+    this.sql.exec("UPDATE worktrees SET removing = 1 WHERE bot = ? AND id = ?", bot, id);
+    this.botChanged(bot);
+    const ws = this.socket(project.sprite);
+    if (ws) this.send(ws, { t: "worktree-remove", id });
+    else if (worktree.preview && worktree.preview.until > now) this.ctx.waitUntil(this.ring(project, null, "message"));
   }
 
   /** Whether a client socket's session is still live, asked of the gateway again once TOKEN_RECHECK_MS has passed. */
@@ -2698,6 +2753,7 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "library") return this.libraryOf(sprite, frame);
     if (frame.t === "setup") return this.setupOf(sprite, frame, now);
     if (frame.t === "setup-turn") return this.setupTurn(sprite, frame, now);
+    if (frame.t === "worktrees") return this.worktreesOf(sprite, frame);
     if (frame.t === "file") {
       const ask = this.asks.get(frame.id);
       if (ask && ask.bot === this.projectOfSprite(sprite)?.name) ask.settle({ error: frame.error });
@@ -3141,7 +3197,8 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), anew: frame.hot.length === 0 });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), anew: frame.hot.length === 0 });
+    if (!attachment(ws).worktrees) this.sql.exec("DELETE FROM worktrees WHERE bot = ?", frame.project);
     this.sql.exec("UPDATE projects SET fenced = 0, came_up = 1, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -3158,6 +3215,7 @@ export class Desk extends DurableObject<Env> {
     this.runChecks(frame.project, now);
     if (current) this.resumePrewake(this.project(frame.project)!, ws, now);
     if (attachment(ws).setup) this.setupOnWake(frame.project, ws, now);
+    this.removeWorktrees(frame.project, ws);
     for (const ask of this.asksOf(frame.project)) ask.tell(ws);
   }
 
@@ -3834,11 +3892,14 @@ export class Desk extends DurableObject<Env> {
   async pagesClosed(bot: string, why: PagesClosed): Promise<void> {
     const project = this.project(bot);
     if (!project) return;
+    const now = Date.now();
     const name = project.label ?? bot;
     const text = why === "visits"
       ? `The public preview from ${name} is closed, because visits to it used an hour of compute time. If you still need it, ask ${name} to share it again.`
       : `The public preview from ${name} is closed, because visits to it use compute hours and none are left. Once there are some, ask ${name} to share it again.`;
-    this.post({ bot, role: "note", inbox: "notice", text }, Date.now());
+    this.sql.exec("UPDATE projects SET pages_closed_at = ? WHERE name = ?", now, bot);
+    if (this.worktrees(bot).length) this.botChanged(bot);
+    this.post({ bot, role: "note", inbox: "notice", text }, now);
   }
 
   /** Whether the owner uses a device that shows the tab now. */

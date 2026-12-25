@@ -173,7 +173,7 @@ export type DeskFrame =
   /** The answer to the box's `companion`: the Companion to dial, or null when no computer that lends it is there. */
   | { t: "companion-link"; wants: Lent; ticket: string | null }
   /** The owner deletes a worktree, with what is only in it. Sent only to a box with the `worktrees` cap, and again after
-   * each hello until `worktrees` answers. */
+   * each hello until a `worktrees` answers it. */
   | { t: "worktree-remove"; id: string };
 
 /** What an owner can lend their bots from the computer in front of them: its internet connection, and a Chrome for each
@@ -361,11 +361,10 @@ export interface WorktreeReport {
   /** The conversation that has it, which is the last that asked for it. */
   session: SessionId;
   usedAt: number;
-  /** The files that are only in it, and the commits that only its branch has. */
+  /** The files that are only in it. */
   changes: number;
-  commits: number;
-  /** The draft of it that anyone with the link can open, and since when. */
-  preview: { url: string; at: number } | null;
+  /** The draft of it that anyone with the link can open, since when and until when. */
+  preview: { url: string; at: number; until: number } | null;
 }
 
 export const WORKTREES_LIMIT = 100;
@@ -447,8 +446,9 @@ export type BoxFrame =
    * says how in the box's own words, and `output` is the end of what it printed, its errors last. */
   | { t: "checked"; id: string; output: string; state: string; error?: undefined }
   | { t: "checked"; id: string; output: string; error: string }
-  /** Not durable: every worktree on this machine, sent on each change, on every link open and after a removal. */
-  | { t: "worktrees"; list: WorktreeReport[] }
+  /** Not durable: every worktree on this machine, sent on each change and on every link open. `removal`: the id of the
+   * `worktree-remove` it answers, which stays after all where the list still has it. */
+  | { t: "worktrees"; list: WorktreeReport[]; removal?: string }
   /** A setup step only the bot can do: open a tab titled `title` and run `text` there as a turn. */
   | { t: "setup-turn"; ability: string; step: string; target: string | null; title: string; text: string };
 
@@ -638,13 +638,13 @@ function setupReport(value: unknown): SetupReport | null {
 function worktree(value: unknown): WorktreeReport | null {
   const w = object(value);
   const named = (name: unknown): name is string => typeof name === "string" && name !== "";
-  if (!w || !id(w.id) || !named(w.repo) || !named(w.name) || !(w.branch === null || named(w.branch)) || !id(w.session) || !finite(w.usedAt) || !count(w.changes) || !count(w.commits)) return null;
+  if (!w || !id(w.id) || !named(w.repo) || !named(w.name) || !(w.branch === null || named(w.branch)) || !id(w.session) || !finite(w.usedAt) || !count(w.changes)) return null;
   const draft = object(w.preview);
-  const open = draft !== null && typeof draft.url === "string" && URL.canParse(draft.url) && new URL(draft.url).protocol === "https:" && finite(draft.at);
+  const open = draft !== null && typeof draft.url === "string" && URL.canParse(draft.url) && new URL(draft.url).protocol === "https:" && finite(draft.at) && finite(draft.until);
   if (w.preview !== null && !open) return null;
   return {
     id: w.id, repo: cut(w.repo, SUMMARY_LIMIT), name: cut(w.name, SUMMARY_LIMIT), branch: w.branch === null ? null : cut(w.branch, SUMMARY_LIMIT), session: w.session,
-    usedAt: w.usedAt, changes: w.changes, commits: w.commits, preview: open ? { url: draft.url as string, at: draft.at as number } : null,
+    usedAt: w.usedAt, changes: w.changes, preview: open ? { url: draft.url as string, at: draft.at as number, until: draft.until as number } : null,
   };
 }
 
@@ -1036,7 +1036,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return { t: "landed", seq: f.seq, id: f.id, pr: f.pr, text: cut(f.text, TEXT_LIMIT), ...(f.session === undefined ? {} : { session: f.session }) };
     case "worktrees": {
       const list = Array.isArray(f.list) ? f.list.slice(0, WORKTREES_LIMIT).map(worktree) : null;
-      return list?.every((w) => w !== null) ? { t: "worktrees", list } : null;
+      return list?.every((w) => w !== null) ? { t: "worktrees", list, ...(id(f.removal) ? { removal: f.removal } : {}) } : null;
     }
     case "setup": {
       const report = setupReport(f.report);
