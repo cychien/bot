@@ -551,7 +551,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 needs={state.needs.length}
                 revision={state.inboxSeq}
                 offline={link !== "open"}
-                onRead={readInbox}
+                onReadAll={(through) => readInbox(through, true)}
+                onDismiss={(id) => linkRef.current?.send({ t: "inbox-dismiss", id })}
                 onOpen={(item) => open(item.bot, false, item.tab, false, item.id)}
               />
             </Suspense>

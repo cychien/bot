@@ -11,8 +11,11 @@ const LOOK_MS = 50;
  * connection: frozen with an answer on its way, it stays silent for minutes after the wake, and so does every later
  * request. Here only the request under way is lost, and it fails as soon as the machine wakes. Follows no redirect. */
 export const freshFetch: typeof fetch = async (input, init) => {
-  const asked = new Request(input, init);
-  const body = asked.body && Buffer.from(await asked.arrayBuffer());
+  const { body: given, ...rest } = init ?? {};
+  // A large part of a file goes out as it is: a Request would copy it twice.
+  const whole = given instanceof Uint8Array ? given : null;
+  const asked = new Request(input, whole ? rest : init);
+  const body = whole ?? (asked.body && Buffer.from(await asked.arrayBuffer()));
   const { signal } = asked;
   signal.throwIfAborted();
   const url = new URL(asked.url);

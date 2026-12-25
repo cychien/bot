@@ -1,4 +1,4 @@
-// Work that took long and is done, until its owner knows. A device in front of them gets a moment to say so before any
+// Work that is done, until its owner knows. A device in front of them gets a moment to say so before any
 // device is notified, because one that lost its network or fell asleep still looks as if someone were there.
 
 /** How long a device that says its owner is there has to answer a new reply. */

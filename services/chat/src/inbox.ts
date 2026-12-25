@@ -1,5 +1,5 @@
 import { cardLine } from "./catalog";
-import { cardInbox, type InboxItem, type InboxPage, type Need, NEEDS_OWNER, storedCard } from "./clientwire";
+import { cardInbox, type InboxItem, type InboxPage, IN_INBOX, type Need, NEEDS_OWNER, storedCard } from "./clientwire";
 import { cut, NATIVE_CONTINUATION, type Outcome } from "./wire";
 
 type Kind = InboxItem["kind"];
@@ -15,10 +15,6 @@ export function backfillInbox(sql: SqlStorage): void {
     }
   }
   sql.exec("UPDATE chat_messages SET inbox = 'approval' WHERE id IN (SELECT message FROM asks WHERE decided = 0)");
-  sql.exec(`UPDATE chat_messages SET inbox = 'routine', inbox_read = 1 WHERE id IN (
-    SELECT MIN(m.id) FROM chat_messages m JOIN turns t ON t.id = m.turn
-    WHERE m.role = 'bot' AND m.turn GLOB 'r:*' AND t.silent_completion = 0
-      AND json_extract(m.outcome, '$.kind') = 'done' AND trim(m.text) != '' GROUP BY m.turn)`);
 }
 
 export function unreadCount(sql: SqlStorage): number {
@@ -30,7 +26,7 @@ const NEEDS_SENT = 100;
 /** What needs the owner now, the newest first. */
 export function needs(sql: SqlStorage): Need[] {
   return sql.exec<{ id: number; bot: string; tab: string; kind: Need["kind"] }>(
-    `SELECT m.id, m.bot, m.tab, m.inbox AS kind FROM chat_messages m INDEXED BY chat_messages_needs JOIN tabs t ON m.tab = t.id AND m.bot = t.bot
+    `SELECT m.id, m.bot, m.tab, m.inbox AS kind FROM chat_messages m INDEXED BY chat_messages_blockers JOIN tabs t ON m.tab = t.id AND m.bot = t.bot
      WHERE ${NEEDS_OWNER} ORDER BY m.id DESC LIMIT ?`, NEEDS_SENT,
   ).toArray();
 }
@@ -68,11 +64,10 @@ function summary(row: Entry): string {
 
 export function inboxPage(sql: SqlStorage, before: number, actions: boolean): InboxPage {
   const limit = 40;
-  const filter = actions ? `AND ${NEEDS_OWNER}` : "";
   const rows = sql.exec<Entry>(
     `SELECT m.id, m.bot, m.tab, coalesce(json_extract(m.run, '$.title'), t.title) AS title, m.inbox AS kind, substr(m.text,1,1200) AS text, m.card, m.outcome, m.at, m.inbox_read
      FROM chat_messages m JOIN tabs t ON m.tab = t.id AND m.bot = t.bot
-     WHERE m.inbox IS NOT NULL AND m.id < ? ${filter} ORDER BY m.id DESC LIMIT ?`,
+     WHERE ${actions ? NEEDS_OWNER : IN_INBOX} AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
     before, limit + 1,
   ).toArray();
   return {

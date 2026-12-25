@@ -5,10 +5,10 @@ import {
 import { Component, createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { AttachmentRef } from "../../src/clientwire";
 import { extension } from "../../src/fileTypes";
-import { previewKind, type PreviewKind } from "./preview";
-import { Loading } from "./previewFile";
+import { fileKind, isLarge, previewKind, type PreviewKind } from "./preview";
+import { Arriving, Loading } from "./previewFile";
 import { attachmentUrl, fileSize, previewable } from "./uploads";
-import { Button, IconButton } from "./ui/button";
+import { Button, buttonClass, IconButton } from "./ui/button";
 import { CopyButton } from "./ui/copy";
 import { Icon } from "./ui/icon";
 
@@ -54,10 +54,10 @@ export function Attachments({ items }: { items?: AttachmentRef[] }) {
       {items.map(file => {
         const url = attachmentUrl(file.key);
         const kind = previewKind(file);
-        const thumb = previewable(file.mime);
+        const thumb = previewable(file.mime) && !isLarge(file);
         const content = thumb ? <img src={url} alt={file.name} loading="lazy" /> : (
           <>
-            <Icon icon={fileIcon(kind)} size={20} className="text-ink-2" />
+            <Icon icon={fileIcon(fileKind(file))} size={20} className="text-ink-2" />
             <span className="grid min-w-0 gap-0.5 text-left">
               <span className="file-name font-medium">{file.name}</span>
               <span className="file-size">{extension(file.name).toUpperCase() || "File"} · {fileSize(file.size)}</span>
@@ -145,34 +145,64 @@ function PreviewPanel({ selection, select }: { selection: Selection; select: (va
   );
 }
 
+type Sending = { sent: number; size: number };
+
+const MISSED_LIMIT = 5;
+
+/** Waits for the bot's computer to send a file, asking again while it is on its way. */
+async function arrive(url: string, signal: AbortSignal, onSending: (sending: Sending) => void): Promise<AttachmentRef | { error: string }> {
+  let moving = false;
+  for (let missed = 0; ;) {
+    try {
+      const response = await fetch(`${url}&ref${moving ? "&again" : ""}`, { signal });
+      const result: AttachmentRef | { error: string } | { sending: Sending } = await response.json();
+      if (!("sending" in result)) return result;
+      moving = true;
+      missed = 0;
+      onSending(result.sending);
+    } catch (error) {
+      if (signal.aborted || !moving || ++missed === MISSED_LIMIT) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  }
+}
+
 function FileView({ source, position, actions }: { source: FileSource; position: ReactNode; actions: ReactNode }) {
   const [file, setFile] = useState<AttachmentRef | null>("key" in source ? source : null);
   const [error, fail] = useState("");
   const [attempt, retry] = useState(0);
   const [text, setText] = useState("");
+  const [sending, setSending] = useState<Sending | null>(null);
 
   useEffect(() => {
     if ("key" in source || file) return;
     const controller = new AbortController();
-    async function resolve(url: string) {
-      const response = await fetch(url + "&ref", { signal: controller.signal });
-      const result: AttachmentRef | { error: string } = await response.json();
-      if (controller.signal.aborted) return;
-      if ("error" in result) fail(result.error);
-      else setFile(result);
-    }
-    void resolve(source.url).catch(() => {
-      if (!controller.signal.aborted) fail("Couldn’t reach the bot’s computer.");
-    });
+    void arrive(source.url, controller.signal, setSending).then(
+      (result) => {
+        if (controller.signal.aborted) return;
+        if ("error" in result) fail(result.error);
+        else setFile(result);
+      },
+      () => { if (!controller.signal.aborted) fail("Couldn’t reach the bot’s computer."); },
+    );
     return () => controller.abort();
   }, [source, file, attempt]);
 
+  // A stored file is deleted in the end, which no player or reader can tell from a damaged one.
+  function failed(why: string) {
+    fetch(attachmentUrl(file!.key), { headers: { range: "bytes=0-0" } }).then(
+      ({ status }) => fail(status === 404 ? "This file isn’t kept any more. Ask the bot to send it again." : why),
+      () => fail(why),
+    );
+  }
+
   const kind = previewKind(file ?? source);
+  const looks = fileKind(file ?? source);
   const loading = <Loading>{!file && "Opening from the bot’s computer…"}</Loading>;
   return (
     <>
       <header className="flex h-11 shrink-0 items-center gap-1 border-0 border-b border-solid border-line pr-2 pl-4 pointer-coarse:h-13">
-        <Icon icon={fileIcon(kind)} size={18} className="mr-1.5 text-ink-2" />
+        <Icon icon={fileIcon(looks)} size={18} className="mr-1.5 text-ink-2" />
         <h2 className="m-0 mr-auto min-w-0 truncate text-14 font-medium" title={source.name}>{source.name}</h2>
         {position}
         {text && <CopyButton size="md" value={text} label="Copy text" />}
@@ -184,16 +214,23 @@ function FileView({ source, position, actions }: { source: FileSource; position:
         )}
         {actions}
       </header>
-      {error || !kind ? (
+      {error ? (
         <div className="m-auto max-w-96 p-6 text-center">
-          <p role="alert" className="mt-0 text-14 text-ink-2">{error || "No preview available for this file."}</p>
-          {error && <Button onClick={() => { fail(""); retry(attempt + 1); }}>Try again</Button>}
+          <p role="alert" className="mt-0 text-14 text-ink-2">{error}</p>
+          <Button onClick={() => { fail(""); setSending(null); retry(attempt + 1); }}>Try again</Button>
         </div>
-      ) : file ? (
+      ) : !file ? (
+        sending ? <Arriving {...sending} /> : loading
+      ) : kind ? (
         <PreviewBoundary>
-          <Suspense fallback={loading}><Content file={file} kind={kind} fail={fail} onText={setText} /></Suspense>
+          <Suspense fallback={loading}><Content file={file} kind={kind} fail={failed} onText={setText} /></Suspense>
         </PreviewBoundary>
-      ) : loading}
+      ) : (
+        <div className="m-auto max-w-96 p-6 text-center">
+          <p className="mt-0 text-14 text-ink-2">{looks ? "This file is too large to preview." : "No preview available for this file."}</p>
+          <a href={attachmentUrl(file.key)} download={file.name} className={buttonClass()}><Icon icon={Download01Icon} />Download ({fileSize(file.size)})</a>
+        </div>
+      )}
     </>
   );
 }

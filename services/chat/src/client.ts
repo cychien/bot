@@ -162,7 +162,7 @@ async function attachment(request: Request, env: Env, key: string, session: Sign
   if (!env.FILES || !isAccountAttachment(key, session.account)) return missing();
   const name = key.slice(key.lastIndexOf("/") + 1);
   const preview = new URL(request.url).searchParams.has("preview");
-  const range = preview && request.headers.get("range");
+  const range = request.headers.get("range");
   let part: ReturnType<typeof byteRange> = undefined;
   if (range) {
     const info = await env.FILES.head(key);
@@ -180,7 +180,8 @@ async function attachment(request: Request, env: Env, key: string, session: Sign
       "content-type": type ?? "application/octet-stream",
       "content-disposition": `${type ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
       "content-length": String(part?.length ?? object.size),
-      ...(preview && { "accept-ranges": "bytes" }),
+      "accept-ranges": "bytes",
+      etag: object.httpEtag,
       ...(part && { "content-range": `bytes ${part.offset}-${part.offset + part.length - 1}/${object.size}` }),
       "cache-control": "private, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
@@ -191,8 +192,12 @@ async function attachment(request: Request, env: Env, key: string, session: Sign
 
 async function workspaceFile(env: Env, session: SignedIn, bot: string, url: URL): Promise<Response> {
   const path = url.searchParams.get("path") ?? "";
-  const file = await deskOf(env, session.account).workspaceFile(bot, path);
-  if (url.searchParams.has("ref")) return json(file, "key" in file ? 200 : 404);
+  const desk = deskOf(env, session.account);
+  if (url.searchParams.has("ref")) {
+    const found = await desk.watchFile(bot, path, url.searchParams.has("again"));
+    return json(found, "key" in found ? 200 : "sending" in found ? 202 : 404);
+  }
+  const file = await desk.workspaceFile(bot, path);
   if ("key" in file) return redirect(`/v1/client/attachments/${encodeURIComponent(file.key)}`, []);
   const name = escapeHtml(path.slice(path.lastIndexOf("/") + 1) || path);
   return new Response(

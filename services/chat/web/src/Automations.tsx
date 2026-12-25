@@ -423,7 +423,7 @@ function AlertField({ value, event, once, checked, onChange }: {
         />
       )}
       <p className="m-0 text-12 leading-relaxed text-ink-3">
-        {value ? "Matches and Needs you go to Inbox and send a push to subscribed devices." : "Optional. Leave blank to get push notifications only for Needs you."}
+        {value ? "A match goes to Inbox and sends a push to subscribed devices. So does a run that needs you or fails." : "Optional. Leave blank to get a push only when a run needs you or fails."}
         {!once && value?.repeat === "change" && " The condition must clear before another alert."}
         {value && checked && " Its check does the looking. To have it look for something else, ask your bot."}
       </p>

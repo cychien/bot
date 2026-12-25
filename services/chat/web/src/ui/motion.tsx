@@ -1,7 +1,7 @@
 import { Component, createRef, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { cx } from "./cx";
 
-const CLOSE_MS = 150;
+export const CLOSE_MS = 150;
 const SWAP_MS = 200;
 const ENTER_MS = 240;
 

@@ -185,7 +185,14 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 通用 API 連線不支援 OAuth、放在網址裡的 key，以及認證以外的必要 header。服務需要這些時，bot 改用第 4 種方式。這個順序寫在 [Bucky 的規則](../services/box/src/bucky.ts)，Codex 和 Claude Code 共用。
 
-使用者請 bot 交付檔案時，agent 按原本的方式在工作區建立並驗證檔案，再用 `chat.attach_file` 附在當次回覆。Codex 和 Claude Code 共用這個工具，登入的 owner 可在聊天下載。沿用聊天附件的每檔 25 MB 和每則 10 檔上限。交付失敗時回報缺少的檔案。回覆中指向工作區檔案的連結可在聊天直接開啟，看到的是檔案目前的內容，每檔同樣以 25 MB 為限。Owner 開啟時才喚醒機器讀檔，工作區以外的路徑不會開啟。
+使用者請 bot 交付檔案時，agent 按原本的方式在工作區建立並驗證檔案，再用 `chat.attach_file` 附在當次回覆。Codex 和 Claude Code 共用這個工具，登入的 owner 可在聊天下載。每檔上限 1 GB，每則 10 檔。Owner 傳給 bot 的附件仍是每檔 25 MB。交付失敗時回報缺少的檔案。回覆中指向工作區檔案的連結可在聊天直接開啟，看到的是檔案目前的內容，同樣以 1 GB 為限。工作區以外的路徑不會開啟。
+
+交付的檔案存在 R2，之後的預覽和下載都直接從 R2 讀取，不需要 bot 的機器。
+
+- **大檔分段上傳** 超過 25 MB 的檔案由 Box 從磁碟分段送出，每段 16 MiB，失敗的段落各自重試。Owner 開啟連結時看得到進度。上傳途中檔案有變動就放棄，不會交出混合的內容。
+- **沒變的檔案不喚醒機器** 機器睡著前，Box 回報哪些從連結開啟過的檔案沒有變動。機器睡著期間打開這些連結，直接讀 R2 裡的那一份。機器一旦醒來，下次開啟就重新讀檔。
+- **預覽** 影片、音訊、PDF 和圖片不限大小。其他格式要整份載入瀏覽器，超過 25 MB 時只提供下載。
+- **保留期限** 檔案保留 30 天。每個帳號超過 25 MB 的檔案合計保留 20 GB，超過時先刪最舊的。
 
 切換 harness 時，Desk 按實際處理順序交接已接收的訊息、問題及選項、附件清單與 bot 交付的檔案。未處理的排隊訊息留到自己的 turn。長對話只直接帶入近期內容，若有省略或截斷會告知 agent。舊版 session 第一次接收新格式時，另補最近的問題和檔案參照，保留原有進度。Box 確認接收後才記錄格式版本。
 
@@ -322,36 +329,53 @@ Owner 需確認網域屬於服務供應商，並提供限縮權限的 key。Gate
 
 ## Inbox 與執行完成時的通知
 
-Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 的結果與待處理項目，按時間由新到舊排列。每筆顯示來源 bot，未讀數和「Mark all as read」涵蓋所有 bot。Routine 和 Trigger 在背景跑完會自動關閉 session，執行紀錄可從 Bot info 的 Run history 開啟。屬於某段對話的 routine 把結果貼回那裡，Inbox 的項目也定位到那則訊息。如果 owner 在這次執行期間加入或開啟新對話、正在使用 terminal，或還有其他 turn 執行中，就保留 session。過去的追問不影響下一次執行。
+Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 中 owner 還沒看過的內容，以及卡住 bot、等 owner 解決的事，按時間由新到舊排列。每筆顯示來源 bot。
 
-用「Send results to Inbox」或 automation 的 `body.inbox` 控制一般成功結果的投遞。無提醒條件的 Routine 預設開啟，Trigger 和設有提醒條件的 Routine 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會標為已讀並定位到原 session 的該則訊息。沿用同一 session 的多次執行各有一筆結果。
+- **看過就離開** 在任一裝置打開那段對話，或在 Inbox 點開該筆，它就從所有裝置的 Inbox 消失。結果送達時 owner 正在看那段對話，就不會進 Inbox。「Mark all as read」清掉所有 bot 還沒看過的項目。
+- **Needs you 留到解決為止** 看過也不會消失。
 
-任何對話的提問、核准、連線權限請求和 review 都會出現在 Needs you，已讀後仍保留到處理完。需要 owner 採取行動的通知、直接交辦或自動執行失敗和需要在 native terminal 繼續的提醒也會進 Inbox，未讀期間列在 Needs you。這些項目不受 `body.inbox` 影響。
+Routine 和 Trigger 在背景跑完會自動關閉 session，執行紀錄可從 Bot info 的 Run history 開啟。屬於某段對話的 routine 把結果貼回那裡，Inbox 的項目也定位到那則訊息。如果 owner 在這次執行期間加入或開啟新對話、正在使用 terminal，或還有其他 turn 執行中，就保留 session。過去的追問不影響下一次執行。
+
+用「Send results to Inbox」或 automation 的 `body.inbox` 控制一般成功結果的投遞。無提醒條件的 Routine 預設開啟，Trigger 和設有提醒條件的 Routine 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會定位到原 session 的該則訊息，該筆同時離開 Inbox。沿用同一 session 的多次執行各有一筆結果，打開該 session 就全部算看過。
+
+Needs you 只列沒有 owner 就無法繼續的事，每種各有解除的時機。
+
+| 項目 | 何時離開 |
+|---|---|
+| 提問、核准、連線權限請求、review | 回答、決定或關閉那張卡片 |
+| 需要在 native terminal 繼續 | 在 terminal 打開該 session，或在對話送出下一則訊息 |
+| `/auto` 的工作用 `notify_user` 說明只有 owner 能給的東西 | 在該對話送出下一則訊息 |
+| PR 被擋下或 parked | PR 合併、關閉、bot 重新開始修，或在該對話送出下一則訊息 |
+| Bot 沒建好 | 按 Try again |
+| 沒有運算時數 | 時數恢復，或再送一則訊息 |
+
+除了第一列，其他項目沒有卡片可以關閉，所以 Inbox 上有「Dismiss」，只移除該筆，不會讓 bot 動作。
+
+執行失敗、一般的 `notify_user`、連不到 bot、Slack 回覆沒送出、公開預覽已關閉等通知不列入 Needs you，看過就離開。失敗的項目以紅色圖示標示。以上都不受 `body.inbox` 影響。
 
 Sidebar、session tab、History 和 Inbox 共用三種提示顏色。
 
 - 桃紅色表示 Needs you。Sidebar 的 bot 會寫出原因。Inbox 的數字只計算這些項目。
 - 黃色表示工作中。
-- 綠色表示有新內容可看。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。Routine 和 Trigger 的成功結果在 Inbox 顯示綠點，貼回對話的結果同時算那段對話的未讀回覆。
+- 綠色表示有新內容可看。沒有 Needs you 時，Inbox 有任何還沒看過的項目就顯示綠點。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。貼回對話的 routine 結果同時算那段對話的未讀回覆。
 
 點有綠點的 bot 會定位到最新的未讀回覆。開啟後只清除該 session 的未讀，還有其他未讀回覆時綠點會保留。如果同一個 bot 也有 Needs you，點頭像或綠點開未讀，點名稱或桃紅色說明開待辦。工作中收到新回覆時，頭像顯示綠點，文字繼續顯示工作狀態。沒有待辦或未讀時，點 bot 回到上次的位置。
 
-Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長按再拖，鍵盤用 Alt 加上下鍵。順序存在帳號，所有裝置一致。Bot 的活動和改名都不改變位置，新 bot 排在最後。主動通知、執行失敗、做完的工作和貼回對話的結果，在 owner 打開該 session 時就算已讀，不必再到 Inbox 點一次。看到哪裡存在帳號，在一台裝置看過，其他裝置的綠點也會消失。瀏覽器已跳出的通知會在 Bucky 開著或下次打開時收掉。
+Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長按再拖，鍵盤用 Alt 加上下鍵。順序存在帳號，所有裝置一致。Bot 的活動和改名都不改變位置，新 bot 排在最後。看到哪裡存在帳號，在一台裝置看過，其他裝置的綠點也會消失。瀏覽器已跳出的通知會在 Bucky 開著或下次打開時收掉。
 
 在 Global settings 的 Notifications 開啟推播。裝置訂閱成功後會顯示「On for this device」，訂閱失敗可在原處重試。iPhone 要先把 Bucky 加到主畫面。同一處有 Needs you 和 Finished work 兩個開關，整個帳號共用，預設都開啟。關閉後只停止推播，項目仍進 Inbox。條件提醒不受這兩個開關影響。
 
 還沒開啟推播的裝置，在交辦的工作超過 60 秒仍在執行時，輸入框上方會問要不要在做完時通知。按「Notify me」會在這台裝置開啟推播，並打開 Finished work。按「Not now」後這台裝置不再詢問。iPhone 還沒加到主畫面時改為說明如何加入。
 
-每筆新的 Needs you 都會送進 Inbox，並通知已訂閱的裝置和已連線的 Mac App，即使 owner 正在看該 session、警告在送達時就已讀，或 PR 從可自動合併改為需要 review。每筆通知都連到自己的訊息。點推播後開啟對話，將對應項目標為已讀。提問、核准與 review 仍需處理才會移出 Needs you。若不想回答或執行要求，點提問卡的「Dismiss」只會從 Inbox 和 Needs you 移除該題。卡片保留在對話並標示為 Dismissed，不會送出回覆或啟動新的 turn。
+每筆新的 Needs you、執行失敗和 bot 送出的通知都會推播到已訂閱的裝置和已連線的 Mac App，即使 owner 正在看該 session，或 PR 從可自動合併改為需要 review。這些推播由 Needs you 開關控制。每筆通知都連到自己的訊息。若不想回答或執行要求，點提問卡的「Dismiss」只會從 Inbox 和 Needs you 移除該題。卡片保留在對話並標示為 Dismissed，不會送出回覆或啟動新的 turn。
 
 ### 做完的工作
 
 owner 交辦的工作做完時會推播並進 Inbox，標為 Finished，不列入 Needs you。以下條件都要成立。
 
 - 工作來自 owner 的訊息、這段對話在背景跑完的工作，或單次 Routine。定期 Routine、Trigger 和 Slack 上其他人交辦的工作不算。
-- 距離 owner 在這段對話最後一次開口至少 60 秒。
 - 這次執行成功並有內容，也沒有留下等 owner 回覆的提問、核准、review 或連線請求。
-- owner 沒有看到結果。
+- owner 沒有看到結果。不論花多久都一樣，問完就切走的 20 秒小問題也會推播。
 
 「看到」指視窗在最前面、顯示的就是這段對話，而且 60 秒內有操作。開著畫面去做別的事不算看到，回來操作後才變已讀。這只影響通知，不影響電腦何時醒來或休眠。
 

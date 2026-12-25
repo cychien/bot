@@ -106,8 +106,14 @@ export interface ModelChoice {
 }
 
 export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
+/** What a bot can hand its owner. A file too large for one attachment's upload comes in parts of one size, which stays
+ * under what Cloudflare takes in a request. */
+export const OUTPUT_MAX_BYTES = 1024 ** 3;
+export const OUTPUT_PART_BYTES = 16 * 1024 * 1024;
 export const ATTACHMENTS_PER_MESSAGE = 10;
 export const PATH_LIMIT = 4096;
+/** How many of the files it sent a box watches for changes. */
+export const FILES_WATCHED = 100;
 
 export type DeskFrame =
   /** One owner message for one session. The box injects turns of a session one at a time, in the order received.
@@ -418,9 +424,10 @@ export type BoxFrame =
   | { t: "retire" }
   /** Current work on every change and after each welcome, including before the pool takes over the lease. */
   | { t: "busy"; why: BusyReason[] }
-  /** Not durable: the answer to `rest`. The machine is as ready to sleep as it gets, or work came. `restartable`: a
+  /** Not durable: the answer to `rest`. The machine is as ready to sleep as it gets, or work came. `files`: the paths of
+   * those it sent the owner that are still as it sent them. `restartable`: a
    * restart of the machine would end nothing the bot left running there. */
-  | { t: "rested"; restartable?: true }
+  | { t: "rested"; restartable?: true; files?: string[] }
   /** Not durable: the slash commands Claude Code offers on this Sprite, its skills with their descriptions, sent when
    * they change and on every link open. */
   | { t: "commands"; commands: Command[] }
@@ -585,7 +592,7 @@ function record(data: string): Fields | null {
 }
 
 /** Every ref well formed and at most ATTACHMENTS_PER_MESSAGE of them, or null. */
-export function attachmentRefs(value: unknown): AttachmentRef[] | null {
+export function attachmentRefs(value: unknown, maxBytes = ATTACHMENT_MAX_BYTES): AttachmentRef[] | null {
   if (!Array.isArray(value) || value.length > ATTACHMENTS_PER_MESSAGE) return null;
   const refs: AttachmentRef[] = [];
   for (const item of value) {
@@ -594,7 +601,7 @@ export function attachmentRefs(value: unknown): AttachmentRef[] | null {
     const { key, name, mime, size } = a;
     if (typeof key !== "string" || !/^(?:att|files\/a[a-z2-7]{15})\/[a-z0-9-]+\/[0-9a-f-]{36}\/[^/]{1,120}$/.test(key)) return null;
     if (typeof name !== "string" || name.length === 0 || name.length > 120 || typeof mime !== "string" || mime.length > 100) return null;
-    if (!count(size) || size > ATTACHMENT_MAX_BYTES) return null;
+    if (!count(size) || size > maxBytes) return null;
     refs.push({ key, name, mime, size });
   }
   return refs;
@@ -1006,7 +1013,11 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       return wants ? { t: "companion", wants } : null;
     }
     case "rested":
-      return { t: "rested", ...(f.restartable === true ? { restartable: true } : {}) };
+      return {
+        t: "rested",
+        ...(f.restartable === true ? { restartable: true } : {}),
+        ...(Array.isArray(f.files) ? { files: f.files.filter((path): path is string => typeof path === "string" && path.length <= PATH_LIMIT).slice(0, FILES_WATCHED) } : {}),
+      };
     case "renew":
       return typeof f.token === "string" && f.token.length <= 256 && f.token.startsWith("bks1.") ? { t: "renew", token: f.token } : null;
     case "busy":

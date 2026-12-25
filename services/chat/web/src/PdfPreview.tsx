@@ -2,6 +2,7 @@ import { getDocument, GlobalWorkerOptions, type PDFPageProxy, RenderingCancelled
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useEffect, useEffectEvent, useState } from "react";
 import { attachmentUrl } from "./uploads";
+import { isLarge } from "./preview";
 import { Loading, type PreviewProps } from "./previewFile";
 import { Pages, type Sheet } from "./Stage";
 
@@ -33,7 +34,7 @@ export default function PdfPreview({ file, fail }: PreviewProps) {
   const [sheets, setSheets] = useState<Sheet[]>();
   const unreadable = useEffectEvent(() => fail("Couldn’t open this PDF. It may be damaged or password protected."));
   useEffect(() => {
-    const task = getDocument({ url: attachmentUrl(file.key) + "?preview", useWasm: false });
+    const task = getDocument({ url: attachmentUrl(file.key) + "?preview", useWasm: false, disableAutoFetch: isLarge(file), disableStream: isLarge(file) });
     async function load() {
       const pdf = await task.promise;
       const pages = await Promise.all(Array.from({ length: pdf.numPages }, (_, i) => pdf.getPage(i + 1)));

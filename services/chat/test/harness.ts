@@ -177,7 +177,7 @@ export async function reset(): Promise<void> {
     vi.spyOn(state, "getWebSocketAutoResponseTimestamp").mockImplementation((ws) => new Date(quietSince.get(state.getTags(ws)[0] ?? "") ?? clock));
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "native_messages", "automations", "connections", "bot_storage", "context_documents", "context_catalog", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars", "computers", "checks", "untold", "worktrees"]) {
+    for (const t of ["projects", "sessions", "turns", "settings", "land_events", "deleted_event_runs", "push_subs", "chat_messages", "events", "tabs", "config_versions", "harness_sessions", "native_messages", "automations", "connections", "bot_storage", "context_documents", "context_catalog", "outbox", "ability_activity", "ability_setup", "setup_asks", "asks", "avatars", "computers", "checks", "untold", "worktrees", "file_copies", "large_files"]) {
       state.storage.sql.exec(`DELETE FROM ${t}`);
     }
     state.storage.sql.exec("DELETE FROM message_terms");
@@ -267,6 +267,15 @@ export async function device(session = "cs_phone", since: number | null = null, 
     lines: (bot: string) =>
       (d.frames as Record<string, any>[]).filter((f) => f.t === "event" && f.kind === "message" && f.message.bot === bot).map((f) => [f.message.role, f.message.text]),
   };
+}
+
+/** The owner sees `work` end in the bot's main chat, then turns to something else. */
+export async function watched(d: Device, work: () => Promise<unknown>, bot = "brew-site"): Promise<void> {
+  const look = () => d.send({ t: "focus", bot, tab: null, here: true });
+  await look();
+  await work();
+  await look();
+  await d.send({ t: "focus", bot: null, tab: null, here: false });
 }
 
 export class Box {

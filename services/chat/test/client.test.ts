@@ -930,8 +930,11 @@ describe("bots of their own", () => {
     await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "failed", false]));
     expect(await notes("garden")).toEqual(["Could not set up garden: forking the template: quota_exceeded"]);
     await gateway().refuseBots([]);
+    await phone.send({ t: "focus", bot: "garden" });
+    expect((await inbox()).items).toMatchObject([{ kind: "blocked", bot: "garden" }]);
     await phone.send({ t: "retry", bot: "garden" });
     await vi.waitFor(() => expect(views(phone.frames).at(-1)).toEqual(["garden", "making", false]));
+    expect((await inbox()).items).toEqual([]);
     expect(await gateway().bots()).toEqual([["make", "garden"], ["make", "garden"]]);
   });
 
@@ -1368,7 +1371,7 @@ describe("push", () => {
     expect((await call("/v1/client/push", { method: "POST", body: "{}" })).status).toBe(401);
   });
 
-  it("keeps ordinary replies quiet and delivers Needs you to every active subscription", async () => {
+  it("keeps replies the owner sees quiet and delivers Needs you to every active subscription", async () => {
     const phoneSub = await subscriber("https://push.example/phone");
     const goneSub = await subscriber("https://push.example/gone/old-mac");
     await subscribe(phoneSub.sub);
@@ -1379,13 +1382,8 @@ describe("push", () => {
     await focus(phone, "brew-site");
     await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "make it blue" });
     await finishTurn(box, 1);
-    await tick(0);
-    expect(world.pushes).toEqual([]);
-
-    await focus(phone, null);
-    await phone.send({ t: "send", bot: "brew-site", clientId: "m2", text: "and again" });
-    await finishTurn(box, 2);
-    await tick(0);
+    await focus(phone, "brew-site");
+    await tick(5_000);
     expect(world.pushes).toEqual([]);
     await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "reports", priceUsd: 1, detail: "", approveUrl: "https://gw/t_1" });
     await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
@@ -1396,7 +1394,7 @@ describe("push", () => {
     await vi.waitFor(async () => expect(await rows("SELECT endpoint FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone" }]));
   });
 
-  it.each(["approval", "notice", "native", "error"] as const)("pushes a focused %s once without a second push at completion", async (kind) => {
+  it.each(["approval", "native", "error"] as const)("pushes a focused %s once without a second push at completion", async (kind) => {
     const { sub, read } = await subscriber("https://push.example/phone");
     await subscribe(sub);
     const box = await Box.connect();
@@ -1411,19 +1409,16 @@ describe("push", () => {
     } else if (kind === "native") {
       await box.durable({ t: "finished", turn, outcome: { kind: "native-required" }, reply: "", usage: null, at: now() });
     } else {
-      if (kind === "approval") {
-        await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: session.id, operation: "reports", priceUsd: 1, detail: "", approveUrl: "https://gw/t_1" });
-      } else {
-        await box.durable({ t: "notify", turn, text: "Check the report." });
-      }
+      await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: session.id, operation: "reports", priceUsd: 1, detail: "", approveUrl: "https://gw/t_1" });
       await focus(phone, null);
       await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Waiting for you.", usage: null, at: now() });
     }
     const { items } = await inbox();
-    expect(items).toMatchObject([{ kind }]);
+    expect(items).toMatchObject(kind === "error" ? [] : [{ kind }]);
     await tick(0);
     expect(world.pushes).toHaveLength(1);
-    expect(JSON.parse(await read(world.pushes[0]!.body)).url).toBe(`/bots/brew-site/tabs/main%3Abrew-site?message=${items[0]!.id}`);
+    const id = items[0]?.id ?? phone.events().findLast((e) => e.kind === "message")!.message.id;
+    expect(JSON.parse(await read(world.pushes[0]!.body)).url).toBe(`/bots/brew-site/tabs/main%3Abrew-site?message=${id}`);
   });
 
   it("keeps replies quiet even when another session is in focus", async () => {
@@ -1477,7 +1472,9 @@ describe("push", () => {
     await vi.waitFor(() => expect(world.pushes).toHaveLength(4));
     const bodies = await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body));
     expect(bodies).toEqual(["Needs your OK: dataforseo.search-volume · $0.09", "Review cychien/brew-site#12: Make the hero blue", "Review cychien/brew-site#13: Make the hero blue", "cychien/brew-site#13 is parked and needs you"]);
-    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "notice", summary: "cychien/brew-site#13 is parked and needs you" }, { kind: "approval" }]);
+    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "blocked", summary: "cychien/brew-site#13 is parked and needs you" }, { kind: "approval" }]);
+    await desk(env).landReview([{ ...held, number: 13, state: "merged" }]);
+    expect((await inbox()).items).toMatchObject([{ kind: "approval" }]);
   });
 
   it("shares one Inbox and unread count across bots while preserving each source session", async () => {
@@ -1525,7 +1522,7 @@ describe("push", () => {
     await notify(42);
     expect(await inbox(`?before=${page.items.at(-1)!.id}`)).toMatchObject({ more: false, items: [{ summary: "Notification 1" }] });
     await phone.send({ t: "inbox-read", id: page.items[0]!.id, through: true });
-    expect((await inbox("?filter=actions")).items).toMatchObject([{ summary: "Notification 42", read: false }]);
+    expect((await inbox()).items).toMatchObject([{ summary: "Notification 42", read: false }]);
   });
 
   it("pushes warnings even when read on arrival and skips the completion after a question", async () => {
@@ -1541,9 +1538,10 @@ describe("push", () => {
     await box.durable({ t: "notify", turn, text: "The deploy is stuck." });
     await box.durable({ t: "ask", turn, question: "Roll back?", options: [], multi: false });
     const needs = () => phone.events().findLast((e) => e.kind === "inbox")!.needs;
-    expect(needs()).toMatchObject([{ kind: "question" }, { kind: "notice" }]);
-    await focus(phone, "brew-site");
     expect(needs()).toMatchObject([{ kind: "question" }]);
+    expect((await inbox()).items).toMatchObject([{ kind: "question" }, { kind: "notice" }]);
+    await focus(phone, "brew-site");
+    expect((await inbox()).items).toMatchObject([{ kind: "question", read: true }]);
     await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
     await box.durable({ t: "notify", turn, text: "It moved again." });
     expect(needs()).toMatchObject([{ kind: "question" }]);
@@ -1594,10 +1592,10 @@ describe("push", () => {
     const seq = await box.durable(ask);
     await box.send({ ...ask, seq });
     await box.durable({ t: "notify", turn: t.turn, text: "PR #12 is ready for your review." });
-    const { items } = await inbox("?filter=actions");
+    const { items } = await inbox();
     expect(items).toMatchObject([{ kind: "notice" }, { kind: "question" }]);
     await phone.send({ t: "inbox-read", id: items[0]!.id, through: true });
-    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "question", read: true }]);
+    expect((await inbox()).items).toMatchObject([{ kind: "question", read: true }]);
     await vi.waitFor(() => expect(world.pushes).toHaveLength(2));
     expect(await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body))).toEqual([
       "Asks: Which market should I research?",
@@ -1614,7 +1612,7 @@ describe("push", () => {
     await vi.waitFor(() => expect(cards().at(-1)).toMatchObject({ id: `q:${t.turn}:${seq}`, state: "closed", outcome: "Answered" }));
     await vi.waitFor(() => expect(box.turns()).toHaveLength(2));
     expect(box.turns()[1]!.text).toBe("Taiwan");
-    expect((await inbox()).items).toMatchObject([{ kind: "notice" }]);
+    expect((await inbox()).items).toEqual([]);
   });
 
   it("pushes a question with the tab name and resolves it only in that tab", async () => {

@@ -72,6 +72,7 @@ describe("spawning", () => {
       type: "http",
       url: `http://127.0.0.1:4100/mcp/${S}`,
       headers: { Authorization: "Bearer ${BOX_CHAT_SECRET}" },
+      timeout: 900_000,
     });
     assert.deepEqual(JSON.parse(offered.argv[offered.argv.indexOf("--mcp-config") + 1]!).mcpServers.bucky, {
       type: "http",

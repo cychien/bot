@@ -36,7 +36,7 @@ import { Terminals } from "./terminal.ts";
 import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
 import { openReplyFile, turnContent } from "./attachments.ts";
-import { attachFile, sendFile } from "./artifacts.ts";
+import { attachFile, OpenedFiles } from "./artifacts.ts";
 import { freshFetch } from "./freshfetch.ts";
 import { type BuckyAnswer, type BusyReason, type DeskFrame, type HarnessId, type ModelOption, type SessionRef, type SetupReport, locale } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
@@ -226,6 +226,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     changed: () => queueMicrotask(reportBusy),
   });
   let resting: AbortController | null = null;
+  const openedFiles = new OpenedFiles(config);
   const rest = async () => {
     if (resting) return;
     resting = new AbortController();
@@ -236,7 +237,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (!signal.aborted) await gatewayAuth?.leave();
     if (retire) await endConnections(process.ppid, signal);
     resting = null;
-    link.sendOffer({ t: "rested", ...((await mayRestart(supervisor.pids())) ? { restartable: true } : {}) });
+    const restartable = await mayRestart(supervisor.pids());
+    link.sendOffer({ t: "rested", ...(restartable ? { restartable } : {}), files: await openedFiles.unchanged() });
   };
   const link: DeskLink = new DeskLink(config, journal, () => supervisor.sessions(), {
     trialReady: trial ? () => tell({ t: "ready" }) : undefined,
@@ -282,7 +284,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "land-stop") land.stop();
       else if (frame.t === "library") library.sync(frame.commit);
       else if (frame.t === "sync") settings.need(frame.rev);
-      else if (frame.t === "file") void track(sendFile(config, frame)).then((error) => error !== null && link.sendOffer({ t: "file", id: frame.id, error }));
+      else if (frame.t === "file") void track(openedFiles.send(frame)).then((error) => error !== null && link.sendOffer({ t: "file", id: frame.id, error }));
       else if (frame.t === "check") void track(checks.run(frame)).catch((error) => console.error(`box: check ${frame.id}:`, error));
       else if (frame.t === "setup") void checkSetup(frame.ability, { run: frame.run, target: frame.target });
       else if (frame.t === "worktree-remove") void track(worktrees.remove(frame.id));

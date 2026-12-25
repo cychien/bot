@@ -145,35 +145,42 @@ export interface InboxItem {
   bot: string;
   tab: string;
   title: string;
-  kind: "finished" | "routine" | "trigger" | "alert" | "question" | "review" | "pull" | "approval" | "connection" | "notice" | "error" | "native";
+  kind: "finished" | "routine" | "trigger" | "alert" | "question" | "review" | "pull" | "approval" | "connection" | "blocked" | "native" | "notice" | "error";
   summary: string;
   at: number;
   read: boolean;
 }
 
 const REQUESTS = ["question", "approval", "review", "connection"] as const;
-const WARNINGS = ["notice", "error", "native"] as const;
+const BLOCKERS = [...REQUESTS, "blocked", "native"] as const;
 
 const quoted = (kinds: readonly string[]) => kinds.map((kind) => `'${kind}'`).join(", ");
-export const WARNING_KINDS = quoted(WARNINGS);
 export const REQUEST_KINDS = quoted(REQUESTS);
-/** The messages that need the owner: a request until it is answered, a warning until it is read. */
-export const NEEDS_OWNER = `(inbox IN (${quoted(REQUESTS)}) OR (inbox IN (${WARNING_KINDS}) AND inbox_read = 0))`;
+/** The messages that say what a bot cannot go on without the owner for, each until it is resolved. */
+export const NEEDS_OWNER = `inbox IN (${quoted(BLOCKERS)})`;
+/** What the Inbox lists: what the owner has not seen, and what still needs them. */
+export const IN_INBOX = `inbox IS NOT NULL AND (inbox_read = 0 OR ${NEEDS_OWNER})`;
 
 /** One thing that needs the owner, as `NEEDS_OWNER` finds it. */
 export interface Need {
   id: number;
   bot: string;
   tab: string;
-  kind: (typeof REQUESTS)[number] | (typeof WARNINGS)[number];
+  kind: (typeof BLOCKERS)[number];
 }
 
-export function isWarning(kind: InboxItem["kind"]): boolean {
-  return (WARNINGS as readonly string[]).includes(kind);
+export function needsOwner(kind: InboxItem["kind"]): kind is Need["kind"] {
+  return (BLOCKERS as readonly string[]).includes(kind);
 }
 
-export function needsOwner({ kind, read }: Pick<InboxItem, "kind" | "read">): boolean {
-  return (REQUESTS as readonly string[]).includes(kind) || (isWarning(kind) && !read);
+/** Whether no card in the chat closes it, so the Inbox lets the owner dismiss it. */
+export function dismissible(kind: InboxItem["kind"]): boolean {
+  return needsOwner(kind) && !(REQUESTS as readonly string[]).includes(kind);
+}
+
+/** Whether its devices hear of it at once, under the owner's Needs you setting. */
+export function isUrgent(kind: InboxItem["kind"]): boolean {
+  return needsOwner(kind) || kind === "notice" || kind === "error";
 }
 
 /** What the owner's devices are notified of, and the devices: those that allowed it, and Macs with the app running. */
@@ -182,9 +189,6 @@ export interface NotificationSettings {
   finished: boolean;
   devices: { name: string; current: boolean }[];
 }
-
-/** Work done this long after the owner last asked for something is worth a push: they have likely turned to something else. */
-export const LONG_WORK_MS = 60_000;
 
 export const NOTIFICATIONS = ["needs", "finished"] as const;
 export type NotificationKind = (typeof NOTIFICATIONS)[number];
@@ -405,6 +409,7 @@ export type ClientFrame =
   /** The owner's bots use this computer no more. */
   | { t: "forget-computer"; id: string }
   | { t: "inbox-read"; id: number; through: boolean }
+  | { t: "inbox-dismiss"; id: number }
   /** `tab` null means the bot's main tab, as an older page sends it. */
   | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
   /** `clientId` names this Stop, for the messages it takes back. An older page sends none and gets none back. */
@@ -556,6 +561,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
     case "inbox-read":
       return frame.bot === undefined && typeof frame.id === "number" && Number.isSafeInteger(frame.id) && frame.id > 0 && typeof frame.through === "boolean"
         ? { t: "inbox-read", id: frame.id, through: frame.through } : null;
+    case "inbox-dismiss":
+      return typeof frame.id === "number" && Number.isSafeInteger(frame.id) && frame.id > 0 ? { t: "inbox-dismiss", id: frame.id } : null;
     case "timing": {
       const clientId = text(frame.clientId, 64);
       const timing = browserTiming(frame.timing);

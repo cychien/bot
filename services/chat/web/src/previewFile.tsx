@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import type { AttachmentRef } from "../../src/clientwire";
-import { attachmentUrl } from "./uploads";
+import { attachmentUrl, fileSize } from "./uploads";
 import { Spinner } from "./ui/spinner";
 
 export interface PreviewProps {
@@ -26,6 +26,20 @@ export function useFile<T>(file: AttachmentRef, read: (bytes: Uint8Array<ArrayBu
     return () => controller.abort();
   }, [file, read]);
   return value;
+}
+
+/** A file that takes a while to arrive from the bot's computer. */
+export function Arriving({ sent, size }: { sent: number; size: number }) {
+  const part = sent / size;
+  return (
+    <div className="m-auto w-65 p-6 text-center">
+      <p className="m-0 text-14 text-ink-2">Opening the file…</p>
+      <div role="progressbar" aria-label="Received" aria-valuenow={Math.round(part * 100)} className="mt-4 h-1 overflow-hidden rounded-full bg-subtle">
+        <div className="h-full origin-left rounded-full bg-hat transition-transform duration-1000 ease-linear motion-reduce:transition-none" style={{ transform: `scaleX(${part})` }} />
+      </div>
+      <p className="mt-2.5 mb-0 text-12 text-ink-3 tabular-nums">{fileSize(sent)} of {fileSize(size)}</p>
+    </div>
+  );
 }
 
 /** Shown only when a file takes long enough for the wait to be felt. */

@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { attachFile, sendFile } from "../src/artifacts.ts";
+import { attachFile, OpenedFiles } from "../src/artifacts.ts";
 import type { Page } from "../src/desktop/chrome.ts";
 import type { Way } from "../src/desktop/visits.ts";
 import { type OwnerFrame, OwnerTools, type Screen, TOOLS, answer } from "../src/owner.ts";
@@ -301,10 +301,11 @@ test("a file the owner opens from a link is sent as it is now, or the answer say
   const config = { desk: new URL("wss://desk.example/v1/box/connect"), botToken: "bot-token", project };
   const sent: { query: URLSearchParams; type: string | undefined; body: string | undefined }[] = [];
   let answer = () => Response.json({ key: "k", name: "n", size: Buffer.byteLength(sent.at(-1)!.body!) });
-  const open = (path: string) => sendFile(config, { id: "ask-1", path }, async (url, init) => {
+  const files = new OpenedFiles(config, async (url, init) => {
     sent.push({ query: new URL(String(url)).searchParams, type: new Headers(init?.headers).get("content-type") ?? undefined, body: init?.body?.toString() });
     return answer();
   });
+  const open = (path: string, id = "ask-1") => files.send({ id, path });
   try {
     await mkdir(join(project.dir, "notes"), { recursive: true });
     await writeFile(join(project.dir, "notes", "筆記.md"), "# 你好\n");
@@ -317,7 +318,7 @@ test("a file the owner opens from a link is sent as it is now, or the answer say
       ["ask-1", "筆記.md", "text/plain"], ["ask-1", "app.ts", "text/plain"], ["ask-1", "app.ts", "text/plain"], ["ask-1", "app.ts", "text/plain"], ["ask-1", "data.bin", undefined],
     ]);
     assert.equal(sent[1]!.query.get("id"), sent[2]!.query.get("id"));
-    assert.deepEqual(await Promise.all(["secret", "../secret", "notes", "gone.md", "gone.md:4"].map(open)), [
+    assert.deepEqual(await Promise.all(["secret", "../secret", "notes", "gone.md", "gone.md:4"].map((path) => open(path, path))), [
       "This file is outside the bot's workspace.", "This file is outside the bot's workspace.",
       "This link leads to a folder. Open the terminal to look inside it.",
       "There is no such file in the bot's workspace now.", "There is no such file in the bot's workspace now.",

@@ -20,6 +20,9 @@ export interface OwnerChannel {
 }
 
 export const SECRET_ENV = "BOX_CHAT_SECRET";
+/** How long a harness waits for one of the `chat` tools. A large file takes minutes to attach, and both give up after one
+ * unless told otherwise. */
+export const CHAT_TOOL_MS = 15 * 60_000;
 
 export const TOOLS = [
   {

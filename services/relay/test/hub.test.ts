@@ -154,19 +154,23 @@ describe("what chat hears about reviews", () => {
   const URL = (n: number) => `https://github.com/Cychien/Brew-Site/pull/${n}`;
 
   it("says a new review once, again only when its preview appears, and parks or asks GitHub about the ones that left", () => {
-    const landings = [read([{ number: 1, block: "held" }, { number: 2, block: "held" }, { number: 3, block: "parked" }, { number: 4, block: null }], [
+    const landings = [read([{ number: 1, block: "held" }, { number: 2, block: "held" }, { number: 3, block: "parked" }, { number: 4, block: null }, { number: 5, block: "parked" }, { number: 6, block: "held" }], [
       { number: 1, title: "One", preview: null },
       { number: 2, title: "Two", preview: "https://p2.example" },
       { number: 3, title: "Three", preview: null },
+      { number: 6, title: "Six", preview: null },
     ])];
-    const told = new Map<number, string | null>([[1, null], [2, null], [3, null], [4, null], [9, null]]);
+    const waits = { preview: null, parked: false };
+    const parked = { preview: null, parked: true };
+    const told = new Map([[1, waits], [2, waits], [3, waits], [4, waits], [5, parked], [6, parked], [8, parked], [9, waits]]);
     const delta = reviewDelta(REPO, told, landings);
     expect(delta.reviews).toEqual([
       { repo: "cychien/brew-site", number: 2, title: "Two", url: URL(2), preview: "https://p2.example", state: "held" },
+      { repo: "cychien/brew-site", number: 6, title: "Six", url: URL(6), preview: null, state: "held" },
       { repo: "cychien/brew-site", number: 3, title: "", url: URL(3), preview: null, state: "parked" },
     ]);
-    expect(delta.left).toEqual([9]);
-    expect(reviewDelta(REPO, new Map(), landings).reviews.map((r) => [r.number, r.state])).toEqual([[1, "held"], [2, "held"]]);
+    expect(delta.left).toEqual([8, 9]);
+    expect(reviewDelta(REPO, new Map(), landings).reviews.map((r) => [r.number, r.state])).toEqual([[1, "held"], [2, "held"], [6, "held"]]);
   });
 });
 

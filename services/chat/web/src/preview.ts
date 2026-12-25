@@ -1,3 +1,4 @@
+import { ATTACHMENT_MAX_BYTES } from "../../src/clientwire";
 import { extension, mediaType } from "../../src/fileTypes";
 
 const KINDS = {
@@ -28,7 +29,19 @@ const byMime = new Map<string, PreviewKind>([
   ["text/plain", "text"], ["text/javascript", "code"], ["application/xml", "code"],
 ]);
 
-export function previewKind({ name, mime = "" }: { name: string; mime?: string }): PreviewKind | undefined {
+/** The browser reads these piece by piece. Any other has to be whole in memory first. */
+const PIECEMEAL = new Set<PreviewKind>(["video", "audio", "pdf", "image"]);
+
+export function previewKind(file: { name: string; mime?: string; size?: number }): PreviewKind | undefined {
+  const kind = fileKind(file);
+  return kind && (PIECEMEAL.has(kind) || !isLarge(file)) ? kind : undefined;
+}
+
+export function isLarge({ size = 0 }: { size?: number }): boolean {
+  return size > ATTACHMENT_MAX_BYTES;
+}
+
+export function fileKind({ name, mime = "" }: { name: string; mime?: string }): PreviewKind | undefined {
   const media = mediaType(name, mime);
   if (media) return media.startsWith("video/") ? "video" : "audio";
   if (/^image\/(jpeg|png|gif|webp|avif|bmp|apng)$/.test(mime)) return "image";
