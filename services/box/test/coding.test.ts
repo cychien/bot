@@ -73,12 +73,13 @@ test("the installed package ships from both harnesses without changing the user'
   assert.match(readFileSync(join(pkg, "skills/blast-radius/SKILL.md"), "utf8"), /impact/);
   assert.deepEqual(calls, [["python3", "gh.py", "uninstall"]]);
 
-  const dir = join(home, "site");
+  const shared = join(home, "site");
+  let dir = shared;
   mkdirSync(dir);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, HOME: home } }).trim();
   const remote = join(home, "remote.git");
   git("init", "-q", "--bare", remote);
-  git("init", "-q", "-b", "topic");
+  git("init", "-q", "-b", "main");
   git("config", "user.name", "Test");
   git("config", "user.email", "test@example.com");
   git("remote", "add", "origin", "https://github.com/owner/site.git");
@@ -88,6 +89,8 @@ test("the installed package ships from both harnesses without changing the user'
   git("add", ".");
   git("commit", "-qm", "Base");
   git("push", "-q", "origin", "HEAD:main");
+  dir = join(home, "topic");
+  execFileSync("git", ["worktree", "add", "-q", "-b", "topic", dir], { cwd: shared });
   writeFileSync(join(dir, "fix.ts"), "export const value = 2;");
   git("add", ".");
   git("commit", "-qm", "Change");
@@ -151,8 +154,13 @@ test("the installed package ships from both harnesses without changing the user'
   assert.ok(address && typeof address === "object");
   const gateway = new URL("http://127.0.0.1:" + address.port);
   const env = { ...process.env, HOME: home, BOT_TOKEN: "bot", BOT_GATEWAY_URL: gateway.href };
-  const cli = async (...args: string[]) => JSON.parse((await promisify(execFile)(process.execPath, [join(pkg, "scripts/pull.ts"), "--title", "Change", "--body-file", description, ...args], { cwd: dir, env })).stdout);
+  const cli = async function (this: { cwd?: string; env?: object } | void, ...args: string[]) {
+    return JSON.parse((await promisify(execFile)(process.execPath, [join(pkg, "scripts/pull.ts"), "--title", "Change", "--body-file", description, ...args], { cwd: this?.cwd ?? dir, env: { ...env, ...this?.env } })).stdout);
+  };
   assert.equal((await cli()).state, "armed");
+  execFileSync("git", ["switch", "-qc", "loose"], { cwd: shared });
+  await assert.rejects(cli.call({ cwd: shared }), /is the repository's shared folder\. Call chat\.open_worktree with this repo and continue "loose"/);
+  execFileSync("git", ["switch", "-q", "main"], { cwd: shared });
   git("remote", "set-url", "origin", "bucky://github.com/owner/site.git");
   git("config", "--add", `url.${remote}.insteadOf`, "bucky://github.com/owner/site.git");
   assert.ok(body.includes("<!-- bucky:coding auto -->"));
@@ -221,7 +229,9 @@ test("the installed package ships from both harnesses without changing the user'
   git("add", ".");
   git("commit", "-qm", "Workflow");
   head = git("rev-parse", "HEAD");
-  assert.equal((await cli()).state, "review");
+  const proxied = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "test.proxy", GIT_CONFIG_VALUE_0: "bucky://github.com/" };
+  assert.equal((await cli.call({ env: proxied })).state, "review");
+  assert.equal(git("rev-parse", "origin/topic"), head, "a push through the proxy counts as pushed");
   assert.ok(body.includes("<!-- bucky:coding review -->"));
   body = "";
   git("push", "-q", "origin", "HEAD~1:refs/heads/parent");
@@ -238,9 +248,9 @@ test("the installed package ships from both harnesses without changing the user'
 
 test("a PR of a session the owner left with /auto skips their review setting, but not the repository's own", async t => {
   const home = mkdtempSync(join(tmpdir(), "coding-auto-"));
+  const shared = join(home, "shared");
   const dir = join(home, "site");
   const remote = join(home, "remote.git");
-  mkdirSync(dir);
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const commit = (file: string, text: string) => {
     mkdirSync(join(dir, file, ".."), { recursive: true });
@@ -249,8 +259,9 @@ test("a PR of a session the owner left with /auto skips their review setting, bu
     git("commit", "-qm", text);
     return git("rev-parse", "HEAD");
   };
-  git("init", "-q", "--bare", remote);
-  git("init", "-q", "-b", "topic");
+  execFileSync("git", ["init", "-q", "--bare", remote]);
+  execFileSync("git", ["init", "-q", "-b", "main", shared]);
+  execFileSync("git", ["-C", shared, "worktree", "add", "-q", "--orphan", "-b", "topic", dir]);
   git("remote", "add", "origin", `https://github.com/${repo}.git`);
   git("config", `url.${remote}.insteadOf`, `https://github.com/${repo}.git`);
   commit("page.ts", "one");

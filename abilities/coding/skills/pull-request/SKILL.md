@@ -4,7 +4,7 @@ When the owner invokes `/pull-request`, publish with auto-merge subject to their
 
 Check the [repository connection](../setup/SKILL.md) before publishing. Confirm the selected repo has `access: "write"` in `list_settings({"kind":"connector","key":"github"})`. If read-only, keep the work local and send the owner the returned `setupUrl` with instructions to choose **Can push** and save.
 
-Review the diff from the intended base and [verify](../verify/SKILL.md) the change. Commit only the intended work on a clean topic branch. Write a short Markdown description outside the checkout with the user impact, test evidence and any decision needed.
+Review the diff from the intended base and [verify](../verify/SKILL.md) the change. Commit only the intended work, in the worktree of this change. For work that sits in the repository's shared folder, commit it there on a topic branch and call `chat.open_worktree` with `continue` and that branch. Write a short Markdown description outside the checkout with the user impact, test evidence and any decision needed.
 
 For a draft or a PR without merge permission, push the topic branch to `bucky://github.com/OWNER/REPO.git` and use `python3 ~/.agents/abilities/coding/package/gh.py api repos/OWNER/REPO/pulls`. Check for an existing PR for that branch first. To create one, pass `-f head=BRANCH -f base=BASE -f title=TITLE -f body=DESCRIPTION` and, for a draft, `-F draft=true`. Return its link and stop.
 
@@ -16,7 +16,7 @@ For changes visible on screen, including text, layout or interactions, choose a 
 node ~/.agents/abilities/coding/package/scripts/pull.ts --title "Describe the change" --body-file /tmp/pr.md
 ```
 
-Use `--base BRANCH` to stack on another open Coding PR from this bot. Start the next branch at that parent's head. Each PR waits for its parent to merge before targeting the default branch. A closed, unmerged parent needs a decision.
+Use `--base BRANCH` to stack on another open Coding PR from this bot. Begin the next change with `chat.open_worktree` and that branch as `from`. Each PR waits for its parent to merge before targeting the default branch. A closed, unmerged parent needs a decision.
 
 The helper reads the owner's review preference, and skips it for work the owner handed over with [`/auto`](../auto/SKILL.md). Repository protections always apply. To revise, use the same branch, keep the page for a visual review and pass `--expected-head SHA` with the previous published commit. The helper pauses active auto-merge before pushing a revision.
 

@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { CONTRACT_PATH, landingPath, pagePath, parseApp, readApp, type TreeSource } from "../../../services/box/src/preview/app.ts";
 import { connect, entryUrl, type PreviewRuntime } from "../../../services/box/src/preview/runtime.ts";
+import { linkedGitDir } from "../../../services/box/src/worktrees/record.ts";
 
 export function spritePreview() {
   if (!existsSync("/srv/preview")) {
@@ -64,6 +65,13 @@ interface DraftOptions {
   stop?: boolean;
 }
 
+/** One link per change: the folder names it where the change has a worktree, and its branch does in a shared checkout. */
+function draftKey(folder: string) {
+  const git = (...args: string[]) => spawnSync("git", args, { cwd: folder, encoding: "utf8" }).stdout.trim();
+  const branch = linkedGitDir(git("rev-parse", "--show-toplevel")) ? "" : git("symbolic-ref", "-q", "HEAD");
+  return createHash("sha256").update(folder).update("\0").update(branch).digest("hex").slice(0, 12);
+}
+
 async function checkLink(url: string, head: string) {
   const origin = new URL(url).origin;
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -83,8 +91,7 @@ async function checkLink(url: string, head: string) {
 export async function preview(folder: string, options: DraftOptions, open: () => Pick<PreviewRuntime, "up" | "stopDraft"> = spritePreview) {
   const repoDir = realpathSync(folder);
   if (repoDir === "/" || repoDir === realpathSync(homedir())) throw new Error("Run preview in the app's folder.");
-  const branch = spawnSync("git", ["symbolic-ref", "-q", "HEAD"], { cwd: repoDir, encoding: "utf8" }).stdout.trim();
-  const draft = createHash("sha256").update(repoDir).update("\0").update(branch).digest("hex").slice(0, 12);
+  const draft = draftKey(repoDir);
   if (options.stop) {
     await open().stopDraft(draft);
     return { stopped: true };
@@ -99,14 +106,14 @@ export async function preview(folder: string, options: DraftOptions, open: () =>
     if (/\s/.test(path)) throw new Error("Encode spaces in --page.");
     const head = createHash("sha256").update(tree.head).update(JSON.stringify(target)).digest("hex").slice(0, 40);
     const source = { kind: "tree" as const, dir, head };
-    const link = (origin: string) => entryUrl(origin, target, path, "reviewer");
+    const page = entryUrl("", target, path, "reviewer");
     const live = await open().up({
-      repoDir, source, pr: null, draft, only: target.name, contract,
-      checkLink: origin => checkLink(link(origin), head),
+      repoDir, source, pr: null, draft, page, only: target.name, contract,
+      checkLink: link => checkLink(link, head),
     });
     if ("failed" in live) throw new Error(`Preview failed at ${live.failed.stage}: ${live.failed.summary}`);
     if (live.head !== head || !live.targets[0]?.public) throw new Error("No public preview of the current snapshot.");
-    return { url: link(new URL(live.url).origin), revision: head, waiting: live.targets[0].waiting };
+    return { url: new URL(page, live.url).href, revision: head, waiting: live.targets[0].waiting };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

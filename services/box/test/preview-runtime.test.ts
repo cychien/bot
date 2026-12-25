@@ -334,11 +334,16 @@ describe("working previews", () => {
     const world = new World();
     world.testValues.set(draft, { PRIVATE: "repository-value" });
     const runtime = world.runtime();
-    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft };
+    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft, page: "/settings" };
     const first = await runtime.up(request);
     assert.ok("targets" in first);
     assert.deepEqual(first.targets.map(t => [t.service, t.public, t.waiting]), [[service, true, ["PRIVATE"]]]);
+    const kept = () => [world.state.read(service)!.url, world.state.read(service)!.folder];
+    assert.deepEqual(kept(), [`${first.url}settings`, repoDir]);
+    await runtime.up({ ...request, page: "/demo?next=/prices" });
+    assert.deepEqual(kept(), [`${first.url}demo?next=/prices`, repoDir]);
     await runtime.up({ repoDir, source: request.source, pr: 7, only: "web", slug: "owner/site" });
+    assert.equal(world.state.list().find(({ state }) => state.pr === 7)?.state.folder, undefined);
     world.broken.add(B);
     const next = { ...request, source: world.source(B, text) };
     assert.ok("failed" in await runtime.up(next));
@@ -373,10 +378,20 @@ describe("working previews", () => {
     assert.equal(world.trees.size, 0);
   });
 
+  test("a draft whose link Fly will not change leaves nothing behind, however often it is tried", async () => {
+    const world = new World();
+    world.restricted = true;
+    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft, page: "/" };
+    for (const attempt of ["first", "second"]) {
+      await assert.rejects(world.runtime().up(request), /the gateway answered 502/);
+      assert.deepEqual([world.services, world.state.launch(service), fs.readdirSync(join(world.state.root, "ports")), world.trees.size], [{}, null, [], 0], attempt);
+    }
+  });
+
   test("stop and uninstall affect only the intended drafts and cannot create private or misnamed links", async () => {
     const world = new World();
     const runtime = world.runtime();
-    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft };
+    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft, page: "/" };
     assert.ok("failed" in await world.runtime(null).up(request));
     assert.ok("failed" in await runtime.up({ ...request, draft: "site-pr-7" }));
     await assert.rejects(runtime.up({ ...request, checkLink: async () => { throw new Error("unreachable"); } }), /unreachable/);
@@ -391,6 +406,33 @@ describe("working previews", () => {
     await runtime.collect(async () => false, true);
     assert.deepEqual(world.services, {});
   });
+});
+
+test("a preview outlives the release of the box that made it", async () => {
+  const world = new World();
+  const runtime = world.runtime();
+  const source = world.source(A, contract([{ name: "web" }]));
+  const pull = { repoDir: "/home/sprite/site", source, pr: 7, only: "web" };
+  await runtime.up({ ...pull, pr: null, draft: "123456abcdef", page: "/" });
+  await runtime.up(pull);
+  await runtime.up({ ...pull, pr: 8, slug: "owner/site" });
+  const names = ["draft-123456abcdef", "site-pr-7", "site-pr-8"];
+  const heads = () => names.map((name) => world.serving.get(world.services[name]!.endpoint.port));
+  const tend = () => runtime.collect(async () => false);
+  for (const name of names) {
+    world.services[name]!.process.argv[1] = "/an/older/release/jail.sh";
+    world.serving.delete(world.services[name]!.endpoint.port);
+  }
+  world.failStart = true;
+  await tend();
+  assert.deepEqual(heads(), [undefined, undefined, undefined]);
+  world.failStart = false;
+  await tend();
+  assert.deepEqual(heads(), [A, A, A]);
+  const running = names.map((name) => world.services[name]);
+  await tend();
+  assert.deepEqual(names.map((name) => world.services[name]!.process.argv[1]), [JAIL, JAIL, JAIL]);
+  assert.ok(names.every((name, i) => world.services[name] === running[i] && running[i]!.exposure === "public"), "none is registered twice");
 });
 
 describe("preview down and sweep", () => {

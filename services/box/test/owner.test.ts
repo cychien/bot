@@ -25,7 +25,7 @@ test("answers the MCP handshake and lists the chat tools", () => {
   });
   assert.equal(ask({ jsonrpc: "2.0", method: "notifications/initialized" }), null);
   const listed = ask({ jsonrpc: "2.0", id: 2, method: "tools/list" }) as { result: { tools: { name: string }[] } };
-  assert.deepEqual(listed.result.tools.map((t) => t.name), ["ask_user", "notify_user", "open_screen", "attach_file"]);
+  assert.deepEqual(listed.result.tools.map((t) => t.name), ["ask_user", "notify_user", "open_screen", "attach_file", "open_worktree"]);
   assert.deepEqual(ask({ jsonrpc: "2.0", id: 3, method: "resources/list" }), { jsonrpc: "2.0", id: 3, error: { code: -32601, message: "No method resources/list." } });
 });
 
@@ -84,6 +84,17 @@ test("notify_user sends a note and lets the bot go on; a bad call or no running 
   const result = (idle.ask({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "notify_user", arguments: { message: "hi" } } }) as { result: { isError: boolean } }).result;
   assert.equal(result.isError, true);
   assert.deepEqual(idle.frames, []);
+});
+
+test("open_worktree is answered for the chat that asks, in the owner's terminal too, where no turn runs", async () => {
+  const asked: unknown[] = [];
+  const open = (made: { ok: boolean; text: string } | undefined, args: object) =>
+    answer({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "open_worktree", arguments: args } }, S, () => null, () => {}, undefined, undefined, false,
+      made && (async (session, given) => (asked.push([session, given]), made)));
+  assert.deepEqual(await open({ ok: true, text: "Make this change in x." }, { repo: "shop", name: "red" }), { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "Make this change in x." }] } });
+  assert.deepEqual(await open({ ok: false, text: "No." }, {}), { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "No." }], isError: true } });
+  assert.deepEqual(asked, [[S, { repo: "shop", name: "red" }], [S, {}]]);
+  assert.match(JSON.stringify(await open(undefined, {})), /no worktrees/);
 });
 
 test("the server answers only a session path with the secret, on localhost", async () => {

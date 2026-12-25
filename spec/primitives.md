@@ -191,6 +191,10 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 在 Chat turn 內，agent 可用 `bucky.read_conversation` 查這個 session 的紀錄。無參數時按畫面順序由新到舊回傳，將 `next` 傳入 `cursor` 取下一頁。同一筆長訊息按 `offset` 接續。屬於某段對話的 routine 執行時，讀到的是那段對話。用 `file` 傳入清單中的 ID，Box 會在 workspace 另存一份原始檔。不同 tab 共用 bot 的檔案系統。此工具只在當前 session 查找資料，無法隔離 agent 透過其他工具讀寫的 workspace 檔案。
 
+### 同時改同一個 repo
+
+同一個 bot 的對話可以同時改同一個 repo，每個對話在自己的 git worktree 裡工作，有自己的 branch、port 和 preview 連結。對話之間完全平等，任何一個都能接手另一個留下的工作。Agent 在第一次修改前呼叫 `chat.open_worktree`，Codex 和 Claude Code 共用這個工具。Owner 在輸入框上方看到這個對話的 branch，在 Bot info 看到所有 worktree 並可以刪除。做法、清理規則和限制見 [Worktrees](./worktrees.md)。
+
 ## 機器畫面與接手操作
 
 每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open screen 觀看和操作。網站擋下 headless browser、需要桌面程式，或沒有連線和 API 可用而必須登入時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。

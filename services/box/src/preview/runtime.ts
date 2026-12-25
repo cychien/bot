@@ -31,7 +31,8 @@ export type UpRequest = {
   source: TreeSource;
 } & (
   | { pr: number; slug?: string; only: string | null }
-  | { pr: null; draft: string; slug?: never; only: string; checkLink?: (origin: string) => Promise<void> }
+  /** `page` is where a draft's link goes, through a sign-in route where the app has one. */
+  | { pr: null; draft: string; page: string; slug?: never; only: string; checkLink?: (link: string) => Promise<void> }
 );
 
 export interface Probe {
@@ -176,6 +177,7 @@ export class PreviewRuntime {
     if (have.some(h => h.state.slug && h.state.slug.toLowerCase() !== request.slug?.toLowerCase())) {
       return failed("contract", null, "A different repository already owns this preview URL.");
     }
+    const linkOf = (answer: UpTarget) => (request.pr === null ? new URL(request.page, answer.url).href : answer.url);
     const plan = upPlan(names, have, head);
     const testValues = request.pr === null ? new Map<string, string>() : readTestValues(join(this.deps.testValuesDir, `${repo}.json`));
     const releases = chosen.map((c) => c.service).sort().map((service) => this.deps.state.lock(service));
@@ -197,7 +199,7 @@ export class PreviewRuntime {
       }
       try {
         if (this.deps.platform.canExpose) for (const { answer } of ready) await this.deps.platform.expose(answer.service as ServiceName);
-        if (request.pr === null) await request.checkLink?.(new URL(ready[0]!.answer.url).origin);
+        if (request.pr === null) await request.checkLink?.(linkOf(ready[0]!.answer));
       } catch (error) {
         for (const r of ready) if (r.started) await this.putBack(r.answer.service as ServiceName, r.started.previous, r.started.port);
         throw error;
@@ -207,12 +209,12 @@ export class PreviewRuntime {
         if (!started) {
           if (request.pr === null) {
             const current = this.deps.state.read(service)!;
-            this.deps.state.write(service, { ...current, booted_at: new Date(this.deps.now()).toISOString() });
+            this.deps.state.write(service, { ...current, url: linkOf(answer), folder: request.repoDir, booted_at: new Date(this.deps.now()).toISOString() });
           }
           continue;
         }
         await this.task({ v: SPEC_VERSION, kind: "switch", service, head });
-        this.deps.state.write(service, { repo, slug: request.slug, pr: request.pr, target: answer.name, head, port: started.port, url: answer.url, booted_at: new Date(this.deps.now()).toISOString() });
+        this.deps.state.write(service, { repo, slug: request.slug, pr: request.pr, target: answer.name, head, port: started.port, url: linkOf(answer), booted_at: new Date(this.deps.now()).toISOString(), ...(request.pr === null ? { folder: request.repoDir } : {}) });
       }
       if (request.only === null) for (const service of plan.drop) await this.takeDown(service);
       const targets = ready.map((r) => r.answer);
@@ -273,9 +275,12 @@ export class PreviewRuntime {
       await this.deps.platform.start(service, this.deps.jail.serviceArgv(service, port), port);
       return;
     }
-    await this.close(service);
-    await this.task({ v: SPEC_VERSION, kind: "remove", service });
-    this.deps.state.remove(service);
+    try {
+      await this.close(service);
+    } finally {
+      await this.task({ v: SPEC_VERSION, kind: "remove", service });
+      this.deps.state.remove(service);
+    }
   }
 
   /** Private first, because the public setting stays with the name. Where the platform refuses that, the service goes all
@@ -427,22 +432,31 @@ export class PreviewRuntime {
     if (state?.pr === null) await this.takeDown(service, state);
   }
 
+  /** Takes down the previews that are over, and keeps the others across releases of the box. */
   async collect(closed: (slug: string, number: number) => Promise<boolean>, removeDrafts = false) {
     const pulls = new Map<string, Promise<boolean>>();
+    const isOver = async ({ pr, slug, booted_at }: PreviewState) => {
+      if (pr === null) return removeDrafts || this.deps.now() - Date.parse(booted_at) >= DRAFT_LIFETIME_MS;
+      if (!slug) return false;
+      const key = `${slug}#${pr}`;
+      if (!pulls.has(key)) pulls.set(key, closed(slug, pr));
+      return pulls.get(key)!;
+    };
+    const registered = await this.deps.platform.list();
     for (const { service, state } of this.deps.state.list()) {
-      const key = state.pr === null ? service : `${state.slug}#${state.pr}`;
       try {
-        if (state.pr === null) {
-          if (removeDrafts || this.deps.now() - Date.parse(state.booted_at) >= DRAFT_LIFETIME_MS) await this.takeDown(service, state);
-          continue;
-        }
-        if (!state.slug) continue;
-        if (!pulls.has(key)) pulls.set(key, closed(state.slug, state.pr));
-        if (await pulls.get(key)) await this.takeDown(service, state);
+        if (await isOver(state)) await this.takeDown(service, state);
+        else await this.renew(service, state.port, registered);
       } catch (error) {
-        console.error(`Preview cleanup for ${key} will retry:`, (error as Error).message);
+        console.error(`Preview cleanup for ${service} will retry:`, (error as Error).message);
       }
     }
+  }
+
+  /** The script that a service runs goes with the release that registered it. */
+  private async renew(service: ServiceName, port: number, registered: readonly Registered[]): Promise<void> {
+    const have = registered.find((r) => r.name === service);
+    if (have && !this.deps.jail.isService(have.argv)) await this.deps.platform.start(service, this.deps.jail.serviceArgv(service, port), port);
   }
 
   async status(): Promise<StatusOk> {

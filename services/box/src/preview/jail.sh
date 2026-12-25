@@ -25,7 +25,9 @@ exec 3<"$spec"
 exec unshare --mount --pid --fork --mount-proc --propagation private sh -c '
   here=$1; port=$2; node_bin=$3; mount_at=$4
   mount -t tmpfs -o size=1m,mode=755 none /.sprite || exit 70
-  mount --bind "$here" "$mount_at" && mount -o remount,bind,ro "$mount_at" || exit 70
+  # A copy, because a release keeps its files to their owner and the jail runs as another user.
+  mount -t tmpfs -o size=4m,mode=755 none "$mount_at" && cp "$here"/*.ts "$mount_at" || exit 70
+  chmod 444 "$mount_at"/* && mount -o remount,ro "$mount_at" || exit 70
   mount -t tmpfs -o size=1m none /home/sprite || exit 70
   mount -t tmpfs -o size=1m none /root || exit 70
   for shared in /tmp /var/tmp /dev/shm; do mount -t tmpfs -o size=512m,mode=1777 none "$shared" || exit 70; done

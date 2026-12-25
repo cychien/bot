@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { FRESH_READING, INITIALIZE_LINE, INTERRUPT_LINE, LIMIT, SEND_NOW_LINE, type Reading, type StreamMessage, childEnv, choiceArgs, choiceLines, controlLine, inTerminal, limitResetsAt, mcpConfig, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
 import { SECRET_ENV } from "../owner.ts";
 import { botHome, claudeArgs } from "../home.ts";
-import { claudeMessages, claudeModel, claudeProjectDir, readText } from "./transcripts.ts";
+import { claudeMessages, claudeModel, claudeTranscript, readText } from "./transcripts.ts";
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
@@ -72,9 +72,8 @@ export class ClaudeHarness implements Harness {
     return claudeMessages(readText(this.transcriptFile(native)));
   }
 
-  transcriptFile(native: string): string {
-    const configDir = this.env.CLAUDE_CONFIG_DIR ?? join(this.env.HOME ?? homedir(), ".claude");
-    return join(claudeProjectDir(configDir, this.config.project.dir), `${native}.jsonl`);
+  transcriptFile(native: string): string | null {
+    return claudeTranscript(this.env.CLAUDE_CONFIG_DIR ?? join(this.env.HOME ?? homedir(), ".claude"), native);
   }
 
   modelIn(text: string): string | null {

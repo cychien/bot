@@ -2,7 +2,7 @@
 
 Before coding, turn the user's goal into a concrete journey with starting data, an action and an observable result. Pick a case that should be rejected or remain unchanged. Trace a similar feature from its entry point to the source of truth. Use [architecture](../architect/SKILL.md) to settle uncertain ownership, compatibility or performance decisions.
 
-Build the smallest useful path end to end. Validate external inputs at the boundary and enforce permissions where the action happens. Follow local error conventions. Could a slow response, empty result or retry leave someone stuck?
+Open the change's own worktree with `chat.open_worktree`. Build the smallest useful path end to end. Validate external inputs at the boundary and enforce permissions where the action happens. Follow local error conventions. Could a slow response, empty result or retry leave someone stuck?
 
 Share a rule when its callers should change together. Similar code can stay separate when the rules evolve independently. Use names to show intent and comments for constraints the code can't explain.
 

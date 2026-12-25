@@ -3,7 +3,7 @@
 import type { BusyReason } from "../../chat/src/wire.ts";
 
 export interface Doing {
-  /** A session has a turn in flight or waiting, or a background task still running. */
+  /** A session has a turn in flight or waiting, a background task still running, or worktrees being looked after. */
   session: boolean;
   land: boolean;
   library: boolean;

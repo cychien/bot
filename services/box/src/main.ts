@@ -23,7 +23,7 @@ import { botHome } from "./home.ts";
 import { Setup, type SetupAsk, setupSummary } from "./setup.ts";
 import { LibrarySync, LibraryWatch } from "./library.ts";
 import { ConfigSync, configUrl, installedAbilities, syncPaths } from "./sync.ts";
-import { cleanPreviews, pullClosed } from "./preview/cleanup.ts";
+import { cleanPreviews, newestPull, pullClosed } from "./preview/cleanup.ts";
 import { previewMain } from "./preview/cli.ts";
 
 async function readStdin(): Promise<string> {
@@ -50,6 +50,9 @@ import { CDP_PORT, Desktop, drivenNow } from "./desktop/desktop.ts";
 import { Detours } from "./desktop/detours.ts";
 import { Screens } from "./desktop/screens.ts";
 import { Visits } from "./desktop/visits.ts";
+import { gitOf } from "./worktrees/git.ts";
+import { machine } from "./worktrees/machine.ts";
+import { Worktrees } from "./worktrees/worktrees.ts";
 
 export const TICK_MS = 1000;
 /** Nothing heard for this long, though it ticks, means the Sprite was paused: backoff and connections are stale. */
@@ -104,6 +107,21 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "OTEL_EXPORTER_OTLP_LOGS_HEADERS"]) delete env[name];
   }
   env = { ...env, ...desktop.surroundings() };
+  /** What a program needs to reach the gateway and, through it, the bot's repositories. */
+  const signedIn = async (): Promise<NodeJS.ProcessEnv> => {
+    await gatewayAuth?.ready();
+    return { ...env, BOT_GATEWAY_URL: client.gateway.href.replace(/\/$/, ""), BOT_TOKEN: client.botToken, ...gatewayAuth?.current()?.git };
+  };
+  const agents = join(home, ".agents");
+  const worktrees = new Worktrees({
+    work: config.project.dir,
+    git: gitOf(env, signedIn),
+    working: (session) => supervisor.working(session),
+    pull: (slug, branch) => newestPull(client.gateway, client.botToken, slug, branch),
+    report: (list, removal) => link.sendOffer({ t: "worktrees", list, ...(removal === undefined ? {} : { removal }) }),
+    changed: () => queueMicrotask(reportBusy),
+    ...machine(agents, config.spriteEnv, env),
+  });
   const supervisor: Supervisor = new Supervisor(
     client,
     journal,
@@ -119,6 +137,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       },
       reseed: (turn) => link.sendOffer({ t: "reseed", turn }),
       stalled: () => reportStalls(),
+      workspace: (session, seeded) => worktrees.note(session, seeded),
+      settled: (session) => void track(worktrees.settled(session)),
     },
     undefined,
     undefined,
@@ -201,10 +221,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   visits.waiting = (site) => screens.waits(site);
   const checks = new Checks({
     cwd: config.project.dir,
-    env: async () => {
-      await gatewayAuth?.ready();
-      return { ...env, BOT_GATEWAY_URL: client.gateway.href.replace(/\/$/, ""), BOT_TOKEN: client.botToken, ...gatewayAuth?.current()?.git };
-    },
+    env: signedIn,
     answer: (answer) => link.sendOffer(answer),
     changed: () => queueMicrotask(reportBusy),
   });
@@ -268,6 +285,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       else if (frame.t === "file") void track(sendFile(config, frame)).then((error) => error !== null && link.sendOffer({ t: "file", id: frame.id, error }));
       else if (frame.t === "check") void track(checks.run(frame)).catch((error) => console.error(`box: check ${frame.id}:`, error));
       else if (frame.t === "setup") void checkSetup(frame.ability, { run: frame.run, target: frame.target });
+      else if (frame.t === "worktree-remove") void track(worktrees.remove(frame.id));
       else if (frame.t === "welcome") {
         rangAt = Date.now();
         tell({ t: "online" });
@@ -283,6 +301,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       terminals.opened();
       for (const [harness, list] of models) link.sendOffer({ t: "models", models: list, harness });
       reportStalls();
+      void worktrees.tell(true);
     },
     closed: () => resting?.abort(),
   });
@@ -362,6 +381,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       asked: () => desktop.asked(),
     },
     (session) => supervisor.unattended(session),
+    (session, args) => track(worktrees.open(session, args)),
   );
   ownerChannel = await owner.listen();
   supervisor.offer(ownerChannel);
@@ -423,7 +443,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   }
   if (retire) process.on("message", command);
   function reportBusy(): boolean {
-    const why = busyWhy({ session: supervisor.busy() || terminals.busy() || screens.busy(), land: land.busy(), library: library.busy(), settings: settings.busy(), check: checks.busy() });
+    const why = busyWhy({ session: supervisor.busy() || terminals.busy() || screens.busy() || worktrees.busy(), land: land.busy(), library: library.busy(), settings: settings.busy(), check: checks.busy() });
     if (!sameWhy(toldWhy, why) && link.sendOffer({ t: "busy", why })) toldWhy = why;
     return why.length > 0;
   }
@@ -437,8 +457,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (!trial && !cleaning && now >= nextCleanup) {
       cleaning = true;
       nextCleanup = now + 60_000;
-      void track(cleanPreviews(join(home, ".agents"), (slug, pr) => pullClosed(client.gateway, client.botToken, slug, pr), false, env))
+      void track(cleanPreviews(agents, (slug, pr) => pullClosed(client.gateway, client.botToken, slug, pr), false, env))
         .catch(error => console.error("box: preview cleanup:", error))
+        .then(() => worktrees.tell())
         .finally(() => { cleaning = false; });
     }
     supervisor.reap();

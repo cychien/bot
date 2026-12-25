@@ -1,8 +1,12 @@
 // What runs on the machine, read from Linux as it writes it.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
-import { type Program, programFiles, programOf, restartable } from "../src/processes.ts";
+import { endProgramsIn, type Program, programFiles, programOf, programsIn, restartable } from "../src/processes.ts";
 
 describe("a restart of the machine", () => {
   const system: Program[] = [{ pid: 1, parent: 0, user: 0, startedAt: 54 }, { pid: 29, parent: 1, user: 997, startedAt: 124 }];
@@ -39,4 +43,29 @@ test("a program is told from the kernel's threads and from one that has ended, w
 
 test("the files of the programs that run are told once each", { skip: !existsSync("/proc/self/exe") }, async () => {
   assert.equal((await programFiles()).filter((file) => file === process.execPath).length, 1);
+});
+
+test("a program belongs to a folder it runs in, unless it runs another elsewhere in the workspace", () => {
+  const place = (pid: number, parent: number, cwd: string) => ({ pid, parent, cwd });
+  const shell = [place(10, 1, "/w/fix"), place(11, 10, "/w/fix/apps/web")];
+  const tmux = [place(20, 1, "/w/fix"), place(21, 20, "/w/fix"), place(22, 20, "/w"), place(23, 22, "/w/fix-2")];
+  const chrome = [place(30, 1, "/w/fix"), place(31, 30, "/proc/7/fdinfo (deleted)"), place(32, 30, "/tmp/profile"), place(33, 30, "")];
+  assert.deepEqual(programsIn("/w/fix", "/w", [...shell, ...tmux, ...chrome, place(40, 1, "/w/fix-2")]), [10, 11, 21, 30]);
+});
+
+test("the programs of a folder end, one that ignores the request too, and those of a folder named alike or that also serve it go on", { skip: !existsSync("/proc/self/cwd") }, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "programs-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const run = async (folder: string, script: string) => {
+    mkdirSync(join(root, folder), { recursive: true });
+    const child = spawn("bash", ["-c", `${script} echo up; while :; do sleep 0.05; done`], { cwd: join(root, folder), stdio: ["ignore", "pipe", "ignore"] });
+    t.after(() => child.kill("SIGKILL"));
+    await once(child.stdout, "data");
+    return child;
+  };
+  const [server, deaf, other] = await Promise.all([run("fix/apps/web", ""), run("fix", "trap '' TERM;"), run("fix-2", "")]);
+  const shared = await run("fix", "(cd ../fix-2 && exec sleep 5) & sleep 0.1;");
+  await endProgramsIn(join(root, "fix"), root);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([server, deaf, other, shared].map((child) => child.signalCode), ["SIGTERM", "SIGKILL", null, null]);
 });

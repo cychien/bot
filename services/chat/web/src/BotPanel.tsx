@@ -32,6 +32,7 @@ import { useNarrow } from "./ui/media";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
 import { BarButton } from "./ui/page";
 import { CHIP, Expandable, Group, Hint, Problem } from "./ui/panel";
+import { Worktrees } from "./Worktrees";
 
 const SECTIONS = [
   { id: "about", label: "About" },
@@ -65,15 +66,18 @@ export interface BotPanelProps {
   bot: BotView;
   /** Moves whenever the bot's settings change, so they are read again. */
   seq: number | undefined;
-  working: boolean;
+  /** Its sessions at work now. */
+  working: ReadonlySet<string>;
   offline: boolean;
   /** Beside the chat; otherwise it is the whole screen and leads back to the chat. */
   wide: boolean;
   onBack: () => void;
   onOpenSession: (tab: TabView) => void;
+  onOpenTab: (tab: string) => void;
   onHarness: (harness: HarnessId) => boolean;
   /** A new picture as a data URL, or null to remove it. */
   onAvatar: (image: string | null) => boolean;
+  onDeleteWorktree: (id: string) => void;
   onDelete: () => void;
 }
 
@@ -215,7 +219,7 @@ const profileOf = (bot: BotView, info: Settings | null) => info?.items.find((i) 
 function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
   const { bot, working, offline, info, onHarness } = props;
   const narrow = useNarrow();
-  const activeSeconds = useActiveSeconds(bot.id, bot.online, working);
+  const activeSeconds = useActiveSeconds(bot.id, bot.online, working.size > 0);
   const role = profileOf(bot, info).job.trim();
   const missing = bot.state === "ready" && !bot.harnesses.includes(bot.harness);
   const computer = PROVIDERS[bot.provider];
@@ -272,6 +276,8 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
           <span className={CHIP}>empty</span>
         )}
       </Group>
+
+      {bot.worktrees && <Worktrees list={bot.worktrees} working={working} offline={offline} onOpen={props.onOpenTab} onDelete={props.onDeleteWorktree} />}
 
       {(info.history.length > 0 || !!info.activity?.length) && (
         <Group title="Activity" compact>
