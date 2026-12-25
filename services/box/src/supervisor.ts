@@ -17,7 +17,7 @@ import { withHandoff } from "./harness/handoff.ts";
 import { withInformation } from "./harness/information.ts";
 import { route } from "./harness/route.ts";
 import { homedir } from "node:os";
-import { type BotHome, botHome, sessionInstructions, withCurrentSettings } from "./home.ts";
+import { type BotHome, botHome, sessionInstructions, withCurrentSettings, withWorkspace } from "./home.ts";
 import { withSkillCommand } from "./manual.ts";
 import { largeOf, readAhead } from "./readahead.ts";
 import { TurnReply } from "./reply.ts";
@@ -34,6 +34,11 @@ export interface Outbound {
   reseed?(turn: TurnId): void;
   /** `stalls` says something else than before. */
   stalled?(): void;
+  /** What a harness must know of the workspace before a turn of `session`, or null. `seeded`: it begins from the Desk's
+   * log of the conversation. */
+  workspace?(session: SessionId, seeded: boolean): string | null;
+  /** `session` came to the end of a turn, or out of the owner's terminal. */
+  settled?(session: SessionId): void;
 }
 
 /** A turn from the Desk, with its attachments already turned into content blocks when it had any. */
@@ -251,6 +256,7 @@ export class Supervisor implements ModelWatch {
 
   release(session: SessionId): void {
     this.held.delete(session);
+    this.out.settled?.(session);
   }
 
   /** The owner closed the session's tab: its process gives its memory back, now or once its work is done. */
@@ -315,6 +321,12 @@ export class Supervisor implements ModelWatch {
   /** The turn `session`'s process is on, or null. */
   inflight(session: SessionId): TurnId | null {
     return this.hot.get(session)?.inflight ?? null;
+  }
+
+  /** Whether `session` is at work: on a turn, on what a turn left running, or in the owner's terminal. */
+  working(session: SessionId): boolean {
+    const hot = this.hot.get(session);
+    return this.held.has(session) || (!!hot && this.occupied(hot));
   }
 
   /** Whether the owner left what `session` works on to the bot. */
@@ -385,8 +397,11 @@ export class Supervisor implements ModelWatch {
   /** Whether the Sprite must stay awake: a turn is in flight, the Desk's or one the harness started itself, or a
    * background task still makes progress. */
   busy(): boolean {
-    const stuckMs = this.config.hold.stuckS * 1000;
-    return [...this.hot.values()].some((h) => h.inflight !== null || h.waiting.length > 0 || h.process.background(stuckMs).holds);
+    return [...this.hot.values()].some((hot) => this.occupied(hot));
+  }
+
+  private occupied(hot: Hot): boolean {
+    return hot.inflight !== null || hot.waiting.length > 0 || hot.process.background(this.config.hold.stuckS * 1000).holds;
   }
 
   /** Whether a process still starts: a turn sent to it now waits for that. */
@@ -508,9 +523,13 @@ export class Supervisor implements ModelWatch {
     const message = frame.content ?? frame.text;
     const content = frame.turn.startsWith("c:") ? withSkillCommand(message, this.home, hot.process.harness) : message;
     let input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
-    if (hot.settings && !(typeof input === "string" && input.startsWith("/"))) {
-      hot.settings.turn = frame.turn;
-      if (hot.settings.update) input = withCurrentSettings(input, hot.settings.update);
+    if (!(typeof input === "string" && input.startsWith("/"))) {
+      const workspace = this.out.workspace?.(hot.session, frame.handoff?.kind === "seed");
+      if (workspace) input = withWorkspace(input, workspace);
+      if (hot.settings) {
+        hot.settings.turn = frame.turn;
+        if (hot.settings.update) input = withCurrentSettings(input, hot.settings.update);
+      }
     }
     hot.process.send({ turn: frame.turn, content: input, choice: frame.choice ?? null });
   }
@@ -613,6 +632,7 @@ export class Supervisor implements ModelWatch {
     } else this.out.emit(finished);
     hot.timing = undefined;
     hot.inflight = null;
+    this.out.settled?.(hot.session);
     if (hot.gone || hot.ending !== null) return;
     const next = hot.waiting[0];
     if (next && ((hot.stale && !hot.process.background(this.config.hold.stuckS * 1000).working) || (next.session.harness ?? "claude") !== hot.process.harness)) this.switchAway(hot);

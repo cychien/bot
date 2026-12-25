@@ -6,7 +6,7 @@ import type { UserBlock } from "../attachments.ts";
 const FENCE = "conversation-so-far";
 
 function lead(handoff: Handoff): string {
-  if (handoff.beside) return "This run belongs to a chat between you and the owner. This is how that chat ends, oldest first.";
+  if (handoff.beside) return "This run belongs to a chat between you and the owner. This is how that chat ends, oldest first. A worktree it names is that chat's until you ask chat.open_worktree for it.";
   if (handoff.references) return "Here are earlier file and question references from this conversation, followed by any new messages. Use bucky.read_conversation for the original files and full history.";
   if (handoff.kind === "seed") return "You are picking up a conversation already under way. This is what was said in it, oldest first.";
   return "Since your last reply this conversation went on without you. This is what was said, oldest first.";

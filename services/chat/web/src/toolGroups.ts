@@ -63,6 +63,7 @@ export function activeLabel(tool: Tool): string {
     case "bucky.change_setting": return "Updating settings";
     case "bucky.read_conversation": return "Reviewing this chat";
     case "bucky.search_context": return "Looking up saved information";
+    case "chat.open_worktree": return "Opening a worktree";
     case "WebFetch": return `Reading ${tool.summary || "a page"}`;
     case "Bash": return "Running a command";
     case "Agent": return "Running an agent";
@@ -137,6 +138,8 @@ function say(key: string, n: number): string {
       return "Turned on the screen";
     case "chat.attach_file":
       return `Attached ${plural(n, "file")}`;
+    case "chat.open_worktree":
+      return `Opened ${n === 1 ? "a worktree" : `${n} worktrees`}`;
     default:
       return n === 1 ? `Used ${key}` : `Used ${key} ${n} times`;
   }

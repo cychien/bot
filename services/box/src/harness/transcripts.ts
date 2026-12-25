@@ -10,6 +10,25 @@ export function claudeProjectDir(configDir: string, cwd: string): string {
   return join(configDir, "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
 }
 
+/** A Claude Code session's transcript, in the folder it was last written to; null when none. The file moves with a session
+ * that enters or leaves a worktree by Claude Code's own tool, so it is found by the session's id. */
+export function claudeTranscript(configDir: string, session: string): string | null {
+  const projects = join(configDir, "projects");
+  let newest: { path: string; at: number } | null = null;
+  let folders: string[];
+  try {
+    folders = readdirSync(projects, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  } catch {
+    return null;
+  }
+  for (const folder of folders) {
+    const path = join(projects, folder, `${session}.jsonl`);
+    const at = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+    if (at !== undefined && (newest === null || at > newest.at)) newest = { path, at };
+  }
+  return newest?.path ?? null;
+}
+
 /** A Codex thread's rollout file, found under sessions/YYYY/MM/DD by the thread id it ends with; null when none. */
 export function codexRollout(codexHome: string, thread: string): string | null {
   const suffix = `-${thread}.jsonl`;

@@ -22,6 +22,8 @@ export interface PreviewState {
   port: number;
   url: string;
   booted_at: string;
+  /** The app's folder that a draft shows. */
+  folder?: string;
 }
 
 export class StateError extends Error {}

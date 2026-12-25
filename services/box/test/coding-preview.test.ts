@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -53,7 +53,7 @@ test("a draft link shows work on disk without changing Git or shipping local fil
       content = ["index.html", "added.html"].map(file => readFileSync(join(exported, file), "utf8")).join(" ");
       revision = request.source.head;
       drafts.add(request.draft);
-      await request.checkLink!(new URL(url).origin);
+      await request.checkLink!(new URL(request.page, url).href);
       return { url, head: revision, ready_ms: 1, targets: [{ name: "web", service: "draft-" + request.draft, url, public: true, waiting: [] }] };
     },
     async stopDraft(key: string) { assert.ok(drafts.delete(key)); },
@@ -78,6 +78,28 @@ test("a draft link shows work on disk without changing Git or shipping local fil
   assert.equal(drafts.size, 1);
   await preview(app, { stop: true }, open);
   assert.equal(drafts.size, 0);
+});
+
+test("a worktree has one link through a renamed branch, and a shared checkout one for each branch", async t => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "draft-keys-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const shared = join(root, "site");
+  const own = join(root, "own");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" });
+  git(root, "init", "-q", "-b", "main", shared);
+  git(shared, "commit", "-q", "--allow-empty", "-m", "first");
+  git(shared, "worktree", "add", "-q", "-b", "red", own);
+  const keyOf = async (folder: string) => {
+    let key = "";
+    await preview(folder, { stop: true }, () => ({ up: () => assert.fail(), stopDraft: async (draft: string) => void (key = draft) }));
+    return key;
+  };
+  const [inShared, inOwn] = [await keyOf(shared), await keyOf(own)];
+  git(shared, "switch", "-qc", "other");
+  git(own, "branch", "-m", "crimson");
+  assert.notEqual(await keyOf(shared), inShared);
+  assert.equal(await keyOf(own), inOwn);
+  assert.notEqual(inOwn, inShared);
 });
 
 test("a standalone folder supports a custom command and a failed draft does not leak a snapshot or link", async t => {

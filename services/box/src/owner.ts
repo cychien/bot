@@ -1,10 +1,11 @@
 // The bot's own way to reach the owner: an MCP server named `chat` on localhost, offered to every Claude Code session
 // the box starts. `ask_user` puts a question card in the owner's chat and `notify_user` a note, each with a push; both
 // are durable frames to the Desk, tied to the session's running turn. Claude Code in print mode has no AskUserQuestion,
-// so this is how a bot asks. `open_screen` turns on the screen that the owner can watch and use (desktop/desktop.ts).
+// so this is how a bot asks. `open_screen` turns on the screen that the owner can watch and use (desktop/desktop.ts), and
+// `open_worktree` gives a conversation a folder of its own for a change to a repository (worktrees/worktrees.ts).
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, createServer } from "node:http";
-import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, SCREEN_SIZE, type TurnId } from "../../chat/src/wire.ts";
+import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, SCREEN_SIZE, type SessionId, type TurnId } from "../../chat/src/wire.ts";
 import { unreachable } from "./bucky.ts";
 import type { Emit } from "./claude.ts";
 import { refused } from "./desktop/chrome.ts";
@@ -70,10 +71,27 @@ export const TOOLS = [
       required: ["path"],
     },
   },
+  {
+    name: "open_worktree",
+    description:
+      "Get a folder of your own for a change to a git repository: a git worktree with its own branch, ports and address, so that chats working on the same repository never touch each other's files. Call it before the first change to a repository in a chat, then do everything for that change there. Reading a repository needs none. The same name returns the same folder. Use another name for a separate change.",
+    _meta: { "anthropic/alwaysLoad": true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        repo: { type: "string", description: "The repository's folder in the workspace, relative or absolute." },
+        name: { type: "string", description: "For a new change: a short name such as fix-login, which names the branch and the folder. It begins from the newest default branch." },
+        from: { type: "string", description: "With name: another branch or commit to begin from." },
+        continue: { type: "string", description: "Instead of name, to go on with a change that exists: its branch, #12 or a pull request's URL." },
+      },
+      required: ["repo"],
+    },
+  },
 ] as const;
 
 export type OwnerFrame = Extract<Emit, { t: "ask" | "notify" }>;
 type AttachFile = (turn: TurnId, path: string) => Promise<BuckyAnswer>;
+type OpenWorktree = (session: SessionId, args: Record<string, unknown>) => Promise<BuckyAnswer>;
 
 /** The machine's screen, for the bot. */
 export interface Screen {
@@ -163,10 +181,14 @@ export const DECIDE =
 
 /** One JSON-RPC message to `chat` from `session`'s harness. `unattended`: the owner left its work to the bot, which then
  * asks them only for a step that nobody else can take. */
-export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, attach?: AttachFile, screen?: Screen, unattended = false): object | Promise<object> | null {
+export function answer(message: Rpc, session: string, turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, attach?: AttachFile, screen?: Screen, unattended = false, openWorktree?: OpenWorktree): object | Promise<object> | null {
   const r = rpc(message, "chat", TOOLS);
   if ("done" in r) return r.done;
   const reply = (result: object) => ({ jsonrpc: "2.0", id: r.id, result });
+  if (r.name === "open_worktree") {
+    if (!openWorktree) return reply(text("This machine has no worktrees.", true));
+    return openWorktree(session, r.args).then((made) => reply(text(made.text, !made.ok)));
+  }
   const turn = turnOf(session);
   if (turn === null) return reply(text("No turn of this session is running, so the owner cannot be reached this way now.", true));
   if (r.name === "attach_file") {
@@ -233,14 +255,16 @@ export class OwnerTools {
   private readonly attach?: AttachFile;
   private readonly screen?: Screen;
   private readonly unattended: (session: string) => boolean;
+  private readonly openWorktree?: OpenWorktree;
 
-  constructor(turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, bucky: (call: BuckyCall) => Promise<BuckyAnswer> = async () => unreachable("no Desk"), attach?: AttachFile, screen?: Screen, unattended: (session: string) => boolean = () => false) {
+  constructor(turnOf: (session: string) => TurnId | null, emit: (frame: OwnerFrame) => void, bucky: (call: BuckyCall) => Promise<BuckyAnswer> = async () => unreachable("no Desk"), attach?: AttachFile, screen?: Screen, unattended: (session: string) => boolean = () => false, openWorktree?: OpenWorktree) {
     this.turnOf = turnOf;
     this.emit = emit;
     this.bucky = bucky;
     this.attach = attach;
     this.screen = screen;
     this.unattended = unattended;
+    this.openWorktree = openWorktree;
   }
 
   listen(): Promise<OwnerChannel> {
@@ -256,7 +280,7 @@ export class OwnerTools {
       } catch {
         return res.writeHead(400, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Not JSON." } }));
       }
-      const reply = await (server === "bucky" ? buckyAnswer(message, session, this.turnOf, this.bucky) : answer(message, session, this.turnOf, this.emit, this.attach, this.screen, this.unattended(session)));
+      const reply = await (server === "bucky" ? buckyAnswer(message, session, this.turnOf, this.bucky) : answer(message, session, this.turnOf, this.emit, this.attach, this.screen, this.unattended(session), this.openWorktree));
       if (reply === null) return res.writeHead(202).end();
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(reply));
     });

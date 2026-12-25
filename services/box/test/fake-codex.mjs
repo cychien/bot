@@ -10,14 +10,15 @@
 // "long:<ms>" runs one command, which an interrupt leaves running, "both:<ms>" that and a tool, "answer first" says a
 // long answer before it works, "team" starts an agent that talks, runs a command and outlives the turn, "new work"
 // reports an item nobody has heard of, "stream:<n>" streams n words 30 ms apart, "model?" says the model and effort of
-// the turn, "last words?" says the last message put into the thread's history, "deaf" never ends and ignores an
-// interrupt, "ask" and "ask-group" ask the owner, "keeps asking" does so in every turn from then on; anything else is
-// echoed. Like the real one, it accepts a steer at once, says that it read it once it did,
-// and an interrupt makes it forget the steers it had not read and the message it was writing.
+// the turn, "last words?" says the last message put into the thread's history, "worktree:<args>" says what the box's
+// open_worktree answers, "deaf" never ends and ignores an interrupt, "ask" and "ask-group" ask the owner, "keeps asking"
+// does so in every turn from then on; anything else is echoed. Like the real one, it accepts a steer at once, says that
+// it read it once it did, and an interrupt makes it forget the steers it had not read and the message it was writing.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { callChat } from "./fake-chat.mjs";
 
 const state = process.env.FAKE_CODEX_STATE;
 appendFileSync(
@@ -150,6 +151,10 @@ async function run(turnId, content, clientId, model, effort) {
     if (text.endsWith("blocked")) return done("completed");
     if (text.endsWith("failed")) return done("failed", { message: "Job cancelled upstream" });
   }
+  if (text.startsWith("worktree:")) {
+    const url = JSON.parse(process.argv.find((arg) => arg.startsWith("mcp_servers.chat.url=")).split("=").slice(1).join("="));
+    text = await callChat({ url, authorization: `Bearer ${process.env.BOX_CHAT_SECRET}` }, "open_worktree", JSON.parse(text.slice(9)));
+  }
   if (text === "tool" || text.startsWith("bg:")) {
     const id = text === "tool" ? "c1" : "c2";
     const command = text === "tool" ? "git status" : "npm test";
@@ -209,9 +214,14 @@ async function handle(m) {
     case "turn/start": {
       const id = `t-${randomUUID()}`;
       current = { id, steers: [] };
+      // The answer to turn/start and the end of the turn arrive in one read, as they can from a fast turn.
+      const together = wordsOf(p.input) === "ask-group";
+      if (together) process.stdout.cork();
       answer(m.id, { turn: { id, status: "inProgress", items: [], error: null } });
       writeFileSync(threadFile(thread), "x".repeat(turns + 1));
-      return run(id, p.input, p.clientUserMessageId, p.model, p.effort);
+      await run(id, p.input, p.clientUserMessageId, p.model, p.effort);
+      if (together) process.stdout.uncork();
+      return;
     }
     case "turn/steer": {
       if (!current || p.threadId !== thread || p.expectedTurnId !== current.id) return refuse(m.id, -32600, "turn mismatch");
