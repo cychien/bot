@@ -22,7 +22,9 @@ import sprites2
 SPRITE = "bot-template"
 # The dev stack's template, beside production's while both share one organization.
 DEV_SPRITE = "bot-template-dev"
-TEMPLATE_CONFIG = {**project.IDLE, "max_cpus": 8, "max_ram_gb": 8, "max_disk_gb": 100}
+# The pool holds a bot's computer awake while it is used, so this only ends the visits to its previews, for which its
+# account pays.
+TEMPLATE_CONFIG = {**project.IDLE, "idle_timeout_ms": 30_000, "max_cpus": 8, "max_ram_gb": 8, "max_disk_gb": 100}
 CODEX_VERSION = "0.179.0"
 BUILD_AWAKE = "30m"
 # The Sprite is built on again and again, and `skit install` only ever adds to what is selected.

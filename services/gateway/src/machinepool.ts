@@ -8,7 +8,7 @@ import type { Report } from "../../box/src/runtime/release";
 import { FOUNDER, legacyIdentity, type AccountId, type BotId, type Identity } from "./identity";
 import { ledger } from "./ledger";
 import { RENEW_BEFORE_MS, type Refusal, type WorkInterval } from "./meter";
-import { type CellFull, type CellId, type Generation, type Hold, type IdleAnswer, type LivenessReport, MachineNameTaken, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
+import { type CellFull, type CellId, type Generation, type Hold, type IdleAnswer, type LivenessReport, MachineNameTaken, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type PagesClosed, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
 import { provider, providerName } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
 import { parseUrlAuth, setUrlAuth, type UrlAuthRequest } from "./sprites";
@@ -32,6 +32,7 @@ import {
   alerts,
   awake,
   botSlots,
+  keepsAwake,
   moved,
   movesAt,
   mute,
@@ -54,14 +55,17 @@ import {
   settingsProblems,
   sleepsAt,
   sleepsWithRoom,
-  standing,
+  shared,
+  stands,
   standingChangesAt,
   startMove,
   stillSlow,
   suspended,
+  suspending,
   takesBots,
   toMove,
   toSuspend,
+  visitsOver,
   unlined,
   usualWake,
   waitingForCell,
@@ -96,6 +100,8 @@ const UPDATE_MS = 2 * 60_000;
 
 /** A lease is renewed once less than this is left of it. */
 const RENEW_LEASE_MS = 2 * 60_000;
+/** One that the provider refused is asked for again this soon, before its own idle timeout ends. */
+const HOLD_AGAIN_MS = 5_000;
 
 interface Cell {
   provider: ProviderId;
@@ -138,6 +144,11 @@ function renamed(preferred: MachineName): MachineName {
   return `${preferred}-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => alphabet[b & 31]).join("")}`;
 }
 
+const leaseFailed = (machine: MachineName) => (error: unknown): false => {
+  console.log(JSON.stringify({ event: "pool.lease_failed", machine, message: String(error) }));
+  return false;
+};
+
 function doorbellBody(warm: string | null): string {
   if (warm === null) return JSON.stringify({ warm: null });
   try {
@@ -152,7 +163,7 @@ export class MachinePool extends DurableObject<Env> {
   private config: Settings = DEFAULT_SETTINGS;
   private readonly cells = new Map<string, Cell>();
   private readonly refs = new Map<MachineName, MachineRef>();
-  /** Until when each machine's keep-awake lease was last set; absent when released. */
+  /** Until when each machine's keep-awake lease was last set; absent when released or refused. */
   private readonly leases = new Map<MachineName, number>();
   private readonly awakeFrom = new Map<MachineName, number>();
   private readonly fallingAsleep = new Set<MachineName>();
@@ -202,6 +213,7 @@ export class MachinePool extends DurableObject<Env> {
           this.sql.exec("ALTER TABLE residents DROP COLUMN unattended");
         }
       }
+      if (!residentColumns.includes("visited_ms")) this.sql.exec("ALTER TABLE residents ADD COLUMN visited_ms INTEGER NOT NULL DEFAULT 0");
       if (!this.sql.exec<{ name: string }>("PRAGMA table_info(pending_work)").toArray().some((c) => c.name === "untilMs")) {
         this.sql.exec("ALTER TABLE pending_work ADD COLUMN untilMs INTEGER");
       }
@@ -242,6 +254,7 @@ export class MachinePool extends DurableObject<Env> {
         ...(r.host === null ? {} : { host: JSON.parse(String(r.host)) as Host }),
         restartable: r.restartable === 1,
         awakeFor: String(r.awake_for) as AwakeFor,
+        visitedMs: Number(r.visited_ms),
       };
       (cell.state.residents as Map<MachineName, Resident>).set(machine, resident);
       this.refs.set(machine, { provider: cell.provider, cell: cell.cell, name: machine, origin: String(r.origin) });
@@ -261,14 +274,14 @@ export class MachinePool extends DurableObject<Env> {
     for (const r of cell.state.residents.values()) {
       const ref = this.refs.get(r.machine)!;
       this.sql.exec(
-        `INSERT INTO residents (machine, provider, cell, origin, account, bot, phase, generation, report, idle_since, since, lease_until, awake_from, permit_until, host, restartable, awake_for)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO residents (machine, provider, cell, origin, account, bot, phase, generation, report, idle_since, since, lease_until, awake_from, permit_until, host, restartable, awake_for, visited_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (machine) DO UPDATE SET account = excluded.account, bot = excluded.bot, phase = excluded.phase, generation = excluded.generation, report = excluded.report,
            idle_since = excluded.idle_since, since = excluded.since, lease_until = excluded.lease_until, awake_from = excluded.awake_from,
-           permit_until = excluded.permit_until, host = excluded.host, restartable = excluded.restartable, awake_for = excluded.awake_for`,
+           permit_until = excluded.permit_until, host = excluded.host, restartable = excluded.restartable, awake_for = excluded.awake_for, visited_ms = excluded.visited_ms`,
         r.machine, cell.provider, cell.cell, ref.origin, r.owner?.account ?? null, r.owner?.bot ?? null, r.phase, r.generation,
         r.report === null ? null : JSON.stringify(r.report), r.idleSince, r.since, this.leases.get(r.machine) ?? null, this.awakeFrom.get(r.machine) ?? null, this.permits.get(r.machine)?.until ?? null,
-        JSON.stringify(r.host), Number(r.restartable), r.awakeFor,
+        JSON.stringify(r.host), Number(r.restartable), r.awakeFor, r.visitedMs,
       );
     }
     const machines = [...cell.state.residents.keys()];
@@ -345,15 +358,23 @@ export class MachinePool extends DurableObject<Env> {
     if (!ref || ref.provider !== SPRITES || typeof parseUrlAuth(request, ref.name) === "string") {
       return { status: 403, body: { error: "wrong_sprite" } };
     }
-    return setUrlAuth(await this.token(ref.provider, ref.cell), ref.name, request);
+    const answer = await setUrlAuth(await this.token(ref.provider, ref.cell), ref.name, request);
+    const cell = this.cells.get(key(ref.provider, ref.cell));
+    if (cell && answer.status === 200 && request.auth === "public") {
+      cell.state = shared(cell.state, ref.name);
+      this.save(cell);
+    }
+    return answer;
   }
 
   async deliverSession(who: Identity, name: string, challenge: string, token: string, expiresAt: number): Promise<boolean> {
     const ref = await this.ownedMachine(who, name);
     if (!ref || ref.provider !== SPRITES || spriteUrl(ref.cell, name) !== ref.origin) return false;
     const cell = this.cells.get(key(ref.provider, ref.cell));
-    const resident = cell?.state.residents.get(name);
-    if (!cell || (resident?.phase !== "running" && resident?.phase !== "waking")) return false;
+    if (!cell) return false;
+    await this.foundAwake(cell, name);
+    const phase = cell.state.residents.get(name)?.phase;
+    if (phase !== "running" && phase !== "waking") return false;
     const now = Date.now();
     if ((this.lastDelivery.get(name) ?? 0) > now) return false;
     this.lastDelivery.set(name, now + 5_000);
@@ -407,7 +428,7 @@ export class MachinePool extends DurableObject<Env> {
     const since = before?.revision === state.revision ? (before.since ?? now) : now;
     this.sql.exec("INSERT OR REPLACE INTO runtime_reports VALUES (?, ?)", machine, JSON.stringify({ ...state, at: now, since } satisfies RuntimeReport));
     const cell = this.cells.get(key(ref.provider, ref.cell));
-    if (cell) this.ctx.waitUntil(this.sleepPass(cell).then(() => this.schedule()));
+    if (cell) this.ctx.waitUntil(this.renewLeases(cell, now).then(() => this.sleepPass(cell)).then(() => this.schedule()));
     return true;
   }
 
@@ -439,7 +460,7 @@ export class MachinePool extends DurableObject<Env> {
           runtime: reports.get(r.machine),
           bot: r.owner?.bot ?? null,
           phase: r.phase,
-          standing: r.phase === "running" ? standing(r.report, this.config.sleep, now) : null,
+          standing: r.phase === "running" ? stands(r, this.config.sleep, now) : null,
           wakeMs: usualWake(r.host),
         })),
         waiting: c.state.waiting.length,
@@ -797,28 +818,35 @@ export class MachinePool extends DurableObject<Env> {
     if (cell.reconciledAt === 0) await this.reconcileCell(cell, Date.now(), true).catch(() => {});
     const now = Date.now();
     const before = cell.state.residents.get(ref.name)!;
-    const applied = reported(cell.state, ref.name, report, this.config.sleep, now);
+    const applied = reported(cell.state, ref.name, report, now);
     const resident = applied.state.residents.get(ref.name)!;
     if (applied.dropped) return { generation: resident.generation, held: this.leases.has(ref.name) };
     cell.state = applied.state;
     if (!this.awakeFrom.has(ref.name)) this.awakeFrom.set(ref.name, now);
-    const lease = this.leases.get(ref.name) ?? null;
-    const wantLease = applied.hold !== null && (lease === null || lease - now < RENEW_LEASE_MS);
-    const dropLease = applied.hold === null && lease !== null;
-    if (wantLease) this.leases.set(ref.name, applied.hold!);
-    if (dropLease) this.leases.delete(ref.name);
+    const held = keepsAwake(resident, this.config.sleep, this.updating(), now);
+    if (held) this.ctx.waitUntil(this.renewLeases(cell, now).then(() => this.schedule()));
+    else if (this.leases.delete(ref.name)) this.ctx.waitUntil(this.provider(cell).keepAwake(ref, null).catch(leaseFailed(ref.name)));
     this.save(cell);
     const usage = this.trackUse(before, resident, now);
-    if (wantLease || dropLease) {
-      this.ctx.waitUntil(
-        this.provider(cell)
-          .keepAwake(ref, wantLease ? applied.hold : null)
-          .catch((error: unknown) => console.log(JSON.stringify({ event: "pool.lease_failed", machine: ref.name, message: String(error) }))),
-      );
-    }
-    if (applied.hold === null || cell.state.waiting.length) this.ctx.waitUntil(this.sleepPass(cell).then(() => this.schedule()));
+    if (!held || cell.state.waiting.length) this.ctx.waitUntil(this.sleepPass(cell).then(() => this.schedule()));
     await Promise.all([usage, this.schedule()]);
-    return { generation: resident.generation, held: applied.hold !== null };
+    return { generation: resident.generation, held };
+  }
+
+  /** Its Desk heard from a machine that it had let sleep. */
+  async machineAwake(who: Identity, name: string): Promise<void> {
+    const ref = await this.ownedMachine(who, name);
+    const cell = ref && this.cells.get(key(ref.provider, ref.cell));
+    if (cell) await this.foundAwake(cell, name);
+  }
+
+  /** A machine gave a sign of life: unless the pool knows who uses it, what the provider lists tells since when it runs. */
+  private async foundAwake(cell: Cell, machine: MachineName): Promise<void> {
+    const { phase, awakeFor } = cell.state.residents.get(machine) ?? {};
+    const unused = awakeFor === "visitor" || awakeFor === "pool";
+    if (phase !== "asleep" && !(phase === "running" && unused)) return;
+    await this.reconcileCell(cell, Date.now(), true);
+    await this.schedule();
   }
 
   /** Retire a cell (`draining`): it takes no new bots or spares, its spares are destroyed, and it is `retired` once its
@@ -954,7 +982,7 @@ export class MachinePool extends DurableObject<Env> {
     const answer = silent ? "fenced" : await this.confirmIdle(resident);
     if (cell.state.residents.get(machine) !== resident) return;
     if (answer === "busy") this.sleepAgainAt.set(machine, Date.now() + SLEEP_RETRY_MS);
-    const next: Resident = answer === "busy" ? { ...resident, idleSince: Date.now() } : { ...resident, phase: "suspending", since: Date.now(), restartable: answer === "restartable" };
+    const next: Resident = answer === "busy" ? { ...resident, idleSince: Date.now() } : { ...suspending(resident, Date.now()), restartable: answer === "restartable" };
     cell.state = { ...cell.state, residents: new Map(cell.state.residents).set(machine, next) };
     this.save(cell);
     if (answer === "busy") return;
@@ -1011,16 +1039,14 @@ export class MachinePool extends DurableObject<Env> {
   /** Rings a machine and holds it awake, at once: either starts it. One still falling asleep refuses the lease but keeps
    * the doorbell until it can wake, so it is held once it runs. */
   private async rouse(cell: Cell, ref: MachineRef, body: string): Promise<{ woke: true } | CellFull> {
-    const p = this.provider(cell);
-    const hold = () => p.keepAwake(ref, Date.now() + HOLD_MS).then(() => true, () => false);
     this.wakingUp.add(ref.name);
-    let held = hold();
+    let held = this.hold(cell, ref);
     try {
-      const woke = await p.wake(ref, body);
-      if (!(await held) && "woke" in woke) held = hold();
+      const woke = await this.provider(cell).wake(ref, body);
+      if (!(await held) && "woke" in woke) held = this.hold(cell, ref);
       return woke;
     } finally {
-      if (!(await held)) this.leases.delete(ref.name);
+      await held;
       this.wakingUp.delete(ref.name);
       cell.state = awake(cell.state, ref.name, Date.now());
     }
@@ -1086,34 +1112,73 @@ export class MachinePool extends DurableObject<Env> {
   private async reconcileCell(cell: Cell, now: number, force: boolean): Promise<void> {
     if (!force && now - cell.reconciledAt < reconcileEveryMs(cell.state)) return;
     const occupancy = await this.provider(cell).occupancy(cell.cell);
+    const done = reconcile(cell.state, occupancy, now, cell.reconciledAt);
     cell.reconciledAt = now;
-    const done = reconcile(cell.state, occupancy, now);
     cell.state = done.state;
     if (cell.state.providerLimit !== undefined) this.sql.exec("UPDATE cells SET provider_limit = ? WHERE provider = ? AND cell = ?", cell.state.providerLimit, cell.provider, cell.cell);
-    for (const r of cell.state.residents.values()) if (r.phase === "running" && !this.awakeFrom.has(r.machine)) this.awakeFrom.set(r.machine, now);
-    for (const ended of done.ended) {
-      const resident = cell.state.residents.get(ended.machine);
-      this.leases.delete(ended.machine);
-      if (resident) await this.endStretch({ ...resident, generation: ended.generation }, ended.at);
-    }
+    const ended = done.ended.map(({ machine, generation, at }) => {
+      this.leases.delete(machine);
+      return this.endStretch({ ...cell.state.residents.get(machine)!, generation }, at);
+    });
+    const up = [...cell.state.residents.values()].filter((r) => r.phase === "running");
+    const found = up.filter((r) => !this.awakeFrom.has(r.machine));
+    for (const r of found) this.awakeFrom.set(r.machine, r.awakeFor === "visitor" ? r.since : now);
+    const visits = up.filter((r) => r.awakeFor === "visitor").map((r) => this.visit(cell, r, found.includes(r), occupancy.machines.get(r.machine)?.pages ?? []));
+    await Promise.all([...ended, ...visits]);
     this.save(cell);
     await this.advance();
   }
 
-  /** Renews the lease of every bot that is not idle before it lapses. */
-  private async renewLeases(cell: Cell, now: number): Promise<void> {
-    for (const r of cell.state.residents.values()) {
-      const lease = this.leases.get(r.machine);
-      if (lease === undefined || r.phase === "asleep" || lease - now >= RENEW_LEASE_MS) continue;
-      if (r.phase === "waking" || standing(r.report, this.config.sleep, now) === "idle") continue;
-      this.leases.set(r.machine, now + HOLD_MS);
-      await this.provider(cell).keepAwake(this.refs.get(r.machine)!, now + HOLD_MS).catch(() => {});
+  /** The account pays for a visit to a page of its bot from when that started the machine. Once visits are over, or no
+   * time is left for them, the pages close and the machine sleeps, and a visit that finds one still open is free. */
+  private async visit(cell: Cell, visited: Resident, begins: boolean, pages: readonly string[]): Promise<void> {
+    const { machine, generation, owner, since } = visited;
+    if (!owner) return;
+    if (visitsOver(visited, Date.now())) return this.closePages(cell, visited, pages, "visits");
+    if (!begins) return;
+    const reply = await this.permit(owner, machine);
+    const current = cell.state.residents.get(machine);
+    if (current?.phase !== "running" || current.generation !== generation) return;
+    if (reply === "granted") return this.flush(this.beginUse(current, 0, since));
+    if (reply !== "unanswered") await this.closePages(cell, current, pages, "hours");
+    await this.pause(cell, current, reply);
+  }
+
+  /** Its Desk hears of it once they all are closed. One that the provider leaves open is tried again at the next look. */
+  private async closePages(cell: Cell, { machine, owner }: Resident, pages: readonly string[], why: PagesClosed): Promise<void> {
+    if (!pages.length) return;
+    try {
+      await Promise.all(pages.map((page) => this.provider(cell).closePage(this.refs.get(machine)!, page)));
+    } catch (error) {
+      return console.log(JSON.stringify({ event: "pool.close_failed", machine, message: String(error) }));
     }
+    console.log(JSON.stringify({ event: "pool.pages_closed", machine, why }));
+    await this.sink()?.pagesClosed?.(owner!.account, owner!.bot, why).catch(() => {});
+  }
+
+  /** Sets the lease of every machine the pool keeps awake before it lapses, and again where the provider refused it. */
+  private async renewLeases(cell: Cell, now: number): Promise<void> {
+    const updating = this.updating();
+    const due = [...cell.state.residents.values()].filter((r) => this.holds(r, updating, now) && (this.leases.get(r.machine) ?? 0) - now < RENEW_LEASE_MS);
+    await Promise.all(due.map((r) => this.hold(cell, this.refs.get(r.machine)!)));
     this.save(cell);
   }
 
   private permitted(machine: MachineName): boolean {
     return (this.permits.get(machine)?.until ?? 0) > Date.now();
+  }
+
+  /** Whether its lease is the pool's to renew: one being woken gets it with that. */
+  private holds(r: Resident, updating: Updating, now: number): boolean {
+    return keepsAwake(r, this.config.sleep, updating, now) && !this.wakingUp.has(r.machine);
+  }
+
+  private async hold(cell: Cell, ref: MachineRef): Promise<boolean> {
+    const until = Date.now() + HOLD_MS;
+    this.leases.set(ref.name, until);
+    const held = await this.provider(cell).keepAwake(ref, until).then(() => true, leaseFailed(ref.name));
+    if (!held && this.leases.get(ref.name) === until) this.leases.delete(ref.name);
+    return held;
   }
 
   /** Asks the account's Ledger for a window of compute time. No answer is no permit: without one nothing starts, and
@@ -1159,15 +1224,20 @@ export class MachinePool extends DurableObject<Env> {
       const again = Date.now() + METER_RETRY_MS;
       this.permits.set(r.machine, { until, askAt: until > now ? Math.min(until, reply === "unanswered" ? again : until) : again });
       if (until > now) continue;
-      console.log(JSON.stringify({ event: "pool.paused", machine: r.machine, reason: reply === "unanswered" ? reply : reply.reason }));
-      try {
-        await this.suspendOne(cell, r.machine);
-      } catch (error) {
-        console.log(JSON.stringify({ event: "pool.suspend_failed", machine: r.machine, message: (error as Error).message }));
-      }
-      await this.tell(r.owner, reply === "unanswered" ? { kind: "stopped" } : { kind: "paused", ...reply });
+      await this.pause(cell, r, reply);
     }
     this.save(cell);
+  }
+
+  /** Stops a machine that got no compute time, at once, and tells its Desk why. */
+  private async pause(cell: Cell, { machine, owner }: Resident, reply: Exclude<PermitReply, "granted">): Promise<void> {
+    console.log(JSON.stringify({ event: "pool.paused", machine, reason: reply === "unanswered" ? reply : reply.reason }));
+    try {
+      await this.suspendOne(cell, machine);
+    } catch (error) {
+      console.log(JSON.stringify({ event: "pool.suspend_failed", machine, message: (error as Error).message }));
+    }
+    await this.tell(owner!, reply === "unanswered" ? { kind: "stopped" } : { kind: "paused", ...reply });
   }
 
   /** What a report changes of the time the account pays for. */
@@ -1177,13 +1247,18 @@ export class MachinePool extends DurableObject<Env> {
     const from = paidFrom(before, after, this.awakeFrom.get(machine) ?? now, now);
     const until = paidUntil(before, after, this.config.sleep, now);
     const ended = this.endDue(now);
-    const begun = from === null ? [] : this.sql.exec<PendingWork>(
-      `INSERT INTO pending_work (machine, account, bot, generation, seq, fromMs, retryAt) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT DO NOTHING RETURNING *`,
-      machine, owner.account, owner.bot, generation, report!.seq, from, now + METER_RETRY_MS,
-    ).toArray();
+    const begun = from === null ? [] : this.beginUse(after, report!.seq, from);
     this.sql.exec("UPDATE pending_work SET untilMs = ? WHERE machine = ? AND generation = ? AND toMs IS NULL", until, machine, generation);
     await this.flush([...ended, ...begun, ...this.endDue(now)]);
+  }
+
+  /** Has the account pay from then on, unless it already does. */
+  private beginUse({ machine, owner, generation }: Resident, seq: number, from: number): PendingWork[] {
+    return this.sql.exec<PendingWork>(
+      `INSERT INTO pending_work (machine, account, bot, generation, seq, fromMs, retryAt) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT DO NOTHING RETURNING *`,
+      machine, owner!.account, owner!.bot, generation, seq, from, Date.now() + METER_RETRY_MS,
+    ).toArray();
   }
 
   /** Ends the time each account pays for where that was due to end by now. */
@@ -1245,15 +1320,15 @@ export class MachinePool extends DurableObject<Env> {
         if (moves !== null) due.push(Math.max(moves, now + MOVE_RETRY_MS));
         const again = this.sleepAgainAt.get(r.machine) ?? 0;
         const permit = this.permits.get(r.machine);
+        const lease = this.leases.get(r.machine);
+        if (this.holds(r, updating, now)) due.push(lease === undefined ? now + HOLD_AGAIN_MS : lease - RENEW_LEASE_MS);
         if (r.phase === "waking" && !this.wakingUp.has(r.machine)) due.push(Math.max(r.since + HELLO_MS, again));
         if (r.phase === "waking" && permit) due.push(permit.askAt);
         if (r.phase !== "running") continue;
-        const lease = this.leases.get(r.machine);
-        if (lease !== undefined) due.push(lease - RENEW_LEASE_MS);
         if (r.owner) due.push(permit?.askAt ?? now);
         const change = standingChangesAt(r.report, this.config.sleep, now);
         if (change !== null) due.push(change);
-        if (standing(r.report, this.config.sleep, now) === "idle" && !this.wakingUp.has(r.machine)) due.push(Math.max(sleepsAt(r, this.config.sleep, updating), again));
+        if (stands(r, this.config.sleep, now) === "idle" && !this.wakingUp.has(r.machine)) due.push(Math.max(sleepsAt(r, this.config.sleep, updating), again));
       }
     }
     if (this.loads(null).some((load) => sparesToMake(load) > 0)) due.push(Math.max(now, this.sparesRetryAt));

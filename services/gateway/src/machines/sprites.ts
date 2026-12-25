@@ -1,7 +1,7 @@
 // The Sprites provider: one Fly organization per cell. It only translates MachineProvider's verbs to the Sprites API
 // with the cell's own token; placement, slots, the line, the lease's timing, and the settings are the pool's.
 import type { Env } from "../env";
-import { type CellFull, type CellId, type CellInfo, type ExecResult, MachineNameTaken, type MachineName, type MachineProvider, type MachineRef, type MachineStatus, type Occupancy, SPRITES } from "../machine";
+import { type CellFull, type CellId, type CellInfo, type ExecResult, type Listed, MachineNameTaken, type MachineName, type MachineProvider, type MachineRef, type MachineStatus, type Occupancy, SPRITES } from "../machine";
 import { SPRITES_API, SPRITES_API_BETA } from "../sprites";
 
 export { SPRITES } from "../machine";
@@ -16,8 +16,6 @@ export function templateSprite(env: Env): string {
 export function isTemplateSprite(env: Env, name: string): boolean {
   return name === TEMPLATE_SPRITE || name === templateSprite(env);
 }
-/** The minimum idle timeout: the backstop under the pool's own, so a released Sprite sleeps even if a suspend never comes. */
-export const SPRITE_IDLE_TIMEOUT_S = 10;
 const CALL_TIMEOUT_MS = 30_000;
 /** The control plane caps one keep-awake lease at an hour; the pool renews well inside it. */
 const LEASE_CAP_MS = 60 * 60_000;
@@ -32,6 +30,15 @@ export function spriteUrl(cell: CellId, name: MachineName): string | null {
 }
 
 export class SpritesError extends Error {}
+
+/** What a list says of one Sprite. */
+interface SpriteListed {
+  name: MachineName;
+  status: string;
+  last_start?: { at_ms: number } | null;
+  updated_at_ms?: number;
+  url_settings?: { services?: Record<string, { auth?: string }> };
+}
 
 /** A cell's token, kept where the pool keeps it; never logged or returned. */
 export type CellToken = (cell: CellId) => Promise<string>;
@@ -193,19 +200,30 @@ export class SpriteProvider implements MachineProvider {
     return status === "running" ? "running" : status === "suspended" || status === "warm" || status === "cold" ? "suspended" : status === "stopped" ? "stopped" : "failed";
   }
 
+  async closePage(machine: MachineRef, service: string): Promise<void> {
+    await this.json(machine.cell, "PUT", `/sprites/${machine.name}`, { url_settings: { services: { [service]: { auth: "sprite" } } } });
+  }
+
   async occupancy(cell: CellId): Promise<Occupancy> {
-    const names: MachineName[] = [];
+    const machines = new Map<MachineName, Listed>();
     let running = 0;
     let runningLimit = 0;
     let page: string | null = null;
     do {
       const listed = await this.json(cell, "GET", `/sprites?page_size=50${page ? `&page_token=${encodeURIComponent(page)}` : ""}`);
-      for (const s of (listed.sprites ?? []) as Record<string, unknown>[]) if (s.status === "running") names.push(String(s.name));
+      for (const s of (listed.sprites ?? []) as SpriteListed[]) {
+        machines.set(s.name, {
+          running: s.status === "running",
+          startedAt: s.last_start?.at_ms ?? 0,
+          changedAt: s.updated_at_ms ?? 0,
+          pages: Object.entries(s.url_settings?.services ?? {}).filter(([, page]) => page.auth === "public").map(([service]) => service),
+        });
+      }
       const org = (listed.org ?? {}) as Record<string, unknown>;
       running = Number(org.running ?? listed.running ?? 0);
       runningLimit = Number(org.running_limit ?? listed.running_limit ?? 0);
       page = ((listed.pagination ?? {}) as Record<string, unknown>).next_page_token as string | null;
     } while (page);
-    return { names, running: Math.max(running, names.length), runningLimit };
+    return { machines, running: Math.max(running, [...machines.values()].filter((m) => m.running).length), runningLimit };
   }
 }

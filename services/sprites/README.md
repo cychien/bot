@@ -102,7 +102,9 @@ python3 services/sprites/template.py build [--ref main] [--dry-run]
 Production (`bot-template`) and `--dev` (`bot-template-dev`) share limits of 8 vCPUs, 8 GB RAM and 100 GB disk.
 A build checks the settings before checkpointing. New bots inherit the source Sprite's current limits when forked.
 The gateway's MachinePool normally suspends idle bots after 10 seconds. Its 10-second window after user interaction
-overlaps the idle timer. Both templates keep Fly's 5-minute auto-suspend as a fallback.
+overlaps the idle timer. Fly suspends a bot 30 seconds after its last request, unless the pool holds it awake. That ends
+the visits to its public previews, which the pool cannot see end. A bot forked from an older template may keep 5
+minutes. Change it with `ssh <org>@sprites.dev 'sprite update <bot> --idle-timeout-ms 30000'`, which wakes nothing.
 
 `build` runs the steps of `new` that every bot shares, with no secret and no repository: our Claude Code
 configuration, skit's checkout of this repository with nothing selected, the shell environment, the programs of the

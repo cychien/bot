@@ -36,7 +36,7 @@ CONTROL = [*SSH, "acme@sprites.dev"]
 GUEST = [*SSH, "project-blog--default--acme@sprites.dev"]
 SCP = ["scp", "-q", "-o", "BatchMode=yes"]
 IDLE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":300000}}'
-TEMPLATE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":300000,"max_cpus":8,"max_ram_gb":8,"max_disk_gb":100}}'
+TEMPLATE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":30000,"max_cpus":8,"max_ram_gb":8,"max_disk_gb":100}}'
 NOT_FOUND = '{"error":{"code":"not_found","details":{"id":"x"},"message":"Resource not found.","request_id":null},"type":"error"}\n'
 
 

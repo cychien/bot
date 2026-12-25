@@ -20,7 +20,7 @@ import type { LatencyRecord } from "../../telemetry/src/contract";
 import { clientDevice, resolveBot } from "../../gateway/src/principal";
 import { FOUNDER, accountId, type AccountId, type BotId, type Identity } from "../../gateway/src/identity";
 import { isBotAttachment } from "./attachments";
-import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type Paused, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
+import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
 import { DEFAULT_SKILLS } from "./defaultSkills";
@@ -2967,7 +2967,10 @@ export class Desk extends DurableObject<Env> {
       ws.close(1008, "that URL is not this Sprite's");
       return;
     }
-    if (frame.resumed && byName && this.projectRow(byName.name)!.fenced) return hangUp(ws, 1000, "sleeping");
+    if (byName && this.projectRow(byName.name)!.fenced) {
+      this.foundAwake(byName);
+      if (frame.resumed) return hangUp(ws, 1000, "sleeping");
+    }
     const repos = JSON.stringify(frame.repos);
     if (byName) {
       this.sql.exec("UPDATE projects SET url = ?, repos = ?, rings = 0, answered_rings = 0, rang_at = NULL, told = NULL WHERE name = ?", url, repos, frame.project);
@@ -3649,6 +3652,17 @@ export class Desk extends DurableObject<Env> {
     await this.reschedule();
   }
 
+  /** From the pool, through ChatRpc: nobody can open the preview the bot shared any more. */
+  async pagesClosed(bot: string, why: PagesClosed): Promise<void> {
+    const project = this.project(bot);
+    if (!project) return;
+    const name = project.label ?? bot;
+    const text = why === "visits"
+      ? `The public preview from ${name} is closed, because visits to it used an hour of compute time. If you still need it, ask ${name} to share it again.`
+      : `The public preview from ${name} is closed, because visits to it use compute hours and none are left. Once there are some, ask ${name} to share it again.`;
+    this.post({ bot, role: "note", inbox: "notice", text }, Date.now());
+  }
+
   /** Whether a device has the bot, or one `tab` of it, in front of a person now. */
   private inFront(bot: string, tab?: TabId): boolean {
     return this.links(CLIENT_TAG).some((ws) => {
@@ -3725,6 +3739,18 @@ export class Desk extends DurableObject<Env> {
       this.awake(project.name, hold.generation, this.socket(project.sprite) !== null);
       this.liveness(project.name);
     }
+  }
+
+  /** Its machine runs though it was let sleep: the pool finds out who started it, a visitor of a page it shows or a wake
+   * whose answer is still on its way here. */
+  private foundAwake(project: Project): void {
+    const ref = this.machineRef(project);
+    if (!ref) return;
+    this.ctx.waitUntil(
+      this.env.GATEWAY.machineAwake(this.account(), project.name as BotId, ref).catch((error: unknown) =>
+        console.log(JSON.stringify({ event: "chat.awake_untold", project: project.name, message: String(error) })),
+      ),
+    );
   }
 
   /** From the pool, through ChatRpc: before it suspends the bot, is it still idle? Fenced then: its link is closed,

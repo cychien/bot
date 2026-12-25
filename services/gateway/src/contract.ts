@@ -278,6 +278,8 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   cancelWake(account: AccountId, bot: BotId, machine: MachineRef): Promise<void>;
   /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */
   reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold>;
+  /** A Desk heard from a machine that it had let sleep, as a visitor of a page starts it with no wake of the pool's. */
+  machineAwake(account: AccountId, bot: BotId, machine: MachineRef): Promise<void>;
   /** Before a program of a bot runs in the cloud, in the isolate that `program` names: counts it, or says why the
    * account has no time left for it. */
   countProgram(account: AccountId, bot: BotId, program: string): Promise<ProgramPermit>;

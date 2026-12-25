@@ -92,6 +92,17 @@ describe("the front proxy", async () => {
     assert.ok(text.endsWith("\r\n\r\nping"), JSON.stringify(text));
   });
 
+  test("a dev server's live reload is refused, as its socket would keep the computer on for a snapshot that never changes", async () => {
+    for (const protocol of ["vite-hmr", "vite-ping"]) {
+      const socket = connect(port, "127.0.0.1");
+      let text = "";
+      socket.on("data", (c: Buffer) => (text += c));
+      socket.write(`GET /?token=1 HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: ${protocol}\r\n\r\n`);
+      await new Promise((resolve) => socket.on("close", resolve));
+      assert.match(text, /^HTTP\/1\.1 403 Forbidden\r\n/, protocol);
+    }
+  });
+
   test("an app that is not answering after the wait is a 503 asking to retry in 2 s", async () => {
     const dead = new Front({ port: 0, appPort: await freePort(), revision: REVISION, appWaitMs: 300 });
     const frontPort = await dead.listen("127.0.0.1");

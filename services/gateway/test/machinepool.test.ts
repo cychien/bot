@@ -27,6 +27,7 @@ class FakeSprites {
   leasing: Promise<void> = Promise.resolve();
   /** Keeps back the answer to a list, which says what ran as it was asked for. */
   listing = false;
+  lists = 0;
   readonly status = new Map<string, "running" | "suspended" | "stopping">();
   readonly leases = new Map<string, number | null>();
   readonly log: string[] = [];
@@ -38,12 +39,30 @@ class FakeSprites {
   readonly startedAt = new Map<string, number>();
   /** The organizations besides ORG, by the authorization that reads them. */
   readonly orgs = new Map<string, string>();
+  readonly stoppedAt = new Map<string, number>();
+  /** Machines with a page that anyone may open. */
+  readonly open = new Set<string>();
+  refusesPages = false;
+  refusesLeases = false;
   /** What the answer to a stop waits for. */
   stops: Promise<void> = Promise.resolve();
 
   asleep(name: string): void {
     this.status.set(name, "suspended");
     this.stopping.delete(name);
+  }
+
+  /** A visitor opens a page of the machine, which starts it. */
+  visited(name: string, at: number): void {
+    this.open.add(name);
+    this.status.set(name, "running");
+    this.startedAt.set(name, at);
+  }
+
+  /** Nobody had a request open for as long as its idle timeout. */
+  timedOut(name: string, at: number): void {
+    this.status.set(name, "suspended");
+    this.stoppedAt.set(name, at);
   }
 
   private async stopped(name: string): Promise<void> {
@@ -76,9 +95,13 @@ class FakeSprites {
     }
     const path = url.slice(API.length);
     if (path.startsWith("/sprites?")) {
+      this.lists++;
       const org = this.orgs.get(new Headers(init?.headers).get("authorization") ?? "") ?? ORG;
       const list = Response.json({
-        sprites: [...this.status].filter(([name]) => !this.unlisted.has(name)).map(([name, status]) => ({ name, status, organization: org })),
+        sprites: [...this.status].filter(([name]) => !this.unlisted.has(name)).map(([name, status]) => ({
+          name, status, organization: org, last_start: { at_ms: this.startedAt.get(name) ?? 0 }, updated_at_ms: this.stoppedAt.get(name) ?? 0,
+          url_settings: { auth: "sprite", services: { page: { auth: this.open.has(name) ? "public" : "sprite" } } },
+        })),
         org: { name: org, running: this.running().filter((n) => !this.unlisted.has(n)).length, running_limit: this.limit },
         pagination: { next_page_token: null },
       });
@@ -87,6 +110,7 @@ class FakeSprites {
     const lease = /^\/sprites\/([a-z0-9-]+)\/keep-awake$/.exec(path);
     if (lease) {
       if (this.stopping.has(lease[1]!)) return Response.json({ error: { code: "sprite_stopping" } }, { status: 409 });
+      if (this.refusesLeases) return Response.json({ error: "try again" }, { status: 503 });
       const body = init?.body ? (JSON.parse(String(init.body)) as { duration_ms: number }) : null;
       this.leases.set(lease[1]!, method === "DELETE" ? null : body!.duration_ms);
       this.log.push(`${method === "DELETE" ? "release" : "hold"} ${lease[1]}`);
@@ -113,7 +137,12 @@ class FakeSprites {
     }
     const one = /^\/sprites\/([a-z0-9-]+)$/.exec(path);
     if (one && method === "PUT") {
-      this.log.push("preview " + one[1]);
+      if (this.refusesPages) return Response.json({ error: "Your account is restricted from updating sprites." }, { status: 403 });
+      const { services } = (JSON.parse(String(init!.body)) as { url_settings: { services: Record<string, { auth: string }> } }).url_settings;
+      const [service, { auth }] = Object.entries(services)[0]!;
+      if (auth === "public") this.open.add(one[1]!);
+      else this.open.delete(one[1]!);
+      this.log.push(`${auth === "public" ? "open" : "close"} ${one[1]} ${service}`);
       return Response.json({});
     }
     if (one && method === "DELETE") {
@@ -148,6 +177,7 @@ let fly: FakeSprites;
 let idleAnswer: IdleAnswer | (() => boolean);
 let confirms: string[];
 let told: { account: string; bot: string; state: unknown }[];
+let closed: { account: string; bot: string; why: string }[];
 
 const pool = () => machinePool(env as unknown as Env);
 const ref = (bot: string): MachineRef => ({ provider: "sprites", cell: ORG, name: `bot-${bot}`, origin: spriteUrl(ORG, `bot-${bot}`)! });
@@ -173,6 +203,7 @@ beforeEach(async () => {
   idleAnswer = "fenced";
   confirms = [];
   told = [];
+  closed = [];
   const realFetch = globalThis.fetch;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -199,6 +230,7 @@ beforeEach(async () => {
         return typeof idleAnswer === "function" ? "fenced" : idleAnswer;
       },
       machineState: async (account: string, bot: string, state: unknown) => void told.push({ account, bot, state }),
+      pagesClosed: async (account: string, bot: string, why: string) => void closed.push({ account, bot, why }),
     };
   });
 });
@@ -319,7 +351,7 @@ describe("machine RPC authorization", () => {
     expect((await preview(auth.leases.tools, machine.name)).status).toBe(401);
     expect((await preview(auth.leases.preview, "bot-someone-else")).status).toBe(403);
     expect((await preview(auth.leases.preview, machine.name)).status).toBe(200);
-    expect(fly.log.filter(line => line.startsWith("preview "))).toEqual(["preview " + machine.name]);
+    expect(fly.log.filter((line) => line.startsWith("open "))).toEqual([`open ${machine.name} draft-0fedcba98765`]);
     expect(await rpc.deleteBot(machine.name, DANA, garden.bot, session)).toEqual({ ok: true });
     expect((await request(locator)).status).toBe(401);
     expect(await rpc.identify(token)).toBeNull();
@@ -579,6 +611,18 @@ describe("the machine pool against Sprites", () => {
       await vi.waitFor(() => expect(fly.status.get("bot-garden")).toBe("suspended"));
     });
 
+    it("has the provider keep it up while new software is on its way, and no longer", async () => {
+      fly.slow = false;
+      const phase = (phase: string) => pool().runtimeReport(who("garden"), "bot-garden", { revision: 7, phase, box: null, claude: null, codex: null } as never);
+      await pool().wake(who("garden"), ref("garden"), "automation", null);
+      await phase("downloading");
+      await says(1, 1, { busy: ["check"] });
+      expect(await says(1, 2)).toEqual({ generation: 1, held: true });
+      expect(fly.log).not.toContain("release bot-garden");
+      await phase("current");
+      await vi.waitFor(() => expect(fly.log.slice(-2)).toEqual(["release bot-garden", "suspend bot-garden"]));
+    });
+
     it("asks a Desk that says busy again only after a while", async () => {
       idleAnswer = "busy";
       await pool().wake(who("garden"), ref("garden"), "automation", null);
@@ -593,6 +637,175 @@ describe("the machine pool against Sprites", () => {
       expect(confirms).toEqual(["garden", "garden"]);
       expect(fly.status.get("bot-garden")).toBe("running");
     });
+  });
+
+  describe("a visit to a page", () => {
+    const start = monthOf(Date.now()).end + 24 * 3600_000;
+    let clock: ReturnType<typeof vi.spyOn>;
+    const at = (seconds: number) => void clock.mockReturnValue(start + seconds * 1000);
+    const second = (seconds: number) => start + seconds * 1000;
+    const meter = (account = FOUNDER) => ledger(env as unknown as Env, account).meterState(account, Date.now());
+    const garden = async () => (await pool().view()).cells[0]!.residents.find((r) => r.machine === "bot-garden")!;
+    const alarm = async (seconds: number) => {
+      at(seconds);
+      await runDurableObjectAlarm(pool());
+    };
+    /** A bot asleep since the start, which used nothing yet. */
+    const asleep = async (owner: Identity) => {
+      await pool().report(owner, ref("garden"), report(0, 1));
+      await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET since = ?", start));
+      await reload();
+      fly.status.set("bot-garden", "suspended");
+    };
+    beforeEach(() => void (clock = vi.spyOn(Date, "now").mockReturnValue(start)));
+
+    it("counts from when it started the computer until that sleeps again, which is its provider's to decide", async () => {
+      await asleep(who("garden"));
+      fly.visited("bot-garden", second(60));
+      at(62);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      expect(await meter()).toMatchObject({ usedSeconds: 0, runningSeconds: 2, byBot: [{ bot: "garden", seconds: 2 }] });
+      await alarm(92);
+      expect((await garden()).phase).toBe("running");
+      fly.timedOut("bot-garden", second(94));
+      await alarm(122);
+      expect((await garden()).phase).toBe("asleep");
+      expect(await meter()).toMatchObject({ usedSeconds: 34, runningSeconds: 0 });
+      expect(await ledger(env as unknown as Env).awakeSeconds(start, Date.now())).toEqual([{ bot: "garden", seconds: 34 }]);
+      expect(fly.log).toEqual([]);
+    });
+
+    it("counts each of two that the pool finds only by the second one's start, for as long as it saw them", async () => {
+      await asleep(who("garden"));
+      fly.visited("bot-garden", second(60));
+      at(61);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      await alarm(91);
+      fly.visited("bot-garden", second(100));
+      at(101);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      fly.timedOut("bot-garden", second(130));
+      await alarm(131);
+      expect(await meter()).toMatchObject({ usedSeconds: 31 + 30, runningSeconds: 0 });
+    });
+
+    it("goes on as the person's use once they come, whose wake finds the computer on", async () => {
+      await asleep(who("garden"));
+      fly.visited("bot-garden", second(60));
+      at(61);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      at(70);
+      expect(await pool().wake(who("garden"), ref("garden"), "message", null)).toEqual({ kind: "awake", generation: 1 });
+      await pool().report(who("garden"), ref("garden"), report(1, 1, { busy: ["turn"], interactedAt: second(70) }));
+      expect(fly.log).toEqual(["doorbell bot-garden", "hold bot-garden"]);
+      at(80);
+      await pool().report(who("garden"), ref("garden"), report(1, 2, { interactedAt: second(70) }));
+      await alarm(90);
+      expect(fly.status.get("bot-garden")).toBe("suspended");
+      expect(await meter()).toMatchObject({ usedSeconds: 30, runningSeconds: 0 });
+    });
+
+    it("ends at once and costs nothing when the account has no hours left, which its Desk hears", async () => {
+      await danaOn("free", 15 * 3600);
+      await asleep(dana("garden"));
+      fly.visited("bot-garden", second(60));
+      at(62);
+      await pool().machineAwake(dana("garden"), "bot-garden");
+      expect(fly.log).toEqual(["close bot-garden page", "suspend bot-garden"]);
+      expect(closed).toEqual([{ account: DANA, bot: "garden", why: "hours" }]);
+      expect(told).toMatchObject([{ account: DANA, bot: "garden", state: { kind: "paused", reason: "plan_limit" } }]);
+      expect(await meter(DANA)).toMatchObject({ usedSeconds: 15 * 3600, byBot: [{ bot: "earlier", seconds: 15 * 3600 }] });
+    });
+
+    it("closes the page after an hour that visitors had the computer on, which its Desk hears once, until it is shared again", async () => {
+      await asleep(who("garden"));
+      fly.visited("bot-garden", second(60));
+      at(62);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      await alarm(60 + 3599);
+      expect([fly.log, closed]).toEqual([[], []]);
+      await reload();
+      await alarm(60 + 3600 + 30);
+      expect(fly.log).toEqual(["close bot-garden page", "suspend bot-garden"]);
+      expect(confirms).toEqual(["garden"]);
+      expect(closed).toEqual([{ account: FOUNDER, bot: "garden", why: "visits" }]);
+      expect(await meter()).toMatchObject({ usedSeconds: 3630, runningSeconds: 0 });
+      await alarm(60 + 3600 + 700);
+      expect(closed).toHaveLength(1);
+      const share = { sprite: "bot-garden", service: "draft-0123456789ab", auth: "public" } as const;
+      expect(await pool().previewAuth(who("garden"), share)).toMatchObject({ status: 200 });
+      fly.visited("bot-garden", second(5000));
+      at(5002);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      await alarm(5000 + 3599);
+      expect((await garden()).phase).toBe("running");
+      expect(closed).toHaveLength(1);
+    });
+
+    it("costs nothing more after that hour while its provider leaves the page open, which is tried again each time", async () => {
+      await asleep(who("garden"));
+      fly.visited("bot-garden", second(60));
+      at(62);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      fly.refusesPages = true;
+      await alarm(60 + 3600);
+      expect(fly.log).toEqual(["suspend bot-garden"]);
+      expect(await meter()).toMatchObject({ usedSeconds: 3600, runningSeconds: 0 });
+      fly.visited("bot-garden", second(3700));
+      at(3702);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      await alarm(3702);
+      expect(fly.log).toEqual(["suspend bot-garden", "suspend bot-garden"]);
+      expect(closed).toEqual([]);
+      fly.refusesPages = false;
+      fly.visited("bot-garden", second(3800));
+      at(3802);
+      await pool().machineAwake(who("garden"), "bot-garden");
+      await alarm(3802);
+      expect(fly.log.slice(2)).toEqual(["close bot-garden page", "suspend bot-garden"]);
+      expect(closed).toEqual([{ account: FOUNDER, bot: "garden", why: "visits" }]);
+      expect(await meter()).toMatchObject({ usedSeconds: 3600, runningSeconds: 0 });
+    });
+
+    it("is found as the computer asks for a new session after a long sleep, which it gets only while it runs", async () => {
+      await asleep(who("garden"));
+      const asks = () => pool().deliverSession(who("garden"), "bot-garden", "c".repeat(64), "bks1.token", second(900));
+      expect(await asks()).toBe(false);
+      expect(fly.log).toEqual([]);
+      fly.visited("bot-garden", second(60));
+      at(62);
+      expect(await asks()).toBe(true);
+      expect(fly.deliveries).toMatchObject([{ name: "bot-garden", token: "bks1.token" }]);
+      expect(await meter()).toMatchObject({ runningSeconds: 2, byBot: [{ bot: "garden", seconds: 2 }] });
+    });
+
+    it("is not looked for while the pool knows why the computer is on", async () => {
+      await pool().wake(who("garden"), ref("garden"), "message", null);
+      const before = fly.lists;
+      await pool().machineAwake(who("garden"), "bot-garden");
+      await pool().report(who("garden"), ref("garden"), report(1, 1, { busy: ["turn"] }));
+      await pool().machineAwake(who("garden"), "bot-garden");
+      await pool().machineAwake(who("other"), "bot-garden");
+      expect(fly.lists).toBe(before);
+    });
+  });
+
+  it("asks again within seconds for the lease of a working bot that its provider refused, before that puts it to sleep", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const due = () => runInDurableObject(pool(), async (_, state) => ((await state.storage.getAlarm()) ?? Infinity) - Date.now());
+    fly.refusesLeases = true;
+    await pool().wake(who("garden"), ref("garden"), "message", null);
+    await pool().report(who("garden"), ref("garden"), report(1, 1, { busy: ["turn"] }));
+    await vi.waitFor(async () => expect(await due()).toBeLessThanOrEqual(5_000));
+    clock.mockReturnValue(start + 5_000);
+    await runDurableObjectAlarm(pool());
+    expect(await due()).toBeLessThanOrEqual(5_000);
+    fly.refusesLeases = false;
+    clock.mockReturnValue(start + 10_000);
+    await runDurableObjectAlarm(pool());
+    expect(fly.log).toEqual(["doorbell bot-garden", "hold bot-garden"]);
+    expect(await due()).toBeGreaterThan(5_000);
   });
 
   it("puts a woken machine whose box never says a word back to sleep, whatever its Desk waits for, at Bucky's expense", async () => {
