@@ -32,7 +32,7 @@ function Usage({ byBot, bots }: { byBot: PlanView["byBot"]; bots: BotView[] }) {
   if (!shares.length) return null;
 
   return (
-    <ul aria-label="Active time by bot" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-2 px-4 py-3 @max-lg:flex-col">
+    <ul aria-label="Compute time by bot" className="m-0 flex list-none flex-wrap gap-x-4 gap-y-2 px-4 py-3 @max-lg:flex-col">
       {shares.map(({ bot, seconds }) => (
         <li key={bot?.id ?? ""} className="flex min-w-0 items-center gap-1.5 text-13">
           <span className="grid size-5 shrink-0 place-items-center rounded-sm text-ink-3 [&>img]:outline-none">
@@ -46,7 +46,7 @@ function Usage({ byBot, bots }: { byBot: PlanView["byBot"]; bots: BotView[] }) {
   );
 }
 
-/** The account's plan: this period's active hours, each bot's share, the cap for Plus's extra hours,
+/** The account's plan: this period's compute hours, each bot's share, the cap for Plus's extra hours,
  * and Polar's checkout or portal. Polar sets the plan by webhook, so the section reads it again when the page returns. */
 export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
   const [view, setView] = useState<PlanView | null>(null);
@@ -126,14 +126,14 @@ export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
                     {included !== null && <span className="font-normal text-ink-3"> of {activeTime(included)}</span>}
                   </p>
                   <p className="m-0 text-12 text-ink-3">
-                    {included === null ? "Active this month" : `${view.plan === "plus" ? "Renews" : "Resets"} ${day(view.periodEnd)}`}
+                    {included === null ? "Compute time this month" : `${view.plan === "plus" ? "Renews" : "Resets"} ${day(view.periodEnd)}`}
                   </p>
                 </div>
               </div>
               {included !== null && (
                 <div
                   role="meter"
-                  aria-label="Active time used"
+                  aria-label="Compute hours used"
                   aria-valuemin={0}
                   aria-valuemax={included}
                   aria-valuenow={Math.min(view.usedSeconds, included)}
@@ -160,21 +160,21 @@ export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
             )}
             {view.plan === "free" && view.billing && (
               <div className="flex items-center justify-between gap-3 px-4 py-3 max-sm:flex-col max-sm:items-start">
-                <p className="m-0 text-13 text-ink-2">Plus holds 15 bots and 150 active hours a month, with extra hours up to a cap you set.</p>
+                <p className="m-0 text-13 text-ink-2">Plus holds 15 bots and 150 compute hours a month, with extra hours up to a cap you set.</p>
                 <Button variant="primary" size="sm" disabled={offline} loading={busy} onClick={() => void openBilling()}>
                   Upgrade to Plus
                 </Button>
               </div>
             )}
           </List>
-          <Hint>Tasks, background work, open terminals and open screens count as active time. Work that a bot starts by itself also counts its start and stop, up to 10 seconds each time. Reading, drafting and idle time are free.</Hint>
+          <Hint>Compute hours count while a bot’s computer is on. It starts when you open a conversation, so replies come fast, or when a routine or trigger runs. It stays on while the bot works, and up to a minute after a reply while you stay. Open terminals and screens keep it on.</Hint>
         </>
       )}
       <Dialog
         open={cap !== null}
         onOpenChange={(open) => !open && !busy && setCapText(null)}
         title="Cap for extra hours"
-        description={`Past ${(included ?? 0) / 3600} hours, each active hour costs ${usd(view?.overageUsdPerHour ?? 0)}. Bots pause when this month’s extra hours reach the cap. Leave it empty for none.`}
+        description={`Past ${(included ?? 0) / 3600} hours, each extra hour costs ${usd(view?.overageUsdPerHour ?? 0)}. Bots pause when this month’s extra hours reach the cap. Leave it empty for none.`}
         footer={
           <>
             <Button variant="ghost" disabled={busy} onClick={() => setCapText(null)}>Cancel</Button>

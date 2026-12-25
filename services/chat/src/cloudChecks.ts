@@ -1,6 +1,7 @@
 // A check that needs only the web runs here, as JavaScript in an isolate, so its bot's computer sleeps on. Cloudflare
 // charges for each isolate once a day, however often that runs, so all such checks of a bot share one.
 import type { WorkerEntrypoint } from "cloudflare:workers";
+import type { ProgramPermit } from "../../gateway/src/meter";
 import { CHECK_OUTPUT_LIMIT, CHECK_STATE_LIMIT, cut } from "./wire";
 
 /** One object may use 10 isolates at once, and batch reads take some. */
@@ -22,6 +23,14 @@ export interface CheckInput {
 /** `error` is ours and `output` then what the program said, which can quote others. `starts` is false for a program that
  * is no such function, or that cannot even be read. */
 export type CloudAnswer = { output: string; state: string; error?: undefined } | { output: string; error: string; starts: boolean };
+/** It did not run, as its account has no time left. */
+export type Refused = { refused: string };
+
+/** Whose programs run: `id` names their isolates, and `count` is asked before each run in one. */
+export interface ProgramOwner {
+  id: string;
+  count(isolate: string): Promise<ProgramPermit | null>;
+}
 
 type Ran = { output: string; state?: string } | { thrown: string; starts: boolean };
 
@@ -83,18 +92,18 @@ export class CloudChecks {
     private readonly waits = { againMs: AGAIN_MS, runMs: RUN_MS, tryMs: TRY_MS },
   ) {}
 
-  /** `programs` are all of the bot's by automation, and `owner` names it. A failed one is tried once more by itself, as
-   * another that is broken or greedy takes the whole isolate down. */
-  async run(owner: string, programs: Record<string, string>, id: string, input: CheckInput): Promise<CloudAnswer> {
+  /** `programs` are all of the bot's by automation. A failed one is tried once more by itself, as another that is broken
+   * or greedy takes the whole isolate down. */
+  async run(owner: ProgramOwner, programs: Record<string, string>, id: string, input: CheckInput): Promise<CloudAnswer | Refused> {
     const first = await this.inLine(() => this.attempt(owner, programs, id, input, this.waits.runMs));
-    if (first.error === undefined) return first;
+    if ("refused" in first || first.error === undefined) return first;
     await new Promise((after) => setTimeout(after, this.waits.againMs));
     return this.inLine(() => this.attempt(owner, { [id]: programs[id]! }, id, input, this.waits.runMs));
   }
 
   /** One run at once for a program about to be saved, as its bot waits for that. Without `input` it only has to start. */
-  try(owner: string, program: string, input: CheckInput | null): Promise<CloudAnswer> {
-    return this.attempt(owner, { check: program }, "check", input, this.waits.tryMs);
+  try(owner: ProgramOwner, id: string, program: string, input: CheckInput | null): Promise<CloudAnswer | Refused> {
+    return this.attempt(owner, { [id]: program }, id, input, this.waits.tryMs);
   }
 
   private async inLine<T>(work: () => Promise<T>): Promise<T> {
@@ -109,10 +118,12 @@ export class CloudChecks {
     }
   }
 
-  private async attempt(owner: string, programs: Record<string, string>, id: string, input: CheckInput | null, limitMs: number): Promise<CloudAnswer> {
+  private async attempt(owner: ProgramOwner, programs: Record<string, string>, id: string, input: CheckInput | null, limitMs: number): Promise<CloudAnswer | Refused> {
     if (!this.loader) return { output: "", error: "It cannot run in the cloud here.", starts: false };
     const modules = Object.fromEntries(Object.keys(programs).sort().map((name) => [`checks/${name}.js`, moduleOf(programs[name]!)]));
-    const key = `${owner}:${await digest(JSON.stringify(modules))}`;
+    const key = `${owner.id}:${await digest(JSON.stringify(modules))}`;
+    const permit = await owner.count(key);
+    if (permit?.ok === false) return { refused: permit.message };
     return ask(this.loader.get(key, () => isolate(modules)), id, input, limitMs);
   }
 }

@@ -23,6 +23,8 @@ import {
   mute,
   newResident,
   occupied,
+  paidFrom,
+  paidUntil,
   place,
   reconcile,
   reconcileEveryMs,
@@ -364,18 +366,92 @@ describe("reports and sleep", () => {
     for (const [first, second] of [["automation", "intent"], ["intent", "automation"]] as const) {
       const done = admitted(first, second);
       expect(done.admitted).toMatchObject([{ machine: "a", why: "message" }]);
-      expect(done.state.residents.get("a")).toMatchObject({ phase: "waking", unattended: false });
+      expect(done.state.residents.get("a")).toMatchObject({ phase: "waking", awakeFor: "person" });
     }
-    expect(admitted("automation", "automation").state.residents.get("a")).toMatchObject({ phase: "waking", unattended: true });
+    expect(admitted("automation", "automation").state.residents.get("a")).toMatchObject({ phase: "waking", awakeFor: "background" });
   });
 
   it("holds a bot with nobody there while new software is on its way to it", () => {
-    const r = resident("a", { phase: "running", generation: 1, report: { ...idleReport(1), freezable: true }, idleSince: T, unattended: true });
+    const r = resident("a", { phase: "running", generation: 1, report: { ...idleReport(1), freezable: true }, idleSince: T, awakeFor: "background" });
     expect(sleepsAt(r, SLEEP, new Map())).toBe(T);
     const updating = new Map([["a", T + 60_000]]);
     expect(toSuspend(cell([r]), SLEEP, 0, T + 59_999, updating)).toEqual([]);
     expect(toSuspend(cell([r]), SLEEP, 0, T + 60_000, updating)).toEqual(["a"]);
-    expect(sleepsAt({ ...r, unattended: false }, SLEEP, updating)).toBe(T + SLEEP.idleTimeoutMs);
+    expect(sleepsAt({ ...r, awakeFor: "person" }, SLEEP, updating)).toBe(T + SLEEP.idleTimeoutMs);
+  });
+
+  describe("what the account pays for", () => {
+    const START = T - 60_000;
+    /** How a bot woken for `why`, and then as each report says, is paid for: from when, and until when at the latest. */
+    const paid = (why: Parameters<typeof admit>[2], says: readonly [at: number, over?: Partial<LivenessReport>][]) => {
+      let state = admit(cell([resident("a")]), "a", why, null, SLEEP, SHARE, START).state;
+      return says.map(([at, over], i) => {
+        const before = state.residents.get("a")!;
+        state = reported(state, "a", { ...idleReport(1, i + 1), freezable: true, ...over }, SLEEP, START + at).state;
+        const after = state.residents.get("a")!;
+        const [from, until] = [paidFrom(before, after, START, START + at), paidUntil(before, after, SLEEP, START + at)];
+        return [from && from - START, until && until - START];
+      });
+    };
+    const turn = { busy: ["turn"] };
+
+    it("begins when it was woken, or ten seconds before its first word after a slower start", () => {
+      expect(paid("message", [[3_000, turn]])).toEqual([[0, null]]);
+      expect(paid("intent", [[3_000, { busy: ["library", "settings"] }]])).toEqual([[0, null]]);
+      expect(paid("automation", [[40_000, turn]])).toEqual([[30_000, null]]);
+    });
+
+    it("lasts while there is work, while it waits for more, and while it falls asleep", () => {
+      expect(paid("message", [[3_000, turn], [9_000]])[1]).toEqual([null, 29_000]);
+      expect(paid("message", [[3_000, turn], [9_000, { interactedAt: START + 8_000 }]])[1]).toEqual([9_000, 29_000]);
+      expect(paid("intent", [[3_000, { interactedAt: START + 6_000 }]])).toEqual([[0, 26_000]]);
+      expect(paid("message", [[3_000, turn], [9_000, { workDueAt: START + 30_000 }]])[1]).toEqual([null, 40_000]);
+      expect(paid("message", [[3_000, turn], [9_000, { workDueAt: START + 600_000 }]])[1]).toEqual([null, 29_000]);
+    });
+
+    it("lasts while its answer is still in front of a person, and no longer than they stay", () => {
+      const answered = { answeredAt: START + 9_000 };
+      expect(paid("message", [[3_000, turn], [9_000, answered]])[1]).toEqual([null, 79_000]);
+      expect(paid("message", [[3_000, turn], [9_000, answered], [49_000, { answeredAt: null }]])[2]).toEqual([null, 59_000]);
+      expect(paid("message", [[3_000, turn], [9_000, answered], [12_000, { answeredAt: null }]])[2]).toEqual([null, 29_000]);
+      expect(paid("message", [[3_000, turn], [9_000, answered], [75_000, { answeredAt: null }]])[2]).toEqual([null, 79_000]);
+    });
+
+    it("does not wait for more after a routine or an event, once the box can be frozen", () => {
+      expect(paid("automation", [[3_000, turn], [4_000]])[1]).toEqual([null, 14_000]);
+      expect(paid("event", [[3_000, turn], [4_000, { freezable: undefined }]])[1]).toEqual([null, 24_000]);
+    });
+
+    it("ends with a report that came late when the work did, and begins again only with work or a person", () => {
+      const [, late, upkeep, more, person] = paid("message", [
+        [3_000, turn],
+        [50_000, { firstAttemptAt: START + 9_000 }],
+        [51_000, { busy: ["library"] }],
+        [52_000, turn],
+        [53_000, { busy: ["settings"], interactedAt: START + 53_000 }],
+      ]);
+      expect(late).toEqual([null, 29_000]);
+      expect(upkeep).toEqual([null, null]);
+      expect([more![0], person![0]]).toEqual([52_000, 53_000]);
+    });
+
+    it("leaves out a box that nobody can reach", () => {
+      expect(paid("message", [[3_000, turn], [9_000, { busy: ["lost"] }], [70_000, turn]])).toEqual([[0, null], [null, 9_000], [70_000, null]]);
+    });
+
+    it("leaves out a move, and a machine that nobody of the account woke, until one of them uses it", () => {
+      expect(paid("move", [[3_000, { busy: ["library"] }], [5_000], [6_000, turn]]).map(([from]) => from)).toEqual([null, null, 6_000]);
+      const found = reconcile(cell([resident("a")]), { names: ["a"], running: 1, runningLimit: 2 }, SHARE, T).state;
+      const says = (s: CellState, over: Partial<LivenessReport>) => {
+        const before = s.residents.get("a")!;
+        return paidFrom(before, reported(s, "a", { ...idleReport(1), ...over }, SLEEP, T + 5_000).state.residents.get("a")!, T, T + 5_000);
+      };
+      expect(says(found, { busy: ["library"] })).toBe(null);
+      expect(says(found, { busy: ["check"] })).toBe(T + 5_000);
+      expect(says(found, { busy: ["ask"] })).toBe(T + 5_000);
+      expect(says(found, { interactedAt: T + 4_000 })).toBe(T + 5_000);
+      expect(says(admit(found, "a", "message", null, SLEEP, SHARE, T + 1).state, turn)).toBe(T + 5_000);
+    });
   });
 
   it("names a woken machine whose box never said a word, but not one that runs by itself", () => {
@@ -385,7 +461,7 @@ describe("reports and sleep", () => {
     expect(mute(reported(waking, "a", busyReport(1), SLEEP, T + 5_000).state, T + HELLO_MS)).toEqual([]);
     const byItself = reconcile(cell([resident("a")]), { names: ["a"], running: 1, runningLimit: 2 }, SHARE, T).state;
     expect(mute(byItself, T + 10 * HELLO_MS)).toEqual([]);
-    expect(byItself.residents.get("a")).toMatchObject({ phase: "running", unattended: false });
+    expect(byItself.residents.get("a")).toMatchObject({ phase: "running", awakeFor: "pool" });
   });
 
   it("trusts the provider's list on a suspending machine only once its suspend is long over", () => {

@@ -123,8 +123,9 @@ export const OUT_OF_STOCK = "out_of_stock";
 /** Where a new bot's machine went, or why it went nowhere. */
 export type Placed = { machine: MachineRef } | { error: string; code?: typeof OUT_OF_STOCK };
 
-/** Why a wake is asked; decides the line's order (a turn outranks an intent) and the log line. */
-export type WakeReason = "message" | "intent" | "automation" | "event" | "terminal" | "create";
+/** Why a wake is asked; decides the line's order (a turn outranks an intent), who pays, and the log line. `move` is the
+ * pool's own, to start a machine on another host. */
+export type WakeReason = "message" | "intent" | "automation" | "event" | "terminal" | "create" | "move";
 
 /** Each time the pool admits a machine to run, its generation rises. Every report and every fence names the
  * generation it is about, so a report about an earlier awake stretch can never hold or free a later one. */
@@ -154,8 +155,8 @@ export type WakeAnswer =
  *                 is not an interaction.
  *   answeredAt    when the bot last answered a person, while a device has one of its conversations in front of one; null
  *                 when none has, and absent from an older Desk. A routine's or rule's run does not count.
- *   workDueAt     the next time the Desk knows work will start (a routine's due time); the pool wakes the machine its
- *                 prewake ahead of it. Null for none. */
+ *   workDueAt     the next time the Desk knows work will start (a routine's due time); a machine that is up then stays
+ *                 up for it. Null for none. */
 export interface LivenessReport {
   generation: Generation;
   /** On retry, when the Desk first tried to send this change. */

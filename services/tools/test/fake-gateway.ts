@@ -17,6 +17,7 @@ import type {
   RpcCaller,
   Spending,
 } from "../../gateway/src/contract";
+import type { ProgramPermit } from "../../gateway/src/meter";
 
 interface FakeEnv {
   FAKE: DurableObjectNamespace<FakeLedger>;
@@ -82,9 +83,12 @@ export interface FakeState {
   tokens: Record<string, string>;
   tickets: Ticket[];
   grants: Grant[];
+  /** The programs counted, and what the count is refused with. */
+  programs: { machine: string; program: string }[];
+  noTime: string | null;
 }
 
-const fresh = (): FakeState => ({ ran: {}, calls: [], machineTokenCalls: 0, tokens: { ...TOKENS }, tickets: [], grants: [] });
+const fresh = (): FakeState => ({ ran: {}, calls: [], machineTokenCalls: 0, tokens: { ...TOKENS }, tickets: [], grants: [], programs: [], noTime: null });
 
 const ORIGIN = "https://gateway.test";
 
@@ -113,6 +117,15 @@ export class FakeLedger extends DurableObject {
 
   issue(token: string, machine: string): void {
     this.state.tokens[token] = machine;
+  }
+
+  program({ machine }: OnBehalf, program: string): ProgramPermit {
+    this.state.programs.push({ machine, program });
+    return this.state.noTime === null ? { ok: true } : { ok: false, reason: "plan_limit", message: this.state.noTime };
+  }
+
+  useUpTime(message: string): void {
+    this.state.noTime = message;
   }
 
   private async holds(onBehalf: OnBehalf): Promise<boolean> {
@@ -203,7 +216,7 @@ function ledger(env: FakeEnv): DurableObjectStub<FakeLedger> {
   return env.FAKE.get(env.FAKE.idFromName("fake"));
 }
 
-type ToolsGateway = Pick<GatewayContract, "installationToken" | "machineToken" | "operations" | "call" | "decision" | "requestGrant" | "spending">;
+type ToolsGateway = Pick<GatewayContract, "installationToken" | "machineToken" | "operations" | "call" | "decision" | "requestGrant" | "spending" | "countToolProgram">;
 
 export class GatewayRpc extends WorkerEntrypoint<FakeEnv> implements ToolsGateway {
   async installationToken(_repo: string, _access: Access, _caller: RpcCaller): Promise<Minted | Refusal> {
@@ -237,6 +250,14 @@ export class GatewayRpc extends WorkerEntrypoint<FakeEnv> implements ToolsGatewa
 
   async spending(): Promise<Spending> {
     return { spentUsd: 0, byVia: { grant: 0, ticket: 0 }, grants: [] };
+  }
+
+  async countToolProgram(onBehalf: OnBehalf, program: string): Promise<ProgramPermit> {
+    return ledger(this.env).program(onBehalf, program);
+  }
+
+  async useUpTime(message: string): Promise<void> {
+    await ledger(this.env).useUpTime(message);
   }
 
   async reset(): Promise<void> {

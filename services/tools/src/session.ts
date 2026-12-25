@@ -9,6 +9,7 @@
 //
 // Keyed by (owner, machine, credential, session), not by MCP transport session: a resumed Claude Code process opens a
 // new MCP connection, and must still find the executions it paused.
+import { createHash } from "node:crypto";
 import { accountId } from "../../gateway/src/identity";
 import {
   type CodemodeRuntimeHandle,
@@ -151,6 +152,16 @@ function waitUntil(wait_s: number | undefined): number {
   return Date.now() + (wait_s ?? DEFAULT_WAIT_S) * 1000;
 }
 
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+
+/** Runs the same program again in the isolate it had, as Cloudflare charges for each one once a day. */
+function sharing(loader: WorkerLoader, machine: string): WorkerLoader {
+  return {
+    get: (name, code) => loader.get(name, code),
+    load: (code) => loader.get(`${machine}:${digest(JSON.stringify(code.modules))}`, () => code),
+  };
+}
+
 function lastWait(state: ExecutionState): Held | null {
   const waits = state.log.filter((e) => e.connector === APPROVALS && e.method === "wait");
   return (waits.at(-1)?.args as Held | undefined) ?? null;
@@ -262,15 +273,19 @@ export class ToolSession extends Agent<Env> {
       ctx: this.ctx,
       name: "tools",
       maxExecutions: MAX_EXECUTIONS,
-      executor: new DynamicWorkerExecutor({ loader: this.env.LOADER, timeout: PASS_TIMEOUT_MS, globalOutbound: null }),
+      executor: new DynamicWorkerExecutor({ loader: sharing(this.env.LOADER, this.machine()), timeout: PASS_TIMEOUT_MS, globalOutbound: null }),
       connectors,
     });
     return this.runtime;
   }
 
   async run(input: RunInput): Promise<RunOutcome> {
-    const runtime = await this.ensureRuntime(true);
+    const [runtime, permit] = await Promise.all([
+      this.ensureRuntime(true),
+      this.env.GATEWAY.countToolProgram(this.onBehalf(), `run:${this.machine()}:${digest(input.code)}`).catch(() => null),
+    ]);
     const deadline = waitUntil(input.wait_s);
+    if (permit?.ok === false) return { status: "failed", execution: "", error: permit.message, logs: [] };
     return this.conclude(await runtime.execute({ code: wrapProgram(input.code, this.providers) }), deadline);
   }
 
@@ -415,6 +430,11 @@ export class ToolSession extends Agent<Env> {
     const who = this.boundCaller();
     if (!who) throw new Error("This tool session has no caller yet.");
     return who;
+  }
+
+  private machine(): string {
+    const { owner, machine } = this.owner();
+    return `${owner}:${machine}`;
   }
 
   private onBehalf(): OnBehalf {

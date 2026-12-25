@@ -217,7 +217,7 @@ export function Screen({ bot, working, offline, question, lender, beside, full, 
             {state.at === "installing" && <Waiting title="Setting up the screen">The first time takes about a minute.</Waiting>}
             {state.at === "paused" && (
               <Stopped title="Paused while nobody used it" action="Resume" disabled={offline} onAct={() => link.start()}>
-                An open screen keeps {bot.name}’s computer awake, which uses active time.
+                An open screen keeps {bot.name}’s computer running, which uses compute hours.
               </Stopped>
             )}
             {state.at === "failed" && (

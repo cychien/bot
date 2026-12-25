@@ -8,9 +8,9 @@ import { machinePool } from "./machinepool";
 // its own: each method is the function a public route already runs.
 import { FOUNDER, accountId, sessionAccount, type AccountId, type BotId, type SignedIn } from "./identity";
 import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
-import { identify, issueBotToken, machineLocator, revokeBot, runtimeIdentity } from "./tokens";
+import { boundCaller, identify, issueBotToken, machineLocator, revokeBot, runtimeIdentity } from "./tokens";
 import { accountPlan, botLimit as planBotLimit, setCap } from "./directory";
-import { type CheckPermit, type PlanView, planView } from "./meter";
+import { type PlanView, type ProgramPermit, planView } from "./meter";
 import { checkoutUrl, polarConfigured, portalUrl } from "./polar";
 
 const MAX_CAP_USD = 500;
@@ -261,8 +261,13 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return machinePool(this.env).reportOwned({ account, bot }, machine.name, report);
   }
 
-  async countCheck(account: AccountId, bot: BotId): Promise<CheckPermit> {
-    return ledger(this.env, account).check(account, bot, Date.now());
+  async countProgram(account: AccountId, bot: BotId, program: string): Promise<ProgramPermit> {
+    return ledger(this.env, account).program(account, bot, program, Date.now());
+  }
+
+  async countToolProgram(onBehalf: OnBehalf, program: string): Promise<ProgramPermit> {
+    const caller = await boundCaller(this.env, onBehalf);
+    return caller?.kind === "bot" ? this.countProgram(caller.who.account, caller.who.bot, program) : { ok: true };
   }
 
   async placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId, session: string): Promise<Placed> {

@@ -185,8 +185,8 @@ export type Reach =
 export const RING_AGAIN_MS = 15_000;
 /** A box that has not said `rested` by now is put to sleep as it is. */
 export const REST_MS = 15_000;
-/** Opening a conversation wakes its bot once in this long, unless the person interacted since the last time: a machine
- * awake for nothing costs its host, never the account. */
+/** Opening a conversation wakes its bot once in this long, unless the person interacted since the last time: its account
+ * pays for a machine that is awake for nothing too. */
 export const OPEN_AGAIN_MS = 10 * 60_000;
 export const DOORBELL_TRIES = 3;
 /** How often a bot is rung once its first tries went by, or while the pool holds it in line: the pool says `admitted`

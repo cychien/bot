@@ -216,7 +216,7 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: Ap
           <h2 className="m-0 truncate text-15 leading-5 font-semibold tracking-[-0.01em]">{bot.name}</h2>
           {activeSeconds !== null && (
             <p className="m-0 text-12 leading-4 text-ink-3">
-              <time dateTime={`PT${activeSeconds}S`} className="whitespace-nowrap tabular-nums">{activeTime(activeSeconds)}</time> active this month
+              <time dateTime={`PT${activeSeconds}S`} className="whitespace-nowrap tabular-nums">{activeTime(activeSeconds)}</time> of compute time this period
             </p>
           )}
         </div>
@@ -453,7 +453,7 @@ function EditBot({
   );
 }
 
-/** This month's active seconds of `bot`, or null until the plan is read or when it cannot be. */
+/** This period's compute seconds of `bot`, or null until the plan is read or when it cannot be. */
 function useActiveSeconds(bot: string, online: boolean, working: boolean): number | null {
   const [seconds, setSeconds] = useState<number | null>(null);
   const previous = useRef<{ online: boolean; working: boolean } | null>(null);

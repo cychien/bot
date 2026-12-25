@@ -93,6 +93,11 @@ export class Checks {
     return this.tried(check) ?? { problem: `It was cut off ${TRIES} times while it ran.` };
   }
 
+  /** It was not run after all, so that was no try. */
+  held(check: WaitingCheck): void {
+    this.sql.exec("UPDATE checks SET sent = ? WHERE id = ?", check.sent, check.id);
+  }
+
   /** What the check is given, one more time: null once those are used up. */
   private tried(check: WaitingCheck): CheckInput | null {
     if (check.sent >= TRIES) return null;

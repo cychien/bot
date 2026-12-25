@@ -20,7 +20,7 @@ it("discards results if the turn ends or the grant changes while a read is in fl
       };
       const scope = {
         account: FOUNDER, bot: "brew-site" as BotId, sql: state.storage.sql,
-        skill: () => undefined, active: () => active, connector: () => grant,
+        skill: () => undefined, active: () => active, connector: () => grant, count: async () => null,
       };
       const answer = await readBatch({ READ_LOADER: env.READ_LOADER, GATEWAY: { readConnector } }, scope, args);
       expect(answer.ok).toBe(false);
@@ -34,7 +34,7 @@ it("reports provider truncation and refuses partial results after any failed rea
   await runInDurableObject(desk(env), async (_, state) => {
     const scope = {
       account: FOUNDER, bot: "brew-site" as BotId, sql: state.storage.sql,
-      skill: () => undefined, active: () => true, connector: () => proposal,
+      skill: () => undefined, active: () => true, connector: () => proposal, count: async () => null,
     };
     let calls = 0;
     let deny = false;
@@ -55,5 +55,31 @@ it("reports provider truncation and refuses partial results after any failed rea
     deny = true;
     expect(await readBatch(runtime, scope, { ...args, code })).toEqual({ ok: false, text: "Access revoked." });
     expect(calls).toBe(1);
+  });
+});
+
+it("counts each run in the isolate that its program shares with the next one, and runs none without time left", async () => {
+  await runInDurableObject(desk(env), async (_, state) => {
+    const counted: string[] = [];
+    let refused = false;
+    const scope = {
+      account: FOUNDER, bot: "brew-site" as BotId, sql: state.storage.sql,
+      skill: () => undefined, active: () => true, connector: () => proposal,
+      count: async (isolate: string) => {
+        counted.push(isolate);
+        return refused ? { ok: false as const, reason: "plan_limit" as const, message: "No time left this month." } : { ok: true as const };
+      },
+    };
+    let calls = 0;
+    const readConnector = async () => ({ ok: true as const, text: `{"values":[${++calls}]}` });
+    const run = (code: string) => readBatch({ READ_LOADER: env.READ_LOADER, GATEWAY: { readConnector } }, scope, { ...args, code });
+    const program = 'async read => (await read("accounts")).values';
+    expect([await run(program), await run(program)].map((r) => JSON.parse(r.text).result)).toEqual([[1], [2]]);
+    await run('async read => (await read("accounts")).values.length');
+    expect(counted).toEqual([counted[0], counted[0], expect.not.stringContaining(counted[0]!)]);
+    expect(counted[0]).toMatch(/^batch:owner:brew-site:[0-9a-f]{64}$/);
+    refused = true;
+    expect(await run(program)).toEqual({ ok: false, text: "No time left this month." });
+    expect(calls).toBe(3);
   });
 });

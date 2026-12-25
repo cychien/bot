@@ -2,6 +2,7 @@ import { RpcTarget, type WorkerEntrypoint } from "cloudflare:workers";
 import { ownerOnly } from "../../box/src/invocation";
 import { ID, readAllowed, type Proposal, type Recipe } from "../../gateway/src/connectors/recipes";
 import type { AccountId, BotId } from "../../gateway/src/identity";
+import type { ProgramPermit } from "../../gateway/src/meter";
 import type { Skill } from "./skill";
 import type { Env } from "./env";
 import { storagePage } from "./storage";
@@ -25,6 +26,8 @@ type Scope = {
   account: AccountId;
   bot: BotId;
   active: () => boolean;
+  /** Counts a run in the isolate it names, or says why the account has no time left for it. */
+  count: (isolate: string) => Promise<ProgramPermit | null>;
   skill: (key: string) => Skill | undefined;
   connector: (id: string) => Proposal | undefined;
 };
@@ -145,14 +148,22 @@ function dispose(resource: object) {
   if (typeof release === "function") release.call(resource);
 }
 
-async function run(loader: WorkerLoader, code: string, input: string | Reader) {
-  const worker = loader.load({
+const moduleOf = (code: string) => "export default (\n" + code.trim().replace(/;$/, "") + "\n);";
+
+async function isolateOf({ account, bot }: Scope, code: string): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(moduleOf(code))));
+  return `batch:${account}:${bot}:${Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** The same program again shares an isolate, as Cloudflare charges for each one once a day. */
+async function run(loader: WorkerLoader, isolate: string, code: string, input: string | Reader) {
+  const worker = loader.get(isolate, () => ({
     compatibilityDate: "2026-11-01",
     mainModule: "runner.js",
-    modules: { "runner.js": runner, "program.js": "export default (\n" + code.trim().replace(/;$/, "") + "\n);" },
+    modules: { "runner.js": runner, "program.js": moduleOf(code) },
     globalOutbound: null,
     limits: { cpuMs: 100, subRequests: 32 },
-  });
+  }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const entry = worker.getEntrypoint<Program>();
@@ -190,7 +201,10 @@ export async function readBatch(env: Runtime, scope: Scope, args: Record<string,
   const input = data?.input ?? connector?.input;
   if (!input) return fail(storage ? invalid : unavailable);
   try {
-    const result = await run(env.READ_LOADER, code, input);
+    const isolate = await isolateOf(scope, code);
+    const permit = await scope.count(isolate);
+    if (permit?.ok === false) return fail(permit.message);
+    const result = await run(env.READ_LOADER, isolate, code, input);
     if (result === null) return fail("Batch timed out. Use a smaller batch.");
     const error = connector?.error() ?? check();
     if (error) return fail(error);

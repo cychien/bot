@@ -12,9 +12,9 @@ export interface PlanLimits {
   plan: PlanId;
   name: string;
   bots: number;
-  /** Active seconds a period includes; null is unmetered. */
+  /** Compute seconds a period includes; null is unmetered. */
   includedSeconds: number | null;
-  /** What an active hour past the included ones costs; null when the plan has no overage. */
+  /** What a compute hour past the included ones costs; null when the plan has no overage. */
   overageUsdPerHour: number | null;
 }
 
@@ -28,11 +28,11 @@ export function planOf(id: string): PlanLimits {
   return Object.hasOwn(PLANS, id) ? PLANS[id as PlanId] : PLANS.free;
 }
 
-/** A computer that woke for a routine or an event, with nobody there, runs for that work alone, so the seconds it takes
- * to start and to sleep again count with it, up to this much a time: what takes longer is Bucky's to bear. */
-export const AROUND_WORK_MS = 10_000;
-/** What a check counts that runs without the bot's computer. */
-export const CHECK_MS = 1_000;
+/** What a program that runs in the cloud counts each time, unless the bot's computer is on, which counts already. */
+export const PROGRAM_RUN_MS = 1_000;
+/** And once a day for each different program: Cloudflare charges $0.002 for its isolate that day, about what a minute
+ * sells for. */
+export const PROGRAM_DAY_MS = 60_000;
 
 /** How much awake time one permit holds, and how long before its end the pool renews it. */
 export const PERMIT_WINDOW_MS = 15 * 60_000;
@@ -83,9 +83,9 @@ export type Refusal = { reason: "plan_limit" | "monthly_cap"; message: string };
 export type Reservation = { ok: true; seconds: number } | ({ ok: false } & Refusal);
 /** A permit the Ledger recorded: the bot may stay awake until `until` before the pool asks again. */
 export type PermitAnswer = { ok: true; until: number } | ({ ok: false } & Refusal);
-export type CheckPermit = { ok: true } | ({ ok: false } & Refusal);
+export type ProgramPermit = { ok: true } | ({ ok: false } & Refusal);
 
-const hours = (seconds: number) => `${Math.round(seconds / 3600)} active hours`;
+const hours = (seconds: number) => `${Math.round(seconds / 3600)} compute hours`;
 const usd = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;
 
 /** The seconds an account may use this period: its included time, and its cap's worth of overage. */
@@ -104,13 +104,18 @@ export function reserve(state: MeterState, limits: PlanLimits, windowSeconds: nu
   return { ok: false, ...refusal(limits, state.capUsd) };
 }
 
+/** Whether `seconds` more fit beside what the account has used, whatever its bots' permits still hold. */
+export function fits(state: MeterState, limits: PlanLimits, seconds: number): boolean {
+  return allowance(limits, state.capUsd) - state.usedSeconds - state.runningSeconds >= seconds;
+}
+
 export function refusal(limits: PlanLimits, capUsd: number | null): Refusal {
   const included = hours(limits.includedSeconds ?? 0);
   if (limits.overageUsdPerHour === null) {
-    return { reason: "plan_limit", message: `This month's ${included} on ${limits.name} are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.` };
+    return { reason: "plan_limit", message: `This month's ${included} on ${limits.name} are used up. Upgrade to Plus for 150 hours a month, or your bots go on when the month turns.` };
   }
   if (!capUsd) {
-    return { reason: "monthly_cap", message: `This month's ${included} on ${limits.name} are used. Set a monthly cap for extra hours, at ${usd(limits.overageUsdPerHour)} an hour, to keep your bots working.` };
+    return { reason: "monthly_cap", message: `This month's ${included} on ${limits.name} are used up. Set a monthly cap for extra hours, at ${usd(limits.overageUsdPerHour)} an hour, to keep your bots working.` };
   }
   return { reason: "monthly_cap", message: `This month's use reached the ${usd(capUsd)} cap you set. Raise the cap to keep your bots working.` };
 }
@@ -138,8 +143,9 @@ export function periodOf(plan: PlanId, period: { start: number; end: number } | 
 }
 
 export const HOUR_MS = 3_600_000;
+export const DAY_MS = 24 * HOUR_MS;
 
-/** The active minutes to send Polar for each hour that ended since the last one sent, one event per account per hour,
+/** The compute minutes to send Polar for each hour that ended since the last one sent, one event per account per hour,
  * so a resend is the same event. Each hour carries the whole minutes recorded through its end less those already
  * sent, so a stretch recorded after its hour was sent, and the seconds short of a minute, go into the next hour sent. */
 export function closedHours(stretches: readonly { from: number; to: number }[], lastSentHour: number | null, sentMinutes: number, now: number): { hour: number; minutes: number }[] {
