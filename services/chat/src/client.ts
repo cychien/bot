@@ -11,6 +11,7 @@ import { attachmentKey, attachmentName, isAccountAttachment } from "./attachment
 import { deskOf } from "./desk";
 import type { Env } from "./env";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
+import { NOTIFICATIONS } from "./clientwire";
 import { pushSubscription } from "./webpush";
 import { ticketed } from "./tickets";
 
@@ -542,12 +543,19 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   if (path === "/v1/client/push" && method === "POST") {
     const sub = pushSubscription((await body(request)).subscription);
     if (!sub) return json({ error: "That is not a push subscription." }, 400);
-    await desk().subscribe(sub, session.device);
+    await desk().subscribe(sub, session);
     return json({ ok: true });
   }
   if (path === "/v1/client/push" && method === "DELETE") {
     await desk().unsubscribe(String((await body(request)).endpoint ?? ""));
     return json({ ok: true });
+  }
+  if (path === "/v1/client/notifications" && (method === "GET" || method === "PUT")) {
+    if (method === "PUT") {
+      const change = await body(request);
+      await desk().notify(Object.fromEntries(NOTIFICATIONS.filter((kind) => typeof change[kind] === "boolean").map((kind) => [kind, change[kind]])));
+    }
+    return json(await desk().notifications(session.session));
   }
   if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env, session);
   if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)), session);
@@ -570,7 +578,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   if ((path === "/v1/client/connect" || path === "/v1/client/computer") && method === "GET") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response(null, { status: 426 });
     if (!fromClient(request, site)) return json({ error: "not from the client's page" }, 403);
-    const headers = new Headers({ upgrade: "websocket", "x-client-session": token });
+    const headers = new Headers({ upgrade: "websocket", "x-client-session": token, "x-client-id": session.session });
     return desk().fetch(new Request(request, { headers }));
   }
   return json({ error: "not_found" }, 404);

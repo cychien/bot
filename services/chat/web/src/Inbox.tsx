@@ -1,6 +1,6 @@
 import {
   AlertCircleIcon, ArrowRight01Icon, BubbleChatQuestionIcon, CheckmarkCircle02Icon,
-  GitPullRequestIcon, InboxCheckIcon, Notification01Icon, TickDouble01Icon,
+  GitPullRequestIcon, InboxCheckIcon, Notification01Icon, TaskDone01Icon, TickDouble01Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 import { type BotView, type InboxItem, type InboxPage, needsOwner } from "../../src/clientwire";
@@ -14,6 +14,7 @@ import { RowIcon } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 
 const sources = {
+  finished: { icon: TaskDone01Icon, label: "Finished" },
   routine: { kind: "routine", label: "Routine" },
   trigger: { kind: "trigger", label: "Trigger" },
   question: { icon: BubbleChatQuestionIcon, label: "Question" },
@@ -107,7 +108,7 @@ function InboxList({ bots, revision, offline, unread, onRead, onOpen, actions, o
             <Icon icon={InboxCheckIcon} size={32} className="mb-2 text-ink-3" />
             <h3 className="m-0 text-15 font-medium">{actions ? "Nothing needs your attention" : "Your inbox is empty"}</h3>
             <p className="m-0 max-w-80 text-14 leading-relaxed text-ink-3">
-              {actions ? "Questions and requests will appear here." : "You’ll find automation results, questions and requests here."}
+              {actions ? "Questions and requests will appear here." : "You’ll find finished work, automation results, questions and requests here."}
             </p>
           </div>
         )}

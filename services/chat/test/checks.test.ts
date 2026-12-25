@@ -452,7 +452,7 @@ describe("a check with an alert", () => {
 
   it("alerts with what it prints when that is the whole routine, each time and without a model", async () => {
     const { sub, read } = await subscriber("https://push.example/phone");
-    await desk(env).subscribe(sub, "phone");
+    await desk(env).subscribe(sub, { device: "phone", session: "s_phone" });
     const box = await linked(tickets({ prompt: "", alert: { ...alert, repeat: "change" } }));
     expect((await info()).items.find((i) => i.kind === "automation")!.body).toMatchObject({ alert: { ...alert, repeat: "each" } });
     for (const output of ["117 has 4 seats", "621 has 2 seats", "", "117 has 3 seats"]) {

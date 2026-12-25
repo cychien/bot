@@ -182,7 +182,12 @@ Connector: check list_settings kind connector by key first. Use {source:"connect
   },
   {
     name: "finish_silently",
-    description: "Use as the last tool of a successful routine or trigger run without an alert when the owner wants to hear nothing of this run. Skips its Inbox result and its post in the chat it belongs to. Keeps run history and does not change Slack replies. Never use for errors, incomplete checks or direct questions.",
+    description: "Use as the last tool of a successful routine or trigger run without an alert when the owner wants to hear nothing of this run. Skips its Inbox result and its post in the chat it belongs to. Keeps run history and does not change Slack replies. Also use it in a turn that background work started, when that work's end does not complete the task: the owner then gets no notification. Never use for errors, incomplete checks or direct questions.",
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+  },
+  {
+    name: "notify_finished",
+    description: "Notify the owner on every device when this turn ends well, however short it was and even if they watch it. Use only when the owner asked to be told once the work is done, in the turn that completes it. Without it they still hear of long work that ends while they are away.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },
   {

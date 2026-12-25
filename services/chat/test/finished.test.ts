@@ -1,0 +1,318 @@
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { NotificationSettings } from "../src/clientwire";
+import { desk, TOKEN_RECHECK_MS } from "../src/desk";
+import { Box, type Device, type World, bucky, call, device, fakeWorld, gateway, inbox, now, reset, rows, settle, socket, tick } from "./harness";
+import { subscriber } from "./push";
+
+const MINUTE = 60_000;
+const MAIN = "main:brew-site";
+const PHONE = "https://push.example/phone";
+const LAPTOP = "https://push.example/laptop";
+const STEERED = { caps: ["config", "steer", "steer-now"] };
+
+let world: World;
+let box: Box;
+let read: Record<string, (body: Uint8Array) => Promise<string>>;
+
+/** The owner has a laptop and a phone, and both may be notified. */
+beforeEach(async () => {
+  await reset();
+  world = fakeWorld();
+  await gateway().addSession("cs_laptop", "Mac Chrome");
+  read = {};
+  for (const [endpoint, session] of [[LAPTOP, "cs_laptop"], [PHONE, "cs_phone"]] as const) {
+    const { sub, read: open } = await subscriber(endpoint);
+    read[endpoint] = open;
+    await call("/v1/client/push", { method: "POST", session, body: JSON.stringify({ subscription: { endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } } }) });
+  }
+  box = await Box.connect();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+const at = (d: Device, tab: string | null, here = true) => d.send({ t: "focus", bot: tab && "brew-site", tab, here });
+const told = () => world.pushes.map((p) => p.endpoint).sort();
+const items = async () => (await inbox()).items.map(({ kind, summary, read: seen }) => [kind, summary, seen]);
+
+let sent = 0;
+async function ask(d: Device, text = "Build the report", tab: string | null = null): Promise<string> {
+  await d.send({ t: "send", bot: "brew-site", tab, clientId: `m${++sent}`, text });
+  const { turn, session } = box.turns().at(-1)!;
+  await box.durable({ t: "accepted", turn });
+  await box.durable({ t: "started", turn, session: session.id, at: now() });
+  return turn;
+}
+
+async function end(turn: string, reply = "**Done**: the report is ready.", outcome: Record<string, unknown> = { kind: "done" }): Promise<void> {
+  await box.durable({ t: "finished", turn, outcome, reply, usage: null, at: now() });
+  await settle();
+}
+
+/** Work Claude Code left running ended, and started a turn of its own. */
+async function backgroundTurn(): Promise<string> {
+  const turn = `own:${crypto.randomUUID()}`;
+  await box.durable({ t: "started", turn, session: box.turns().at(-1)!.session.id, at: now(), own: true });
+  return turn;
+}
+
+describe("long work that is done", () => {
+  it("is pushed to every device once the owner is at none of them", async () => {
+    const laptop = await device("cs_laptop");
+    await at(laptop, MAIN);
+    const turn = await ask(laptop);
+    await at(laptop, null, false);
+    await tick(MINUTE);
+    await end(turn);
+    expect(told()).toEqual([LAPTOP, PHONE]);
+    const { items: [item] } = await inbox();
+    expect(item).toMatchObject({ kind: "finished", title: "Build the report", summary: "Done: the report is ready.", read: false });
+    const place = `/bots/brew-site/tabs/${encodeURIComponent(MAIN)}`;
+    const push = world.pushes.find((p) => p.endpoint === PHONE)!;
+    expect(JSON.parse(await read[PHONE]!(push.body))).toEqual({
+      bot: "brew-site", title: "brew-site · Build the report", body: "Finished: Done: the report is ready.", url: `${place}?message=${item!.id}`, tag: place,
+    });
+    expect((await inbox("?filter=actions")).items).toEqual([]);
+  });
+
+  it("stays quiet when it was short, stopped, or said nothing", async () => {
+    const laptop = await device("cs_laptop");
+    const short = await ask(laptop);
+    await tick(MINUTE - 1);
+    await end(short);
+    for (const [reply, outcome] of [["", { kind: "stopped" }], [" ", { kind: "done" }]] as const) {
+      const turn = await ask(laptop);
+      await tick(MINUTE);
+      await end(turn, reply, outcome);
+    }
+    await tick(MINUTE);
+    expect([told(), await items()]).toEqual([[], []]);
+  });
+
+  it("stays quiet when a device that shows the chat says the owner saw it", async () => {
+    const laptop = await device("cs_laptop");
+    await at(laptop, MAIN);
+    const turn = await ask(laptop);
+    await tick(MINUTE);
+    await end(turn);
+    await at(laptop, MAIN);
+    await tick(MINUTE);
+    expect([told(), await items()]).toEqual([[], []]);
+  });
+
+  it("is pushed to every device when the one that shows the chat fell asleep without a word", async () => {
+    const laptop = await device("cs_laptop");
+    await at(laptop, MAIN);
+    const turn = await ask(laptop);
+    await tick(MINUTE);
+    await end(turn);
+    expect([told(), await items()]).toEqual([[], []]);
+    await tick(5_000);
+    expect(told()).toEqual([LAPTOP, PHONE]);
+    expect(await items()).toEqual([["finished", "Done: the report is ready.", false]]);
+  });
+
+  it("is pushed when the chat is on a screen that nobody touched for a while, and read once they are back", async () => {
+    const laptop = await device("cs_laptop");
+    await at(laptop, MAIN);
+    const turn = await ask(laptop);
+    await tick(MINUTE);
+    await at(laptop, MAIN, false);
+    await end(turn);
+    expect(told()).toEqual([LAPTOP, PHONE]);
+    expect(await items()).toEqual([["finished", "Done: the report is ready.", false]]);
+    await at(laptop, MAIN, false);
+    expect(await items()).toEqual([["finished", "Done: the report is ready.", false]]);
+    await at(laptop, MAIN);
+    expect(await items()).toEqual([["finished", "Done: the report is ready.", true]]);
+  });
+
+  it("goes only to the device the owner uses for something else in Bucky", async () => {
+    const [laptop, phone] = [await device("cs_laptop"), await device("cs_phone")];
+    await laptop.send({ t: "tab", op: "open", bot: "brew-site", tab: "other" });
+    const turn = await ask(laptop);
+    await at(laptop, "other");
+    await at(phone, MAIN, false);
+    await tick(MINUTE);
+    await end(turn);
+    await at(laptop, "other");
+    await tick(5_000);
+    expect(told()).toEqual([LAPTOP]);
+    expect(await items()).toEqual([["finished", "Done: the report is ready.", false]]);
+  });
+
+  it("goes to every device when the one in use cannot be notified", async () => {
+    await gateway().addSession("cs_tablet", "iPad Safari");
+    const tablet = await device("cs_tablet");
+    const turn = await ask(tablet);
+    await at(tablet, null);
+    await tick(MINUTE);
+    await end(turn);
+    await at(tablet, null);
+    await tick(5_000);
+    expect(told()).toEqual([LAPTOP, PHONE]);
+  });
+
+  it("goes to the Mac app the owner uses, as its window and its notices share a sign-in", async () => {
+    await gateway().addSession("cs_app", "Mac Chrome");
+    const [app, other] = [await socket("cs_app", "", "/v1/client/computer"), await socket("cs_laptop", "", "/v1/client/computer")];
+    const frames = (s: typeof app) => (s.frames as { t: string }[]).filter((f) => f.t === "notice");
+    const window = await device("cs_app");
+    const turn = await ask(window);
+    await at(window, null);
+    await tick(MINUTE);
+    await end(turn);
+    await at(window, null);
+    await tick(5_000);
+    expect(frames(app)).toMatchObject([{ body: "Finished: Done: the report is ready." }]);
+    expect([frames(other), told()]).toEqual([[], []]);
+  });
+
+  it("counts from what the owner said last, also when the running work read it midway", async () => {
+    const laptop = await device("cs_laptop");
+    box = await Box.connect("bot-brew", STEERED);
+    for (const [after, pushed] of [[MINUTE - 1, []], [MINUTE, [LAPTOP, PHONE]]] as const) {
+      const turn = await ask(laptop);
+      await tick(5 * MINUTE);
+      await laptop.send({ t: "send", bot: "brew-site", tab: null, clientId: `m${++sent}`, text: "In English" });
+      await box.durable({ t: "steered", turn: `c:m${sent}`, session: box.turns().at(-1)!.session.id, target: turn, at: now() });
+      await tick(after);
+      await end(turn);
+      expect(told()).toEqual(pushed);
+    }
+    expect(box.turns()).toHaveLength(2);
+  });
+
+  it("is not work that ended to make room for a message sent now", async () => {
+    const laptop = await device("cs_laptop");
+    const turn = await ask(laptop);
+    await tick(5 * MINUTE);
+    await laptop.send({ t: "send", bot: "brew-site", tab: null, clientId: `m${++sent}`, text: "In English" });
+    await laptop.send({ t: "send-now", bot: "brew-site", tab: null });
+    await end(turn, "Half of it", { kind: "stopped" });
+    expect([told(), await items()]).toEqual([[], []]);
+  });
+
+  it("says nothing more when the bot already asked the owner for something", async () => {
+    const laptop = await device("cs_laptop");
+    const turn = await ask(laptop);
+    await tick(MINUTE);
+    await box.durable({ t: "ask", turn, question: "Which quarter?", options: [], multi: false });
+    await end(turn, "I need the quarter.");
+    await tick(MINUTE);
+    expect(await items()).toEqual([["question", "Which quarter?", false]]);
+    expect(world.pushes).toHaveLength(2);
+  });
+});
+
+describe("work that went on in the background", () => {
+  it("is told when it ends, and when it fails", async () => {
+    const laptop = await device("cs_laptop");
+    await end(await ask(laptop), "Started. I will report back.");
+    await tick(10 * MINUTE);
+    await end(await backgroundTurn(), "The import is through.");
+    expect(told()).toEqual([LAPTOP, PHONE]);
+    await end(await backgroundTurn(), "", { kind: "error", message: "The import broke." });
+    expect(world.pushes).toHaveLength(4);
+    expect(await items()).toEqual([["error", "The import broke.", false], ["finished", "The import is through.", false]]);
+  });
+
+  it("stays quiet when the bot says that this end was not the last", async () => {
+    const laptop = await device("cs_laptop");
+    const asked = await ask(laptop);
+    expect((await bucky(asked, "finish_silently")).ok).toBe(false);
+    await end(asked, "Started three.");
+    await tick(10 * MINUTE);
+    const turn = await backgroundTurn();
+    expect((await bucky(turn, "finish_silently")).ok).toBe(true);
+    await end(turn, "One of three is through.");
+    await tick(MINUTE);
+    expect([told(), await items()]).toEqual([[], []]);
+    expect(laptop.lines("brew-site").at(-1)).toEqual(["bot", "One of three is through."]);
+  });
+});
+
+describe("the owner asked to be told when it is done", () => {
+  it("tells every device, however short the work was and although they watch it", async () => {
+    const laptop = await device("cs_laptop");
+    await at(laptop, MAIN);
+    const turn = await ask(laptop, "Tell me when it is up");
+    expect((await bucky(turn, "notify_finished")).ok).toBe(true);
+    await end(turn, "It is up.");
+    await at(laptop, MAIN);
+    expect(told()).toEqual([LAPTOP, PHONE]);
+    expect(await items()).toEqual([["finished", "It is up.", true]]);
+  });
+
+  it("is not for a run that reports a condition", async () => {
+    const laptop = await device("cs_laptop");
+    const turn = await ask(laptop);
+    await runInDurableObject(desk(env), (_, state) => void state.storage.sql.exec("UPDATE turns SET alert = '{}' WHERE id = ?", turn));
+    expect(await bucky(turn, "notify_finished")).toEqual({ ok: false, text: "Use report_condition for this monitored run." });
+  });
+
+  it("tells them of a failure as of any other", async () => {
+    const laptop = await device("cs_laptop");
+    const turn = await ask(laptop, "Tell me when it is up");
+    await bucky(turn, "notify_finished");
+    await end(turn, "", { kind: "error", message: "It broke." });
+    expect(world.pushes).toHaveLength(2);
+    expect(await items()).toEqual([["error", "It broke.", false]]);
+  });
+});
+
+describe("what the owner turned off", () => {
+  const settings = async (change?: object): Promise<NotificationSettings> =>
+    (await call("/v1/client/notifications", { session: "cs_phone", ...(change && { method: "PUT", body: JSON.stringify(change) }) })).json();
+
+  it("reaches the Inbox alone", async () => {
+    const devices = [{ name: "Mac Chrome", current: false }, { name: "iPhone Safari", current: true }];
+    expect(await settings()).toEqual({ needs: true, finished: true, devices });
+    expect(await settings({ finished: false, needs: "no", other: true })).toEqual({ needs: true, finished: false, devices });
+    const laptop = await device("cs_laptop");
+    const turn = await ask(laptop);
+    await tick(MINUTE);
+    await end(turn);
+    expect([told(), await items()]).toEqual([[], [["finished", "Done: the report is ready.", false]]]);
+
+    expect(await settings({ needs: false })).toMatchObject({ needs: false, finished: false });
+    await box.durable({ t: "ask", turn: await ask(laptop), question: "Which quarter?", options: [], multi: false });
+    await settle();
+    expect(told()).toEqual([]);
+    expect(await settings({ needs: true, finished: true })).toMatchObject({ needs: true, finished: true });
+    expect((await call("/v1/client/notifications")).status).toBe(401);
+  });
+});
+
+describe("what the owner saw", () => {
+  it("is seen on their other devices too, but not while they are away", async () => {
+    const [laptop, phone] = [await device("cs_laptop"), await device("cs_phone")];
+    const seen = () => phone.events().filter((e) => e.kind === "tab").at(-1)?.tab.seen;
+    await end(await ask(laptop), "Here you are.");
+    await at(laptop, MAIN, false);
+    expect(seen()).toBeUndefined();
+    await at(laptop, MAIN);
+    const [{ id }] = await rows("SELECT MAX(id) AS id FROM chat_messages") as [{ id: number }];
+    expect(seen()).toBe(id);
+    const events = phone.events().length;
+    await at(laptop, MAIN);
+    expect(phone.events()).toHaveLength(events);
+    expect((await device("cs_phone")).frames[0]!.tabs).toMatchObject([{ id: MAIN, seen: id }]);
+  });
+
+  it("is not forgotten when they say so while their sign-in is checked again", async () => {
+    const laptop = await device("cs_laptop");
+    await at(laptop, null, false);
+    const kept = await runInDurableObject(desk(env), async (d, state) => {
+      const [ws] = state.getWebSockets("client");
+      const checked = d["clientServed"](ws!, now() + TOKEN_RECHECK_MS);
+      ws!.serializeAttachment({ ...ws!.deserializeAttachment(), here: true });
+      return [await checked, ws!.deserializeAttachment().here];
+    });
+    expect(kept).toEqual([true, true]);
+  });
+});
+

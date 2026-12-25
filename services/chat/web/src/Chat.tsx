@@ -27,6 +27,8 @@ import { pastedFile, preview } from "./longText";
 import { part } from "./part";
 import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
+import type { useNotifications } from "./notifications";
+import { NotifyOffer } from "./NotifyOffer";
 import { clearDraft, editDraft, isWritten, useDraft } from "./drafts";
 import { useBotsChrome } from "./macApp";
 import { modelCommand } from "./models";
@@ -41,6 +43,7 @@ import { LOST_AFTER_MS, type Progress, progressOf } from "./progress";
 import { stoneLife } from "./stoneLife";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
 import { BotFace } from "./ui/avatar";
+import { Banner } from "./ui/banner";
 import { AddButton, Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
@@ -99,6 +102,7 @@ interface Props extends SessionProps {
   onModel: (model: string, effort: string | null, harness: HarnessId) => void;
   /** Open the tab's conversation in a terminal, or bring it back to the chat. */
   onView: (view: "chat" | "terminal") => void;
+  notifications: ReturnType<typeof useNotifications>;
   /** Why the terminal did not open, until dismissed. */
   notice: string | null;
   onNotice: () => void;
@@ -399,6 +403,9 @@ function useEarlierMessage({ bot, tab, targetMessage: id, messages, complete, li
   return missing && result?.id === id ? result.message : undefined;
 }
 
+/** Turns that the owner asked for in the chat, or that work left running for them began. */
+const ASKED = /^(c|own):/;
+
 /** How far down a finger drags the conversation before that puts the keyboard away. */
 const PUT_AWAY_PX = 40;
 
@@ -474,6 +481,7 @@ function Conversation(props: Props) {
   }, []);
 
   const latest = messages.at(-1);
+  const asked = live && ASKED.test(live.turn.id) ? messages.findLast((m) => m.role === "owner")?.at : undefined;
   const latestConversationMessage = messages.findLast((m) => (m.role === "bot" && !m.run) || m.role === "owner");
   useLayoutEffect(() => {
     if (!scroll.current.following && latest?.role && latest.role !== "owner") setNewContent(true);
@@ -652,6 +660,7 @@ function Conversation(props: Props) {
           {props.notice}
         </Banner>
       )}
+      {!terminal && asked !== undefined && <NotifyOffer key={live!.turn.id} device={props.notifications} asked={asked} />}
       {!terminal && (
         <Composer
           bot={bot.id}
@@ -747,15 +756,6 @@ function firstStart(bot: BotView): [title: string, body: string] | null {
     return ["Waiting its turn", `${rule} ${bot.name} starts as soon as another one is done. Waiting uses no compute hours.`];
   }
   return bot.queued ? ["Waiting for a free computer", `${bot.name} starts as soon as there is one. Waiting uses no compute hours.`] : null;
-}
-
-function Banner({ tone = "quiet", action, children }: { tone?: "quiet" | "bad"; action?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div role="status" className={cx("thread mx-auto mt-2 flex items-center gap-3 rounded-field px-3.5 py-2 text-13", tone === "bad" ? "bg-bad-soft text-bad-ink" : "bg-subtle text-ink-2")}>
-      <span className="min-w-0 flex-1">{children}</span>
-      {action}
-    </div>
-  );
 }
 
 /** A note's text with its https links made links, such as where the owner decides an approval. */

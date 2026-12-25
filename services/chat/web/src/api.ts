@@ -1,5 +1,5 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
-import type { InboxPage, LibraryChange, LibraryFile, LibrarySync, LibraryTree, MessageView, SessionPage, TabView, TranscriptStep } from "../../src/clientwire";
+import type { InboxPage, LibraryChange, LibraryFile, LibrarySync, LibraryTree, MessageView, NotificationKind, NotificationSettings, SessionPage, TabView, TranscriptStep } from "../../src/clientwire";
 import type { ComposerOffers } from "../../src/abilities";
 import type { ApiProposal } from "../../../gateway/src/connectors/recipes";
 import type { ApiAccess, Credential } from "../../../gateway/src/connectors/credentials";
@@ -43,6 +43,14 @@ export function pushKey(): Promise<{ key: string | null }> {
 
 export function registerPush(subscription: PushSubscriptionJSON): Promise<void> {
   return call("POST", "/v1/client/push", { subscription });
+}
+
+export function notificationSettings(): Promise<NotificationSettings> {
+  return call("GET", "/v1/client/notifications");
+}
+
+export function changeNotifications(change: Partial<Record<NotificationKind, boolean>>): Promise<NotificationSettings> {
+  return call("PUT", "/v1/client/notifications", change);
 }
 
 export function chatHistory(bot: string, tab: string, limit: number, before?: number): Promise<{ messages: MessageView[] }> {

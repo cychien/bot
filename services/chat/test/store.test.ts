@@ -432,6 +432,26 @@ describe("tabs in the client", () => {
   });
 });
 
+describe("what the owner saw on another device", () => {
+  const unread = (state: State) => markOf(state, state.tabs[0]!) === "unread";
+  const heard = (state: State, frame: ServerFrame) => reduce(state, { kind: "frame", frame });
+  const reply: ServerFrame = { t: "event", seq: 3, kind: "message", message: message(5, "a", { outcome: { kind: "done" } }) };
+
+  it("is no longer new here", () => {
+    const state = heard(reduce(snapshot([tab("a")], [message(4, "a")]), { kind: "seen", seen: { a: 4 } }), reply);
+    expect(unread(state)).toBe(true);
+    const elsewhere = heard(state, { t: "event", seq: 4, kind: "tab", tab: tab("a", { seen: 5 }) });
+    expect(unread(elsewhere)).toBe(false);
+    expect(unread(heard(elsewhere, { t: "event", seq: 5, kind: "tab", tab: tab("a", { seen: 4 }) }))).toBe(false);
+  });
+
+  it("shows a device that was never on the chat what came after", () => {
+    const state = snapshot([tab("a", { seen: 4 })], [message(4, "a"), message(5, "a", { outcome: { kind: "done" } })]);
+    expect(unread(state)).toBe(true);
+    expect(unread(snapshot([tab("a")], [message(5, "a")]))).toBe(false);
+  });
+});
+
 describe("streamed replies", () => {
   const route = { bot: "brew", tab: "main:brew", turn: "t1" };
   const started = { id: route.turn, bot: route.bot, tab: route.tab, state: "started" as const, steps: [] };

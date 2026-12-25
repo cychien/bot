@@ -308,7 +308,7 @@ describe("the bot's own settings", () => {
     await box.durable({ t: "finished", turn: ran.turn, outcome: { kind: "done" }, reply: "It is up.", usage: null, at: due });
     await tick(86_400_000);
     expect(box.turns()).toHaveLength(2);
-    expect((await inbox()).items).toMatchObject([{ kind: "routine", summary: "It is up." }]);
+    expect((await inbox()).items).toMatchObject([{ kind: "finished", summary: "It is up." }]);
     expect(await rows("SELECT closed_at FROM tabs")).toEqual([{ closed_at: null }]);
     expect(phone.lines("brew-site").at(-1)).toEqual(["bot", "It is up."]);
   });
@@ -324,6 +324,8 @@ describe("the bot's own settings", () => {
     await box.durable({ t: "accepted", turn: ran.turn });
     await box.durable({ t: "started", turn: ran.turn, session: asking.session.id, at: LATER });
     await box.durable({ t: "finished", turn: ran.turn, outcome: { kind: "done" }, reply: "It is up.", usage: null, at: LATER });
+    await phone.send({ t: "focus", bot: "brew-site", tab: null, here: true });
+    await tick(60_000);
     expect((await inbox()).items).toEqual([]);
   });
 

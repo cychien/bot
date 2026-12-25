@@ -32,7 +32,7 @@ function keep(request, response) {
 self.addEventListener("push", (event) => {
   const message = event.data ? event.data.json() : null;
   if (!message) return;
-  event.waitUntil(self.registration.showNotification(message.title, { body: message.body, tag: message.url, data: { url: message.url }, icon: "/icon-192.png", badge: "/icon-192.png" }));
+  event.waitUntil(self.registration.showNotification(message.title, { body: message.body, tag: message.tag || message.url, renotify: Boolean(message.tag), data: { url: message.url }, icon: "/icon-192.png", badge: "/icon-192.png" }));
 });
 
 // The chat to open is kept for the app first (src/intent.ts), because iOS may drop the message to a suspended app or

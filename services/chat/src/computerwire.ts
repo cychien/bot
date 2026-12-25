@@ -18,6 +18,8 @@ export interface Notice {
   title: string;
   body: string;
   url: string;
+  /** A later notice with the same tag takes this one's place. */
+  tag?: string;
 }
 
 /** The bot whose machine wants something. */

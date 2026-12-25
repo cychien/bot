@@ -92,6 +92,9 @@ export interface Turn {
   timing?: DispatchTiming;
   harness?: HarnessId;
   silentCompletion?: boolean;
+  /** `finished`: the owner hears of its end as of work they asked for in a chat. `always`: they asked to be told, so
+   * however short it was and wherever they are. */
+  tell?: "finished" | "always";
   inbox?: boolean;
   /** The chat its routine belongs to, which is told this turn's reply too. */
   reportTo?: TabId;
@@ -135,6 +138,8 @@ export interface Tab {
   automation: string | null;
   /** History shows it: the owner spoke in it, or the bot wrote in it outside an automation's run. */
   listed: boolean;
+  /** The last message the owner saw in it, on any device. */
+  seen: number | null;
 }
 
 /** Turns of this many of a bot's sessions run at once; another session's turn waits queued until one finishes. Each is a

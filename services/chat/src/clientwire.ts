@@ -87,6 +87,8 @@ export interface TabView {
   joined?: true;
   /** Whether that automation runs on a schedule or on events; absent once it was removed. */
   openedBy?: "routine" | "rule";
+  /** The last message the owner saw in it, on any device; absent before the first. */
+  seen?: number;
 }
 
 export type TabMode = "chat" | "terminal" | "returning";
@@ -125,7 +127,7 @@ export interface InboxItem {
   bot: string;
   tab: string;
   title: string;
-  kind: "routine" | "trigger" | "alert" | "question" | "review" | "pull" | "approval" | "connection" | "notice" | "error" | "native";
+  kind: "finished" | "routine" | "trigger" | "alert" | "question" | "review" | "pull" | "approval" | "connection" | "notice" | "error" | "native";
   summary: string;
   at: number;
   read: boolean;
@@ -136,6 +138,7 @@ const WARNINGS = ["notice", "error", "native"] as const;
 
 const quoted = (kinds: readonly string[]) => kinds.map((kind) => `'${kind}'`).join(", ");
 export const WARNING_KINDS = quoted(WARNINGS);
+export const REQUEST_KINDS = quoted(REQUESTS);
 /** The messages that need the owner: a request until it is answered, a warning until it is read. */
 export const NEEDS_OWNER = `(inbox IN (${quoted(REQUESTS)}) OR (inbox IN (${WARNING_KINDS}) AND inbox_read = 0))`;
 
@@ -154,6 +157,19 @@ export function isWarning(kind: InboxItem["kind"]): boolean {
 export function needsOwner({ kind, read }: Pick<InboxItem, "kind" | "read">): boolean {
   return (REQUESTS as readonly string[]).includes(kind) || (isWarning(kind) && !read);
 }
+
+/** What the owner's devices are notified of, and the devices: those that allowed it, and Macs with the app running. */
+export interface NotificationSettings {
+  needs: boolean;
+  finished: boolean;
+  devices: { name: string; current: boolean }[];
+}
+
+/** Work done this long after the owner last asked for something is worth a push: they have likely turned to something else. */
+export const LONG_WORK_MS = 60_000;
+
+export const NOTIFICATIONS = ["needs", "finished"] as const;
+export type NotificationKind = (typeof NOTIFICATIONS)[number];
 
 export interface InboxPage {
   items: InboxItem[];
@@ -360,10 +376,11 @@ function browserTiming(value: unknown): BrowserTiming | null {
 export type ClientFrame =
   | { t: "timing"; clientId: string; timing: BrowserTiming }
   | ({ t: "hello"; since: number | null; caps?: string[] } & Locale)
-  /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden: a tab a
-   * device focuses gets no push. `tab` null means the bot's main tab, as an older page says it. `opened` when the
-   * person just brought it there, and `composing` while they write: either wakes a sleeping bot. */
-  | { t: "focus"; bot: string | null; tab: string | null; opened?: true; composing?: true }
+  /** The tab this device shows while it is in front of the owner, or null when it shows none or is hidden. `tab` null
+   * means the bot's main tab, as an older page says it. `here`: whether they use the device now, whatever it shows. It
+   * is said again after each reply, which tells the Desk that they saw it. `opened` when the person just brought the tab
+   * there, and `composing` while they write: either wakes a sleeping bot. */
+  | { t: "focus"; bot: string | null; tab: string | null; here?: boolean; opened?: true; composing?: true }
   /** Interaction reported by older clients. */
   | { t: "active"; bot: string }
   /** The owner's bots use this computer no more. */
@@ -503,8 +520,12 @@ export function parseClientFrame(data: string): ClientFrame | null {
         ...locale(frame),
         since: typeof frame.since === "number" && Number.isSafeInteger(frame.since) ? frame.since : null,
       };
-    case "focus":
-      return frame.bot === null ? { t: "focus", bot: null, tab: null } : typeof frame.bot === "string" && frame.bot.length <= 64 ? { t: "focus", bot: frame.bot, tab, ...(frame.opened === true ? { opened: true } : {}), ...(frame.composing === true ? { composing: true } : {}) } : null;
+    case "focus": {
+      const here = typeof frame.here === "boolean" ? { here: frame.here } : {};
+      if (frame.bot === null) return { t: "focus", bot: null, tab: null, ...here };
+      if (typeof frame.bot !== "string" || frame.bot.length > 64) return null;
+      return { t: "focus", bot: frame.bot, tab, ...here, ...(frame.opened === true ? { opened: true } : {}), ...(frame.composing === true ? { composing: true } : {}) };
+    }
     case "forget-computer": {
       const id = text(frame.id, 36);
       return id ? { t: "forget-computer", id } : null;

@@ -519,7 +519,7 @@ export const QUESTION_LIMIT = 2000;
 export const CONTEXT_LIMIT = 8000;
 export const OPTIONS_LIMIT = 8;
 
-export const BUCKY_TOOLS = ["read_conversation", "search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "report_condition", "finish_silently"] as const;
+export const BUCKY_TOOLS = ["read_conversation", "search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "report_condition", "finish_silently", "notify_finished"] as const;
 export type BuckyTool = (typeof BUCKY_TOOLS)[number];
 
 /** One call of the bot's own `bucky` tools, as its box relays it to `POST /v1/box/change`. `id` is the MCP call's id,

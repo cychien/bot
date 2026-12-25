@@ -16,43 +16,54 @@ function link() {
 describe("the conversation in front of a person", () => {
   it("is marked opened when they bring it there: the page's first, another tab, or the page shown again", () => {
     const { front, last } = link();
-    front.show(A);
-    expect(last()).toEqual({ t: "focus", ...A, opened: true });
-    front.show(B);
-    expect(last()).toEqual({ t: "focus", ...B, opened: true });
-    front.show({ ...B, tab: "second" });
-    expect(last()).toEqual({ t: "focus", bot: "blog", tab: "second", opened: true });
-    front.show(null);
-    expect(last()).toEqual({ t: "focus", bot: null, tab: null });
-    front.show({ ...B, tab: "second" });
-    expect(last()).toEqual({ t: "focus", bot: "blog", tab: "second", opened: true });
+    front.show(A, true);
+    expect(last()).toEqual({ t: "focus", ...A, here: true, opened: true });
+    front.show(B, true);
+    expect(last()).toEqual({ t: "focus", ...B, here: true, opened: true });
+    front.show({ ...B, tab: "second" }, true);
+    expect(last()).toEqual({ t: "focus", bot: "blog", tab: "second", here: true, opened: true });
+    front.show(null, true);
+    expect(last()).toEqual({ t: "focus", bot: null, tab: null, here: true });
+    front.show({ ...B, tab: "second" }, true);
+    expect(last()).toEqual({ t: "focus", bot: "blog", tab: "second", here: true, opened: true });
   });
 
   it("is told again unmarked after a reconnect, and marked when they return to a window that stayed visible", () => {
     const { front, last } = link();
-    front.show(A);
-    front.show(A);
-    expect(last()).toEqual({ t: "focus", ...A });
-    front.show(null);
-    expect(last()).toEqual({ t: "focus", bot: null, tab: null });
-    front.show(A);
-    expect(last()).toEqual({ t: "focus", ...A, opened: true });
+    front.show(A, true);
+    front.show(A, true);
+    expect(last()).toEqual({ t: "focus", ...A, here: true });
+    front.show(null, true);
+    expect(last()).toEqual({ t: "focus", bot: null, tab: null, here: true });
+    front.show(A, true);
+    expect(last()).toEqual({ t: "focus", ...A, here: true, opened: true });
   });
 
   it("stays marked until the Desk hears it, unless they left meanwhile", () => {
     const { front, state, sent, last } = link();
     state.open = false;
-    front.show(A);
-    front.show(A);
+    front.show(A, true);
+    front.show(A, true);
     state.open = true;
-    front.show(A);
-    expect(sent).toEqual([{ t: "focus", ...A, opened: true }]);
+    front.show(A, true);
+    expect(sent).toEqual([{ t: "focus", ...A, here: true, opened: true }]);
 
     state.open = false;
-    front.show(B);
-    front.show(null);
+    front.show(B, true);
+    front.show(null, true);
     state.open = true;
-    front.show(null);
-    expect(last()).toEqual({ t: "focus", bot: null, tab: null });
+    front.show(null, true);
+    expect(last()).toEqual({ t: "focus", bot: null, tab: null, here: true });
+  });
+
+  it("says whether they use the page, whatever it shows", () => {
+    const { front, last } = link();
+    front.show(A, true);
+    front.show(A, false);
+    expect(last()).toEqual({ t: "focus", ...A, here: false });
+    front.show(A, true);
+    expect(last()).toEqual({ t: "focus", ...A, here: true });
+    front.show(null, true);
+    expect(last()).toEqual({ t: "focus", bot: null, tab: null, here: true });
   });
 });
