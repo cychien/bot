@@ -404,7 +404,7 @@ export class Worktrees {
   }
 
   private async leftInShared(repo: Repository): Promise<string[]> {
-    const left = await uncommitted(this.git, repo.main);
+    const left = await repo.leftInShared();
     return left ? [`The shared folder ${repo.main} has ${count(left, "file")} not committed. They are not in here.`] : [];
   }
 

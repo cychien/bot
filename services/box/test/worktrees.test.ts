@@ -64,14 +64,16 @@ function workspace(t: TestContext, { remote = true } = {}) {
     removals: [] as (string | undefined)[],
     busy: [] as boolean[],
     online: true,
+    statusFails: false,
     now: Date.now(),
   };
+  const real = gitOf(env, async () => {
+    if (world.online) return env;
+    return { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${join(root, "nowhere")}.insteadOf`, GIT_CONFIG_VALUE_0: origin };
+  });
   const host: WorktreeHost = {
     work,
-    git: gitOf(env, async () => {
-      if (world.online) return env;
-      return { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${join(root, "nowhere")}.insteadOf`, GIT_CONFIG_VALUE_0: origin };
-    }),
+    git: async (cwd, args, options) => (world.statusFails && args[0] === "status" ? { ok: false, out: "", err: "timed out" } : real(cwd, args, options)),
     working: (session) => world.working.has(session),
     pull: async (_slug, branch) => world.pulls.get(branch) ?? null,
     preview: (folder) => world.previews.get(folder) ?? null,
@@ -292,6 +294,18 @@ describe("going on with a change", () => {
     assert.equal(git(folder("feature"), "rev-parse", "HEAD~1"), head);
   });
 
+  test("worktrees that a harness keeps inside the repository are no unsaved work of the shared folder", async (t) => {
+    const { shop, open, refused } = workspace(t);
+    git(shop, "switch", "-qc", "feature");
+    git(shop, "worktree", "add", "-q", "-b", "spring", ".claude/worktrees/spring");
+    assert.equal(git(shop, "status", "--porcelain"), "?? .claude/");
+    assert.doesNotMatch(await open(A, { name: "red" }), /not committed/);
+    put(shop, { ".claude/notes.md": "x" });
+    assert.match(await refused(A, { continue: "feature" }), /with 1 file not committed/);
+    rmSync(join(shop, ".claude/notes.md"));
+    assert.match(await open(A, { continue: "feature" }), /which is back on main\./);
+  });
+
   test("a branch that is only on the remote comes with its newest commits, and so does one that others pushed to", async (t) => {
     const { folder, open, elsewhere } = workspace(t);
     const there = elsewhere();
@@ -421,6 +435,9 @@ describe("removing", () => {
     };
     put(w.folder("red"), { "unsaved.txt": "x" });
     await stays("a new file");
+    w.world.statusFails = true;
+    await stays("git could not say what is new in it");
+    w.world.statusFails = false;
     rmSync(join(w.folder("red"), "unsaved.txt"));
     put(w.shop, { ".env": "KEY=1" });
     put(w.folder("red"), { ".env": "KEY=2" });
@@ -437,6 +454,7 @@ describe("removing", () => {
     await stays("the pull request closed before the chat asked for it");
     w.world.pulls.set("red", { ...w.world.pulls.get("red")!, closedAt: null });
     await stays("the pull request is open");
+    assert.deepEqual(w.world.log, []);
   });
 
   test("one left alone for two weeks goes, and its branch stays when only it has the commits", async (t) => {

@@ -1,6 +1,6 @@
 // A repository of the bot's, as git tells of it: its shared folder, its worktrees, and its branches here and on its remote.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { Git } from "./git.ts";
 
 /** A harness gives a tool about a minute. */
@@ -25,9 +25,12 @@ export function branchAt(gitDir: string): string | null {
   }
 }
 
-/** The files in `dir` that are changed or new and not committed. */
-export async function uncommitted(git: Git, dir: string): Promise<number> {
-  return (await git(dir, ["status", "--porcelain", "-z", "--no-renames"])).out.split("\0").filter(Boolean).length;
+/** The files in `dir` that are changed or new and not committed, but for what is in the folders `besides`. */
+export async function uncommitted(git: Git, dir: string, besides: string[] = []): Promise<number> {
+  const paths = besides.length ? ["--", ".", ...besides.map((path) => `:(exclude,top,literal)${path}`)] : [];
+  const { ok, out, err } = await git(dir, ["status", "--porcelain", "-z", "--no-renames", ...paths]);
+  if (!ok) throw new Error(err);
+  return out.split("\0").filter(Boolean).length;
 }
 
 /** The GitHub repository a remote's URL names, as owner/name. */
@@ -157,9 +160,15 @@ export class Repository {
     return this.remote && slugOf((await this.run("config", "--get", `remote.${this.remote}.url`)).out);
   }
 
+  /** The files in the shared folder that are not committed. The worktrees that a harness keeps in there are none. */
+  leftInShared(): Promise<number> {
+    const inside = this.trees.slice(1).map(({ path }) => relative(this.main, path)).filter((path) => !path.startsWith(".."));
+    return uncommitted(this.git, this.main, inside);
+  }
+
   /** Puts the shared folder back on its main branch, so a worktree can have `branch`. */
   async giveBack(branch: string): Promise<void> {
-    const left = await uncommitted(this.git, this.main);
+    const left = await this.leftInShared();
     if (left > 0) refuse(`${branch} is checked out in the shared folder ${this.main} with ${count(left, "file")} not committed. Commit there what belongs to it, then call open_worktree again.`);
     const moved = await this.git(this.main, ["switch", await this.standard()], { timeoutMs: CHECKOUT_MS });
     if (!moved.ok) refuse(`${branch} is checked out in the shared folder ${this.main}, which could not go back to its main branch: ${moved.err}`);
