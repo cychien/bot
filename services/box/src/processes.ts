@@ -58,20 +58,19 @@ export interface Place {
   cwd: string;
 }
 
-/** The programs that run in `folder`, but for one that runs another elsewhere too, such as a tmux server that serves every
- * chat and only happened to start here. */
-export function programsIn(folder: string, all: readonly Place[]): number[] {
-  const within = (cwd: string) => `${cwd}/`.startsWith(`${folder}/`);
-  // Daemons and sandboxes move to the root folder, which tells nothing.
-  const elsewhere = ({ pid, cwd }: Place): boolean => (!within(cwd) && cwd !== "" && cwd !== "/") || all.some((child) => child.parent === pid && elsewhere(child));
-  return all.filter((program) => within(program.cwd) && !elsewhere(program)).map(({ pid }) => pid);
+/** The programs that run in `folder`, but for one that also runs another elsewhere in the workspace, such as a tmux server
+ * that serves every chat and only happened to start here. */
+export function programsIn(folder: string, workspace: string, all: readonly Place[]): number[] {
+  const within = (cwd: string, dir: string) => `${cwd}/`.startsWith(`${dir}/`);
+  const elsewhere = ({ pid, cwd }: Place): boolean => (within(cwd, workspace) && !within(cwd, folder)) || all.some((child) => child.parent === pid && elsewhere(child));
+  return all.filter((program) => within(program.cwd, folder) && !elsewhere(program)).map(({ pid }) => pid);
 }
 
 /** Ends the programs that run in `folder`, the hard way for one that does not end when asked. */
-export async function endProgramsIn(folder: string): Promise<void> {
+export async function endProgramsIn(folder: string, workspace: string): Promise<void> {
   const inside = async () => {
     const places = await Promise.all((await running()).map(async ({ pid, parent }) => ({ pid, parent, cwd: await readlink(`/proc/${pid}/cwd`).catch(() => "") })));
-    return programsIn(folder, places);
+    return programsIn(folder, workspace, places);
   };
   const send = (signal: NodeJS.Signals, to: number[]) => to.forEach((pid) => {
     try {

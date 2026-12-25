@@ -46,7 +46,7 @@ export interface WorktreeHost {
   /** The services this machine keeps running that name a folder. */
   services: (folder: string) => Promise<string[]>;
   endService: (name: string) => Promise<void>;
-  endPrograms: (folder: string) => Promise<void>;
+  endPrograms: (folder: string, workspace: string) => Promise<void>;
   /** Tells the Desk, in answer to the removal it asked for if one is given, and says whether that went. */
   report: (worktrees: WorktreeReport[], removal?: string) => boolean;
   /** `busy` may have changed. */
@@ -524,7 +524,7 @@ export class Worktrees {
       if (!force) throw error;
       console.error(`box: worktree ${w.path}:`, error);
     });
-    await this.host.endPrograms(w.path);
+    await this.host.endPrograms(w.path, this.work);
     await this.stopPreviews(w);
     if (!branch) await repo.keepHead(w.path, basename(w.path));
     // Git takes no worktree with submodules away without it, however clean.
