@@ -258,8 +258,14 @@ export interface CardHost {
   offline: boolean;
 }
 
-/** `said` is the owner's first message after the card, on its way or sent: it answers a question before the server says so. */
-export function AbilityCard({ card: latest, said, host }: { card: CardView; said: string | null; host: CardHost }) {
+export interface CardProps {
+  card: CardView;
+  /** The owner's first message after the card, on its way or sent: it answers a question before the server says so. */
+  said: string | null;
+  host: CardHost;
+}
+
+export function AbilityCard({ card: latest, said, host }: CardProps) {
   const picked = useMemo(
     () => (latest.card === "question" && latest.outcome !== "Dismissed" && said !== null ? pickedOptions(strings(latest.data.options), said, latest.data.multi === true) : null),
     [latest, said],

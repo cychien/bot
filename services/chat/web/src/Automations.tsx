@@ -328,12 +328,12 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
             )}
             <AlertField value={draft.alert} once={draft.frequency === "once"} checked={!!draft.check.trim()} onChange={alert => setDraft({ ...draft, alert })} />
             <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
-              <Checkbox className="mt-1" checked={draft.inbox ?? !draft.alert} onChange={(e) => setDraft({ ...draft, inbox: e.target.checked })} />
+              <Checkbox className="mt-1 pointer-coarse:mt-px" checked={draft.inbox ?? !draft.alert} onChange={(e) => setDraft({ ...draft, inbox: e.target.checked })} />
               <span>{draft.alert ? "Send other results to Inbox" : "Send results to Inbox"}</span>
             </label>
             {tie && draft.frequency !== "once" && (
               <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
-                <Checkbox className="mt-1" checked={draft.conversation !== "new"} onChange={(e) => setDraft({ ...draft, conversation: e.target.checked ? saved!.conversation : "new" })} />
+                <Checkbox className="mt-1 pointer-coarse:mt-px" checked={draft.conversation !== "new"} onChange={(e) => setDraft({ ...draft, conversation: e.target.checked ? saved!.conversation : "new" })} />
                 <span className="min-w-0 [overflow-wrap:anywhere]">{tie}</span>
               </label>
             )}

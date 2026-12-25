@@ -211,6 +211,15 @@ describe("tabs in the client", () => {
     expect(markElsewhere(reduce(state, { kind: "seen", seen: { b: 6 } }), "brew")).toBe("needs");
   });
 
+  it("tells on a phone, which shows one session at a time, of the other open ones too", () => {
+    let state = snapshot([tab("a", { lastActivityAt: 1 }), tab("b")], [message(1, "a"), message(2, "b")]);
+    state = reduce(state, { kind: "seen", seen: { a: 1, b: 2 } });
+    state = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "message", message: message(3, "a") } });
+    expect(markElsewhere(state, "brew")).toBeNull();
+    expect(markElsewhere(state, "brew", ["a"])).toBeNull();
+    expect(markElsewhere(state, "brew", ["b"])).toBe("unread");
+  });
+
   it("leaves an automation's result to the Inbox, and marks its session only for an answer to the owner", () => {
     const run = tab("run", { automation: "daily", joined: true });
     let state = reduce(snapshot([run], [message(1, "run")]), { kind: "seen", seen: { run: 1 } });

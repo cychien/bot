@@ -21,11 +21,11 @@ export function warmHero(): void {
   new Image().src = heroUrl;
 }
 
-export function Lockup() {
+export function Lockup({ size = 22 }: { readonly size?: number }) {
   return (
-    <span className="flex items-center gap-2">
-      <BuckyMark size={22} />
-      <img src={wordmarkUrl} alt="Bucky" width={44} height={14} draggable={false} className="block translate-y-px select-none" />
+    <span className="flex items-center gap-[0.36em]" style={{ fontSize: size }}>
+      <BuckyMark size={size} />
+      <img src={wordmarkUrl} alt="Bucky" width={size * 2} height={Math.round((size * 2 * 14) / 44)} draggable={false} className="block translate-y-px select-none" />
     </span>
   );
 }

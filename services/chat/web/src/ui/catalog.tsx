@@ -1,8 +1,7 @@
-import { Search01Icon, Store01Icon } from "@hugeicons/core-free-icons";
+import { Store01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useState } from "react";
 import { IconButton } from "./button";
-import { Input } from "./field";
-import { Icon } from "./icon";
+import { SearchInput } from "./field";
 
 export function MarketplaceButton({ label, onClick }: { label: string; onClick: () => void }) {
   return <IconButton icon={Store01Icon} iconSize={16} label={label} className="not-hover:text-ink-3/60" onClick={onClick} aria-haspopup="dialog" />;
@@ -25,11 +24,8 @@ export function Catalog({ noun, entries }: { noun: string; entries: Entry[] }) {
 
   return (
     <>
-      <div className="relative">
-        <Icon icon={Search01Icon} size={17} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3" />
-        <Input type="search" placeholder={`Search ${noun}`} aria-label={`Search ${noun}`} className="pl-9" value={search} onChange={(e) => setSearch(e.target.value)} />
-      </div>
-      <div className="grid max-h-[60dvh] grid-cols-1 gap-3 overflow-y-auto sm:grid-cols-2 md:grid-cols-3">
+      <SearchInput placeholder={`Search ${noun}`} aria-label={`Search ${noun}`} value={search} onChange={(e) => setSearch(e.target.value)} />
+      <div className="grid max-h-[60dvh] grid-cols-1 gap-3 overflow-y-auto max-md:max-h-none max-md:overflow-visible sm:grid-cols-2 md:grid-cols-3">
         {matches.map((entry) => (
           <article key={entry.id} className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-2 rounded-[14px] border border-solid border-line p-4 sm:flex sm:flex-col sm:items-start sm:gap-3">
             <div className="flex min-w-0 items-center gap-2.5">

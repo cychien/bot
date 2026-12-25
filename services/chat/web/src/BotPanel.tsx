@@ -7,7 +7,7 @@ import {
   SourceCodeIcon,
   UserCircleIcon,
 } from "@hugeicons/core-free-icons";
-import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire";
 import type { Change, Profile, Settings, Version } from "../../src/config";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
@@ -28,7 +28,9 @@ import { Dialog } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { FlyLogo, HarnessLogo } from "./ui/logos";
+import { useNarrow } from "./ui/media";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
+import { BarButton } from "./ui/page";
 import { CHIP, Expandable, Group, Hint, Problem } from "./ui/panel";
 
 const SECTIONS = [
@@ -83,6 +85,7 @@ export function BotPanel(props: BotPanelProps) {
   const [busy, setBusy] = useState(false);
   const tabList = useRef<HTMLElement>(null);
   const received = useRef(0);
+  const narrow = useNarrow();
 
   useLayoutEffect(() => {
     const rail = tabList.current!;
@@ -147,16 +150,21 @@ export function BotPanel(props: BotPanelProps) {
 
   return (
     <section aria-label={`About ${bot.name}`} className="flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
-      <header className="flex h-[calc(--spacing(10)+var(--inset-top))] shrink-0 items-center gap-0.5 pr-2.5 pl-[var(--chat-inset,10px)] pt-[var(--inset-top)] shadow-[inset_0_-1px_var(--color-line)] max-md:pl-1">
+      <header className="flex h-[calc(--spacing(10)+var(--inset-top))] shrink-0 items-center gap-0.5 pr-2.5 pl-[var(--chat-inset,10px)] pt-[var(--inset-top)] shadow-[inset_0_-1px_var(--color-line)] max-md:h-auto max-md:flex-wrap max-md:px-0 max-md:shadow-none">
+        <div className="grid h-14 w-full grid-cols-[1fr_auto_1fr] items-center gap-2 px-4 md:hidden">
+          <span className="flex"><BarButton icon={ArrowLeft01Icon} label="Back to the chat" onClick={props.onBack} /></span>
+          <span className="truncate text-16 font-semibold">{section !== "about" && bot.name}</span>
+          <span className="flex justify-end">{narrow && <BotMenu {...props} info={info} busy={busy} apply={apply} trigger={<BarButton icon={MoreHorizontalIcon} label="More" />} />}</span>
+        </div>
         {!props.wide && (
-          <IconButton icon={ArrowLeft01Icon} label="Back to the chat" onClick={props.onBack} className="md:mr-1 md:text-ink-2" />
+          <IconButton icon={ArrowLeft01Icon} label="Back to the chat" onClick={props.onBack} className="mr-1 text-ink-2 max-md:hidden" />
         )}
         <nav
           ref={tabList}
           role="tablist"
           aria-label="Bot info"
           onScroll={(e) => updateTabFades(e.currentTarget)}
-          className="bot-info-tabs @container/tabs flex h-full min-w-0 flex-1 scroll-px-6 items-center gap-0.5 overflow-x-auto overscroll-x-contain [scrollbar-width:none]"
+          className="bot-info-tabs @container/tabs flex h-full min-w-0 flex-1 scroll-px-6 items-center gap-0.5 overflow-x-auto overscroll-x-contain [scrollbar-width:none] max-md:h-12 max-md:flex-none max-md:w-full max-md:gap-1 max-md:px-4"
         >
           {SECTIONS.map((t) => (
             <button
@@ -166,7 +174,7 @@ export function BotPanel(props: BotPanelProps) {
               aria-selected={section === t.id}
               onClick={() => select({ section: t.id, link: null, resume: null })}
               className={cx(
-                "m-0 shrink-0 cursor-pointer rounded-md border-0 px-1.5 py-1 font-sans text-13 leading-5 whitespace-nowrap outline-none focus-visible:shadow-focus @min-[360px]/tabs:px-2",
+                "m-0 shrink-0 cursor-pointer rounded-md border-0 px-1.5 py-1 font-sans text-13 leading-5 whitespace-nowrap outline-none focus-visible:shadow-focus @min-[360px]/tabs:px-2 pointer-coarse:h-9 pointer-coarse:rounded-full pointer-coarse:px-3.5",
                 section === t.id ? "bg-subtle font-medium text-ink" : "bg-transparent text-ink-3 hover:bg-canvas hover:text-ink",
               )}
             >
@@ -196,41 +204,39 @@ export function BotPanel(props: BotPanelProps) {
   );
 }
 
-function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: Apply }) {
-  const { bot, working, offline, info, busy, apply, onHarness, onAvatar, onDelete } = props;
-  const [editing, setEditing] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+interface SettingsProps {
+  info: Settings | null;
+  busy: boolean;
+  apply: Apply;
+}
+
+const profileOf = (bot: BotView, info: Settings | null) => info?.items.find((i) => i.kind === "profile")?.body ?? { name: bot.name, job: bot.job ?? "" };
+
+function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
+  const { bot, working, offline, info, onHarness } = props;
+  const narrow = useNarrow();
   const activeSeconds = useActiveSeconds(bot.id, bot.online, working);
-  const profile = info.items.find((i) => i.kind === "profile")?.body ?? { name: bot.name, job: bot.job ?? "" };
-  const role = profile.job.trim();
+  const role = profileOf(bot, info).job.trim();
   const missing = bot.state === "ready" && !bot.harnesses.includes(bot.harness);
   const computer = PROVIDERS[bot.provider];
 
   return (
     <>
       <div className="flex items-center gap-2.5">
-        <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md">
+        <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-md max-md:size-15 max-md:rounded-2xl">
           <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" />
         </span>
         <div className="min-w-0 flex-1">
-          <h2 className="m-0 truncate text-15 leading-5 font-semibold tracking-[-0.01em]">{bot.name}</h2>
+          <h2 className="m-0 truncate text-15 leading-5 font-semibold tracking-[-0.01em] max-md:text-20 max-md:leading-7">{bot.name}</h2>
           {activeSeconds !== null && (
             <p className="m-0 text-12 leading-4 text-ink-3">
               <time dateTime={`PT${activeSeconds}S`} className="whitespace-nowrap tabular-nums">{activeTime(activeSeconds)}</time> of compute time this period
             </p>
           )}
         </div>
-        <Menu align="end" trigger={<MoreButton label="More" />}>
-          <MenuItem icon={PencilEdit02Icon} onSelect={() => setEditing(true)} disabled={offline || bot.state === "deleting"}>
-            Edit bot
-          </MenuItem>
-          <MenuSeparator />
-          <MenuItem icon={Delete02Icon} tone="danger" onSelect={() => setDeleting(true)} disabled={bot.state === "deleting"}>
-            Delete bot
-          </MenuItem>
-        </Menu>
+        {!narrow && <BotMenu {...props} trigger={<MoreButton label="More" />} />}
       </div>
-      <div className="mt-2 flex flex-wrap gap-1.5">
+      <div className="mt-2 flex flex-wrap gap-1.5 max-md:mt-4 max-md:gap-2">
         <Menu
           trigger={
             <button type="button" disabled={offline} className={cx(CHIP, "m-0 cursor-pointer border-0 font-sans outline-none hover:bg-line focus-visible:shadow-focus disabled:cursor-default disabled:hover:bg-subtle")}>
@@ -272,7 +278,27 @@ function About(props: BotPanelProps & { info: Settings; busy: boolean; apply: Ap
           <Activity info={info} />
         </Group>
       )}
+    </>
+  );
+}
 
+/** What can be done with the bot as a whole. */
+function BotMenu({ trigger, bot, offline, info, busy, apply, onHarness, onAvatar, onDelete }: BotPanelProps & SettingsProps & { trigger: ReactElement }) {
+  const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const profile = profileOf(bot, info);
+
+  return (
+    <>
+      <Menu align="end" trigger={trigger}>
+        <MenuItem icon={PencilEdit02Icon} onSelect={() => setEditing(true)} disabled={!info || offline || bot.state === "deleting"}>
+          Edit bot
+        </MenuItem>
+        <MenuSeparator />
+        <MenuItem icon={Delete02Icon} tone="danger" onSelect={() => setDeleting(true)} disabled={bot.state === "deleting"}>
+          Delete bot
+        </MenuItem>
+      </Menu>
       <EditBot
         open={editing}
         bot={bot}

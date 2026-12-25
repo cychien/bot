@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Finger, type Move, fitting, typing } from "../web/src/screenMoves";
+import { Finger, type Move, type Pair, type View, WHOLE, fitting, pinched, typing } from "../web/src/screenMoves";
 
 describe("the size of the bot's screen", () => {
   it("fills the space, no narrower than its pages can be read at", () => {
@@ -70,5 +70,31 @@ describe("a finger on the bot's screen", () => {
     const dragging = new Finger(start);
     dragging.hold();
     expect(did(dragging.leave())).toEqual(["up 100,100"]);
+  });
+});
+
+describe("two fingers on the screen", () => {
+  const box = { width: 400, height: 600 };
+  const around = (x: number, y: number, apart: number): Pair => [{ x: x - apart / 2, y }, { x: x + apart / 2, y }];
+  /** Where a point of the whole screen is drawn. */
+  const drawn = (view: View, x: number, y: number) => ({ x: view.x + x * view.zoom, y: view.y + y * view.zoom });
+
+  it("zooms around what lies between them", () => {
+    const view = pinched(WHOLE, box, around(300, 200, 100), around(300, 200, 200));
+    expect(view.zoom).toBe(2);
+    expect(drawn(view, 300, 200)).toEqual({ x: 300, y: 200 });
+  });
+
+  it("moves a zoomed screen along with them", () => {
+    const close = pinched(WHOLE, box, around(200, 300, 100), around(200, 300, 200));
+    const moved = pinched(close, box, around(200, 300, 100), around(150, 340, 100));
+    expect(moved).toEqual({ zoom: 2, x: close.x - 50, y: close.y + 40 });
+  });
+
+  it("never leaves room beside the screen, and gives it whole again", () => {
+    const close = pinched(WHOLE, box, around(200, 300, 100), around(200, 300, 200));
+    expect(pinched(close, box, around(200, 300, 100), around(900, -900, 100))).toEqual({ zoom: 2, x: 0, y: -600 });
+    expect(pinched(close, box, around(200, 300, 400), around(20, 30, 40))).toEqual(WHOLE);
+    expect(pinched(WHOLE, box, around(200, 300, 10), around(200, 300, 400)).zoom).toBe(5);
   });
 });

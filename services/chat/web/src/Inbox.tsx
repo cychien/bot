@@ -1,14 +1,15 @@
 import {
-  AlertCircleIcon, ArrowLeft01Icon, ArrowRight01Icon, BubbleChatQuestionIcon, CheckmarkCircle02Icon,
+  AlertCircleIcon, ArrowRight01Icon, BubbleChatQuestionIcon, CheckmarkCircle02Icon,
   GitPullRequestIcon, InboxCheckIcon, Notification01Icon, TickDouble01Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 import { type BotView, type InboxItem, type InboxPage, needsOwner } from "../../src/clientwire";
 import { inboxPage } from "./api";
 import { BotFace } from "./ui/avatar";
-import { Button, IconButton } from "./ui/button";
+import { Button } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
+import { Page } from "./ui/page";
 import { RowIcon } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 
@@ -32,7 +33,6 @@ interface InboxProps {
   needs: number;
   revision: number;
   offline: boolean;
-  onBack: () => void;
   onRead: (id: number, through: boolean) => void;
   onOpen: (item: InboxItem) => void;
 }
@@ -40,15 +40,9 @@ interface InboxProps {
 export function Inbox(props: InboxProps) {
   const [actions, setActions] = useState(props.needs > 0);
   return (
-    <section aria-labelledby="inbox-title" className="h-full overflow-y-auto overscroll-contain bg-white font-sans text-14 text-ink antialiased">
-      <div className="mx-auto w-full max-w-180 px-5 pt-[calc(--spacing(5)+var(--inset-top))] pb-[calc(--spacing(10)+env(safe-area-inset-bottom))] md:px-8 md:pt-11">
-        <header className="flex items-center gap-2">
-          <IconButton icon={ArrowLeft01Icon} label="Back" onClick={props.onBack} className="-ml-1.5 md:hidden" />
-          <h2 id="inbox-title" className="m-0 text-24 font-semibold tracking-[-0.025em]">Inbox</h2>
-        </header>
-        <InboxList key={String(actions)} {...props} actions={actions} onFilter={setActions} />
-      </div>
-    </section>
+    <Page title="Inbox">
+      <InboxList key={String(actions)} {...props} actions={actions} onFilter={setActions} />
+    </Page>
   );
 }
 
@@ -93,7 +87,7 @@ function InboxList({ bots, revision, offline, unread, onRead, onOpen, actions, o
   const byId = new Map(bots.map(bot => [bot.id, bot]));
   return (
     <>
-      <div className="mt-4 mb-2 flex items-center justify-between gap-2">
+      <div className="mb-2 flex items-center justify-between gap-2 md:-mt-3">
         <div className="flex gap-1" role="group" aria-label="Filter inbox">
           {[false, true].map(pending => (
             <Button key={String(pending)} variant="ghost" size="sm" aria-pressed={actions === pending}
@@ -126,7 +120,9 @@ function InboxList({ bots, revision, offline, unread, onRead, onOpen, actions, o
             <Button size="sm" onClick={() => setRetry(retry + 1)}>Try again</Button>
           </div>
         ) : page?.more && !offline ? (
-          <Button variant="ghost" className="mx-auto mt-4 flex" loading={busy} onClick={() => setCursor({ before: page.items.at(-1)!.id, revision })}>Show more</Button>
+          <div className="mt-4 text-center">
+            <Button variant="ghost" loading={busy} onClick={() => setCursor({ before: page.items.at(-1)!.id, revision })}>Show more</Button>
+          </div>
         ) : null}
       </div>
     </>

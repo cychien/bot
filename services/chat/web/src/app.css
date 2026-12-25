@@ -6,11 +6,33 @@
 @import "@fontsource-variable/inter" layer(base);
 @import "./styles.css" layer(legacy);
 
+/* A finger does not hover: what lights up under a mouse lights up as a finger presses it, once touch.ts says so. */
+@custom-variant hover {
+  @media (hover: hover) { &:hover { @slot; } }
+  @media (hover: none) { &:active:where([data-pressing] *) { @slot; } }
+}
+@custom-variant not-hover {
+  @media (hover: hover) { &:not(:hover) { @slot; } }
+  @media (hover: none) { &:not(:active:where([data-pressing] *)) { @slot; } }
+}
+
+/* What floats over the page under a finger, as iOS draws it. */
+@utility glass {
+  background-color: rgb(255 255 255 / 0.78);
+  -webkit-backdrop-filter: blur(20px) saturate(1.8);
+  backdrop-filter: blur(20px) saturate(1.8);
+  box-shadow: 0 0 0 0.5px rgb(28 25 23 / 0.08), 0 4px 16px rgb(28 25 23 / 0.08);
+}
+
+@property --drawer-swipe-progress { syntax: "<number>"; inherits: false; initial-value: 0; }
+
 /* Motion: ui/motion.tsx reads these curves too, so they are always emitted. */
 @theme static {
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.65, 0.05, 0.36, 1);
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  /* The spring that an iPhone's keyboard moves on, over 400 ms. */
+  --ease-keyboard: linear(0, 0.09 5%, 0.264 10%, 0.442 15%, 0.594 20%, 0.713 25%, 0.801 30%, 0.908 40%, 0.96 50%, 0.983 60%, 0.997 80%, 1);
   --default-transition-timing-function: var(--ease-out);
   --animate-fade-in: fade-in 180ms var(--ease-out);
 
@@ -19,6 +41,8 @@
 
 /* Bucky's look, from its brand guideline: light neutrals, the hat's yellow as the one accent. */
 @theme {
+  --spacing: 4px;
+
   --color-*: initial;
   --color-white: #ffffff;
   --color-black: #000000;
@@ -98,3 +122,101 @@
   --shadow-dialog: 0 0 0 1px rgb(28 25 23 / 0.06), 0 24px 64px rgb(28 25 23 / 0.18);
 }
 
+@layer base {
+  :root {
+    --keyboard: 0px;
+    /* The gap under what floats at the foot of the page. The keyboard leaves 8px of it. */
+    --foot: max(10px, env(safe-area-inset-bottom, 0px) - 8px);
+    --tab-bar: 0px;
+    font: 16px/1.5 var(--font-sans);
+  }
+  @media (max-width: 767px) { :root { --tab-bar: calc(62px + var(--foot)); } }
+  html, body, #root { height: 100%; margin: 0; }
+  /* Only a script or a click gives such an element the focus. */
+  [tabindex="-1"] { outline: none; }
+
+  /* Under a finger, text has iOS's sizes: its body, plus or minus, which grows with the text size chosen in its settings. */
+  @media (pointer: coarse) {
+    :root {
+      font-size: 17px;
+      --text-15: clamp(16px, 1rem, 23px);
+      --text-15--line-height: 1.5;
+      --text-11: calc(var(--text-15) - 4px);
+      --text-12: calc(var(--text-15) - 3px);
+      --text-12--line-height: 1.45;
+      --text-13: calc(var(--text-15) - 2px);
+      --text-13--line-height: 1.45;
+      --text-14: var(--text-15);
+      --text-14--line-height: 1.45;
+      --text-16: var(--text-15);
+      --text-17: var(--text-15);
+      --text-18: calc(var(--text-15) + 3px);
+      --text-20: calc(var(--text-15) + 5px);
+      --text-24: calc(var(--text-15) + 11px);
+      --text-28: calc(var(--text-15) + 13px);
+      overscroll-behavior-y: none;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-text-size-adjust: 100%;
+    }
+    @supports (font: -apple-system-body) {
+      :root { font: -apple-system-body; font-family: var(--font-sans); line-height: 1.5; }
+    }
+
+    #root { height: calc(100% - max(0px, var(--keyboard) - var(--foot) + 8px)); transition: height 400ms var(--ease-keyboard); }
+
+    /* Only what was written is text to select. The rest of an app is not. */
+    body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    .thread, input, textarea, [contenteditable] { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+  }
+}
+
+@layer components {
+  /* A finger may land a little beside a small button. */
+  @media (pointer: coarse) {
+    .reach { position: relative; }
+    .reach::after { content: ""; position: absolute; inset: calc(-1 * var(--reach, 4px)); }
+  }
+
+  /* What scrolls under the top bar fades out before it reaches the clock. */
+  .page-bar::before { content: ""; position: absolute; inset: 0 0 -14px; z-index: -1; pointer-events: none; background: linear-gradient(white 58%, rgb(255 255 255 / 0)); }
+  /* The tab bar goes under the keyboard, wherever that leaves the foot of the page. */
+  .tab-bar { transition: translate 400ms var(--ease-keyboard); }
+  [data-keyboard] .tab-bar { translate: 0 calc(300% + var(--keyboard)); }
+
+  /* A sheet follows the finger that drags it, and rests on the keyboard. */
+  .sheet-room { height: calc(100% - max(0px, var(--keyboard) - var(--foot) + 8px)); padding-top: calc(env(safe-area-inset-top, 0px) + 10px); transition: height 400ms var(--ease-keyboard); }
+  .sheet { padding-bottom: calc(var(--foot) + 8px); translate: 0 var(--drawer-swipe-movement-y, 0px); transition: 420ms var(--ease-sheet); transition-property: translate, opacity; touch-action: auto; }
+  .sheet:is([data-starting-style], [data-ending-style]) { translate: 0 100%; }
+  @media (prefers-reduced-motion: reduce) { .sheet:is([data-starting-style], [data-ending-style]) { translate: none; opacity: 0; } }
+  .sheet[data-ending-style] { transition-duration: calc(var(--drawer-swipe-strength, 1) * 320ms); }
+  .sheet::after { content: ""; position: absolute; inset: 100% 0 auto; height: 50vh; background: white; }
+  /* One under another sheet is dimmed, a little less than the page beneath both. */
+  .sheet::before { content: ""; position: absolute; inset: 0; z-index: 1000; border-radius: inherit; pointer-events: none; background: rgb(28 25 23 / 0.16); opacity: 0; transition: opacity 420ms var(--ease-sheet); }
+  .sheet[data-nested-drawer-open]::before { opacity: 1; }
+  .sheet-backdrop { background: rgb(28 25 23 / 0.3); opacity: calc(1 - var(--drawer-swipe-progress)); transition: opacity 420ms var(--ease-sheet); }
+  .sheet-backdrop:is([data-starting-style], [data-ending-style]) { opacity: 0; }
+  /* Safari paints the area behind the clock in the body's colour, so that dims along with the page. It would take a fixed backdrop's instead. */
+  body { transition: background-color 420ms var(--ease-sheet); }
+  body:has(.sheet-backdrop:not([data-starting-style], [data-ending-style])) { background-color: color-mix(in srgb, rgb(28 25 23) calc(30% * (1 - var(--drawer-swipe-progress))), white); }
+  :is(.sheet, .sheet-backdrop)[data-swiping], body:has(.sheet-backdrop[data-swiping]) { transition-duration: 0ms; }
+}
+
+/* A phone's pages: the new one slides over the last, which moves aside more slowly beneath it. */
+@media (max-width: 767px) and (prefers-reduced-motion: no-preference) {
+  ::view-transition { background: white; }
+  ::view-transition-group(root) { animation: none; }
+  ::view-transition-image-pair(root) { isolation: auto; }
+  ::view-transition-old(root), ::view-transition-new(root) { mix-blend-mode: normal; animation: 420ms var(--ease-sheet) both; }
+  :root:active-view-transition-type(slide-in) {
+    &::view-transition-old(root) { animation-name: page-aside; }
+    &::view-transition-new(root) { animation-name: page-over; }
+  }
+  :root:active-view-transition-type(slide-out) {
+    &::view-transition-old(root) { z-index: 1; animation-name: page-off; }
+    &::view-transition-new(root) { animation-name: page-back; }
+  }
+}
+@keyframes page-over { from { translate: 100% 0; } }
+@keyframes page-off { to { translate: 100% 0; } }
+@keyframes page-aside { to { translate: -30% 0; filter: brightness(0.94); } }
+@keyframes page-back { from { translate: -30% 0; filter: brightness(0.94); } }
