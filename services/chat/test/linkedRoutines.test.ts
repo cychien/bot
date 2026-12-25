@@ -149,17 +149,17 @@ describe("a routine that belongs to a chat", () => {
     expect((await say(phone, box, "Anything?")).handoff).toBeUndefined();
   });
 
-  it("leaves the Inbox once the owner opens its chat", async () => {
+  it("counts as read once the owner opens its chat", async () => {
     const { box, phone } = await asked();
     await tick(DUE - T0);
     await finish(box, await start(box), "3 mails need an answer.");
     const read = async (tab: string) => {
       await phone.send({ t: "focus", bot: "brew-site", tab });
       await phone.send({ t: "hello", since: null });
-      return (await inbox()).items.map((i) => i.summary);
+      return (await inbox()).items.map((i) => i.read);
     };
-    expect(await read("tab-of-another-session")).toEqual(["3 mails need an answer."]);
-    expect(await read(MAIN)).toEqual([]);
+    expect(await read("tab-of-another-session")).toEqual([false]);
+    expect(await read(MAIN)).toEqual([true]);
     expect(phone.events()).toContainEqual(expect.objectContaining({ kind: "inbox", unread: 0 }));
   });
 

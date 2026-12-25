@@ -235,7 +235,7 @@ describe("routines", () => {
     await tick(0);
     expect(await rows("SELECT text FROM chat_messages WHERE role = 'bot' AND turn = ?", turn)).toEqual([{ text: reply }]);
     if (mode === "error") {
-      expect((await inbox()).items).toEqual([]);
+      expect((await inbox()).items).toMatchObject([{ kind: "error", summary: "Connection failed", read: true }]);
       await vi.waitFor(() => expect(world.pushes).toHaveLength(1));
       expect(JSON.parse(await read(world.pushes[0]!.body)).body).toBe("Connection failed");
       return;
@@ -365,10 +365,10 @@ describe("routines", () => {
     expect((await inbox("?filter=actions")).items).toEqual([]);
     expect((await inbox(`?before=${id}`)).items).toEqual([previous]);
     await phone.send({ t: "inbox-read", id, through: false });
-    expect((await inbox()).items).toEqual([previous]);
+    expect((await inbox()).items).toEqual([{ ...items[0], read: true }, previous]);
     expect(laptop.events().at(-1)).toMatchObject({ kind: "inbox", unread: 1 });
     await laptop.send({ t: "inbox-read", id, through: true });
-    expect((await inbox()).items).toEqual([]);
+    expect((await inbox()).items.map((item) => item.read)).toEqual([true, true]);
   });
 
   it("keeps a background run out of Inbox even if the settings change while it runs", async () => {

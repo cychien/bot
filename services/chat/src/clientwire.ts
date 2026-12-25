@@ -158,8 +158,6 @@ const quoted = (kinds: readonly string[]) => kinds.map((kind) => `'${kind}'`).jo
 export const REQUEST_KINDS = quoted(REQUESTS);
 /** The messages that say what a bot cannot go on without the owner for, each until it is resolved. */
 export const NEEDS_OWNER = `inbox IN (${quoted(BLOCKERS)})`;
-/** What the Inbox lists: what the owner has not seen, and what still needs them. */
-export const IN_INBOX = `inbox IS NOT NULL AND (inbox_read = 0 OR ${NEEDS_OWNER})`;
 
 /** One thing that needs the owner, as `NEEDS_OWNER` finds it. */
 export interface Need {

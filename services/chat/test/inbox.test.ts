@@ -1,5 +1,5 @@
-// The Inbox: what the owner has not seen, which leaves once they see it, and what a bot cannot go on without them for,
-// which leaves once it is resolved.
+// The Inbox, like one of email: what was sent to the owner stays listed, unread until they see it. What a bot cannot go
+// on without them for leaves once it is resolved.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
@@ -28,6 +28,7 @@ afterEach(() => {
 });
 
 const items = async (query = "") => (await inbox(query)).items.map(({ kind, summary }) => [kind, summary]);
+const unread = async () => (await inbox()).items.flatMap(({ summary, read }) => (read ? [] : [summary]));
 const blockers = () => items("?filter=actions");
 const see = (d: Device, tab: string | null = MAIN) => d.send({ t: "focus", bot: tab && BOT, tab });
 
@@ -46,28 +47,30 @@ async function end(turn: string, reply: string, outcome: Record<string, unknown>
   await settle();
 }
 
-describe("what the owner has not seen", () => {
-  it("lists a reply until a device shows its chat, and then on no device", async () => {
+describe("what was sent to the owner", () => {
+  it("keeps a reply listed, and unread until any device shows its chat", async () => {
     await end(await ask("How is the site?"), "All well.");
     await end(await ask("And the shop?"), "Closed today.");
     expect(await items()).toEqual([["finished", "Closed today."], ["finished", "All well."]]);
     await see(laptop, "another");
-    expect(await items()).toHaveLength(2);
+    expect(await unread()).toEqual(["Closed today.", "All well."]);
     await see(laptop);
-    expect(await items()).toEqual([]);
+    expect(await unread()).toEqual([]);
+    expect(await items()).toEqual([["finished", "Closed today."], ["finished", "All well."]]);
     expect(phone.events().at(-1)).toMatchObject({ kind: "tab" });
     expect(phone.events().findLast((e) => e.kind === "inbox")).toMatchObject({ unread: 0, needs: [] });
   });
 
-  it("lists nothing that arrives in a chat the owner looks at", async () => {
+  it("lists as read what arrives in a chat the owner looks at", async () => {
     await see(phone);
     const turn = await ask("Watch the deploy");
     await box.durable({ t: "notify", turn, text: "It is slow today." });
     await end(turn, "", { kind: "error", message: "The model did not answer." });
-    expect(await items()).toEqual([]);
+    expect(await items()).toEqual([["error", "The model did not answer."], ["notice", "It is slow today."]]);
+    expect(await unread()).toEqual([]);
   });
 
-  it("counts a failed run and a note among what is new, not among what waits for the owner", async () => {
+  it("counts a failed run and a note among what is unread, not among what waits for the owner", async () => {
     const turn = await ask("Watch the deploy");
     await box.durable({ t: "notify", turn, text: "It is slow today." });
     await end(turn, "", { kind: "error", message: "The model did not answer." });
@@ -75,14 +78,16 @@ describe("what the owner has not seen", () => {
     expect(await blockers()).toEqual([]);
   });
 
-  it("empties it of all that is new at once, and keeps what waits for the owner", async () => {
+  it("marks all of it read at once and removes nothing", async () => {
     const turn = await ask("Plan the launch");
     await box.durable({ t: "ask", turn, question: "Which market?", options: [], multi: false });
     await end(turn, "Tell me the market.");
     await phone.send({ t: "tab", op: "open", bot: BOT, tab: "other" });
     await end(await ask("How is the site?", "other"), "All well.");
     await phone.send({ t: "inbox-read", id: (await inbox()).items[0]!.id, through: true });
-    expect(await items()).toEqual([["question", "Which market?"]]);
+    expect(await unread()).toEqual([]);
+    expect(await items()).toEqual([["finished", "All well."], ["question", "Which market?"]]);
+    expect(await blockers()).toEqual([["question", "Which market?"]]);
   });
 });
 
@@ -93,12 +98,13 @@ describe("what a bot cannot go on without the owner for", () => {
     await end(turn, "All but the key is done.");
     await see(phone);
     await see(phone, null);
-    expect(await items()).toEqual([["blocked", "Add the API key, then tell me."]]);
+    expect(await blockers()).toEqual([["blocked", "Add the API key, then tell me."]]);
     await phone.send({ t: "tab", op: "open", bot: BOT, tab: "other" });
     await ask("How is the site?", "other");
     expect(await blockers()).toHaveLength(1);
     await ask("Added");
     expect(await blockers()).toEqual([]);
+    expect(await items()).not.toContainEqual(["blocked", "Add the API key, then tell me."]);
   });
 
   it("keeps a step for the terminal until the owner takes it there or goes on without it", async () => {
@@ -141,7 +147,7 @@ describe("what a bot cannot go on without the owner for", () => {
   });
 });
 
-it("turns an Inbox that kept everything into one of what is still to be seen or resolved", async () => {
+it("keeps what an older Inbox listed, with only what still blocks a bot waiting for the owner", async () => {
   await ask("/auto publish the site");
   await runInDurableObject(desk(env), (_, state) => {
     const { sql } = state.storage;
@@ -156,10 +162,13 @@ it("turns an Inbox that kept everything into one of what is still to be seen or 
     add("t", "out of hours", "notice", 1, "paused");
     add(MAIN, "add the key", "notice", 1, null, box.turns()[0]!.turn);
     sql.exec("DROP INDEX chat_messages_blockers");
-    sql.exec("DROP INDEX chat_messages_listed");
+    sql.exec("DROP INDEX chat_messages_inbox_by_id");
+    sql.exec("CREATE INDEX chat_messages_listed ON chat_messages (id) WHERE inbox_read = 0");
     sql.exec("CREATE INDEX chat_messages_needs ON chat_messages (tab) WHERE inbox = 'question'");
     new Desk(state, env as unknown as Env);
   });
-  expect(await items()).toEqual([["blocked", "add the key"], ["blocked", "out of hours"], ["routine", "a new report"]]);
-  expect(await rows("SELECT name FROM sqlite_master WHERE name = 'chat_messages_needs'")).toEqual([]);
+  expect(await blockers()).toEqual([["blocked", "add the key"], ["blocked", "out of hours"]]);
+  expect(await items()).toEqual([...(await blockers()), ["finished", "a result read in the Inbox"], ["routine", "a new report"], ["routine", "a report in a chat seen since"]]);
+  expect(await unread()).toEqual(["a new report"]);
+  expect(await rows("SELECT name FROM sqlite_master WHERE name IN ('chat_messages_needs', 'chat_messages_listed', 'chat_messages_inbox_by_id')")).toEqual([{ name: "chat_messages_inbox_by_id" }]);
 });
