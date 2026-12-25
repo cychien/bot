@@ -112,7 +112,7 @@ describe("a routine that belongs to a chat", () => {
     await box.send({ t: "progress", turn: run.turn, steps: [{ kind: "text", text: "Reading 41 mails" }] });
     await finish(box, run, "3 mails need an answer.");
     const told = phone.frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.text === "3 mails need an answer.").map((f) => f.message);
-    expect(told.map((m) => [m.tab, m.turn, m.run])).toEqual([[tab, run.turn, undefined], [MAIN, null, { automation: "morning", title: "Morning brief", tab }]]);
+    expect(told.map((m) => [m.tab, m.turn, m.run])).toEqual([[tab, run.turn, undefined], [MAIN, null, { kind: "routine", automation: "morning", title: "Morning brief", tab }]]);
     expect(told[1]!.process).toBeNull();
     expect((await inbox()).items.map((i) => [i.tab, i.title, i.kind])).toEqual([[MAIN, "Morning brief", "routine"]]);
 
@@ -308,7 +308,7 @@ describe("an alert of a routine that belongs to a chat", () => {
     expect(item).toMatchObject({ kind: "alert", tab: MAIN, title: "Size M", summary: "Size M is back." });
     await vi.waitFor(() => expect(world.pushes).toHaveLength(1));
     expect(JSON.parse(await read(world.pushes[0]!.body))).toMatchObject({ title: "brew-site · Size M", body: "Size M is back.", url: `/bots/brew-site/tabs/${encodeURIComponent(MAIN)}?message=${item!.id}` });
-    expect(phone.frames.flatMap((f) => (f.t === "event" && f.kind === "message" && f.message.run ? [f.message.run] : []))).toEqual([{ automation: "morning", title: "Size M", tab }]);
+    expect(phone.frames.flatMap((f) => (f.t === "event" && f.kind === "message" && f.message.run ? [f.message.run] : []))).toEqual([{ kind: "routine", automation: "morning", title: "Size M", tab }]);
   });
 
   it.each(["unknown", "missing"])("says there that the condition could not be verified, with what the run made of it (%s)", async (result) => {

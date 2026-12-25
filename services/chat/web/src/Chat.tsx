@@ -7,6 +7,7 @@ import {
   BubbleChatAddIcon,
   Cancel01Icon,
   Clock01Icon,
+  GitPullRequestIcon,
   ComputerIcon, ComputerTerminal01Icon,
   HistoryIcon,
   InformationCircleIcon,
@@ -15,7 +16,7 @@ import {
   PlusIcon,
 } from "@hugeicons/core-free-icons";
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type Process as ProcessView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageRun, type MessageView, type Outcome, type Process as ProcessView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { inlineSkills } from "../../src/skillCommands";
 import { MessageInput, OwnerText } from "./CommandText";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
@@ -563,7 +564,7 @@ function Conversation(props: Props) {
       );
     const line = m.run && m.run.tab !== all[i - 1]?.run?.tab ? (
       <div key={key} className="flex min-w-0 flex-col gap-1.5">
-        <RunLink title={m.run.title} onOpen={() => props.onOpenTab(m.run!.tab)} />
+        <RunLink run={m.run} onOpen={() => props.onOpenTab(m.run!.tab)} />
         {reply}
       </div>
     ) : reply;
@@ -791,7 +792,7 @@ function saidAfter(card: MessageView, messages: MessageView[], pending: Pending[
   return messages.find((m) => m.role === "owner" && m.id > card.id)?.text ?? pending.find((p) => !p.failed)?.text ?? null;
 }
 
-function RunLink({ title, onOpen }: { title: string; onOpen: () => void }) {
+function RunLink({ run, onOpen }: { run: MessageRun; onOpen: () => void }) {
   return (
     <button
       type="button"
@@ -799,8 +800,8 @@ function RunLink({ title, onOpen }: { title: string; onOpen: () => void }) {
       onClick={onOpen}
       className="m-0 -ml-1 flex min-h-6.5 max-w-full cursor-pointer items-center gap-1.75 self-start rounded-sm border-0 bg-transparent px-1 py-0 font-sans text-14 leading-normal text-ink-3 outline-none hover:text-ink-2 focus-visible:shadow-focus pointer-coarse:min-h-9"
     >
-      <Icon icon={Clock01Icon} size={15} className="shrink-0" />
-      <span className="truncate">{title}</span>
+      <Icon icon={run.kind === "repair" ? GitPullRequestIcon : Clock01Icon} size={15} className="shrink-0" />
+      <span className="truncate">{run.title}</span>
       <Icon icon={ArrowRight01Icon} size={14} className="shrink-0" />
     </button>
   );

@@ -261,9 +261,9 @@ export class CodingPulls {
   }
 
   /** Looks again once the bot may be done with it, less often the longer that takes. */
-  private awaitTurn(row: Tracked) {
+  private awaitTurn(row: Tracked, least = RETRY) {
     const worked = Date.now() - Math.max(row.published, row.asked);
-    this.lookAgain(row, Date.now() + Math.min(RECHECK, Math.max(RETRY, worked / 10)));
+    this.lookAgain(row, Date.now() + Math.min(RECHECK, Math.max(least, worked / 10)));
   }
 
   private notify(row: Tracked, event: Happened) {
@@ -336,7 +336,9 @@ export class CodingPulls {
     const read = async () => expect<Pull>(await github(path, token), "pull request");
     let pull = await read();
     if (pull.state === "closed") {
-      if (await this.notify(row, { type: pull.merged ? "merged" : "closed" })) {
+      const told = await this.notify(row, { type: pull.merged ? "merged" : "closed" });
+      if (told === "busy") this.awaitTurn(row, 10_000);
+      else if (told) {
         this.sql.exec("DELETE FROM coding_pulls WHERE repo = ? AND number = ? AND head = ?", repo, number, head);
         this.trim();
       }

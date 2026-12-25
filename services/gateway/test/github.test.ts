@@ -127,7 +127,7 @@ beforeEach(async () => {
       if (bot !== "garden") return false;
       if (event.type === "active") return busy ? "busy" : true;
       if (event.type === "repair" && !taken) return false;
-      if (event.type === "blocked" && event.approval && busy) return "busy";
+      if ((event.type === "merged" || (event.type === "blocked" && event.approval)) && busy) return "busy";
       notices.push(event);
       return true;
     },
@@ -951,6 +951,22 @@ describe("Coding auto-merge", () => {
     expect(notices).toEqual([]);
     await run();
     expect(notices.map((n) => n.type)).toEqual(["merged"]);
+  });
+
+  it("tells of a merge again until the bot's turn is over, and follows the pull request no longer", async () => {
+    const { publish } = await setup();
+    await publish();
+    codingApi = (c) => c.url.endsWith("/pulls/12") ? Response.json({ ...live(), state: "closed", merged: true }) : undefined;
+    busy = true;
+    await run();
+    expect(notices).toEqual([]);
+    clock += 10_000;
+    busy = false;
+    await run();
+    expect(notices).toEqual([expect.objectContaining({ type: "merged", head })]);
+    clock += 3_600_000;
+    await run();
+    expect(notices).toHaveLength(1);
   });
 
   it("leaves the branch alone while the bot works on it or its checks failed", async () => {
