@@ -257,6 +257,12 @@ export class CodingPulls {
     this.sql.exec("UPDATE coding_pulls SET due = min(due, ?) WHERE repo = ? AND number = ?", at, repo, number);
   }
 
+  /** Looks again once the bot may be done with it, less often the longer that takes. */
+  private awaitTurn(row: Tracked) {
+    const worked = Date.now() - Math.max(row.published, row.asked);
+    this.lookAgain(row, Date.now() + Math.min(RECHECK, Math.max(RETRY, worked / 10)));
+  }
+
   private notify(row: Tracked, event: Happened) {
     const { account, bot, slug, number, head, unattended } = row;
     return this.env.NOTICES?.coding?.(account, bot, { repo: slug, number, head, ...(unattended && { unattended }), ...event });
@@ -266,7 +272,7 @@ export class CodingPulls {
   private async tell(row: Tracked, reason: string, approval?: true) {
     if (row.told === reason) return;
     const told = await this.notify(row, { type: "blocked", reason, approval });
-    if (told === "busy") this.lookAgain(row, Date.now() + RETRY);
+    if (told === "busy") this.awaitTurn(row);
     else if (told) this.sql.exec("UPDATE coding_pulls SET told = ?, held = NULL WHERE repo = ? AND number = ?", reason, row.repo, row.number);
   }
 
@@ -296,7 +302,7 @@ export class CodingPulls {
     const again = row.asked + RECHECK;
     const asked = (t: Trouble) => t !== "review feedback" && sent.includes(t) && Date.now() < again;
     if (found.every(asked)) return this.lookAgain(row, again);
-    if (busy) return this.lookAgain(row, Date.now() + RETRY);
+    if (busy) return this.awaitTurn(row);
     let reasons = found;
     // A held preview shows one commit, so only the bot can move it.
     if (found.length === 1 && found[0] === "outdated branch" && row.mode !== "visual") {

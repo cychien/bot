@@ -1023,6 +1023,24 @@ describe("Coding auto-merge", () => {
     expect(asked[1]! - asked[0]!).toBeLessThan(11 * 60_000);
   });
 
+  it("looks less often the longer the bot works on a repair", async () => {
+    const { publish } = await setup();
+    codingApi = (c) => (c.url.endsWith("/status") ? Response.json({ state: "failure" }) : undefined);
+    await publish();
+    await run();
+    expect(notices).toHaveLength(1);
+    busy = true;
+    sent.length = 0;
+    const over = clock + 5 * 3600_000;
+    while (clock < over) {
+      await runInDurableObject(vault(env, FOUNDER), async (instance, state) => {
+        clock = (await state.storage.getAlarm())!;
+        await instance.alarm();
+      });
+    }
+    expect(sent.filter((c) => c.url.endsWith("/pulls/12")).length).toBeLessThan(60);
+  });
+
   it("asks for feedback that came while the bot worked, on the commit it published meanwhile", async () => {
     const { publish } = await setup();
     let sha = head;
