@@ -138,8 +138,10 @@ Box 在 worktree 有變化和連線時把清單告訴 Desk，由 Desk 存著，�
 | 情境 | 結果 |
 | --- | --- |
 | Claude Code（opus）和 Codex（gpt-6.2-sol）同時改同一行 | 各自的 worktree、branch、port 和 `.env`。兩個 app 同時回應各自的標題，共用資料夾留在 `main` 而且沒有變動 |
-| 要求修改的訊息，包含 haiku、低 effort 和一個字的小修改 | 14 次都先呼叫 `open_worktree`。只問問題的 2 次都沒有 |
+| 要求修改的訊息，包含 haiku、低 effort 和一個字的小修改 | 15 次都先呼叫 `open_worktree`。只問問題的 3 次都沒有 |
 | 用 `/auto` 改一個 GitHub repo，同時另外兩個對話在改別的 repo | 從自己的 worktree 發出真的 PR，檢查通過後自動合併 |
+| 那個 PR 合併後的下一輪 | Box 自己移除那個 worktree 和 branch，另外 10 個 worktree 和共用資料夾沒有變動 |
+| 對話自己的 worktree 已經被移除，再要求修改 | 先呼叫 `open_worktree`，拿到從最新 `main` 開始的新 worktree，並發出第二個 PR |
 | 關閉一個對話 | 兩個 app 都還在 |
 | 移除其中一個 worktree | 它的 dev server 結束，branch 和 commit 還在，另一個 app 和共用資料夾不受影響 |
 | 接手別的對話沒 commit 的修改 | 新對話直接接續。原本的對話下一次修改前先呼叫 `open_worktree` 要回來 |
@@ -147,10 +149,7 @@ Box 在 worktree 有變化和連線時把清單告訴 Desk，由 Desk 存著，�
 | 用過 Claude Code 內建 `EnterWorktree` 的對話 | Resume 正常，在 Terminal 說的話也回到聊天 |
 | 兩個對話同時要公開的 preview 連結 | 兩個 app 都在沙箱裡建好並啟動，但 Fly 拒絕設為公開（403）。失敗後沒有留下 service、port 或檔案 |
 
-還沒有實測的部分：
-
-- 公開連結的完整流程，要等 Fly 解除帳號的限制。
-- 對話自己的 worktree 被移除後，同一個對話再要求修改。工具的回答有自動測試，但沒有用真實模型跑過。
+還沒有實測的是公開連結的完整流程，要等 Fly 解除帳號的限制。
 
 ## Worktree 隔離不了的部分
 
