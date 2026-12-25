@@ -11,11 +11,11 @@ node ~/.agents/abilities/coding/package/scripts/preview.ts --page /settings/prof
 ```
 
 4. **Check the returned URL** in a fresh browser session. Confirm that the changed state is visible, assets load and the key interaction works. Check that the response's `x-preview-revision` matches the returned revision when diagnosing stale content. Handle missing test dependencies listed in `waiting` with demo data. Fix a failed boot or wrong page and rerun before sharing.
-5. **Send the clickable link** with one sentence on what changed and what to try. Mention any simulated behavior. Rerun from the same folder and branch to update the link after edits. It shows a snapshot and does not live-reload. Box reclaims it 24 hours after the last successful preview, on its next cleanup pass. To close it sooner, run the same command with `--stop` in place of `--page ...`.
+5. **Send the clickable link** with one sentence on what changed and what to try. Mention any simulated behavior. Rerun from the same folder and branch to update the link after edits. It shows a snapshot and does not live-reload. Each visit starts the bot's computer, which uses the owner's compute hours. After an hour of visits the link closes and the chat says so. Run the same command to open it for another hour if the user still needs it. Box reclaims it 24 hours after the last successful preview, on its next cleanup pass. To close it sooner, run the same command with `--stop` in place of `--page ...`.
 
 ## Start a custom app
 
-The helper reads `.preview/app.json` v2 first, then an optional `--preview-config /path/to/file.json`, then detects common npm builds using Vite, Next.js or Astro. For other apps, inspect the scripts, lockfile and working directory. Prepare a temporary v2 file outside the checkout and pass it on each run. Adapt this Vite dev server example.
+The helper reads `.preview/app.json` v2 first, then an optional `--preview-config /path/to/file.json`, then detects common npm builds using Vite, Next.js or Astro. For other apps, inspect the scripts, lockfile and working directory. Prepare a temporary v2 file outside the checkout and pass it on each run. Serve a build, not a dev server: the live reload of a dev server keeps the computer on for as long as a tab shows the page. Adapt this Vite example.
 
 ```json
 {
@@ -23,13 +23,16 @@ The helper reads `.preview/app.json` v2 first, then an optional `--preview-confi
   "targets": [{
     "name": "web",
     "install": "npm ci",
-    "boot": { "serve": "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=\"${PREVIEW_ORIGIN#https://}\" npm run dev -- --host 127.0.0.1 --port \"$PORT\" --strictPort" },
+    "boot": {
+      "prepare": "npm run build",
+      "serve": "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS=\"${PREVIEW_ORIGIN#https://}\" node_modules/.bin/vite preview --host 127.0.0.1 --port \"$PORT\" --strictPort"
+    },
     "health_path": "/"
   }]
 }
 ```
 
-Serve on `$PORT` with `PREVIEW=1`. Choose a health path that returns 200. Use `boot.prepare`, `boot.seed` or a demo-only `sign_in_path` that redirects to the requested path via `next` as needed. Drafts receive no saved repository test keys.
+Serve on `$PORT` with `PREVIEW=1`. Choose a health path that returns 200. Use `boot.seed` or a demo-only `sign_in_path` that redirects to the requested path via `next` as needed. Drafts receive no saved repository test keys.
 
 ## When publishing a PR
 

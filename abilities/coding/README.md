@@ -16,7 +16,7 @@ An unprotected branch receives a single commit. On a protected branch, use **Vie
 
 ## Previewing work in progress
 
-Ask for `/preview` to try the current work before committing or opening a PR. The [preview guide](skills/preview/SKILL.md) runs `scripts/preview.ts --page /path` in the app directory. It snapshots local edits and new, non-ignored files into an isolated Sprite service. The URL is public. Use disposable data and check the page before sharing. Rerunning from the same directory and branch refreshes the link. Use `--stop` to close it. Box removes drafts on its first cleanup pass 24 hours after the last refresh, or when Coding is removed. Review previews have separate URLs and follow their PR's lifetime.
+Ask for `/preview` to try the current work before committing or opening a PR. The [preview guide](skills/preview/SKILL.md) runs `scripts/preview.ts --page /path` in the app directory. It snapshots local edits and new, non-ignored files into an isolated Sprite service. The URL is public. Use disposable data and check the page before sharing. Rerunning from the same directory and branch refreshes the link. Use `--stop` to close it. Visits to it count toward the account's compute hours, and it closes after an hour of them until it is shared again. Box removes drafts on its first cleanup pass 24 hours after the last refresh, or when Coding is removed. Review previews have separate URLs and follow their PR's lifetime.
 
 ## Publishing
 

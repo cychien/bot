@@ -264,6 +264,10 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return machinePool(this.env).reportOwned({ account, bot }, machine.name, report);
   }
 
+  async machineAwake(account: AccountId, bot: BotId, machine: MachineRef): Promise<void> {
+    await machinePool(this.env).machineAwake({ account, bot }, machine.name);
+  }
+
   async countProgram(account: AccountId, bot: BotId, program: string): Promise<ProgramPermit> {
     return ledger(this.env, account).program(account, bot, program, Date.now());
   }

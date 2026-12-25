@@ -130,6 +130,7 @@ function Hours({ view }: { view: PlanView }) {
         <InfoTip label="How compute hours count">
           <p>All your bots share these hours. A bot uses them while its computer is on, counted by the second, so two at once use two.</p>
           <p>It starts when you open a conversation, so replies come fast, or when a routine or trigger runs. It stays on while the bot works, up to a minute after an answer you still have open, and while a terminal or screen is open.</p>
+          <p>Visits to a public preview count too. Each time a bot shares one, it closes after an hour of visits.</p>
           <p>Waiting in line, sleep, our updates and our own retries are free.</p>
         </InfoTip>
       </div>

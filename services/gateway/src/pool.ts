@@ -7,7 +7,7 @@
 // also wait for a slot of its cell, but never behind another account that waits for its own share. The cell's reserve
 // goes to no bot: a template's rebuild, a spare's first boot and machines outside the pool come out of it.
 import type { AccountId, BotId } from "./identity";
-import type { CellId, Generation, LivenessReport, MachineName, Occupancy, ProviderId, WakeReason } from "./machine";
+import type { CellId, Generation, Listed, LivenessReport, MachineName, Occupancy, ProviderId, WakeReason } from "./machine";
 
 /** One cell's numbers, each changed from the admin page at runtime with no deploy. Its running limit is the
  * provider's own, read at every reconcile, so a limit Fly raises is used at once. */
@@ -181,6 +181,11 @@ export function standing(report: LivenessReport | null, sleep: SleepSettings, no
   return "idle";
 }
 
+/** How a running bot stands. One that only visitors use is idle, though its box may not have said a word. */
+export function stands(r: Resident, sleep: SleepSettings, now: number): Standing {
+  return r.report === null && r.awakeFor === "visitor" ? "idle" : standing(r.report, sleep, now);
+}
+
 /** Whether a bot standing so gives its slot up to another's need. */
 function yields(standing: Standing): boolean {
   return standing === "idle" || standing === "lingering";
@@ -208,8 +213,10 @@ export interface Host {
   movedAt: number;
 }
 
-/** What a machine is up for: its person, or the bot's own routines and events; `pool` when nobody of its account woke it. */
-export type AwakeFor = "person" | "background" | "pool";
+/** What a machine is up for: its person, the bot's own routines and events, or a visitor of a page it shows; `pool` when
+ * none of them woke it. */
+export type AwakeFor = "person" | "background" | "visitor" | "pool";
+const FOREMOST: readonly AwakeFor[] = ["person", "background", "visitor", "pool"];
 
 /** A machine of a cell and what the pool knows of it. */
 export interface Resident {
@@ -229,10 +236,35 @@ export interface Resident {
   /** Asleep, and a restart would end nothing its bot left running. */
   restartable: boolean;
   awakeFor: AwakeFor;
+  /** How long visitors alone had it up since its bot last shared a page, without the visit still going on. */
+  visitedMs: number;
 }
 
 export function newResident(machine: MachineName, owner: Resident["owner"], since: number): Resident {
-  return { machine, owner, phase: "asleep", generation: 0, report: null, idleSince: null, since, host: { wakes: [], moves: 0, movedAt: 0 }, restartable: false, awakeFor: "person" };
+  return { machine, owner, phase: "asleep", generation: 0, report: null, idleSince: null, since, host: { wakes: [], moves: 0, movedAt: 0 }, restartable: false, awakeFor: "person", visitedMs: 0 };
+}
+
+/** Its bot shared a page, so visitors may have it up as long as at first. */
+export function shared(state: CellState, machine: MachineName): CellState {
+  const r = state.residents.get(machine);
+  return r ? withResident(state, { ...r, visitedMs: 0 }) : state;
+}
+
+function visited(r: Resident, now: number): number {
+  return r.visitedMs + (r.phase === "running" && r.awakeFor === "visitor" ? Math.max(0, now - r.since) : 0);
+}
+
+/** Whether visitors used up what one share of a page allows. */
+export function visitsOver(r: Resident, now: number): boolean {
+  return visited(r, now) >= VISITS_MS;
+}
+
+function upFor(r: Resident, awakeFor: AwakeFor, now: number): Resident {
+  return awakeFor === r.awakeFor ? r : { ...r, awakeFor, visitedMs: visited(r, now) };
+}
+
+export function suspending(r: Resident, now: number): Resident {
+  return { ...r, phase: "suspending", since: now, visitedMs: visited(r, now) };
 }
 
 export interface CellState {
@@ -310,8 +342,8 @@ export function admit(state: CellState, machine: MachineName, why: WakeReason, w
   const resident = state.residents.get(machine);
   if (!resident) throw new Error(`${machine} is not a resident of this cell`);
   if (resident.phase === "waking" || resident.phase === "running") {
-    const awakeFor = foremost(resident.awakeFor, wokenFor(why));
-    return { state: awakeFor === resident.awakeFor ? state : withResident(state, { ...resident, awakeFor }), admission: { kind: "already" } };
+    const used = upFor(resident, foremost(resident.awakeFor, wokenFor(why)), now);
+    return { state: used === resident ? state : withResident(state, used), admission: { kind: "already" } };
   }
   const account = resident.owner?.account ?? null;
   const atShare = account !== null && accountAwake(state, account) >= share(account);
@@ -328,7 +360,7 @@ export function admit(state: CellState, machine: MachineName, why: WakeReason, w
     if (evict === null) return line(state, machine, why, warm, "cell", now);
   }
   const generation = resident.generation + 1;
-  const fenced = evict === null ? state : withResident(state, { ...state.residents.get(evict)!, phase: "suspending", since: now });
+  const fenced = evict === null ? state : withResident(state, suspending(state.residents.get(evict)!, now));
   const next = withResident(fenced, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false, awakeFor: wokenFor(why) });
   return { state: next, admission: { kind: "go", generation, evict } };
 }
@@ -354,7 +386,7 @@ export function victim(state: CellState, sleep: SleepSettings, now: number, of?:
   let best: { r: Resident; rank: number; at: number } | null = null;
   for (const r of state.residents.values()) {
     if (r.phase !== "running" || !r.owner || (of && r.owner.account !== of.account)) continue;
-    const s = standing(r.report, sleep, now);
+    const s = stands(r, sleep, now);
     const lookedAt = s === "watched" && of?.watched && !dueSoon(r.report!, sleep, now);
     if (!yields(s) && !lookedAt) continue;
     const candidate = { r, rank: ["idle", "lingering", "watched"].indexOf(s), at: yields(s) ? idleAt(r) : r.report!.interactedAt ?? 0 };
@@ -367,22 +399,19 @@ function dueSoon(report: LivenessReport, sleep: SleepSettings, now: number): boo
   return report.workDueAt !== null && report.workDueAt - now <= sleep.prewakeMs;
 }
 
-/** Apply a Desk's report. Dropped when its generation is not the resident's or its seq is not above the last.
- * `hold` is the keep-awake lease to set: until a while ahead, or null to release it for idle. */
-export function reported(state: CellState, machine: MachineName, report: LivenessReport, sleep: SleepSettings, now: number): { state: CellState; hold: number | null; dropped: boolean } {
+/** Apply a Desk's report. Dropped when its generation is not the resident's or its seq is not above the last. */
+export function reported(state: CellState, machine: MachineName, report: LivenessReport, now: number): { state: CellState; dropped: boolean } {
   const resident = state.residents.get(machine);
   if (!resident || report.generation !== resident.generation || (resident.report && report.seq <= resident.report.seq) || resident.phase === "asleep" || resident.phase === "suspending") {
-    return { state, hold: null, dropped: true };
+    return { state, dropped: true };
   }
-  const idle = standing(report, sleep, now) === "idle";
   const next: Resident = {
-    ...resident,
+    ...upFor(resident, foremost(resident.awakeFor, usedFor(resident, report)), now),
     ...(resident.phase === "waking" ? { phase: "running", since: now } : {}),
     report,
     idleSince: report.busy.length ? null : (resident.idleSince ?? Math.min(now, report.firstAttemptAt ?? now)),
-    awakeFor: foremost(resident.awakeFor, usedFor(resident, report)),
   };
-  return { state: withResident(state, next), hold: idle ? null : now + HOLD_MS, dropped: false };
+  return { state: withResident(state, next), dropped: false };
 }
 
 /** Who a report shows the machine to be used for, as others can use one that is already up. */
@@ -404,6 +433,7 @@ export function paidFrom(before: Resident, after: Resident, wokenAt: number, now
  * An update or a provider can keep it up longer, and nobody can reach one that is lost: neither is the account's to
  * pay. Null while it is in use. */
 export function paidUntil(before: Resident, after: Resident, sleep: SleepSettings, now: number): number | null {
+  if (after.awakeFor === "visitor") return null;
   const { busy, interactedAt, answeredAt, workDueAt } = after.report!;
   if (busy.length) return busy.every((why) => why === "lost") ? now : null;
   const lingered = before.report?.answeredAt == null ? 0 : Math.min(now, before.report.answeredAt + sleep.lingerMs);
@@ -419,10 +449,20 @@ export function paidUntil(before: Resident, after: Resident, sleep: SleepSetting
 /** Until when bots are held for new software on its way to them. */
 export type Updating = ReadonlyMap<MachineName, number>;
 
-/** When an idle bot may sleep. With nobody there it sleeps at once, if it can: what it was awake for is done. */
+/** When an idle bot may sleep. With nobody there it sleeps at once, if it can: what it was awake for is done. One up for
+ * a visitor is its provider's to put to sleep, which alone sees them go, until visits are over. */
 export function sleepsAt(r: Resident, sleep: SleepSettings, updating: Updating): number {
+  if (r.awakeFor === "visitor") return r.since + VISITS_MS - r.visitedMs;
   if (r.awakeFor !== "background") return idleAt(r) + sleep.idleTimeoutMs;
   return Math.max(r.report?.freezable ? idleAt(r) : idleAt(r) + sleep.idleTimeoutMs, updating.get(r.machine) ?? 0);
+}
+
+/** Whether the pool has the provider keep the machine awake, which otherwise puts one to sleep that has no request open,
+ * whatever its bot is doing. */
+export function keepsAwake(r: Resident, sleep: SleepSettings, updating: Updating, now: number): boolean {
+  if (r.phase === "waking") return true;
+  if (r.phase !== "running" || r.report === null) return false;
+  return standing(r.report, sleep, now) !== "idle" || (r.awakeFor === "background" && now < (updating.get(r.machine) ?? 0));
 }
 
 /** Bots to suspend now, each to be confirmed idle at its Desk first (`MachineSink.confirmIdle`):
@@ -431,10 +471,10 @@ export function sleepsAt(r: Resident, sleep: SleepSettings, updating: Updating):
  *   - and, while fewer than `margin` slots are free, the idlest others (the safety net)
  * The longest idle go first, lingering ones last. A suspend whose confirm answers `busy` is dropped; the bot stays running. */
 export function toSuspend(state: CellState, sleep: SleepSettings, margin: number, share: ShareOf, now: number, updating: Updating = new Map()): MachineName[] {
-  const lingers = (r: Resident) => standing(r.report, sleep, now) === "lingering";
+  const lingers = (r: Resident) => stands(r, sleep, now) === "lingering";
   const residents = [...state.residents.values()];
   const yielding = residents
-    .filter((r) => r.phase === "running" && r.owner && yields(standing(r.report, sleep, now)))
+    .filter((r) => r.phase === "running" && r.owner && yields(stands(r, sleep, now)))
     .sort((a, b) => Number(lingers(a)) - Number(lingers(b)) || idleAt(a) - idleAt(b) || a.machine.localeCompare(b.machine));
   const chosen = new Set(yielding.filter((r) => !lingers(r) && now >= sleepsAt(r, sleep, updating)));
   const take = (from: Resident[], count: number) => {
@@ -465,10 +505,10 @@ export interface Admitted {
   warm: string | null;
 }
 
-/** The machine sleeps, so its slot is free for the line. */
-export function suspended(state: CellState, machine: MachineName, now: number): CellState {
+/** The machine sleeps, so its slot is free for the line. `stoppedAt` is when it did, if that was before `now`. */
+export function suspended(state: CellState, machine: MachineName, now: number, stoppedAt = now): CellState {
   const r = state.residents.get(machine);
-  return r ? withResident(state, { ...r, phase: "asleep", report: null, idleSince: null, since: now }) : state;
+  return r ? withResident(state, { ...r, phase: "asleep", report: null, idleSince: null, since: now, visitedMs: visited(r, stoppedAt) }) : state;
 }
 
 /** The machine is up, or its doorbell gave up: only now can it be idle, however long the wake took. */
@@ -539,27 +579,47 @@ export function unlined(state: CellState, machine: MachineName): CellState {
   return { ...state, waiting: state.waiting.filter((w) => w.machine !== machine) };
 }
 
-/** Bring the pool's belief to what the provider reports running (`Occupancy`: its names, and its own count, which wins
- * for `occupied` when higher, since Fly's limit is soft under races): machines it thought running that are not become
- * asleep, their slots free; machines running that it thought asleep become running with no report (counted busy until
- * their Desk reports). A resident whose phase began within `SETTLE_MS` is left alone. `ended` is each awake stretch that
- * is over, for the meter. */
-export function reconcile(state: CellState, occupancy: Occupancy, now: number): {
+/** Whether a machine started with no wake of the pool's: after it fell asleep, or after it was found running with nobody
+ * of its account there. The provider holds a request that meets a machine falling asleep and starts it for that as soon
+ * as it sleeps, sooner than its answer to the suspend gets here. */
+function startedAlone(r: Resident, { startedAt }: Listed): boolean {
+  if (r.phase === "asleep") return r.since > 0 && startedAt > r.since - ANSWERED_MS;
+  return r.phase === "running" && (r.awakeFor === "visitor" || r.awakeFor === "pool") && startedAt > r.since;
+}
+
+/** When a machine that no longer runs stopped. One still falling asleep says nothing of it yet. */
+function stoppedAt(seen: Listed | undefined, now: number): number {
+  return seen && seen.changedAt > seen.startedAt ? Math.min(now, seen.changedAt) : now;
+}
+
+/** Bring the pool's belief to what the provider lists (`Occupancy`, whose own count wins for `occupied` when higher,
+ * since Fly's limit is soft under races): machines it thought running that are not become asleep, their slots free;
+ * machines running that it thought asleep become running with no report (counted busy until their Desk reports), for a
+ * visitor when they show a page to anyone and started by themselves. A resident whose phase began within `SETTLE_MS` is
+ * left alone otherwise. `ended` is each awake stretch that is over, and when: a visit that another followed before the
+ * pool looked again ended by its last look, `lookedAt`. */
+export function reconcile(state: CellState, occupancy: Occupancy, now: number, lookedAt = 0): {
   state: CellState;
   ended: { machine: MachineName; generation: Generation; at: number }[];
   drift: number;
 } {
-  const running = new Set(occupancy.names);
   const ended: { machine: MachineName; generation: Generation; at: number }[] = [];
   let next = state;
   for (const r of state.residents.values()) {
-    if (now - r.since < SETTLE_MS[r.phase]) continue;
-    const seen = running.has(r.machine);
-    if (seen && (r.phase === "asleep" || r.phase === "suspending")) {
-      next = withResident(next, { ...r, phase: "running", generation: r.generation + 1, report: null, idleSince: null, since: now, restartable: false, awakeFor: "pool" });
-    } else if (!seen && r.phase !== "asleep") {
-      ended.push({ machine: r.machine, generation: r.generation, at: now });
-      next = suspended(next, r.machine, now);
+    const seen = occupancy.machines.get(r.machine);
+    const runs = seen?.running ?? false;
+    const byVisitor = runs && seen!.pages.length > 0 && startedAlone(r, seen!);
+    if (!byVisitor && now - r.since < SETTLE_MS[r.phase]) continue;
+    if (runs && (byVisitor || r.phase === "asleep" || r.phase === "suspending")) {
+      if (r.phase === "running") ended.push({ machine: r.machine, generation: r.generation, at: lookedAt });
+      next = withResident(next, {
+        ...r, phase: "running", generation: r.generation + 1, report: null, idleSince: null, restartable: false, visitedMs: visited(r, lookedAt),
+        ...(byVisitor ? { since: seen!.startedAt, awakeFor: "visitor" } : { since: now, awakeFor: "pool" }),
+      });
+    } else if (!runs && r.phase !== "asleep") {
+      const at = Math.max(r.since, stoppedAt(seen, now));
+      ended.push({ machine: r.machine, generation: r.generation, at });
+      next = suspended(next, r.machine, now, at);
     }
   }
   const own = occupied({ ...next, strays: 0 });
@@ -575,6 +635,9 @@ export function refused(state: CellState, machine: MachineName, why: WakeReason,
   const next = withResident(state, { ...r, phase: "asleep", report: null, idleSince: null, since: now });
   return { ...next, waiting: [{ machine, why, warm, at: now }, ...next.waiting.filter((w) => w.machine !== machine)] };
 }
+
+/** How much later than the machine slept the answer to its suspend may come. No machine is up for so short a time. */
+const ANSWERED_MS = 1_000;
 
 /** Past any suspend still under way, or any wake that waits for one, and for the rest past the list's own delay. */
 export const SETTLE_MS: Record<Resident["phase"], number> = { asleep: 15_000, waking: 60_000, running: 15_000, suspending: 60_000 };
@@ -604,6 +667,10 @@ const MOST_MOVES = 3;
 /** Moves further apart than this do not add up. */
 const MOVES_COUNT_MS = 7 * 24 * 60 * 60_000;
 
+/** How long visitors alone may have a machine up after its bot shared a page. A tab left open on a page with a live
+ * connection would have it up for good, and its account could do nothing about it. */
+export const VISITS_MS = 60 * 60_000;
+
 /** What of a machine's reasons to be busy is the bot's own work. The rest is the box's own upkeep. */
 const WORK = ["turn", "session", "land", "check"];
 /** How long a machine takes to start, and to fall asleep, when all is well. What it takes beyond that is not the account's
@@ -611,7 +678,7 @@ const WORK = ["turn", "session", "land", "check"];
 export const STARTING_MS = 10_000;
 export const FALLING_ASLEEP_MS = 10_000;
 
-/** How far ahead the keep-awake lease is set for a busy or watched bot; the pool renews it before it lapses. */
+/** How far ahead the keep-awake lease is set; the pool renews it before it lapses. */
 export const HOLD_MS = 10 * 60_000;
 /** Far past any box's first word after a wake, a first boot on a slow host included. */
 export const HELLO_MS = 3 * 60_000;
@@ -641,7 +708,7 @@ function wokenFor(why: WakeReason): AwakeFor {
 const forPerson = (why: WakeReason) => wokenFor(why) === "person";
 
 function foremost(a: AwakeFor, b: AwakeFor): AwakeFor {
-  return a === "person" || b === "pool" ? a : b === "person" || a === "pool" ? b : a;
+  return FOREMOST[Math.min(FOREMOST.indexOf(a), FOREMOST.indexOf(b))]!;
 }
 
 function line(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, behind: "account" | "cell", now: number): { state: CellState; admission: Admission } {

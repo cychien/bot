@@ -32,6 +32,8 @@ class World {
   failStart = false;
   failExport = false;
   failPut = false;
+  /** Fly changes no URL of an account it restricts. */
+  restricted = false;
   tokenSprite = HOST.sprite;
   switchFails = false;
   testValues = new Map<string, object>();
@@ -159,7 +161,7 @@ class World {
     const named: Record<string, { auth: string }> = { [asked.service]: { auth: asked.auth } };
     const missing = Object.keys(named).find((name) => !this.services[name]);
     if (missing) return new Response('{"error":{"code":"service_not_found"}}', { status: 404 });
-    if (this.failPut && Object.values(named).some((n) => n.auth === "public")) return new Response("upstream", { status: 502 });
+    if (this.restricted || (this.failPut && Object.values(named).some((n) => n.auth === "public"))) return new Response("upstream", { status: 502 });
     this.puts++;
     Object.assign(this.urlSettings.services, named);
     return new Response(JSON.stringify({ sprite: asked.sprite, service: asked.service, auth: asked.auth }), { status: 200 });
@@ -435,6 +437,22 @@ describe("preview down and sweep", () => {
     assert.deepEqual([...world.trees], [`site-pr-8/${A}`]);
     assert.deepEqual(world.state.list().map((h) => h.service), ["site-pr-8"]);
     assert.deepEqual(await runtime.down("/home/sprite/site", 7), { down: [] });
+  });
+
+  test("a preview whose URL the platform won't make private is gone at once, and all it left with the next try", async () => {
+    const world = new World();
+    const runtime = world.runtime();
+    const up = { repoDir: "/home/sprite/site", source: world.source(A, contract([{ name: "app" }])), pr: 7, only: null };
+    await runtime.up(up);
+    world.restricted = true;
+    await assert.rejects(runtime.down("/home/sprite/site", 7), /setting site-pr-7 sprite/);
+    assert.deepEqual(world.services, {});
+    world.restricted = false;
+    assert.deepEqual(await runtime.down("/home/sprite/site", 7), { down: [{ service: "site-pr-7", pr: 7 }] });
+    assert.deepEqual([[...world.trees], world.state.list()], [[], []]);
+    world.restricted = true;
+    await assert.rejects(runtime.up(up), /setting site-pr-7 sprite/);
+    assert.deepEqual(world.services, {});
   });
 
   test("sweep keeps the open pull requests and takes down the rest", async () => {

@@ -1414,6 +1414,17 @@ describe("the machine pool", () => {
     expect(JSON.parse(await read(world.pushes[0]!.body)).body).toContain("brew-site is paused. This month’s 15 compute hours on Free are used up.");
   });
 
+  it.each([
+    ["visits", "The public preview from brew-site is closed, because visits to it used an hour of compute time. If you still need it, ask brew-site to share it again."],
+    ["hours", "The public preview from brew-site is closed, because visits to it use compute hours and none are left. Once there are some, ask brew-site to share it again."],
+  ] as const)("says in the bot's chat and the Inbox that nobody can open its preview any more (%s)", async (why, text) => {
+    await project();
+    await runInDurableObject(desk(env), (instance: Desk) => instance.pagesClosed("brew-site", why));
+    await runInDurableObject(desk(env), (instance: Desk) => instance.pagesClosed("gone", why));
+    expect(notes()).toEqual([text]);
+    expect(await inInbox()).toEqual([text]);
+  });
+
   it("goes on with a paused bot's work by itself once the account has compute time again (A20)", async () => {
     await pool().usePool({ wake: outOfHours });
     const box = await project();
@@ -1748,11 +1759,26 @@ describe("the machine pool", () => {
     return box;
   }
 
+  /** The bots whose machines the pool was told run though they were let sleep. */
+  const foundAwake = async () => ((await pool().poolSeen()) as { op: string; bot: string }[]).filter((call) => call.op === "awake").map((call) => call.bot);
+
+  it("tells the pool of a machine that started anew from its disk while it was let sleep, and takes it", async () => {
+    await asleep();
+    expect(await foundAwake()).toEqual([]);
+    const anew = await Box.connect("bot-brew");
+    expect(anew.closed).toBe(null);
+    expect(await foundAwake()).toEqual(["brew-site"]);
+    await anew.leave(1001, "gone");
+    await Box.connect("bot-brew");
+    expect(await foundAwake()).toEqual(["brew-site"]);
+  });
+
   it("takes a machine that resumed ahead of its doorbell only when it asked for the machine", async () => {
     const box = await asleep();
     const uninvited = await Box.connect("bot-brew", { resumed: true });
     expect(uninvited.closed).toEqual({ code: 1000, reason: "sleeping" });
     expect(uninvited.received).toEqual([]);
+    expect(await foundAwake()).toEqual(["brew-site"]);
     expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot.online).toBe(false);
     const t = await ask(box, "hi");
     const back = await Box.connect("bot-brew", { resumed: true });

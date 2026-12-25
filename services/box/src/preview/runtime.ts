@@ -273,10 +273,19 @@ export class PreviewRuntime {
       await this.deps.platform.start(service, this.deps.jail.serviceArgv(service, port), port);
       return;
     }
-    if (this.deps.platform.canExpose) await this.deps.platform.conceal(service);
-    await this.deps.platform.remove(service);
+    await this.close(service);
     await this.task({ v: SPEC_VERSION, kind: "remove", service });
     this.deps.state.remove(service);
+  }
+
+  /** Private first, because the public setting stays with the name. Where the platform refuses that, the service goes all
+   * the same: its page would stay open to anyone, and each visit starts the computer. */
+  private async close(service: ServiceName): Promise<void> {
+    try {
+      if (this.deps.platform.canExpose) await this.deps.platform.conceal(service);
+    } finally {
+      await this.deps.platform.remove(service);
+    }
   }
 
   private async task(task: ServiceTask): Promise<void> {
@@ -395,7 +404,7 @@ export class PreviewRuntime {
     return { down: plan.map((service) => ({ service, pr: parseService(service)!.pr! })) };
   }
 
-  /** Private first, because the public setting stays with the name; each step is fine when already done. */
+  /** Each step is fine when already done. */
   private async takeDown(service: ServiceName, expected?: PreviewState): Promise<void> {
     const release = this.deps.state.lock(service);
     try {
@@ -403,8 +412,7 @@ export class PreviewRuntime {
         const current = this.deps.state.read(service);
         if (!current || current.slug !== expected.slug || current.pr !== expected.pr || current.head !== expected.head || current.booted_at !== expected.booted_at) return;
       }
-      if (this.deps.platform.canExpose) await this.deps.platform.conceal(service);
-      await this.deps.platform.remove(service);
+      await this.close(service);
       await this.task({ v: SPEC_VERSION, kind: "remove", service });
       rmSync(join(this.deps.state.root, "shots", service), { recursive: true, force: true });
       this.deps.state.remove(service);

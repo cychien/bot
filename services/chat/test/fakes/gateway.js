@@ -57,6 +57,11 @@ async function reportMachine(account, bot, machine, report) {
   if (pool.failReport) throw new Error("report unavailable");
   return pool.hold ?? { generation: report.generation, held: report.busy.length > 0 || report.interactedAt !== null };
 }
+
+async function machineAwake(account, bot, machine) {
+  poolCalls.push({ op: "awake", account, bot, machine });
+}
+
 // Slack: the replies the Desk posted, how many more to fail, and the workspaces linked.
 const replies = [];
 let replyFailures = 0;
@@ -291,6 +296,7 @@ export class GatewayRpc extends WorkerEntrypoint {
     GatewayRpc.prototype.wakeMachine = wakeMachine;
     GatewayRpc.prototype.cancelWake = cancelWake;
     GatewayRpc.prototype.reportMachine = reportMachine;
+    GatewayRpc.prototype.machineAwake = machineAwake;
     GatewayRpc.prototype.placeMachine = placeMachine;
     GatewayRpc.prototype.makeMachine = makeMachine;
     GatewayRpc.prototype.machineOptions = machineOptions;

@@ -57,10 +57,22 @@ export interface CellInfo {
   template: string;
 }
 
-/** What a cell is running now, as the provider counts it (for Sprites `GET /v1/sprites` answers
+/** One machine as its provider lists it. */
+export interface Listed {
+  /** True as soon as a start begins. */
+  running: boolean;
+  /** When its last start was done, by the provider's clock. */
+  startedAt: number;
+  /** When it last changed: after `startedAt` for one that sleeps, once it has fallen asleep. */
+  changedAt: number;
+  /** The services with a page that anyone may open, and starts it so when it sleeps. */
+  pages: readonly string[];
+}
+
+/** A cell as its provider lists it, with its own count of what runs there (for Sprites `GET /v1/sprites` answers
  * `org: { running, warm, cold, running_limit }` beside the list). The pool reconciles its own count against this. */
 export interface Occupancy {
-  names: MachineName[];
+  machines: ReadonlyMap<MachineName, Listed>;
   running: number;
   runningLimit: number;
 }
@@ -91,9 +103,11 @@ export interface MachineProvider {
   destroy(machine: MachineRef): Promise<void>;
   exec(machine: MachineRef, argv: string[], env: Record<string, string>, timeoutMs: number): Promise<ExecResult>;
   writeFile(machine: MachineRef, path: string, content: Uint8Array, mode: number): Promise<void>;
+  /** Nobody can open the service's page any more, so no visit to it starts the machine. */
+  closePage(machine: MachineRef, service: string): Promise<void>;
   status(machine: MachineRef): Promise<MachineStatus>;
-  /** Every machine running in the cell now and the provider's own count: what the pool's count is reconciled
-   * against, and the meter's evidence. */
+  /** Every machine of the cell and the provider's own count: what the pool's count is reconciled against, and the
+   * meter's evidence. */
   occupancy(cell: CellId): Promise<Occupancy>;
 }
 
@@ -222,6 +236,9 @@ export interface MachineContract {
  * would end nothing the bot left running there. */
 export type IdleAnswer = "busy" | "fenced" | "restartable";
 
+/** Why a bot's pages were closed: visitors used up what one share of a page allows, or no compute time is left. */
+export type PagesClosed = "visits" | "hours";
+
 /** What the pool tells an account's Desk without being asked. Implemented by chat's `ChatRpc`; every call is safe to
  * repeat, since the pool resends until it is answered. */
 export interface MachineSink {
@@ -237,4 +254,6 @@ export interface MachineSink {
   machineState(account: AccountId, bot: BotId, state: { kind: "admitted"; generation: Generation; why?: WakeReason } | Paused | { kind: "stopped" }): Promise<void>;
   /** The account has compute time again, bought or with a new period: its paused bots with work go on. */
   hoursBack(account: AccountId): Promise<void>;
+  /** Nobody can open the pages a bot showed to anyone any more, until it shares them again. */
+  pagesClosed(account: AccountId, bot: BotId, why: PagesClosed): Promise<void>;
 }

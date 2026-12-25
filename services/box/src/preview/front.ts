@@ -27,6 +27,14 @@ export function responseHeaders(upstream: IncomingHttpHeaders, revision: string)
   return { ...upstream, [REVISION_HEADER]: revision, "x-robots-tag": "noindex" };
 }
 
+/** A dev server's live reload. Its page shows a snapshot, which never changes, and its socket would keep the computer on
+ * for as long as a tab shows it. Told no, the page goes on without. */
+const LIVE_RELOAD = new Set(["vite-hmr", "vite-ping"]);
+
+function liveReload(req: IncomingMessage): boolean {
+  return LIVE_RELOAD.has(req.headers["sec-websocket-protocol"] ?? "");
+}
+
 const STAMPED = new RegExp(`^(?:${REVISION_HEADER}|x-robots-tag):`, "i");
 
 export class Front {
@@ -93,6 +101,7 @@ export class Front {
   }
 
   private async upgrade(req: IncomingMessage, client: Socket, head: Buffer): Promise<void> {
+    if (liveReload(req)) return void client.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
     this.upgraded.add(client);
     if (!(await this.appAccepts()) || client.destroyed) {
       client.destroy();
