@@ -1,18 +1,28 @@
 import type { AttachmentRef } from "../../src/clientwire";
 
+/** A file beside what the owner writes. */
 export interface Upload {
   id: string;
-  file: File;
+  name: string;
+  size: number;
+  /** Where the page can show it from. */
   preview: string | null;
   progress: number;
   ref: AttachmentRef | null;
   error: string | null;
 }
 
-const PREVIEWABLE = /^image\/(png|jpeg|gif|webp)$/;
+export function previewable(mime: string): boolean {
+  return /^image\/(png|jpeg|gif|webp)$/.test(mime);
+}
 
 export function newUpload(file: File): Upload {
-  return { id: crypto.randomUUID(), file, preview: PREVIEWABLE.test(file.type) ? URL.createObjectURL(file) : null, progress: 0, ref: null, error: null };
+  return { id: crypto.randomUUID(), name: file.name, size: file.size, preview: previewable(file.type) ? URL.createObjectURL(file) : null, progress: 0, ref: null, error: null };
+}
+
+/** A file that a message already had. */
+export function uploaded(ref: AttachmentRef): Upload {
+  return { id: ref.key, name: ref.name, size: ref.size, preview: previewable(ref.mime) ? attachmentUrl(ref.key) : null, progress: 1, ref, error: null };
 }
 
 /** PUTs one file with XMLHttpRequest, the only browser API that reports upload progress. */

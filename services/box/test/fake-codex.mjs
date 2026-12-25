@@ -1,16 +1,18 @@
 #!/usr/bin/env node
-// A stand-in for `codex app-server` over stdio JSON-RPC, speaking the shapes codex-cli 0.178.0 generates
+// A stand-in for `codex app-server` over stdio JSON-RPC, speaking the shapes codex-cli 0.180.0 generates
 // (`codex app-server generate-ts`). Threads live in FAKE_CODEX_STATE, so `thread/resume` works only for a thread it
 // started, and a lock file per thread there stands for another writer (the owner's terminal). Every start is logged to
 // FAKE_CODEX_LOG with its argv and the credentials it saw.
 //
 // Messages: "slow:<ms>" waits before answering, "die" exits mid-turn, "limit" fails the turn on the usage limit,
 // "tool" runs a command first, "bg:<ms>" starts a command that outlives its turn by <ms>, "blocked" fails with an
-// HTML 403, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes meanwhile, "answer first" says a
+// HTML 403, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes meanwhile between two of them,
+// "long:<ms>" runs one command, which an interrupt leaves running, "both:<ms>" that and a tool, "answer first" says a
 // long answer before it works, "team" starts an agent that talks, runs a command and outlives the turn, "new work"
 // reports an item nobody has heard of, "stream:<n>" streams n words 30 ms apart, "model?" says the model and effort of
 // the turn, "last words?" says the last message put into the thread's history, "deaf" never ends and ignores an
-// interrupt; anything else is echoed. Like the real one, it forgets a message an interrupt cut off.
+// interrupt; anything else is echoed. Like the real one, it accepts a steer at once, says that it read it once it did,
+// and an interrupt makes it forget the steers it had not read and the message it was writing.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -44,8 +46,27 @@ let login = null;
 let experimental = false;
 let responded;
 
-async function run(turnId, text, model, effort) {
+/** A turn that was interrupted never goes on. */
+const going = async (turnId) => current?.id === turnId || (await new Promise(() => {}));
+
+function said(content, clientId) {
+  const message = { type: "userMessage", id: randomUUID(), clientId: clientId ?? null, content };
+  for (const state of ["started", "completed"]) item(thread, message, state);
+}
+
+/** What the turn reads between two of its steps: every steer that waits. */
+function readSteers() {
+  const read = current.steers.splice(0);
+  for (const { content, clientId } of read) said(content, clientId);
+  return read.map(({ content }) => wordsOf(content)).join(" ");
+}
+
+const wordsOf = (content) => content.map((i) => (i.type === "text" ? i.text : `[${i.type}]`)).join(" ");
+
+async function run(turnId, content, clientId, model, effort) {
+  let text = wordsOf(content);
   notify("turn/started", { threadId: thread, turn: { id: turnId, status: "inProgress", items: [], error: null } });
+  said(content, clientId);
   if (text === "die") return process.stdout.write("", () => process.exit(137));
   if (text === "deaf") {
     current.deaf = true;
@@ -53,16 +74,27 @@ async function run(turnId, text, model, effort) {
   }
   if (text === "last words?") text = existsSync(wordsFile(thread)) ? readFileSync(wordsFile(thread), "utf8") : "none";
   if (text.startsWith("slow:")) await sleep(Number(text.slice(5)));
-  if (current?.id !== turnId) return;
+  await going(turnId);
   if (text.startsWith("steps:")) {
     for (let i = 1, last = Number(text.slice(6)); i <= last; i++) {
       item(thread, { type: "commandExecution", id: `s${i}`, command: `step ${i}`, exitCode: null }, "started");
       await sleep(100);
       item(thread, { type: "commandExecution", id: `s${i}`, command: `step ${i}`, aggregatedOutput: "ok", exitCode: 0 });
+      await going(turnId);
+      text = readSteers() || text;
     }
   }
-  if (current?.id !== turnId) return;
-  if (current.steers.length) text = current.steers.join(" ");
+  if (text.startsWith("long:") || text.startsWith("both:")) {
+    const build = { type: "commandExecution", id: "l1", command: "npm run build", exitCode: null };
+    const tool = { type: "mcpToolCall", id: "l2", server: "slow", tool: "wait", status: "inProgress" };
+    item(thread, build, "started");
+    if (text.startsWith("both:")) item(thread, tool, "started");
+    await sleep(Number(text.slice(5)));
+    item(thread, { ...build, aggregatedOutput: "ok", exitCode: 0 });
+    await going(turnId);
+    if (text.startsWith("both:")) item(thread, { ...tool, status: "completed" });
+  }
+  text = readSteers() || text;
   const done = (status, error = null) => {
     current = null;
     notify("turn/completed", { threadId: thread, turn: { id: turnId, status, items: [], error, durationMs: 42 } });
@@ -99,7 +131,7 @@ async function run(turnId, text, model, effort) {
     for (let i = 1; i <= Number(text.slice(7)); i++) {
       notify("item/agentMessage/delta", { threadId: thread, turnId, itemId: "stream", delta: `${i} ` });
       await sleep(30);
-      if (current?.id !== turnId) return;
+      await going(turnId);
     }
   }
   if (text === "native tools") {
@@ -175,15 +207,13 @@ async function handle(m) {
       const id = `t-${randomUUID()}`;
       current = { id, steers: [] };
       answer(m.id, { turn: { id, status: "inProgress", items: [], error: null } });
-      const text = p.input.map((i) => (i.type === "text" ? i.text : `[${i.type}]`)).join(" ");
       writeFileSync(threadFile(thread), "x".repeat(turns + 1));
-      return run(id, text, p.model, p.effort);
+      return run(id, p.input, p.clientUserMessageId, p.model, p.effort);
     }
     case "turn/steer": {
       if (!current || p.threadId !== thread || p.expectedTurnId !== current.id) return refuse(m.id, -32600, "turn mismatch");
-      const text = p.input.map(i => i.type === "text" ? i.text : `[${i.type}]`).join(" ");
-      if (text === "reject") return refuse(m.id, -32600, "not steerable");
-      current.steers.push(text);
+      if (wordsOf(p.input) === "reject") return refuse(m.id, -32600, "not steerable");
+      current.steers.push({ content: p.input, clientId: p.clientUserMessageId });
       return answer(m.id, { turnId: current.id });
     }
     case "thread/inject_items":

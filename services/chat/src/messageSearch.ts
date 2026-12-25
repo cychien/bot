@@ -81,7 +81,7 @@ export function searchMessages(sql: SqlStorage, bot: string, query: string): Map
 }
 
 /** Forget the messages `where` names, before they are deleted. */
-export function forgetMessages(sql: SqlStorage, where: "bot" | "tab", value: string): void {
+export function forgetMessages(sql: SqlStorage, where: "bot" | "tab" | "turn", value: string): void {
   sql.exec(`DELETE FROM message_terms WHERE rowid IN (SELECT id FROM chat_messages WHERE ${where} = ? AND id <= (SELECT through FROM message_terms_at))`, value);
 }
 

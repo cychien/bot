@@ -122,7 +122,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze"], harnesses: ["claude", "codex"] });
   });
 
   test("a reconnect says which settings it runs", async () => {
@@ -145,7 +145,7 @@ describe("box against a fake Desk", () => {
     assert.equal(hellos()[2]!.rev, 2);
   });
 
-  test("steers one Codex turn in place, deduplicating offers and journaling them across restart", async () => {
+  test("steers one Codex turn in place, deduplicating offers and journaling what it read across restart", async () => {
     const daemon = await boot();
     await desk.until("hello", () => desk.connected);
     const session = { id: S1, fresh: true, harness: "codex" } as const;
@@ -155,8 +155,9 @@ describe("box against a fake Desk", () => {
     const offer = { t: "steer", target: "c:first", session: S1, turn: "c:second", text: "compare", choice } as const;
     desk.send(offer);
     desk.send(offer);
-    await desk.until("accepted steering", () => desk.of("c:second").some(f => f.t === "steered"));
     desk.send({ ...offer, turn: "c:third", text: "yesterday" });
+    await delay(200);
+    assert.deepEqual([...desk.of("c:second"), ...desk.of("c:third")], []);
     await desk.until("done", () => !!desk.finished("c:first"));
     assert.equal(reply("c:first"), "echo: compare yesterday (turn 1 of this process)");
     assert.deepEqual(desk.of("c:second").map(f => f.t), ["steered"]);
@@ -230,14 +231,14 @@ describe("box against a fake Desk", () => {
   }
 
   for (const harness of ["claude", "codex"] as const) {
-    test(`a message waiting behind a stopped ${harness} turn runs once, on a session that knows what was written`, async () => {
+    test(`a message sent after a Stop runs once the ${harness} turn ended, on a session that knows what was written`, async () => {
       await boot();
       await desk.until("hello", () => desk.connected);
       const session = { id: S1, fresh: true, harness } as const;
       desk.send({ t: "turn", turn: "c:long", session, text: "stream:100" });
       await desk.until("on screen", () => desk.of("c:long").some((f) => f.t === "delta" && f.text.startsWith("1 2 3 ")));
-      desk.send({ t: "turn", turn: "c:next", session: { ...session, fresh: false }, text: "last words?" });
       desk.send({ t: "stop", session: S1 });
+      desk.send({ t: "turn", turn: "c:next", session: { ...session, fresh: false }, text: "last words?" });
       await desk.until("both", () => !!desk.finished("c:long") && !!desk.finished("c:next"));
       assert.deepEqual(desk.finished("c:long")!.outcome, { kind: "stopped" });
       assert.match(reply("c:long"), /^1 2 3 /);
@@ -245,6 +246,83 @@ describe("box against a fake Desk", () => {
       assert.equal(desk.of("c:next").filter((f) => f.t === "started").length, 1);
     });
   }
+
+  for (const harness of ["claude", "codex"] as const) {
+    const session = { id: S1, fresh: true, harness } as const;
+    const choice = { model: null, effort: null };
+    const offer = { t: "steer", target: "c:build", session: S1, turn: "c:english", text: "in English", choice } as const;
+    const building = async () => {
+      await boot();
+      await desk.until("hello", () => desk.connected);
+      desk.send({ t: "turn", turn: "c:build", session, text: "long:20000", choice });
+      await desk.until("building", () => desk.of("c:build").some((f) => f.t === "progress"));
+    };
+    const ran = (turn: string) => desk.of(turn).filter((f) => f.t !== "progress" && f.t !== "delta").map((f) => f.t);
+
+    test(`${harness} reads two messages at once when the owner sends them now, and its process goes on`, async () => {
+      await building();
+      desk.send(offer);
+      desk.send({ ...offer, turn: "c:shorter", text: "and shorter" });
+      desk.send({ t: "steer-now", session: S1, target: "c:build", turns: ["c:english", "c:shorter"] });
+      const answering = harness === "claude" ? "c:build" : "c:english";
+      await desk.until("the answer", () => !!desk.finished(answering));
+      assert.match(reply(answering), /^echo: in English and shorter /);
+      assert.deepEqual(desk.finished("c:build")!.outcome, { kind: harness === "claude" ? "done" : "stopped" });
+      assert.deepEqual(ran("c:english"), harness === "claude" ? ["steered"] : ["accepted", "started", "finished"]);
+      assert.deepEqual(ran("c:shorter"), ["steered"]);
+      desk.send({ t: "turn", turn: "c:shorter", session, text: "and shorter", choice });
+      desk.send({ t: "turn", turn: "c:next", session, text: "next", choice });
+      await desk.until("the next turn", () => !!desk.finished("c:next"));
+      assert.match(reply("c:next"), /^echo: next \(turn 2 /);
+    });
+
+    test(`a ${harness} turn that cannot read a message now is stopped for it`, async () => {
+      await building();
+      desk.send({ ...offer, choice: { model: "opus", effort: null } });
+      desk.send({ t: "steer-now", session: S1, target: "c:gone", turns: ["c:english"] });
+      desk.send({ t: "steer-now", session: S1, target: "c:build", turns: ["c:english"] });
+      await desk.until("stopped", () => !!desk.finished("c:build"));
+      assert.deepEqual(desk.finished("c:build")!.outcome, { kind: "stopped" });
+      desk.send({ t: "turn", turn: "c:english", session, text: "in English", choice: { model: "opus", effort: null } });
+      await desk.until("the answer", () => !!desk.finished("c:english"));
+      assert.match(reply("c:english"), /^echo: in English /);
+    });
+
+    test(`a Stop ends the ${harness} turn and all that waits, however far it came`, async () => {
+      await building();
+      desk.send(offer);
+      desk.send({ t: "turn", turn: "c:waits", session, text: "behind it", choice });
+      const key = "att/brew-site/00000000-0000-4000-8000-000000000001/notes.txt";
+      desk.files.set(key, Buffer.from("late"));
+      desk.send({ t: "turn", turn: "c:on-its-way", session, text: "with a file", choice, attachments: [{ key, name: "notes.txt", mime: "text/plain", size: 4 }] });
+      desk.send({ t: "stop", session: S1 });
+      await desk.until("all ended", () => ["c:build", "c:waits", "c:on-its-way"].every((turn) => desk.finished(turn)));
+      for (const turn of ["c:build", "c:waits", "c:on-its-way"]) assert.deepEqual(desk.finished(turn)!.outcome, { kind: "stopped" }, turn);
+      assert.deepEqual(desk.of("c:english"), []);
+      desk.send({ t: "turn", turn: "c:next", session, text: "next", choice });
+      await desk.until("the next turn", () => !!desk.finished("c:next"));
+      assert.match(reply("c:next"), /^echo: next /);
+      assert.deepEqual(desk.of("c:english"), []);
+    });
+  }
+
+  test("a message read in a turn that Claude Code started itself runs once, though it waits as a turn too", async () => {
+    await boot();
+    await desk.until("hello", () => desk.connected);
+    const session = { id: S1, fresh: true } as const;
+    const choice = { model: null, effort: null };
+    desk.send({ t: "turn", turn: "c:job", session, text: "bgsteps:50:0", choice });
+    const own = () => desk.frames.find((f): f is Extract<BoxFrame, { t: "started" }> => f.t === "started" && f.own === true)?.turn;
+    await desk.until("its own turn", () => own() !== undefined);
+    desk.send({ t: "turn", turn: "c:english", session, text: "in English", choice });
+    desk.send({ t: "steer", target: own()!, session: S1, turn: "c:english", text: "in English", choice });
+    await desk.until("its end", () => !!desk.finished(own()!));
+    assert.equal(reply(own()!), "echo: in English");
+    desk.send({ t: "turn", turn: "c:next", session, text: "next", choice });
+    await desk.until("the next turn", () => !!desk.finished("c:next"));
+    assert.deepEqual(desk.of("c:english").map((f) => f.t), ["steered"]);
+    assert.match(reply("c:next"), /^echo: next \(turn 2 /);
+  });
 
   test("a message Claude Code reads mid-turn is steered, and one it reads too late runs once as the next turn", async () => {
     await boot();
@@ -1743,6 +1821,7 @@ describe("a conversation's harness", () => {
     supervisor.warm(next);
     await until("its process", () => supervisor.canReuse(next));
     now += 100;
+    supervisor.turn({ t: "turn", turn: "c:second", session: { id: S1, fresh: false }, text: "wait-until-stopped" });
     supervisor.stop(S1);
     await until("the process after the Stop", () => starts().length === 3 && supervisor.canReuse({ id: S1, fresh: false }));
     now += 5_000;
