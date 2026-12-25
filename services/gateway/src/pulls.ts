@@ -71,6 +71,8 @@ type Tracked = Publication & {
   heads: string;
   /** When the bot was last asked for a repair. */
   asked: number;
+  /** Repairs asked for since the bot last published another commit. */
+  idle: number;
   /** What the owner was last told holds it up. */
   told: string | null;
 };
@@ -86,10 +88,11 @@ type Waits = { why: string; patience: number };
 const RETRY = 60_000;
 const RECHECK = 10 * RETRY;
 const STALL = 120 * RETRY;
-const REPAIRS = { attended: 3, unattended: 10 };
+const REPAIRS = { attended: 3, unattended: 10, idle: 3 };
 
 const ADDED = {
   published: "INTEGER DEFAULT 0", heads: "TEXT DEFAULT ''", asked: "INTEGER DEFAULT 0", told: "TEXT", unattended: "TEXT", held: "TEXT",
+  idle: "INTEGER DEFAULT 0",
 };
 
 const ownHeads = (row: Tracked) => new Set([row.head, ...row.heads.split(",")]);
@@ -204,7 +207,7 @@ export class CodingPulls {
     const row: Tracked = {
       ...p, login, heads: p.head, due: now + 5000, published: now, pending: Number(pending),
       feedback: old?.feedback ?? null, sent: same ? old!.sent : "", asked: old?.asked ?? 0,
-      attempts: anew ? 0 : old.attempts, told: same && !anew ? old.told : null,
+      attempts: anew ? 0 : old.attempts, idle: same && !anew ? old.idle : 0, told: same && !anew ? old.told : null,
       unattended: p.unattended ?? (p.mode === "auto" ? old?.unattended ?? null : null),
       held: anew || old.mode === "auto" ? p.held : old.held,
     };
@@ -222,7 +225,7 @@ export class CodingPulls {
       if (!row || row.installation !== s.installation || row.slug.toLowerCase() !== s.slug.toLowerCase() ||
           (s.head && !ownHeads(row).has(s.head)) || (!s.feedback.collaborator && s.feedback.login.toLowerCase() !== row.login.toLowerCase())) return false;
       if (!this.sql.exec("INSERT OR IGNORE INTO coding_feedback VALUES (?, ?, ?)", s.feedback.id, s.repo, s.number).rowsWritten) return false;
-      this.sql.exec("UPDATE coding_pulls SET feedback = ?, due = min(due, ?), attempts = 0, told = NULL WHERE repo = ? AND number = ?", s.feedback.id, at, s.repo, s.number);
+      this.sql.exec("UPDATE coding_pulls SET feedback = ?, due = min(due, ?), attempts = 0, idle = 0, told = NULL WHERE repo = ? AND number = ?", s.feedback.id, at, s.repo, s.number);
       return true;
     }
     return this.sql.exec(`UPDATE coding_pulls SET due = min(due, ?) WHERE ${where}
@@ -313,9 +316,10 @@ export class CodingPulls {
     }
     const limit = row.unattended ? REPAIRS.unattended : REPAIRS.attended;
     if (row.attempts >= limit) return this.tell(row, `${reasons.join(", ")} after ${limit} repairs`);
+    if (row.idle >= REPAIRS.idle) return this.tell(row, `${reasons.join(", ")} after ${REPAIRS.idle} repairs that changed nothing`);
     const id = row.feedback ?? `${reasons.join(",")}:${row.asked}`;
     if (await this.notify(row, { type: "repair", reasons, id }) !== true) return;
-    this.sql.exec(`UPDATE coding_pulls SET sent = ?, attempts = attempts + 1, asked = ?,
+    this.sql.exec(`UPDATE coding_pulls SET sent = ?, attempts = attempts + 1, idle = idle + 1, asked = ?,
       feedback = CASE WHEN feedback = ? THEN NULL ELSE feedback END WHERE repo = ? AND number = ? AND head = ?`,
       [...new Set([...sent, ...reasons])].filter(Boolean).join(","), Date.now(), row.feedback, repo, number, head);
   }

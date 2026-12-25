@@ -273,7 +273,7 @@ describe("the pull request of that work", () => {
     expect(await news(repair("one", { unattended: asked }))).toBe(true);
     const [first] = await repairs();
     expect(first).toMatchObject({ unattended: asked });
-    expect(first!.text).toMatch(/left this PR to you with \/auto, so it is done once it has merged/);
+    expect(first!.text).toMatch(/left this PR to you with \/auto and counts on it to merge/);
     expect(first!.text).not.toMatch(/last repair/);
     expect(frame(String(first!.id)).unattended).toBe(true);
 
