@@ -172,16 +172,11 @@ export class Vault extends DurableObject<Env> {
     return Object.fromEntries(rows.toArray().map(({ bot, epoch }) => [bot, epoch]));
   }
 
-  async raiseEpoch(bot: BotId, maxBots: number): Promise<{ epoch: number } | { error: "bot_limit"; message: string }> {
-    if (!BOT_ID.test(bot) || !Number.isSafeInteger(maxBots) || maxBots < 1) throw new Error("Invalid bot or plan limit");
-    const row = this.ctx.storage.sql.exec<{ epoch: number }>(
-      `INSERT INTO bots (bot, epoch)
-       SELECT ?, 1 WHERE EXISTS (SELECT 1 FROM bots WHERE bot = ? AND ended_at IS NULL)
-          OR (SELECT COUNT(*) FROM bots WHERE ended_at IS NULL) < ?
-       ON CONFLICT(bot) DO UPDATE SET epoch = epoch + 1, ended_at = NULL RETURNING epoch`,
-      bot, bot, maxBots,
-    ).toArray()[0];
-    return row ?? { error: "bot_limit" as const, message: `This plan allows ${maxBots} ${maxBots === 1 ? "bot" : "bots"}.` };
+  async raiseEpoch(bot: BotId): Promise<number> {
+    if (!BOT_ID.test(bot)) throw new Error("Invalid bot");
+    return this.ctx.storage.sql.exec<{ epoch: number }>(
+      "INSERT INTO bots (bot, epoch) VALUES (?, 1) ON CONFLICT(bot) DO UPDATE SET epoch = epoch + 1, ended_at = NULL RETURNING epoch", bot,
+    ).one().epoch;
   }
 
   async editConnector(account: AccountId, bot: BotId, id: string, edit: ConnectorEdit) {

@@ -19,22 +19,35 @@ const NEEDS: Record<Need["kind"], string> = {
 /** What the owner should know of a bot without opening it, the most urgent first; null when nothing. `lost`: its
  * machine's link has been down for a while. */
 export function botStatus(state: State, bot: BotView, lost: boolean): BotStatus | null {
-  if (bot.state === "making") return { kind: "working", line: "Setting up…" };
+  if (bot.state === "making") return halted(bot) ?? { kind: "working", line: "Setting up…" };
   if (bot.state === "deleting") return { kind: "quiet", line: "Deleting…" };
   if (bot.state === "failed") return { kind: "needs", line: "Setup failed" };
 
   const [need, ...others] = state.needs.filter((n) => n.bot === bot.id);
-  if (need) return { kind: "needs", line: others.length ? `${others.length + 1} things need you` : NEEDS[need.kind] };
+  if (need) return { kind: "needs", line: others.length ? `${others.length + 1} things need you` : needLine(need, bot) };
 
   const turns = openTabs(state, bot.id).flatMap((t) => liveTurn(state, t.id)?.turn ?? []);
   const running = runningCount(state, bot.id);
   if (running || turns.length) {
-    if (!bot.online && bot.paused) return { kind: "quiet", line: "Paused" };
-    if (!bot.online && bot.waiting !== undefined) return { kind: "working", line: "Waiting…" };
-    if (!bot.online && bot.unreachable) return { kind: "quiet", line: "Can’t reach it" };
+    const why = halted(bot);
+    if (why) return why;
     const begun = turns.filter(taken);
     if (begun.length && (lost || begun.every((turn) => turn.stalled === "unreachable"))) return { kind: "quiet", line: "Reconnecting…" };
     return { kind: "working", line: running > 1 ? `${running} sessions working…` : "Working…" };
   }
   return null;
+}
+
+/** A bot that cannot go on says why in its notice. */
+function needLine({ kind }: Need, bot: BotView): string {
+  const why = kind === "notice" ? halted(bot) : null;
+  return why?.kind === "quiet" ? why.line : NEEDS[kind];
+}
+
+/** Why its work does not go on, or null. */
+function halted(bot: BotView): BotStatus | null {
+  if (bot.online) return null;
+  if (bot.paused) return { kind: "quiet", line: "Out of compute hours" };
+  if (bot.waiting !== undefined || bot.queued) return { kind: "working", line: "Waiting its turn…" };
+  return bot.unreachable ? { kind: "quiet", line: "Can’t reach it" } : null;
 }

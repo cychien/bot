@@ -179,7 +179,8 @@ async function main() {
   });
   writeDotenv(join(STATE, "none.env"), {});
 
-  const billing = local.POLAR_TOKEN ? "Polar sandbox billing" : "billing off (no POLAR_TOKEN)";
+  const unset = ["POLAR_TOKEN", "POLAR_PLUS_PRODUCT", "POLAR_PACK_PRODUCT", "POLAR_WEBHOOK_SECRET"].filter((name) => !local[name]);
+  const billing = unset.length ? `billing off (no ${unset.join(", ")})` : "Polar sandbox billing";
   console.log(`== Bucky dev stack: owned by ${local.ADMIN_EMAILS}, bots on Sprites org ${local.SPRITES_ORG} from bot-template-dev ${local.BOT_TEMPLATE}, ${billing}`);
   if (!migrate("gateway", "directory") || !migrate("telemetry", "telemetry")) return fail("A migration failed; see .wrangler/dev/logs/*-migrations.log");
 

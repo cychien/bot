@@ -1,63 +1,68 @@
-// Polar, the merchant of record: checkout and the customer portal for Plus, the subscription webhooks that set an
-// account's plan, and the active minutes its meter bills past the included hours. Polar never blocks overage,
-// so the Ledger's permits are what keep an account within its cap.
+// Polar, the merchant of record: checkouts for Plus and for add-on hours, the customer portal, and the signed webhooks
+// that say what was paid for. Until its credentials are set nothing is offered.
 import type { Env } from "./env";
-import { setPlan } from "./directory";
 import { type AccountId, accountId } from "./identity";
+import type { AccountPlan } from "./directory";
+import { type Offers, PACK_SECONDS, type Span, periodAt } from "./meter";
 
 const POLAR_API = "https://api.polar.sh";
+const POLAR_VERSION = "2026-10";
+const TIMEOUT_MS = 10_000;
 const SIGNATURE_TOLERANCE_S = 5 * 60;
 
-export function polarConfigured(env: Env): boolean {
-  return Boolean(env.POLAR_TOKEN && env.POLAR_PLUS_PRODUCT);
+export type Product = "plus" | "hours";
+
+/** The product to sell, if it can be: without the webhook secret a payment would never arrive. */
+function productOf(env: Env, what: Product): string | null {
+  if (!env.POLAR_TOKEN || !env.POLAR_WEBHOOK_SECRET) return null;
+  return (what === "plus" ? env.POLAR_PLUS_PRODUCT : env.POLAR_PACK_PRODUCT) || null;
+}
+
+export function sells(env: Env, what: Product): boolean {
+  return productOf(env, what) !== null;
+}
+
+/** What the account can do at Polar now. Nobody pays for anything during the beta. */
+export function offersTo(env: Env, account: AccountPlan | null, now: number): Offers {
+  if (!account) return { plus: false, hours: false, manage: false };
+  const { plan } = periodAt(account, now);
+  return {
+    plus: plan === "free" && !account.paymentDue && sells(env, "plus"),
+    hours: plan === "plus" && !account.beta && sells(env, "hours"),
+    manage: account.customer !== null && account.plan !== "founder" && sells(env, "plus"),
+  };
 }
 
 async function polar<T>(env: Env, path: string, body: unknown): Promise<T> {
-  const response = await fetch(`${env.POLAR_API ?? POLAR_API}${path}`, {
+  const response = await fetch(`${env.POLAR_API || POLAR_API}${path}`, {
     method: "POST",
-    headers: { authorization: `Bearer ${env.POLAR_TOKEN}`, "content-type": "application/json" },
+    headers: { authorization: `Bearer ${env.POLAR_TOKEN}`, "content-type": "application/json", "polar-version": POLAR_VERSION },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`Polar answered ${response.status} to ${path}: ${(await response.text()).slice(0, 200)}`);
   return (await response.json()) as T;
 }
 
-/** A checkout for Plus, whose customer is the account itself, so every webhook and meter event names it. */
-export async function checkoutUrl(env: Env, account: AccountId, email: string, returnUrl: string): Promise<string> {
+/** A checkout whose customer is the account itself, so every webhook names it. Paid, it comes back to `returnUrl` with
+ * what was bought and the checkout's id, which Polar writes over the braces. */
+export async function checkoutUrl(env: Env, what: Product, account: AccountId, email: string, returnUrl: string): Promise<string> {
+  const paid = new URL(returnUrl);
+  paid.searchParams.set("bought", what);
   const made = await polar<{ url: string }>(env, "/v1/checkouts/", {
-    products: [env.POLAR_PLUS_PRODUCT],
+    products: [productOf(env, what)],
     external_customer_id: account,
     ...(email ? { customer_email: email } : {}),
-    success_url: returnUrl,
+    success_url: `${paid}&checkout={CHECKOUT_ID}`,
     return_url: returnUrl,
   });
   return made.url;
 }
 
-/** Polar's own page for the account's subscription: its card, invoices, and cancelling. */
+/** Polar's own page for the account: its card, its invoices, and cancelling. */
 export async function portalUrl(env: Env, account: AccountId, returnUrl: string): Promise<string> {
   const made = await polar<{ customer_portal_url: string }>(env, "/v1/customer-sessions/", { external_customer_id: account, return_url: returnUrl });
   return made.customer_portal_url;
-}
-
-/** One meter event per account per closed hour; `external_id` makes a resend the same event. */
-export interface AwakeEvent {
-  account: AccountId;
-  hour: number;
-  minutes: number;
-}
-
-export async function ingestAwake(env: Env, events: readonly AwakeEvent[]): Promise<void> {
-  if (!events.length) return;
-  await polar(env, "/v1/events/ingest", {
-    events: events.map((e) => ({
-      name: "bot.awake",
-      external_customer_id: e.account,
-      external_id: `${e.account}:${e.hour}`,
-      timestamp: new Date((e.hour + 1) * 3_600_000 - 1000).toISOString(),
-      metadata: { minutes: e.minutes },
-    })),
-  });
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -97,60 +102,86 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-/** Statuses in which a subscription still gives Plus: a cancelled one stays active to its period's end, and a failed
- * payment is retried while past due. */
-const PLUS_STATUSES = new Set(["active", "trialing", "past_due"]);
-
-export interface PlanVerdict {
+interface PolarEvent {
+  type: string;
+  at: number;
   account: AccountId;
-  plan: "free" | "plus";
-  period: { start: number; end: number } | null;
+  customer: string | null;
+  data: Record<string, unknown>;
+}
+
+const time = (value: unknown): number | null => {
+  const at = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(at) ? at : null;
+};
+
+/** A webhook about one of our accounts, dated by its object's last change, since deliveries come in any order. */
+function polarEvent(body: unknown): PolarEvent | null {
+  const e = body as { type?: unknown; timestamp?: unknown; data?: Record<string, unknown> } | null;
+  if (typeof e?.type !== "string" || !e.data || typeof e.data !== "object") return null;
+  const customer = e.data.customer as { id?: unknown; external_id?: unknown } | undefined;
+  const at = time(e.data.modified_at) ?? time(e.data.created_at) ?? time(e.timestamp);
+  if (typeof customer?.external_id !== "string" || typeof e.data.id !== "string" || at === null) return null;
+  try {
+    return { type: e.type, at, account: accountId(customer.external_id), customer: typeof customer.id === "string" ? customer.id : null, data: e.data };
+  } catch {
+    return null;
+  }
+}
+
+/** `past_due`: a renewal's payment failed, and Polar tries it again for three weeks. */
+export type SubscriptionStanding = "active" | "past_due" | "ended";
+
+const STANDING: Readonly<Record<string, SubscriptionStanding>> = { active: "active", trialing: "active", past_due: "past_due" };
+
+export interface Subscription {
+  id: string;
+  account: AccountId;
+  state: SubscriptionStanding;
+  period: Span | null;
+  /** When it stops, once cancelled for the end of its period. */
+  endsAt: number | null;
   customer: string | null;
   at: number;
 }
 
-/** What a subscription webhook says the account's plan now is; null for any other event, or one naming no account. */
-export function planVerdict(env: Env, event: unknown): PlanVerdict | null {
-  const e = event as { type?: unknown; timestamp?: unknown; data?: Record<string, unknown> };
-  if (typeof e?.type !== "string" || !e.type.startsWith("subscription.") || !e.data) return null;
-  const d = e.data;
-  const customer = d.customer as { id?: unknown; external_id?: unknown } | undefined;
-  if (typeof customer?.external_id !== "string") return null;
-  let account: AccountId;
-  try {
-    account = accountId(customer.external_id);
-  } catch {
-    return null;
-  }
-  const plus = d.product_id === env.POLAR_PLUS_PRODUCT && PLUS_STATUSES.has(String(d.status));
-  const start = Date.parse(String(d.current_meter_period_start ?? d.current_period_start ?? ""));
-  const end = Date.parse(String(d.current_meter_period_end ?? d.current_period_end ?? ""));
-  const at = Date.parse(String(d.modified_at ?? e.timestamp ?? ""));
+/** What a webhook says a subscription to Plus now is; null for any other event. */
+export function subscriptionOf(env: Env, body: unknown): Subscription | null {
+  const event = polarEvent(body);
+  if (!event?.type.startsWith("subscription.")) return null;
+  const { data: d, account, customer, at } = event;
+  const start = time(d.current_period_start);
+  const end = time(d.current_period_end);
   return {
-    account,
-    plan: plus ? "plus" : "free",
-    period: plus && Number.isFinite(start) && Number.isFinite(end) && end > start ? { start, end } : null,
-    customer: typeof customer.id === "string" ? customer.id : null,
-    at: Number.isFinite(at) ? at : Date.parse(String(e.timestamp)) || 0,
+    id: d.id as string, account, customer, at,
+    state: (d.product_id === env.POLAR_PLUS_PRODUCT && STANDING[String(d.status)]) || "ended",
+    period: start !== null && end !== null && end > start ? { start, end } : null,
+    endsAt: d.cancel_at_period_end === true ? (time(d.ends_at) ?? end) : null,
   };
 }
 
-/** `POST /hooks/polar`: a signed subscription event sets the account's plan. Anything else is acknowledged and
- * dropped, so Polar does not retry it. */
-export async function polarWebhook(env: Env, request: Request): Promise<Response> {
-  const body = await request.text();
-  if (!env.POLAR_WEBHOOK_SECRET || !(await verifiedWebhook(env.POLAR_WEBHOOK_SECRET, request.headers, body, Date.now()))) {
-    return new Response(null, { status: 401 });
-  }
-  let event: unknown;
-  try {
-    event = JSON.parse(body);
-  } catch {
-    return new Response(null, { status: 400 });
-  }
-  const verdict = planVerdict(env, event);
-  if (!verdict) return new Response(null, { status: 202 });
-  const applied = await setPlan(env, verdict.account, verdict);
-  console.log(JSON.stringify({ event: "gateway.plan_set", account: verdict.account, plan: verdict.plan, applied, type: (event as { type: string }).type }));
-  return new Response(null, { status: 202 });
+/** An order's statuses in the order it goes through them. */
+const ORDER_STATUSES = ["draft", "pending", "void", "paid", "partially_refunded", "refunded"];
+
+export interface PackOrder {
+  id: string;
+  account: AccountId;
+  checkout: string | null;
+  /** How far along ORDER_STATUSES it is, which settles two states of the same moment. */
+  step: number;
+  /** The add-on time it pays for now: a whole pack, less the share refunded, and none until it is paid. */
+  seconds: number;
+  at: number;
+}
+
+/** What a webhook says an order of add-on hours now is; null for any other event. */
+export function packOrderOf(env: Env, body: unknown): PackOrder | null {
+  const event = polarEvent(body);
+  if (!event?.type.startsWith("order.") || !env.POLAR_PACK_PRODUCT || event.data.product_id !== env.POLAR_PACK_PRODUCT) return null;
+  const { data: d, account, at } = event;
+  const step = ORDER_STATUSES.indexOf(String(d.status));
+  if (step < 0) return null;
+  const net = Number(d.net_amount) || 0;
+  const kept = d.status === "paid" ? 1 : d.status === "partially_refunded" && net > 0 ? Math.max(0, 1 - Number(d.refunded_amount) / net) : 0;
+  return { id: d.id as string, account, checkout: typeof d.checkout_id === "string" ? d.checkout_id : null, step, seconds: Math.round(PACK_SECONDS * kept), at };
 }

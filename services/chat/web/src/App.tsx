@@ -18,9 +18,9 @@ import { useNotifications } from "./notifications";
 import type { SettingsPath } from "./SharedSettings";
 import { warmHero } from "./ui/mark";
 import { useLinger } from "./ui/motion";
-import { useSetup } from "./setup";
+import { forgetSetup, useSetup } from "./setup";
 import { NoBots, Welcome } from "./Welcome";
-import { Link, type LinkState } from "./socket";
+import { type Cursor, Link, type LinkState } from "./socket";
 import { holdTerminal } from "./terminalHold";
 import { terminalSize } from "./terminalSize";
 import type { HarnessId } from "../../src/wire";
@@ -58,6 +58,8 @@ export function App() {
     }
     if (auth === "signed-out") {
       localStorage.removeItem("signed-in");
+      forgetSetup();
+      void clear();
     }
   }, [auth]);
 
@@ -93,8 +95,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const [front] = useState(() => new Front((frame) => linkRef.current?.send(frame) ?? false));
   const [born, setBorn] = useState<{ bot: string; from: DOMRect } | null>(null);
   const [notice, setNotice] = useState<{ tab: string; text: string } | null>(null);
-  const seq = useRef<number | null>(null);
-  seq.current = state.seq;
+  const cursor = useRef<Cursor>(state);
+  cursor.current = state;
   const pending = useRef(state.pending);
   pending.current = state.pending;
 
@@ -139,7 +141,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         if (s === "signed-out") onSignedOut();
         else setLink(s);
       },
-      () => seq.current,
+      () => cursor.current,
     );
     linkRef.current = l;
     l.start();
@@ -291,7 +293,6 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
 
   async function leave() {
     await signOut().catch(() => undefined);
-    await clear();
     onSignedOut();
   }
 
@@ -440,6 +441,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     onInfo: () => toggleInfo(bot.id),
     screen: watching,
     onScreen: toggleScreen,
+    onBilling: () => openPage("/billing"),
     onOpenTab: (id: string) => open(bot.id, false, id, false, undefined, screenBeside),
     onOpenSession: (tab: TabView, message?: number) => {
       if (!tabOf(tab.id)) dispatch({ kind: "tab", tab });

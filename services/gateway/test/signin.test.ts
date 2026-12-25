@@ -1,7 +1,7 @@
 import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { INVITE_TTL_MS, issueInvite, signUp } from "../src/directory";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { INVITE_TTL_MS, freePlaces, invites, issueInvite, leaveWaitlist, letIn, revokeInvite, setBeta, setFreePlaces, signUp, waitlist } from "../src/directory";
 import { ACCOUNT_ID, FOUNDER, sessionAccount } from "../src/identity";
 import { CLIENT_SESSION_IDLE_MS, ledger } from "../src/ledger";
 import { googleStart, nextPath, readState, signState } from "../src/signin";
@@ -10,6 +10,7 @@ import { base64url, sha256 } from "../src/util";
 const rpc = exports.GatewayRpc;
 const site = { origin: "https://app.example.com", rpID: "example.com" };
 const NONCE = "nonce-of-this-browser-1";
+const WAITLISTED = { reason: "waitlisted", error: "You’re on the waitlist. We’ll email you when a place opens up." };
 
 interface Person {
   sub: string;
@@ -45,6 +46,12 @@ function google(people: Record<string, Person>) {
     return Response.json({ id_token: `${base64url(JSON.stringify({ alg: "RS256" }))}.${base64url(JSON.stringify(claims))}.sig` });
   });
   return asked;
+}
+
+async function invited(note: string, now = Date.now()): Promise<{ code: string; expiresAt: number }> {
+  const issued = await issueInvite(env, note, now);
+  if (!issued) throw new Error("no free place left");
+  return issued;
 }
 
 async function finish(code: string, invite: string | null = null, nonce = NONCE) {
@@ -83,7 +90,9 @@ describe("Google sign-in", () => {
       reason: "not_configured",
       error: "Google sign-in is not set up yet.",
     });
-    expect(await rpc.signInMethods()).toEqual({ google: true });
+    expect(await rpc.signInMethods()).toEqual({ google: true, beta: true });
+    await setBeta(env, false);
+    expect(await rpc.signInMethods()).toEqual({ google: true, beta: false });
   });
 
   it("refuses a state that was edited, expired, or started in another browser", async () => {
@@ -130,7 +139,7 @@ describe("Google sign-in", () => {
     expect(await env.DIRECTORY.prepare("SELECT email, name FROM accounts WHERE id = 'owner'").first()).toEqual({ email: "Owner@Example.com", name: "The Owner" });
 
     expect(await finish("again")).toMatchObject({ session: expect.stringMatching(/^cs2\.owner\./) });
-    expect(await finish("second")).toEqual({ reason: "invite_required", error: "Bucky is invite-only for now. Sign in with the link from your invite." });
+    expect(await finish("second")).toEqual(WAITLISTED);
     expect((await env.DIRECTORY.prepare("SELECT subject FROM identities WHERE account = 'owner'").all()).results).toEqual([{ subject: "owner-sub" }]);
 
     await rpc.clientSignOut(first.session);
@@ -174,7 +183,7 @@ describe("Google sign-in", () => {
       typo: { sub: "s-typo", email: "typo@example.com" },
     });
     const now = Date.now();
-    const invite = await issueInvite(env, "for newcomer", now);
+    const invite = await invited("for newcomer", now);
     expect(invite).toEqual({ code: expect.stringMatching(/^[A-Z2-7]{12}$/), expiresAt: now + INVITE_TTL_MS });
     const typed = invite.code.toLowerCase().replace(/(.{4})/g, "$1-").replace(/-$/, "");
     const made = await finish("newcomer", typed);
@@ -187,21 +196,30 @@ describe("Google sign-in", () => {
     expect(await env.DIRECTORY.prepare("SELECT email, name, plan FROM accounts WHERE id = ?").bind(account).first()).toEqual({ email: "new@example.com", name: "Newcomer", plan: "free" });
     expect(await finish("newcomer")).toMatchObject({ session: expect.stringMatching(new RegExp(`^cs2\\.${account}\\.`)) });
 
-    expect(await finish("late", invite.code)).toEqual({ reason: "invite_used", error: "That invite was already used. Ask for a new one." });
+    expect(await finish("late", invite.code)).toEqual({ reason: "invite_used", error: "That invite was already used. Each one works once." });
     await env.DIRECTORY.prepare("INSERT INTO invites (code, created_at, expires_at) VALUES ('STALECODE', 1, ?)").bind(now - 1).run();
-    expect(await finish("stale", "stalecode")).toEqual({ reason: "invite_expired", error: "That invite expired. Ask for a new one." });
-    expect(await finish("typo", "NOTACODE")).toEqual({ reason: "invite_unknown", error: "That invite code is not one we issued. Check the link in your invite." });
+    expect(await finish("stale", "stalecode")).toEqual({ reason: "invite_expired", error: "That invite has expired. Continue with Google to join the waitlist." });
+    expect(await finish("typo", "NOTACODE")).toEqual({ reason: "invite_unknown", error: "That invite link is not one we sent. Check the link in your email." });
     expect((await env.DIRECTORY.prepare("SELECT count(*) AS n FROM accounts WHERE email IN ('late@example.com', 'stale@example.com', 'typo@example.com')").first())!.n).toBe(0);
   });
 
   it("makes one account when two signups race for one code", async () => {
     const now = Date.now();
-    const { code } = await issueInvite(env, "raced", now);
+    const { code } = await invited("raced", now);
     const results = await Promise.all(
       ["r1", "r2", "r3"].map((sub) => signUp(env, { sub, email: `${sub}@example.com`, name: sub }, code, now)),
     );
     expect(results.filter((r) => "account" in r)).toHaveLength(1);
     expect(results.filter((r) => "reason" in r && r.reason === "invite_used")).toHaveLength(2);
+  });
+
+  it("signs one person in twice at once into the one account their invite made", async () => {
+    const now = Date.now();
+    const { code } = await invited("double click", now);
+    const twice = { sub: "s-twice", email: "twice@example.com", name: "Twice" };
+    const [a, b] = await Promise.all([signUp(env, twice, code, now), signUp(env, twice, code, now)]);
+    expect(a).toEqual({ account: expect.stringMatching(ACCOUNT_ID) });
+    expect(b).toEqual(a);
   });
 
   it("keeps a device signed in while it is used within 30 days, and ends it after 30 idle days", async () => {
@@ -221,5 +239,106 @@ describe("Google sign-in", () => {
       "owner",
       null,
     ]);
+  });
+});
+
+describe("the waitlist", () => {
+  const waiting = async (now = Date.now()) => (await waitlist(env, now)).people.map((p) => p.email);
+  const codeFor = async (email: string) => (await invites(env, Date.now())).find((i) => i.email === email && i.usedBy === null)!.code;
+
+  beforeEach(async () => {
+    await env.DIRECTORY.batch(["DELETE FROM waitlist", "DELETE FROM invites", "DELETE FROM settings", "DELETE FROM identities WHERE account != 'owner'", "DELETE FROM accounts WHERE id != 'owner'"].map((sql) => env.DIRECTORY.prepare(sql)));
+  });
+
+  it("takes whoever signs in without an invite, once, and lets them in at their next sign-in", async () => {
+    google({ ann: { sub: "s-ann", email: "ann@example.com", name: "Ann" }, moved: { sub: "s-ann", email: "ann@new.example.com", name: "Ann" }, bob: { sub: "s-bob", email: "bob@example.com" } });
+    expect(await finish("ann")).toEqual(WAITLISTED);
+    expect(await finish("bob")).toEqual(WAITLISTED);
+    const joined = (await waitlist(env, Date.now())).people[0]!.joinedAt;
+    expect(await finish("moved")).toEqual(WAITLISTED);
+    expect(await waitlist(env, Date.now())).toEqual({
+      people: [
+        { subject: "s-ann", email: "ann@new.example.com", name: "Ann", joinedAt: joined, lapsedAt: null },
+        { subject: "s-bob", email: "bob@example.com", name: "Somebody", joinedAt: expect.any(Number), lapsedAt: null },
+      ],
+      total: 2,
+    });
+    expect((await env.DIRECTORY.prepare("SELECT count(*) AS n FROM accounts WHERE id != 'owner'").first())!.n).toBe(0);
+
+    const kept = await letIn(env, "s-ann", Date.now());
+    expect(kept).toEqual({ code: await codeFor("ann@new.example.com") });
+    expect(await letIn(env, "s-ann", Date.now())).toEqual(kept);
+    expect(await waiting()).toEqual(["bob@example.com"]);
+    expect((await invites(env, Date.now())).map((i) => [i.note, i.email])).toEqual([["ann@new.example.com", "ann@new.example.com"]]);
+
+    const made = await finish("ann");
+    expect(made).toMatchObject({ session: expect.stringMatching(/^cs2\./), next: "/bots/brew" });
+    expect(await invites(env, Date.now())).toMatchObject([{ email: null, usedBy: sessionAccount((made as { session: string }).session) }]);
+    expect((await env.DIRECTORY.prepare("SELECT count(*) AS n FROM waitlist WHERE subject = 's-ann'").first())!.n).toBe(0);
+    expect(await letIn(env, "s-ann", Date.now())).toBe("gone");
+  });
+
+  it("keeps an invite for the Google account that waited, whoever opens its link", async () => {
+    google({ ann: { sub: "s-ann", email: "ann@example.com" }, eve: { sub: "s-eve", email: "eve@example.com" } });
+    await finish("ann");
+    await letIn(env, "s-ann", Date.now());
+    const code = await codeFor("ann@example.com");
+    expect(await finish("eve", code)).toEqual({ reason: "invite_other", error: "That invite is for another Google account. Continue with the one it was sent to." });
+    expect(await waiting()).toEqual([]);
+    expect(await finish("ann", code)).toMatchObject({ session: expect.stringMatching(/^cs2\./) });
+  });
+
+  it("lets someone kept an invite in even when the link they opened no longer works", async () => {
+    google({ ann: { sub: "s-ann", email: "ann@example.com" } });
+    const spent = await invited("somebody else");
+    await revokeInvite(env, spent.code, Date.now());
+    await finish("ann");
+    await letIn(env, "s-ann", Date.now());
+    expect(await finish("ann", spent.code)).toMatchObject({ session: expect.stringMatching(/^cs2\./) });
+  });
+
+  it("puts someone back at their old place once the invite kept for them expires", async () => {
+    google({ ann: { sub: "s-ann", email: "ann@example.com" }, bob: { sub: "s-bob", email: "bob@example.com" } });
+    await finish("ann");
+    await finish("bob");
+    const now = Date.now();
+    await letIn(env, "s-ann", now - INVITE_TTL_MS - 1);
+    expect((await waitlist(env, now)).people).toMatchObject([{ email: "ann@example.com", lapsedAt: now - 1 }, { email: "bob@example.com", lapsedAt: null }]);
+    expect(await finish("ann")).toEqual(WAITLISTED);
+    await leaveWaitlist(env, "s-ann");
+    expect(await waiting()).toEqual(["bob@example.com"]);
+  });
+
+  it("holds new invites once every free place is taken, and honours the ones already open", async () => {
+    google({ ann: { sub: "s-ann", email: "ann@example.com" }, bob: { sub: "s-bob", email: "bob@example.com" }, cat: { sub: "s-cat", email: "cat@example.com" } });
+    const now = Date.now();
+    await setFreePlaces(env, 2);
+    await finish("ann");
+    await finish("bob");
+    const link = await invited("cat");
+    expect(await letIn(env, "s-ann", now)).toEqual({ code: expect.any(String) });
+    expect(await freePlaces(env, now)).toEqual({ limit: 2, accounts: 0, invites: 2 });
+    expect(await letIn(env, "s-bob", now)).toBe("full");
+    expect(await issueInvite(env, "one more", now)).toBeNull();
+
+    await setFreePlaces(env, 1);
+    expect(await finish("cat", link.code)).toMatchObject({ session: expect.stringMatching(/^cs2\./) });
+    expect(await finish("ann")).toMatchObject({ session: expect.stringMatching(/^cs2\./) });
+    expect(await freePlaces(env, now)).toEqual({ limit: 1, accounts: 2, invites: 0 });
+
+    await env.DIRECTORY.prepare("UPDATE accounts SET plan = 'plus' WHERE email = 'ann@example.com'").run();
+    expect(await letIn(env, "s-bob", now)).toBe("full");
+    await setFreePlaces(env, null);
+    expect(await letIn(env, "s-bob", now)).toEqual({ code: expect.any(String) });
+  });
+
+  it("gives the last free place to one of several let in at once", async () => {
+    google(Object.fromEntries(["a", "b", "c"].map((who) => [who, { sub: `s-${who}`, email: `${who}@example.com` }])));
+    for (const who of ["a", "b", "c"]) await finish(who);
+    await setFreePlaces(env, 1);
+    const now = Date.now();
+    const answers = await Promise.all(["a", "b", "c"].map((who) => letIn(env, `s-${who}`, now)));
+    expect(answers.filter((a) => a !== "full")).toHaveLength(1);
+    expect(await freePlaces(env, now)).toEqual({ limit: 1, accounts: 0, invites: 1 });
   });
 });

@@ -72,6 +72,7 @@ interface SessionProps {
   /** Whether the bot's screen is open. */
   screen: boolean;
   onScreen: () => void;
+  onBilling: () => void;
 }
 
 interface Props extends SessionProps {
@@ -400,7 +401,7 @@ function Conversation(props: Props) {
   }, [bot.online]);
 
   function composing() {
-    if (bot.paused || bot.waiting !== undefined || bot.state !== "ready" || busy || link !== "open" || document.hidden) return;
+    if (bot.paused || bot.waiting !== undefined || bot.queued || bot.state !== "ready" || busy || link !== "open" || document.hidden) return;
     const now = Date.now();
     if (now - lastWake.current < (bot.online ? 5_000 : RING_AGAIN_MS)) return;
     lastWake.current = now;
@@ -417,6 +418,7 @@ function Conversation(props: Props) {
   const canContinueNative = !offline && !busy && !tab.running && !tab.queued && !tab.view && bot.state === "ready";
   const continueNative = useCallback(() => props.onView("terminal"), [props.onView]);
   const making = bot.state === "making";
+  const waits = bot.paused || bot.waiting !== undefined || bot.queued === true;
   const unloaded = bot.state === "ready" && messages.length === 0 && !props.complete && pending.length === 0 && !busy;
   const empty = !unloaded && bot.state !== "failed" && !props.targetMessage && !conversationStarted(messages) && pending.length === 0 && !busy;
 
@@ -551,6 +553,7 @@ function Conversation(props: Props) {
         {...progress}
         startedAt={writing.turn.startedAt}
         onRetry={progress.halted === "unreachable" && !offline ? props.onRetry : undefined}
+        onBilling={progress.halted === "paused" ? props.onBilling : undefined}
       />,
     );
   }
@@ -578,7 +581,7 @@ function Conversation(props: Props) {
           <div ref={top} className="min-h-px text-center text-13 text-ink-3">
             {!props.complete && messages.length > 0 && loadingOlder ? "Loading…" : null}
           </div>
-          {empty && <Empty bot={bot} main={tab.main} />}
+          {empty && <Empty bot={bot} main={tab.main} onBilling={props.onBilling} />}
           {unloaded && (offline ? <p className="note">This session loads once you’re back online.</p> : <div role="status" aria-label="Loading session" className="grid flex-1 place-items-center"><Spinner size={20} /></div>)}
           {earlier === null && <p className="note" role="alert">Couldn’t load the selected message. <a href={location.href}>Try again</a></p>}
           {!empty && rows}
@@ -622,7 +625,7 @@ function Conversation(props: Props) {
           onCommand={command}
           onCompose={composing}
           offline={offline}
-          placeholder={making ? `${bot.name} is setting up…` : link === "offline" ? "Offline. Reconnecting…" : "Ask anything, / for commands"}
+          placeholder={making ? (waits ? `${bot.name} has not started yet` : `${bot.name} is setting up…`) : link === "offline" ? "Offline. Reconnecting…" : "Ask anything, / for commands"}
           locked={making || bot.state === "deleting"}
           busy={busy}
           sending={pending.some((p) => !p.failed)}
@@ -666,30 +669,45 @@ function OwnerBubble({ text, skills, className }: { text: string; skills: Readon
   );
 }
 
-/** What an empty tab shows: the computer being set up, a new bot ready for its first message, or a new line of work. */
-function Empty({ bot, main }: { bot: BotView; main: boolean }) {
+/** What an empty tab shows: the computer being set up or what that waits for, a new bot ready for its first message, or
+ * a new line of work. */
+function Empty({ bot, main, onBilling }: { bot: BotView; main: boolean; onBilling: () => void }) {
+  const making = bot.state === "making";
+  const waits = making ? firstStart(bot) : null;
   const [title, body] =
-    bot.state === "making"
+    waits ??
+    (making
       ? ["Setting up its computer", `This takes about half a minute. You can leave this page; ${bot.name} keeps going.`]
       : main
         ? [`${bot.name} is ready`, "Tell it what to do. It works on its own computer and reports back here."]
-        : ["A new line of work", `${bot.name} starts fresh here, beside its other sessions.`];
+        : ["A new line of work", `${bot.name} starts fresh here, beside its other sessions.`]);
   return (
     <div className="grid flex-1 place-items-center p-6">
       <div className="flex max-w-95 flex-col items-center text-center">
         <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
         <h3 key={title} className="m-0 mt-4 animate-fade-in text-18 font-semibold tracking-[-0.01em]">{title}</h3>
-        <p key={body} className="m-0 mt-1.5 animate-fade-in text-14 text-ink-2">{body}</p>
-        <Fold open={bot.state === "making"}>
+        <p key={body} className="m-0 mt-1.5 animate-fade-in text-balance text-14 text-ink-2">{body}</p>
+        <Fold open={making && waits === null}>
           {() => (
             <div role="progressbar" aria-label="Setting up" className="mt-5 h-1 w-55 overflow-hidden rounded-full bg-subtle">
               <i className="block h-full w-[42%] animate-[setup_1.6s_ease-in-out_infinite] rounded-full bg-hat motion-reduce:animate-none" />
             </div>
           )}
         </Fold>
+        {making && bot.paused && <Button size="sm" className="mt-4" onClick={onBilling}>Go to Billing</Button>}
       </div>
     </div>
   );
+}
+
+/** What a new bot's first start waits for, or null. */
+function firstStart(bot: BotView): [title: string, body: string] | null {
+  if (bot.paused) return ["Out of compute hours", `${bot.name} starts by itself as soon as your account has hours again.`];
+  if (bot.waiting !== undefined) {
+    const rule = bot.waiting === 1 ? "One of your bots runs at a time." : `Up to ${bot.waiting} of your bots run at once.`;
+    return ["Waiting its turn", `${rule} ${bot.name} starts as soon as another one is done. Waiting uses no compute hours.`];
+  }
+  return bot.queued ? ["Waiting for a free computer", `${bot.name} starts as soon as there is one. Waiting uses no compute hours.`] : null;
 }
 
 function Banner({ tone = "quiet", action, children }: { tone?: "quiet" | "bad"; action?: React.ReactNode; children: React.ReactNode }) {
@@ -791,7 +809,7 @@ function Waits({ after, children }: { after: number; children: React.ReactNode }
   return useLasting(true, after) && <p className="m-0 animate-fade-in text-12 text-ink-3">{children}</p>;
 }
 
-const BotReply = memo(function BotReply({ turn, process, text, status, halted, startedAt, outcome, reveal, attachments, entering = false, onRetry, onContinueNative }: {
+const BotReply = memo(function BotReply({ turn, process, text, status, halted, startedAt, outcome, reveal, attachments, entering = false, onRetry, onBilling, onContinueNative }: {
   /** The turn began while its conversation was on screen. */
   entering?: boolean;
   turn: string | null;
@@ -804,6 +822,7 @@ const BotReply = memo(function BotReply({ turn, process, text, status, halted, s
   outcome?: Outcome | null;
   attachments?: AttachmentRef[];
   onRetry?: () => void;
+  onBilling?: () => void;
   onContinueNative?: () => void;
 }) {
   const note = outcomeNote(outcome ?? null);
@@ -818,7 +837,7 @@ const BotReply = memo(function BotReply({ turn, process, text, status, halted, s
           <Fold open={turn !== null && (process !== null || (streaming && (!text || halted !== undefined)))}>
             {() => turn && (
               <div className={cx((streaming || text) && "pb-1.5")}>
-                <Process turn={turn} process={process} status={status} halted={halted} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} onRetry={onRetry} />
+                <Process turn={turn} process={process} status={status} halted={halted} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} onRetry={onRetry} onBilling={onBilling} />
               </div>
             )}
           </Fold>

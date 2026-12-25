@@ -51,7 +51,12 @@ describe("an unfinished turn's row", () => {
   });
 
   it("keeps the words for what a message waits for otherwise", () => {
-    expect(says({ paused: true })).toEqual({ status: "Paused", halted: "paused" });
+    const paused = { status: "Out of compute hours", halted: "paused" };
+    expect(says({ paused: true })).toEqual(paused);
+    expect(says({ paused: true, unreachable: true }, "started", { steps: true, writing: true })).toEqual(paused);
+    expect(says({ paused: true, online: true }, "started", { steps: true })).toEqual({ status: "Working" });
+    expect(says({ queued: true })).toEqual({ status: "Waiting for a free computer" });
+    expect(says({ waiting: 3 }, "started", { steps: true })).toEqual({ status: "Waiting for 3 other bots" });
     expect(says({ online: true }, "queued", { running: 4 })).toEqual({ status: "Waiting for 4 running sessions" });
     expect(says({ waiting: 1 })).toEqual({ status: "Waiting for your other bot" });
     expect(says({ waiting: 10, unreachable: true })).toEqual({ status: "Waiting for 10 other bots" });

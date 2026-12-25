@@ -29,6 +29,36 @@ const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): M
 const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
   reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null, avatarSeed: "k1" }], tabs, messages, turns: [], commands: {}, models: {} } });
 
+describe("another account on the same device", () => {
+  const frame = (account: string, bot: string): ServerFrame => ({
+    t: "snapshot", seq: 1, account, bots: [{ ...snapshot([], []).bots[0]!, id: bot, name: bot }], tabs: [tab(`${bot}-tab`, { bot })], messages: [], turns: [], commands: {}, models: {},
+  });
+  const used = (account: string) => reduce(
+    reduce(reduce(EMPTY, { kind: "frame", frame: frame(account, "ada") }), { kind: "pending", pending: { clientId: "p", bot: "ada", tab: "ada-tab", text: "for Ada", attachments: [], at: 1, failed: null } }),
+    { kind: "seen", seen: { "ada-tab": 4 } },
+  );
+
+  it("sees nothing of the one before: no bot, unsent message, open tab or read mark", () => {
+    expect(reduce(used("eve"), { kind: "frame", frame: frame("dana", "kim") })).toEqual(reduce(EMPTY, { kind: "frame", frame: frame("dana", "kim") }));
+  });
+
+  it("is told apart from the same account coming back, whose unsent messages and read marks stay", () => {
+    const back = reduce(used("eve"), { kind: "frame", frame: frame("eve", "ada") });
+    expect(back.pending).toHaveLength(1);
+    expect(back.seen).toEqual({ "ada-tab": 4 });
+  });
+
+  it("is known from the cache on, and a cache that does not say whose it is asks for everything again", () => {
+    const cached = structuredClone(stored(used("eve")));
+    expect(reduce(EMPTY, { kind: "restore", state: cached })).toMatchObject({ account: "eve", seq: 1 });
+    const { account: _, ...older } = cached;
+    const restored = reduce(EMPTY, { kind: "restore", state: older as SavedState });
+    expect(restored).toMatchObject({ account: null, seq: null });
+    const fresh = reduce(restored, { kind: "frame", frame: frame("eve", "bea") });
+    expect(fresh).toMatchObject({ account: "eve", bots: [{ id: "bea" }], pending: [{ clientId: "p" }] });
+  });
+});
+
 describe("tabs in the client", () => {
   it("keeps the live draft on screen when a follow-up waits for steering", () => {
     const turn = { id: "c:a", bot: "brew", tab: "a", steps: [] };
@@ -267,15 +297,23 @@ describe("tabs in the client", () => {
     expect(say(replied)).toBeNull();
     const working = reduce(replied, { kind: "tab", tab: tab("b", { running: true }) });
     expect(say(working)).toEqual({ kind: "working", line: "Working…" });
-    expect(say(working, { online: false, paused: true })).toEqual({ kind: "quiet", line: "Paused" });
+    expect(say(working, { online: false, paused: true })).toEqual({ kind: "quiet", line: "Out of compute hours" });
     expect(say(working, { online: false, unreachable: true })).toEqual({ kind: "quiet", line: "Can’t reach it" });
-    expect(say(working, { online: false, unreachable: true, waiting: 2 })).toEqual({ kind: "working", line: "Waiting…" });
+    expect(say(working, { online: false, unreachable: true, waiting: 2 })).toEqual({ kind: "working", line: "Waiting its turn…" });
+    expect(say(working, { online: false, queued: true })).toEqual({ kind: "working", line: "Waiting its turn…" });
+    expect(say(quiet, { state: "making" })).toEqual({ kind: "working", line: "Setting up…" });
+    expect(say(quiet, { state: "making", online: false, waiting: 3 })).toEqual({ kind: "working", line: "Waiting its turn…" });
+    expect(say(quiet, { state: "making", online: false, paused: true })).toEqual({ kind: "quiet", line: "Out of compute hours" });
     expect(say(quiet, { online: false, unreachable: true })).toBeNull();
     const asked = { id: 9, bot: "brew", tab: "closed-run", kind: "question" as const };
     const waiting = (needs: Need[]) => reduce(working, { kind: "frame", frame: { t: "event", seq: 3, kind: "inbox", unread: needs.length, needs } });
     expect(say(waiting([asked]))).toEqual({ kind: "needs", line: "Has a question" });
     expect(say(waiting([asked, { ...asked, id: 8, kind: "error" }]))).toEqual({ kind: "needs", line: "2 things need you" });
     expect(say(waiting([{ ...asked, bot: "seo" }]))).toEqual({ kind: "working", line: "Working…" });
+    const told = waiting([{ ...asked, kind: "notice" }]);
+    expect(say(told)).toEqual({ kind: "needs", line: "Has a message for you" });
+    expect(say(told, { online: false, paused: true })).toEqual({ kind: "needs", line: "Out of compute hours" });
+    expect(say(told, { online: false, waiting: 3 })).toEqual({ kind: "needs", line: "Has a message for you" });
     expect(say(quiet, { state: "failed" })).toEqual({ kind: "needs", line: "Setup failed" });
 
     const turn = (tab: string, over: Partial<TurnView> = {}): Parameters<typeof reduce>[1] => ({ kind: "frame", frame: { t: "event", seq: 3, kind: "turn", turn: { id: `c:${tab}`, bot: "brew", tab, state: "started", steps: [], ...over } } });
@@ -363,7 +401,7 @@ describe("tabs in the client", () => {
   });
 
   it("requests a snapshot for cached bots missing their avatar seeds without dropping local tabs", () => {
-    const saved = snapshot([tab("a")], []);
+    const saved: State = { ...snapshot([tab("a")], []), account: "eve" };
     expect(reduce(EMPTY, { kind: "restore", state: stored(saved) }).seq).toBe(1);
     delete (saved.bots[0] as Partial<typeof saved.bots[number]>).avatarSeed;
     const restored = reduce(EMPTY, { kind: "restore", state: stored(saved) });

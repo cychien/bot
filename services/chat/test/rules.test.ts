@@ -28,7 +28,7 @@ import { activeLabel, activitySteps, activitySummary, parts, phrase, running } f
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
 
-const project: Project = { name: "brew-site", sprite: "brew-site", createdAt: 0, lastActivityAt: null, label: null, job: null, state: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], paused: false, unreachable: false, provider: "sprites", waitingShare: null, avatar: null, avatarSeed: "k1" };
+const project: Project = { name: "brew-site", sprite: "brew-site", createdAt: 0, lastActivityAt: null, label: null, job: null, state: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], paused: false, unreachable: false, provider: "sprites", queued: false, waitingShare: null, avatar: null, avatarSeed: "k1" };
 const tab: Tab = { id: "t1", bot: "brew-site", title: "", main: false, current: null, createdAt: 0, lastActivityAt: 0, closedAt: null, automation: null, listed: false };
 const session = (id: string, tabId = "t1"): Session => ({ id, project: "brew-site", tab: tabId, createdAt: 0, lastTurnAt: 0, fresh: false, writer: "chat", writerEpoch: 0 });
 const turn = (id: string, s: string, state: Turn["state"], queuedAt: number): Turn => ({

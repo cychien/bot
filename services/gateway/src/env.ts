@@ -34,6 +34,9 @@ export interface Env {
   SLACK_CALLBACK_ORIGIN?: string;
   /** The chat client's origin, which an invite link opens. */
   APP_ORIGIN?: string;
+  /** Cloudflare Email Sending, and the address its mail comes from, on a domain onboarded there. */
+  EMAIL: SendEmail;
+  EMAIL_FROM: string;
   /** Slack's Web API base; slack.com's unless the workspace lives elsewhere (GovSlack) or a test fakes Slack. */
   SLACK_API?: string;
   GOOGLE_CLIENT_ID?: string;
@@ -76,10 +79,12 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ADMIN_EMAILS?: string;
-  /** Polar: an organization token (checkouts, customer sessions, event ingest), the Plus product, the secret its
-   * webhooks are signed with, and its API's base URL, unset in production and pointed at a stand-in locally. */
+  /** Polar: an organization token (checkouts and customer sessions), the Plus subscription and the 60-hour add-on it
+   * sells, the secret its webhooks are signed with, and its API's base URL, unset in production. Without the token,
+   * the secret and a product, that product is not offered. */
   POLAR_TOKEN?: string;
   POLAR_PLUS_PRODUCT?: string;
+  POLAR_PACK_PRODUCT?: string;
   POLAR_WEBHOOK_SECRET?: string;
   POLAR_API?: string;
   /** HMAC key for the sign-in state Google carries back. */

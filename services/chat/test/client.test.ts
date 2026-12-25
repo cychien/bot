@@ -58,7 +58,7 @@ describe("a browser that is not signed in", () => {
   });
 
   it("signs in with Google only in the browser that started it, and comes back to where it was headed", async () => {
-    expect(await (await call("/v1/client/signin/methods")).json()).toEqual({ google: true });
+    expect(await (await call("/v1/client/signin/methods")).json()).toEqual({ google: true, beta: true });
     const start = await call("/v1/client/signin?next=/bots/brew&device=Mac%20Chrome&invite=BK7", { origin: null, redirect: "manual" });
     expect(start.status).toBe(302);
     const sent = new URL(start.headers.get("location")!);
@@ -70,7 +70,7 @@ describe("a browser that is not signed in", () => {
 
     const back = (code: string, cookie: string | null) =>
       call(`/v1/client/signin/callback?code=${code}&state=${encodeURIComponent(state)}`, { origin: null, redirect: "manual", headers: cookie ? { cookie: `__Host-signin=${cookie}` } : {} });
-    for (const [code, cookie, reason] of [["g-owner", null, "signin_expired"], ["g-owner", "another-browser", "signin_expired"], ["g-stranger", nonce, "invite_required"]] as const) {
+    for (const [code, cookie, reason] of [["g-owner", null, "signin_expired"], ["g-owner", "another-browser", "signin_expired"], ["g-stranger", nonce, "waitlisted"]] as const) {
       const refused = await back(code, cookie);
       expect([refused.status, refused.headers.get("location")]).toEqual([302, `/?signin_error=${reason}`]);
       expect(refused.headers.getSetCookie()).toEqual(["__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"]);
@@ -165,12 +165,24 @@ describe("a signed-in device", () => {
     expect(phone.frames[0]).toMatchObject({ t: "event", seq: cursor + 1 });
     const { seq } = phone.frames.at(-1) as { seq: number };
     const back = await socket("cs_phone", "?hello=info&since=" + seq);
-    await vi.waitFor(() => expect(back.frames).toEqual([{ t: "ready", seq, computers: [] }]));
+    await vi.waitFor(() => expect(back.frames).toEqual([{ t: "ready", seq, account: "owner", computers: [] }]));
     back.ws!.send(JSON.stringify({ t: "hello", since: null, caps: ["info"] }));
     await tick(0);
     expect(back.frames.at(-1)).toMatchObject({ t: "snapshot", seq });
     const stale = await socket("cs_phone", "?hello=info&since=" + (seq + 1));
     await vi.waitFor(() => expect(stale.frames).toMatchObject([{ t: "snapshot", seq }]));
+  });
+
+  it("starts over a device whose cursor counts in the log of another account", async () => {
+    await Box.connect();
+    const { seq } = (await device()).frames[0]!;
+    const same = await socket("cs_phone", `?hello=info&since=${seq}&account=owner`);
+    await vi.waitFor(() => expect(same.frames).toMatchObject([{ t: "ready", seq, account: "owner" }]));
+    const other = await socket("cs_phone", `?hello=info&since=${seq}&account=someone`);
+    await vi.waitFor(() => expect(other.frames).toMatchObject([{ t: "snapshot", seq, account: "owner", bots: [{ id: "brew-site" }] }]));
+    other.ws!.send(JSON.stringify({ t: "hello", since: seq, caps: ["info"] }));
+    await tick(0);
+    expect(other.frames).toHaveLength(1);
   });
 
   it("is signed out everywhere by signing out, and its socket closes once the session is rechecked", async () => {
@@ -639,19 +651,15 @@ describe("setting a repository up from the client", () => {
 describe("the plan", () => {
   const post = (path: string, body: unknown) => call(path, { method: "POST", session: "cs_phone", body: JSON.stringify(body) });
 
-  it("reads the plan, sets the cap, and asks for Polar's page coming back to Billing, for a signed-in device only", async () => {
+  it("reads the plan, and asks for the page of Polar's it names, coming back to Billing, for a signed-in device only", async () => {
     expect((await call("/v1/client/plan")).status).toBe(401);
-    expect(await (await call("/v1/client/plan", { session: "cs_phone" })).json()).toMatchObject({ plan: "free", usedSeconds: 3600, billing: true });
-    const refused = await post("/v1/client/plan/cap", { capUsd: 5 });
-    expect([refused.status, await refused.json()]).toEqual([400, { error: "A cap is for extra hours on Plus." }]);
-    await post("/v1/client/plan/cap", { capUsd: "lots" });
-    expect(await (await post("/v1/client/plan/billing", {})).json()).toEqual({ url: "https://polar.test/checkout/ch_1" });
+    expect(await (await call("/v1/client/plan", { session: "cs_phone" })).json()).toMatchObject({ plan: "free", usedSeconds: 3600, offers: { plus: true } });
+    for (const what of ["plus", "hours", "manage", "anything else", undefined]) {
+      expect(await (await post("/v1/client/plan/billing", { what })).json()).toEqual({ url: "https://polar.test/checkout/ch_1" });
+    }
     expect((await call("/v1/client/plan/billing", { method: "POST", session: "cs_phone", origin: "https://evil.example.net", body: "{}" })).status).toBe(403);
-    expect((await gateway().bots()).filter((c) => c[0] === "setCap" || c[0] === "billingLink")).toEqual([
-      ["setCap", 5],
-      ["setCap", null],
-      ["billingLink", "https://app.example.com/billing"],
-    ]);
+    const asked = (await gateway().bots()).filter((c) => c[0] === "billingLink");
+    expect(asked).toEqual(["plus", "hours", "manage", "plus", "plus"].map((what) => ["billingLink", "https://app.example.com/billing", what]));
   });
 });
 

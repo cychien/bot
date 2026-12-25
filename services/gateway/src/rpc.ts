@@ -9,11 +9,10 @@ import { machinePool } from "./machinepool";
 import { FOUNDER, accountId, sessionAccount, type AccountId, type BotId, type SignedIn } from "./identity";
 import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
 import { identify, issueBotToken, machineLocator, revokeBot, runtimeIdentity } from "./tokens";
-import { accountPlan, botLimit as planBotLimit, setCap } from "./directory";
-import { type CheckPermit, type PlanView, planView } from "./meter";
-import { checkoutUrl, polarConfigured, portalUrl } from "./polar";
-
-const MAX_CAP_USD = 500;
+import { accountPlan, betaRuns } from "./directory";
+import { type CheckPermit, PLANS, type PlanView, type PolarPage, periodAt, planView } from "./meter";
+import { polarPage } from "./billing";
+import { offersTo } from "./polar";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { BOT_ID, boxStart, missing } from "./bots";
 import { origin, runCall } from "./call";
@@ -83,8 +82,8 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return found ? { account: account!, session: found.id, device: found.device } : null;
   }
 
-  async signInMethods(): Promise<{ google: boolean }> {
-    return { google: googleConfigured(this.env) };
+  async signInMethods(): Promise<{ google: boolean; beta: boolean }> {
+    return { google: googleConfigured(this.env), beta: await betaRuns(this.env).catch(() => false) };
   }
 
   /** Where to send the browser to sign in with Google. `nonce` is the value of the cookie the client set on it. */
@@ -257,6 +256,10 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return machinePool(this.env).wakeOwned({ account, bot }, machine.name, why, warm);
   }
 
+  async cancelWake(account: AccountId, bot: BotId, machine: MachineRef): Promise<void> {
+    await machinePool(this.env).cancelWake({ account, bot }, machine.name);
+  }
+
   async reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold> {
     return machinePool(this.env).reportOwned({ account, bot }, machine.name, report);
   }
@@ -278,11 +281,12 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
       return machine ? { machine } : { error: "Invalid machine." };
     }
     if (isTemplateSprite(this.env, name) || (account !== FOUNDER && !/^bot-[a-z2-7]{12}$/.test(name))) return { error: "Invalid machine." };
-    return machinePool(this.env).placeMachine({ account, bot }, name, provider, await this.botLimit(account));
+    return machinePool(this.env).placeMachine({ account, bot }, name, provider);
   }
 
   async machineOptions(account: AccountId): Promise<MachineOption[]> {
-    return machinePool(this.env).options(account);
+    const { plan } = periodAt(await accountPlan(this.env, account), Date.now());
+    return machinePool(this.env).options(PLANS[plan].running);
   }
 
   async clientMachineOptions(token: string): Promise<MachineOption[] | ClientRefusal> {
@@ -316,13 +320,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     }
     if (!this.env.TOKEN_KEYS) return { error: "provider", message: "The gateway has no TOKEN_KEYS, so it cannot issue this bot's token." };
     const issued = await issueBotToken(this.env, { account, bot });
-    if ("error" in issued) return issued;
     return this.env.MACHINE_SESSIONS === "1" ? machineLocator(this.env, { account, bot }, issued.epoch, machine) : issued.token;
-  }
-
-  /** How many bots the account's plan holds. */
-  async botLimit(account: AccountId): Promise<number> {
-    return planBotLimit(this.env, accountId(account));
   }
 
   async deleteBot(sprite: string, account: AccountId, bot: BotId, session: string): Promise<BotAnswer> {
@@ -341,34 +339,17 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   async plan(token: string): Promise<PlanView | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
-    return planView(await ledger(this.env, who.account).meterState(who.account, Date.now()), polarConfigured(this.env));
+    const now = Date.now();
+    const [account, state] = await Promise.all([accountPlan(this.env, who.account), ledger(this.env, who.account).meterState(who.account, now)]);
+    return planView(state, account ?? { endsAt: null, paymentDue: false, beta: false }, offersTo(this.env, account, now), now);
   }
 
-  async setCap(token: string, capUsd: number | null): Promise<PlanView | ClientRefusal> {
+  async billingLink(token: string, returnUrl: string, what: PolarPage = "plus"): Promise<{ url: string } | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
-    if (capUsd !== null && (typeof capUsd !== "number" || !Number.isFinite(capUsd) || capUsd < 0 || capUsd > MAX_CAP_USD)) {
-      return { error: `A cap is an amount from $0 to $${MAX_CAP_USD}.` };
-    }
-    if ((await accountPlan(this.env, who.account))?.plan !== "plus") return { error: "A cap is for extra hours on Plus." };
-    await setCap(this.env, who.account, capUsd ? Math.round(capUsd * 100) / 100 : null);
-    return this.plan(token);
-  }
-
-  async billingLink(token: string, returnUrl: string): Promise<{ url: string } | ClientRefusal> {
-    const who = await this.signedIn(token);
-    if (!who) return SIGNED_OUT;
-    if (!polarConfigured(this.env)) return { error: "Billing is not set up yet." };
+    if (!["plus", "hours", "manage"].includes(what)) return { error: "Nothing like that is for sale." };
     if (!/^https?:\/\//.test(String(returnUrl))) return { error: "No page to come back to." };
-    const plan = await accountPlan(this.env, who.account);
-    if (!plan || plan.plan === "founder") return { error: "This account is not billed." };
-    try {
-      const url = plan.plan === "plus" ? await portalUrl(this.env, who.account, returnUrl) : await checkoutUrl(this.env, who.account, plan.email, returnUrl);
-      return { url };
-    } catch (error) {
-      console.log(JSON.stringify({ event: "gateway.billing_link_failed", message: String(error) }));
-      return { error: "Polar did not answer. Try again in a minute." };
-    }
+    return polarPage(this.env, who.account, what, returnUrl);
   }
 
   async modelSettings(token: string): Promise<ModelSettings | ClientRefusal> {

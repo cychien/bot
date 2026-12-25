@@ -6,7 +6,7 @@ import type { ApiAccess, Credential } from "../../../gateway/src/connectors/cred
 import type { Change, Settings } from "../../src/config";
 import type { CodingRepository, SlackLinkView } from "../../../gateway/src/connector";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
-import type { PlanView } from "../../../gateway/src/meter";
+import type { PlanView, PolarPage } from "../../../gateway/src/meter";
 import type { MachineOption } from "../../../gateway/src/machine";
 
 export class ApiError extends Error {
@@ -86,7 +86,7 @@ export async function appSession(code: string, verifier: string): Promise<void> 
 
 type Ceremony = { challengeId: string; options: never };
 
-export function signInMethods(): Promise<{ google: boolean }> {
+export function signInMethods(): Promise<{ google: boolean; beta: boolean }> {
   return call("GET", "/v1/client/signin/methods");
 }
 
@@ -297,10 +297,7 @@ export function plan(): Promise<PlanView> {
   return call("GET", "/v1/client/plan");
 }
 
-export function setCap(capUsd: number | null): Promise<PlanView> {
-  return call("POST", "/v1/client/plan/cap", { capUsd });
-}
-
-export function billingLink(): Promise<{ url: string }> {
-  return call("POST", "/v1/client/plan/billing");
+/** Where Polar sells `what`, or lets the owner manage what they have. */
+export function billingLink(what: PolarPage): Promise<{ url: string }> {
+  return call("POST", "/v1/client/plan/billing", { what });
 }

@@ -1,16 +1,16 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FOUNDER, accountId } from "../../gateway/src/identity";
-import { TOKEN_RECHECK_MS, deskOf } from "../src/desk";
+import type { MachineSink } from "../../gateway/src/machine";
+import { type Desk, TOKEN_RECHECK_MS, deskOf } from "../src/desk";
 import { terminal } from "../src/terminal";
-import { Box, call, device, fakeWorld, gateway, now, reset, rows, setNow, socket, tick, watchAlso } from "./harness";
+import { Box, type Device, call, device, fakeWorld, gateway, now, reset, rows, setNow, socket, tick, watchAlso } from "./harness";
 
 const B = accountId("abbbbbbbbbbbbbbb");
 const B_PHONE = `cs2.${B}.${"p".repeat(43)}`;
 const fake = () =>
   env.GATEWAY as unknown as {
     addSession(token: string, device: string): Promise<void>;
-    setBotLimit(account: string, limit: number): Promise<void>;
     usePool(answers: unknown): Promise<void>;
     poolSeen(): Promise<Record<string, unknown>[]>;
   };
@@ -197,33 +197,64 @@ describe("a computer out of stock", () => {
   });
 });
 
-describe("the plan's bot limit (A12)", () => {
-  async function holding(n: number) {
-    await runInDurableObject(deskOf(env, B), (_, state) => {
-      for (let i = 1; i <= n; i++) {
-        state.storage.sql.exec("INSERT INTO projects (name, sprite, url, created_at, repos, state) VALUES (?, ?, '', 1, '[]', 'ready')", `b${i}`, `bot-b${i}`);
-      }
+describe("a new bot whose first start has to wait", () => {
+  const made = async () => (await fake().poolSeen()).filter((c) => c.op === "make");
+  const bots = (phone: Device) => phone.frames.flatMap((f) => (f.t === "event" && f.kind === "bot" ? [f.bot] : []));
+  const texts = () => runInDurableObject(deskOf(env, B), (_, state) => state.storage.sql.exec("SELECT text FROM chat_messages WHERE role = 'note' ORDER BY id").toArray().map((r) => r.text));
+  const inbox = () => runInDurableObject(deskOf(env, B), (_, state) => state.storage.sql.exec("SELECT COUNT(*) AS n FROM chat_messages WHERE inbox IS NOT NULL").one().n);
+  const said = (word: Parameters<MachineSink["machineState"]>[2]) => runInDurableObject(deskOf(env, B), (instance: Desk) => instance.machineState("garden", word));
+  const anHourLater = () =>
+    runInDurableObject(deskOf(env, B), async (instance: Desk, state) => {
+      state.storage.sql.exec("UPDATE projects SET rang_at = rang_at - 3600000");
+      await instance.alarm();
     });
+  async function making(make: unknown): Promise<Device> {
+    await fake().usePool({ make });
+    const phone = await device(B_PHONE);
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
+    await vi.waitFor(async () => expect(await made()).toHaveLength(1));
+    return phone;
   }
 
-  it("makes the 15th bot and refuses the 16th, saying why", async () => {
+  it("is made whatever the plan runs at once, says what it waits for, and starts when its turn comes", async () => {
+    const phone = await making({ kind: "waiting", ahead: 0, behind: "account", share: 3 });
+    await vi.waitFor(() => expect(bots(phone).at(-1)).toMatchObject({ state: "making", waiting: 3 }));
+    const waits = "garden starts as soon as one of your other bots is done. Up to 3 of your bots run at once, and waiting uses no compute hours.";
+    expect(await texts()).toEqual([waits]);
+    await anHourLater();
+    await vi.waitFor(async () => expect(await made()).toHaveLength(2));
+    expect(await texts()).toEqual([waits]);
     await fake().usePool({});
-    await fake().setBotLimit(B, 15);
-    await holding(14);
-    const phone = await device(B_PHONE);
-    await phone.send({ t: "make", clientId: "k15", name: "fifteenth", job: "" });
-    await vi.waitFor(() => expect(phone.frames.find((f) => f.t === "made")?.bot.id).toBe("fifteenth"));
-    await phone.send({ t: "make", clientId: "k16", name: "sixteenth", job: "" });
-    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "k16", reason: "Your plan holds 15 bots. Delete one to make another." }));
-    expect(await runInDurableObject(deskOf(env, B), (_, state) => state.storage.sql.exec("SELECT COUNT(*) AS n FROM projects").one().n)).toBe(15);
+    await said({ kind: "admitted", generation: 1, why: "create" });
+    await vi.waitFor(() => expect(bots(phone).at(-1)).not.toHaveProperty("waiting"));
+    expect(await made()).toHaveLength(3);
   });
 
-  it("holds one bot on the free plan", async () => {
+  it("keeps its place when nobody answers about it", async () => {
+    const phone = await making({ kind: "waiting", ahead: 0, behind: "cell" });
+    await vi.waitFor(() => expect(bots(phone).at(-1)).toMatchObject({ state: "making", queued: true }));
+    await fake().usePool({ unavailable: true });
+    await anHourLater();
+    await vi.waitFor(async () => expect(await made()).toHaveLength(2));
     await fake().usePool({});
-    await fake().setBotLimit(B, 1);
-    await holding(1);
-    const phone = await device(B_PHONE);
-    await phone.send({ t: "make", clientId: "k2", name: "second", job: "" });
-    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "k2", reason: "Your plan holds 1 bot. Delete one to make another." }));
+    await anHourLater();
+    await vi.waitFor(async () => expect(await made()).toHaveLength(3));
+    await vi.waitFor(() => expect(bots(phone).at(-1)).not.toHaveProperty("queued"));
+    expect(bots(phone).every((bot) => bot.state === "making")).toBe(true);
+  });
+
+  it("waits for compute hours when the account has none, and starts by itself once some are back", async () => {
+    const message = "This month’s 15 compute hours on Free are used up. Upgrade to Plus to go on now.";
+    const phone = await making({ kind: "paused", reason: "plan_limit", message, resetsAt: Date.UTC(2027, 0, 1) });
+    await vi.waitFor(() => expect(bots(phone).at(-1)).toMatchObject({ state: "making", paused: true }));
+    expect(await texts()).toEqual([`garden is paused. ${message} It starts by itself when your hours reset on Jan 1.`]);
+    expect(await inbox()).toBe(1);
+    await anHourLater();
+    expect(await made()).toHaveLength(1);
+    await fake().usePool({});
+    await runInDurableObject(deskOf(env, B), (instance: Desk) => instance.hoursBack());
+    await vi.waitFor(async () => expect(await made()).toHaveLength(2));
+    expect(bots(phone).at(-1)).toMatchObject({ state: "making", paused: false });
+    expect(await inbox()).toBe(0);
   });
 });

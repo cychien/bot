@@ -5,9 +5,10 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
-import type { IdleAnswer } from "../../gateway/src/machine";
+import type { IdleAnswer, MachineSink } from "../../gateway/src/machine";
 import { mainTab } from "../src/model";
 import type { DeskFrame } from "../src/wire";
+import { subscriber } from "./push";
 import { APP, Box, type Device, T0, type World, call, device, fakeWorld, fallSilent, gateway, inbox, now, reset, rows, setNow, settle, tick, wakes, withCoding } from "./harness";
 
 let world: World;
@@ -1148,7 +1149,7 @@ describe("a bot that cannot be reached", () => {
     await ask(box, "hi", await newSession());
     await rungFor(45);
     expect((await inbox()).items.map((item) => item.summary)).toEqual([WAITS]);
-    await pool().usePool({ wake: { kind: "paused", message: "No time left this month." } });
+    await pool().usePool({ wake: { kind: "paused", reason: "plan_limit", message: "No time left this month." } });
     await rungFor(60);
     expect((await inbox()).items.map((item) => item.summary)).toEqual(["brew-site is paused. No time left this month."]);
     expect(phone.events().filter((e) => e.kind === "bot").at(-1)!.bot).toMatchObject({ paused: true });
@@ -1350,24 +1351,197 @@ describe("the machine pool", () => {
     expect((await rows("SELECT generation FROM projects"))[0]).toEqual({ generation: 3 });
   });
 
-  it("says once that a bot is paused when its account has no awake time left, rings no more, and tries again on the next message (A20)", async () => {
-    const message = "This month's 15 active hours on Free are used. Upgrade to Plus for 150 hours a month, or your bots wake again when the month turns.";
-    await pool().usePool({ wake: { kind: "paused", reason: "plan_limit", message } });
+  const USED_UP = "This month’s 15 compute hours on Free are used up. Upgrade to Plus to go on now.";
+  const outOfHours = { kind: "paused", reason: "plan_limit", message: USED_UP, resetsAt: Date.UTC(2027, 0, 1) } as const;
+  const PAUSED = `brew-site is paused. ${USED_UP} Its work is saved and goes on by itself when your hours reset on Jan 1.`;
+  const wakesAsked = async () => (await pool().poolSeen()).filter((c) => c.op === "wake").length;
+  const inInbox = async () => (await rows("SELECT text FROM chat_messages WHERE inbox IS NOT NULL")).map((r) => r.text);
+  const paused = () => phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.paused);
+  const said = (word: Parameters<MachineSink["machineState"]>[2]) => runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", word));
+
+  it("says once that a bot is paused when its account has no compute time left, rings no more, and tries again on the next message (A20)", async () => {
+    await pool().usePool({ wake: outOfHours });
     const box = await project();
     await box.leave(1000, "leaving");
     await tick(1000);
     await ask(box, "hi");
     for (let i = 0; i < 4; i++) await tick(15_000);
-    const wakes = async () => (await pool().poolSeen()).filter((c) => c.op === "wake").length;
-    expect(await wakes()).toBe(1);
+    expect(await wakesAsked()).toBe(1);
     expect(world.rings).toEqual([]);
-    expect(notes()).toEqual([`brew-site is paused. ${message}`]);
-    const paused = () => phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.paused);
+    expect(notes()).toEqual([PAUSED]);
     expect(paused()).toEqual([false, true]);
     await ask(box, "again");
-    expect(await wakes()).toBe(2);
-    expect(notes()).toEqual([`brew-site is paused. ${message}`, `brew-site is paused. ${message}`]);
+    expect(await wakesAsked()).toBe(2);
+    expect(notes()).toEqual([PAUSED, PAUSED]);
+    expect(await inInbox()).toEqual([PAUSED]);
     expect(paused()).toEqual([false, true, false, true]);
+  });
+
+  it("says nothing to someone who only types or opens the screen while the hours are used up, and tells of it as soon as they send", async () => {
+    await pool().usePool({ wake: outOfHours });
+    const box = await project();
+    await box.leave(1000, "leaving");
+    await tick(1000);
+    await phone.send({ t: "focus", bot: "brew-site", composing: true });
+    await vi.waitFor(async () => expect(await wakesAsked()).toBe(1));
+    expect(await runInDurableObject(desk(env), (instance: Desk) => instance.openScreen("brew-site"))).toEqual({ error: USED_UP });
+    expect(notes()).toEqual([]);
+    expect(paused()).not.toContain(true);
+    await ask(box, "hi");
+    expect(await wakesAsked()).toBe(3);
+    expect(notes()).toEqual([PAUSED]);
+    await ask(box, "again");
+    expect(await wakesAsked()).toBe(4);
+    expect(paused().at(-1)).toBe(true);
+  });
+
+  it("tells of used-up hours once in the Inbox and with one push, however many bots they pause", async () => {
+    const { sub, read } = await subscriber("https://push.example/phone");
+    await desk(env).subscribe(sub, "phone");
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const brew = await current();
+    await ask(brew, "a long one");
+    const seo = await Box.connect("bot-seo", { project: "seo", sprite: "seo", url: "https://http--seo--default--bot-979.sprites.app" });
+    await tick(0);
+    await phone.send({ t: "send", bot: "seo", clientId: "s1", text: "another long one" });
+    await vi.waitFor(() => expect(seo.turns()).toHaveLength(1));
+    for (const bot of ["brew-site", "seo"]) await runInDurableObject(desk(env), (instance: Desk) => instance.machineState(bot, outOfHours));
+    await settle();
+    expect((await rows("SELECT text FROM chat_messages WHERE inbox_ref = 'paused' ORDER BY id")).map((r) => r.text)).toEqual([PAUSED, PAUSED.replace("brew-site", "seo")]);
+    expect(await inInbox()).toEqual([PAUSED]);
+    await tick(0);
+    expect(world.pushes).toHaveLength(1);
+    expect(JSON.parse(await read(world.pushes[0]!.body)).body).toContain("brew-site is paused. This month’s 15 compute hours on Free are used up.");
+  });
+
+  it("goes on with a paused bot's work by itself once the account has compute time again (A20)", async () => {
+    await pool().usePool({ wake: outOfHours });
+    const box = await project();
+    await box.leave(1000, "leaving");
+    await tick(1000);
+    const t = await ask(box, "hi");
+    await pool().usePool({ wake: { kind: "waking", generation: 2 } });
+    await runInDurableObject(desk(env), (instance: Desk) => instance.hoursBack());
+    await settle();
+    expect(await wakesAsked()).toBe(2);
+    expect(paused().at(-1)).toBe(false);
+    expect(await inInbox()).toEqual([]);
+    const back = await Box.connect();
+    expect(back.turns().map((f) => f.turn)).toEqual([t.turn]);
+    await runInDurableObject(desk(env), (instance: Desk) => instance.hoursBack());
+    expect(await wakesAsked()).toBe(2);
+  });
+
+  it("hangs up on a bot that ran out of compute time in the middle of its work, and says so where it works", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+    const box = await current();
+    const t = await ask(box, "a long one");
+    await box.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+    await said(outOfHours);
+    await settle();
+    expect(box.closed).toEqual({ code: 1000, reason: "sleeping" });
+    expect(await rows("SELECT c.text, s.id AS session FROM chat_messages c JOIN sessions s ON s.tab = c.tab WHERE c.role = 'note'")).toEqual([{ text: PAUSED, session: t.session }]);
+    for (let i = 0; i < 4; i++) await tick(15_000);
+    expect(await wakesAsked()).toBe(0);
+    await runInDurableObject(desk(env), (instance: Desk) => instance.hoursBack());
+    await settle();
+    expect(await wakesAsked()).toBe(1);
+  });
+
+  it("tries a bot again soon that was stopped because nobody could say whether it has compute time", async () => {
+    await pool().usePool({ wake: { kind: "waking", generation: 2 } });
+    const box = await current();
+    const t = await ask(box, "a long one");
+    await box.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+    await said({ kind: "stopped" });
+    await settle();
+    expect(box.closed).toEqual({ code: 1000, reason: "sleeping" });
+    expect(await wakesAsked()).toBe(0);
+    await tick(15_000);
+    expect(await wakesAsked()).toBe(1);
+    expect(notes()).toEqual([]);
+  });
+
+  it("leaves the pool's line when the owner stops the message it waited for", async () => {
+    await pool().usePool({ wake: { kind: "queued", ahead: 0, behind: "account", share: 3 } });
+    const box = await project();
+    await box.leave(1000, "leaving");
+    await tick(1000);
+    await ask(box, "hi");
+    const waiting = () => phone.events().filter((e) => e.kind === "bot").at(-1)?.bot.waiting;
+    await vi.waitFor(() => expect(waiting()).toBe(3));
+    await phone.send({ t: "stop", bot: "brew-site", tab: mainTab("brew-site") });
+    await settle();
+    expect((await pool().poolSeen()).filter((c) => c.op === "cancel")).toEqual([{ op: "cancel", account: "owner", bot: "brew-site", machine: BREW }]);
+    expect(waiting()).toBeUndefined();
+    for (let i = 0; i < 5; i++) await tick(15_000);
+    expect(await wakesAsked()).toBe(1);
+  });
+
+  describe("with every slot of its account taken", () => {
+    const QUEUED = { wake: { kind: "queued", ahead: 0, behind: "account", share: 3 } };
+    const shown = () => phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.waiting ?? null);
+    const line = async () => (await pool().poolSeen()).filter((c) => c.op === "wake" || c.op === "cancel").map((c) => (c.op === "cancel" ? "leaves" : c.why));
+    const type = () => phone.send({ t: "focus", bot: "brew-site", composing: true });
+    const sleeping = async (answers: object = QUEUED) => {
+      await pool().usePool(answers);
+      const box = await project();
+      await box.leave(1000, "leaving");
+      await tick(1000);
+      return box;
+    };
+
+    it("does not wait its turn for someone who only types, and does as soon as their message comes", async () => {
+      const box = await sleeping();
+      await type();
+      await vi.waitFor(async () => expect(await line()).toEqual(["intent", "leaves"]));
+      expect(shown()).not.toContain(3);
+      await tick(2000);
+      await ask(box, "hi");
+      await vi.waitFor(() => expect(shown().at(-1)).toBe(3));
+      expect(await line()).toEqual(["intent", "leaves", "message"]);
+    });
+
+    it("takes a message's place in line when it comes before the wake for the typing is answered", async () => {
+      const box = await sleeping({ ...QUEUED, late: true });
+      const sent = [type(), ask(box, "hi")];
+      await vi.waitFor(async () => expect(await rows("SELECT state FROM turns")).toEqual([{ state: "queued" }]));
+      await pool().usePool(QUEUED);
+      await Promise.all(sent);
+      await vi.waitFor(async () => expect(await line()).toEqual(["intent", "message"]));
+      expect(shown().at(-1)).toBe(3);
+    });
+
+    it("asks again only once its last place in line is given up, or the new one would be", async () => {
+      const box = await sleeping({ ...QUEUED, lateCancel: true });
+      const typed = type();
+      await vi.waitFor(async () => expect(await rows("SELECT rang_at FROM projects")).toEqual([{ rang_at: null }]));
+      const asked = ask(box, "hi");
+      await vi.waitFor(async () => expect(await rows("SELECT rings FROM projects")).toEqual([{ rings: 1 }]));
+      expect(await line()).toEqual(["intent"]);
+      await pool().usePool(QUEUED);
+      await Promise.all([typed, asked]);
+      await vi.waitFor(async () => expect(await line()).toEqual(["intent", "leaves", "message"]));
+    });
+
+    it("waits its turn for a terminal, and keeps it when a message is dropped meanwhile", async () => {
+      const box = await sleeping();
+      await phone.send({ t: "view", bot: "brew-site", tab: null, view: "terminal", cols: 100, rows: 30 });
+      await vi.waitFor(() => expect(shown().at(-1)).toBe(3));
+      const tab = await newSession();
+      await ask(box, "hi", tab);
+      await phone.send({ t: "stop", bot: "brew-site", tab });
+      await settle();
+      expect(await line()).toEqual(["terminal"]);
+      expect(shown().at(-1)).toBe(3);
+    });
+
+    it("tells who opens its screen at once, and does not wait its turn for them", async () => {
+      await sleeping();
+      expect(await runInDurableObject(desk(env), (instance: Desk) => instance.openScreen("brew-site"))).toEqual({ error: "brew-site waits its turn: up to 3 of your bots run at once. Try again once another one is done." });
+      await vi.waitFor(async () => expect(await line()).toEqual(["message", "leaves"]));
+      expect(shown()).not.toContain(3);
+    });
   });
 
   it("shows a bot waiting behind the account's own running bots until the pool admits it, asking again each minute and never giving up", async () => {
@@ -1387,13 +1561,6 @@ describe("the machine pool", () => {
     await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "admitted", generation: 2 }));
     await vi.waitFor(() => expect(waiting().at(-1)).toBe(null));
     expect(world.rings).toEqual([]);
-  });
-
-  it("says so when the pool pauses a running bot at its cap (A20)", async () => {
-    const message = "This month's use reached the $3 cap you set. Raise the cap to keep your bots working.";
-    await project();
-    await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "paused", message }));
-    expect(notes()).toEqual([`brew-site is paused. ${message}`]);
   });
 
   it.each([{ wake: { kind: "failed", message: "Refused" } }, { unavailable: true }])("never contacts Fly after a failed wake %j", async (answer) => {
@@ -1595,7 +1762,7 @@ describe("the machine pool", () => {
 
   it.each([
     ["waits in line", { wake: { kind: "queued", ahead: 0, behind: "cell" } }],
-    ["was refused more time", { wake: { kind: "paused", reason: "balance", message: "Out of credit." } }],
+    ["was refused more time", { wake: { kind: "paused", reason: "plan_limit", message: "Out of credit." } }],
     ["did not answer", { wake: { kind: "failed", message: "No answer." } }],
     ["never reached the pool", { unavailable: true }],
   ])("takes no machine that resumed while its wake %s, until the pool lets it run", async (_why, answers) => {
@@ -1610,7 +1777,7 @@ describe("the machine pool", () => {
   it("takes no machine that resumed after the pool paused it", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 1 } });
     const box = await current();
-    await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "paused", message: "Out of credit." }));
+    await runInDurableObject(desk(env), (instance: Desk) => instance.machineState("brew-site", { kind: "paused", reason: "plan_limit", message: "Out of credit." }));
     await box.leave(1000, "gone");
     expect((await Box.connect("bot-brew", { resumed: true })).closed).toEqual({ code: 1000, reason: "sleeping" });
   });
@@ -1786,21 +1953,21 @@ describe("the machine pool", () => {
     expect((await pool().poolSeen()).find((c) => c.op === "make")!.machine).toEqual(spare);
   });
 
-  it("tells the owner a new bot starts in a moment when every machine is busy", async () => {
+  it("tells the owner a new bot starts once a computer is free when every one is busy", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 1 }, make: { kind: "waiting", ahead: 0 } });
     phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "" });
     await settle();
-    expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual(["Fern starts in a moment, once a machine is free."]);
+    expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual(["Fern starts once a computer is free. Waiting uses no compute hours."]);
   });
 
-  it("tells the owner a new bot waiting behind the account's own running bots starts when one of them sleeps", async () => {
+  it("tells the owner a new bot waiting behind the account's own running bots starts when one of them is done", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 1 }, make: { kind: "waiting", ahead: 0, behind: "account", share: 1 } });
     phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "Fern", job: "" });
     await settle();
     expect(phone.lines("fern").filter(([role]) => role === "note").map(([, text]) => text)).toEqual([
-      "Fern starts as soon as one of your other bots goes to sleep: only one of your bots runs at a time there.",
+      "Fern starts as soon as one of your other bots is done. One of your bots runs at a time, and waiting uses no compute hours.",
     ]);
   });
 

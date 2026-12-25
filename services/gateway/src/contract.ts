@@ -1,5 +1,5 @@
 import type { Recipe, ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
-import type { CheckPermit, PlanView } from "./meter";
+import type { CheckPermit, PlanView, PolarPage } from "./meter";
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
 import type { GithubContract, GoogleContract, SlackContract } from "./connector";
@@ -221,8 +221,8 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   identify(token: string): Promise<Identity | null>;
   runtimeIdentity(token: string, scope: "tools" | "logs"): Promise<(Identity & { credential: string }) | null>;
   signedIn(token: string): Promise<SignedIn | null>;
-  /** Which sign-in methods the client may offer. */
-  signInMethods(): Promise<{ google: boolean }>;
+  /** Which sign-in methods the client may offer, and whether the beta runs. */
+  signInMethods(): Promise<{ google: boolean; beta: boolean }>;
   googleStart(site: ClientSite, ask: { nonce: string; invite: string | null; device: string; next: string }): Promise<{ url: string } | SignInRefusal>;
   googleFinish(site: ClientSite, back: { code: string; state: string; nonce: string }): Promise<{ session: string; next: string } | SignInRefusal>;
   /** Signs the Bucky app on the owner's computer in from a browser that is: a code, good once and for minutes, that only
@@ -274,20 +274,21 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
    * the bot is ready. Safe to call again after a failure. */
   /** A Desk's wake of one of its bots' machines, through the one pool that decides every slot. */
   wakeMachine(account: AccountId, bot: BotId, machine: MachineRef, why: WakeReason, warm: string | null): Promise<WakeAnswer>;
+  /** The work a queued wake was for was dropped: the bot leaves the line. */
+  cancelWake(account: AccountId, bot: BotId, machine: MachineRef): Promise<void>;
   /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */
   reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold>;
   /** Before a check that runs without the bot's machine: counts it, or says why the account has no time left for it. */
   countCheck(account: AccountId, bot: BotId): Promise<CheckPermit>;
   /** Where a new bot's machine goes, on `provider` (Fly Sprites when absent), answered before its box starts so the
-   * Desk records its name first. Refused with `out_of_stock` when no cell of the provider can sell the account a slot. */
+   * Desk records its name first. It takes no running slot. Refused with `out_of_stock` when no cell of the provider
+   * takes new bots. */
   placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId, session: string): Promise<Placed>;
   /** The providers a new bot of the account can go to, and which are out of stock. */
   machineOptions(account: AccountId): Promise<MachineOption[]>;
   /** The placed machine's first start: its slot, its bot token, and its box. */
   makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec, session: string | null): Promise<MadeMachine>;
   deleteBot(sprite: string, account: AccountId, bot: BotId, session: string): Promise<BotAnswer>;
-  /** How many bots the account's plan holds (A12). */
-  botLimit(account: AccountId): Promise<number>;
   /** The account's model sign-ins and which login each bot runs each provider on, for a device whose live session
    * `token` is. No secret is ever in an answer. */
   modelSettings(token: string): Promise<ModelSettings | ClientRefusal>;
@@ -300,10 +301,9 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   removeModelLogin(token: string, id: string): Promise<{ ok: true } | ClientRefusal>;
   /** `machineOptions` for a device whose live session `token` is, for the Create form. */
   clientMachineOptions(token: string): Promise<MachineOption[] | ClientRefusal>;
-  /** The account's plan and this period's awake time, for the Plan section in Shared settings. */
+  /** The account's plan and compute hours, for its Billing page. */
   plan(token: string): Promise<PlanView | ClientRefusal>;
-  /** The most extra hours may cost a period on Plus; null allows none, so the bots pause at the included hours. */
-  setCap(token: string, capUsd: number | null): Promise<PlanView | ClientRefusal>;
-  /** Polar's checkout for Plus, or its portal for an account on Plus, coming back to `returnUrl`. */
-  billingLink(token: string, returnUrl: string): Promise<{ url: string } | ClientRefusal>;
+  /** Polar's checkout for Plus or for add-on hours, coming back to `returnUrl`, or its portal, where the account manages
+   * what it bought. */
+  billingLink(token: string, returnUrl: string, what?: PolarPage): Promise<{ url: string } | ClientRefusal>;
 }

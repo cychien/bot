@@ -27,14 +27,17 @@ export interface Project {
   harnesses: HarnessId[];
   /** The effort the owner last picked for each model, by model value. */
   efforts: Record<string, string>;
-  /** Its account has no awake time left, so a message waits for the owner to send again once it has. */
+  /** Its account has no compute time left, so its work waits until some is back. */
   paused: boolean;
   /** Work waits for it, and its box said nothing to the rings so far. */
   unreachable: boolean;
   /** The machine provider it lives on, chosen when it was made. */
   provider: string;
   cell?: string | null;
-  /** The account's share on its provider while its wake waits behind the account's own running bots, else null. */
+  /** The pool holds its wake, or its first start, in line. */
+  queued: boolean;
+  /** How many of the account's own bots run at once, while it waits behind them; null while it does not, or waits for a
+   * free machine. */
   waitingShare: number | null;
   /** The hash of its picture, which names the picture's URL; null without one. */
   avatar: string | null;
@@ -212,7 +215,7 @@ export interface Ringing {
   inLine: boolean;
   /** Work waits for it, and not only a person who looks at its machine. */
   work: boolean;
-  /** What its owner knows already: that it cannot be reached, or that its account has no awake time left. */
+  /** What its owner knows already: that it cannot be reached, or that its account has no compute time left. */
   told: "unreachable" | "paused" | null;
 }
 

@@ -43,7 +43,7 @@ describe("the page's link", () => {
     vi.stubGlobal("location", { href: "https://bucky.example/", protocol: "https:" });
     vi.stubGlobal("WebSocket", Socket);
     [states, frames, Socket.all, page.hidden] = [[], [], [], false];
-    link = new Link((frame) => frames.push(frame), (state) => states.push(state), () => 7);
+    link = new Link((frame) => frames.push(frame), (state) => states.push(state), () => ({ seq: 7, account: null }));
     link.start();
     last().open();
     last().onmessage({ data: '{"t":"ready"}' });
