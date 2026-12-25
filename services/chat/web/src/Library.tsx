@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { visit } from "./pages";
 import type { LibraryChange, LibraryEntry, LibrarySync, LibraryTree } from "../../src/clientwire";
 import { ApiError, explain, libraryFile, libraryTree, saveLibrary } from "./api";
 import {
@@ -53,7 +54,7 @@ export function Library({ sync, onSync, onBack }: Props) {
   }, []);
 
   function go(next: LibraryPlace, replace = false) {
-    history[replace ? "replaceState" : "pushState"](null, "", libraryUrl(next));
+    visit(libraryUrl(next), replace);
     setPlace(next);
   }
 

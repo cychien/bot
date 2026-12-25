@@ -1,7 +1,7 @@
 // What the owner does to a bot's screen, made into what a mouse and a keyboard would do there. noVNC takes a mouse and
 // keys as they are. This adds what it lacks: text from an input method, pastes, a Mac's Command, and fingers.
 import type RFB from "@novnc/novnc";
-import { Finger, HOLD_MS, type Move, type Point, typing } from "./screenMoves";
+import { Finger, HOLD_MS, type Move, type Pair, type Point, typing } from "./screenMoves";
 
 /** Stays in the text box, so that a phone's keyboard has something to delete. */
 const HELD = "\u200b";
@@ -108,17 +108,38 @@ export function typeInto(box: HTMLTextAreaElement, rfb: RFB, canvas: HTMLElement
 const [NOTCH_PX, NOTCH_WHEEL] = [120, 50];
 const CLICK_MS = 60;
 
-/** Lets fingers on `area` act as the mouse of the screen shown in `canvas`. Two fingers are the browser's, to zoom. */
+const pointOf = (touch: Touch): Point => ({ x: touch.clientX, y: touch.clientY });
+
+/** Tells how two fingers on `area` move, from one moment to the next. */
+export function pinchOn(area: HTMLElement, moved: (was: Pair, now: Pair) => void): () => void {
+  let was: Pair | null = null;
+  const follow = (e: TouchEvent) => {
+    const [first, second] = e.touches;
+    const now: Pair | null = first && second ? [pointOf(first), pointOf(second)] : null;
+    if (was && now && e.type === "touchmove") moved(was, now);
+    was = now;
+  };
+  const names = ["touchstart", "touchmove", "touchend", "touchcancel"] as const;
+  for (const name of names) area.addEventListener(name, follow, { capture: true, passive: true });
+  return () => {
+    for (const name of names) area.removeEventListener(name, follow, { capture: true });
+  };
+}
+
+/** Lets a finger on `area` act as the mouse of the screen shown in `canvas`. Two fingers zoom instead. */
 export function touchOn(area: HTMLElement, canvas: HTMLElement, onTap: (at: Point) => void): () => void {
   let finger: Finger | null = null;
   let holding: ReturnType<typeof setTimeout> | undefined;
   let buttons = 0;
 
   function act(moves: Move[]) {
+    // noVNC measures from the canvas's corner, and does not know that the view is zoomed.
+    const shown = canvas.getBoundingClientRect();
+    const zoom = shown.width / canvas.clientWidth || 1;
     for (const move of moves) {
-      const at = { clientX: move.at.x, clientY: move.at.y };
+      const at = { clientX: shown.left + (move.at.x - shown.left) / zoom, clientY: shown.top + (move.at.y - shown.top) / zoom };
       if (move.do === "wheel") {
-        const scale = canvas.clientWidth / (canvas as HTMLCanvasElement).width || 1;
+        const scale = shown.width / (canvas as HTMLCanvasElement).width || 1;
         canvas.dispatchEvent(new WheelEvent("wheel", { ...at, deltaY: (move.by / scale / NOTCH_PX) * NOTCH_WHEEL, cancelable: true }));
         continue;
       }
@@ -133,7 +154,6 @@ export function touchOn(area: HTMLElement, canvas: HTMLElement, onTap: (at: Poin
     finger = null;
     act(moves);
   }
-  const pointOf = (touch: Touch): Point => ({ x: touch.clientX, y: touch.clientY });
 
   const on = {
     touchstart(e: TouchEvent) {

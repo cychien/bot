@@ -4,6 +4,7 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   ArrowUp02Icon,
+  BubbleChatAddIcon,
   Cancel01Icon,
   Clock01Icon,
   ComputerIcon, ComputerTerminal01Icon,
@@ -23,6 +24,7 @@ import { SessionHistory } from "./SessionHistory";
 import { RING_AGAIN_MS } from "../../src/model";
 import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
 import { pastedFile, preview } from "./longText";
+import { part } from "./part";
 import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
 import { clearDraft, editDraft, isWritten, useDraft } from "./drafts";
@@ -32,7 +34,7 @@ import { chatHistory, composerOffers } from "./api";
 import { cardLine } from "../../src/catalog";
 import { BUILT_IN } from "../../src/abilityFormat";
 import type { ComposerOffers } from "../../src/abilities";
-import type { CardHost } from "./Cards";
+import type { CardHost, CardProps } from "./Cards";
 import type { LinkState } from "./socket";
 import { Process } from "./Process";
 import { LOST_AFTER_MS, type Progress, progressOf } from "./progress";
@@ -43,9 +45,11 @@ import { AddButton, Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Input } from "./ui/field";
+import { isTouch, useNarrow } from "./ui/media";
 import { Icon } from "./ui/icon";
 import { Menu, MenuItem } from "./ui/menu";
 import { Fold, useEntrance, useLasting, useLinger } from "./ui/motion";
+import { BarButton } from "./ui/page";
 import { List, Row } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 import { TextAction } from "./ui/textAction";
@@ -58,7 +62,7 @@ interface SessionProps {
   tabs: Session[];
   /** The bot's sessions, the last used first. */
   recent: Session[];
-  /** What History has to say of the sessions shut on this device. */
+  /** What History has to say of the sessions out of view. */
   elsewhere: "needs" | "unread" | null;
   /** What this device knows of a session the server listed. */
   sessionOf: (tab: TabView) => Session;
@@ -136,10 +140,11 @@ export function Chat(props: Props | (SessionProps & { tab: null })) {
 
 function OpenSession(props: Props & HeaderProps) {
   const { bot, tab, onOpenTab } = props;
+  const narrow = useNarrow();
   return (
     <Tabs.Root render={<section />} className={CHAT} aria-label={`Chat with ${bot.name}`} value={tab.id} onValueChange={onOpenTab}>
-      <ChatHeader {...props}>
-        <SessionTabs {...props} />
+      <ChatHeader {...props} session={tabName(tab)}>
+        {!narrow && <SessionTabs {...props} />}
         <SessionActions key={tab.id} {...props} />
       </ChatHeader>
       <Tabs.Panel key={tab.id} value={tab.id} data-glide={tab.view === "terminal" ? undefined : "thread"} className="flex min-h-0 flex-1 flex-col">
@@ -149,10 +154,24 @@ function OpenSession(props: Props & HeaderProps) {
   );
 }
 
-function ChatHeader({ bot, screen, onBack, onInfo, children }: SessionProps & { children: React.ReactNode }) {
+function ChatHeader({ bot, session, screen, onBack, onInfo, children }: SessionProps & { session?: string; children: React.ReactNode }) {
+  if (useNarrow()) {
+    return (
+      <header className="flex shrink-0 items-center gap-2 px-4 pt-[calc(--spacing(1.5)+var(--inset-top))] pb-1.5">
+        <BarButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} />
+        <button type="button" title="Bot info" onClick={onInfo} className="mr-auto flex min-w-0 items-center gap-2.5 rounded-xl border-0 bg-transparent p-0 text-left outline-none focus-visible:shadow-focus active:opacity-50">
+          <span className="grid size-9 shrink-0 rounded-[10px]"><BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
+          <span className="grid min-w-0">
+            <span className="truncate text-16 leading-[1.2] font-semibold">{bot.name}</span>
+            {session && <span className="truncate text-12 leading-[1.3] text-ink-3">{session}</span>}
+          </span>
+        </button>
+        {children}
+      </header>
+    );
+  }
   return (
-    <header className="flex shrink-0 items-center gap-x-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-x-0.5 max-md:px-1 @max-[540px]/chat:flex-wrap">
-      <IconButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} className="md:hidden" />
+    <header className="flex shrink-0 items-center gap-x-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] @max-[540px]/chat:flex-wrap">
       <div data-glide="left" className="mr-1.5 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center @max-[540px]/chat:max-w-[42%]">
         <button
           type="button"
@@ -169,6 +188,9 @@ function ChatHeader({ bot, screen, onBack, onInfo, children }: SessionProps & { 
   );
 }
 
+/** What a chat's header ends in: on a phone, one capsule. */
+const ACTIONS = "ml-auto flex shrink-0 items-center gap-0.5 max-md:glass max-md:rounded-full max-md:p-1 max-md:pointer-coarse:gap-1 max-md:[&_button]:text-ink";
+
 const ELSEWHERE = {
   needs: { label: "History, needs you", color: "bg-attn" },
   unread: { label: "History, new reply", color: "bg-ok" },
@@ -179,7 +201,7 @@ function HistoryButton({ elsewhere, onHistory }: Pick<HeaderProps, "elsewhere" |
   return (
     <span className="relative grid">
       <IconButton icon={HistoryIcon} label={news ? news.label : "History"} onClick={onHistory} />
-      {news && <span aria-hidden="true" className={cx("pointer-events-none absolute right-0.5 bottom-0.5 size-1.75 rounded-full shadow-[0_0_0_1.5px_white]", news.color)} />}
+      {news && <span aria-hidden="true" className={cx("pointer-events-none absolute right-0.5 bottom-0.5 size-1.75 pointer-coarse:right-1.25 pointer-coarse:bottom-1.25 pointer-coarse:size-2.5 rounded-full shadow-[0_0_0_1.5px_white]", news.color)} />}
     </span>
   );
 }
@@ -193,7 +215,7 @@ function SessionPicker(props: HeaderProps) {
   return (
     <section className={CHAT} aria-label={`Chat with ${bot.name}`}>
       <ChatHeader {...props}>
-        <div data-glide="left" className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div data-glide="left" className={ACTIONS}>
           <HistoryButton {...props} />
           <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} />
         </div>
@@ -296,9 +318,12 @@ function SessionActions(props: Props & HeaderProps) {
   /** On a phone, and beside the screen, what is used least moves from the row to the menu. */
   const folded = props.screen ? { button: "hidden" } : { button: "max-[540px]:hidden", item: "min-[541px]:hidden" };
   const [renaming, setRenaming] = useState<string | null>(null);
+  const narrow = useNarrow();
   return (
     <>
-      <div data-glide="left" className="ml-auto flex shrink-0 items-center gap-0.5">
+      <div data-glide="left" className={ACTIONS}>
+        {narrow && <IconButton icon={BubbleChatAddIcon} label="New session" onClick={props.onNewTab} disabled={offline || bot.state === "deleting"} />}
+        {narrow && <HistoryButton {...props} />}
         <Menu align="end" width={210} trigger={<IconButton icon={MoreHorizontalIcon} iconSize={22} label="Session actions" />}>
           <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(tab.title)} disabled={offline}>Rename session</MenuItem>
           <div className="min-[541px]:hidden"><MenuItem icon={ComputerIcon} onSelect={props.onScreen} disabled={!screenable}>Open screen</MenuItem></div>
@@ -307,7 +332,7 @@ function SessionActions(props: Props & HeaderProps) {
             <MenuItem icon={InformationCircleIcon} onSelect={props.onInfo}>Bot info</MenuItem>
           </div>
         </Menu>
-        <HistoryButton {...props} />
+        {!narrow && <HistoryButton {...props} />}
         <IconButton icon={ComputerIcon} label={props.screen ? "Close screen" : "Open screen"} aria-pressed={props.screen} onClick={props.onScreen} disabled={!screenable} className="max-[540px]:hidden" />
         <IconButton icon={ComputerTerminal01Icon} label={terminal.label} aria-pressed={inTerminal} onClick={terminal.toggle} disabled={terminal.disabled} className={folded.button} />
         <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} className={folded.button} />
@@ -374,6 +399,9 @@ function useEarlierMessage({ bot, tab, targetMessage: id, messages, complete, li
   return missing && result?.id === id ? result.message : undefined;
 }
 
+/** How far down a finger drags the conversation before that puts the keyboard away. */
+const PUT_AWAY_PX = 40;
+
 function Conversation(props: Props) {
   const { bot, tab, messages, pending, live, link, onSend } = props;
   const showChrome = useBotsChrome(bot.id);
@@ -384,6 +412,7 @@ function Conversation(props: Props) {
   const writing = live ?? (closing && !messages.some((m) => m.role === "bot" && m.turn === closing.turn.id) ? closing : null);
   const models = props.catalogs[tab.harness] ?? [];
   const scroller = useRef<HTMLDivElement>(null);
+  const draggedFrom = useRef(0);
   const top = useRef<HTMLDivElement>(null);
   const scroll = useRef(new ConversationScroll());
   const send = useCallback((text: string, attachments: AttachmentRef[]) => {
@@ -567,6 +596,12 @@ function Conversation(props: Props) {
         ref={scroller}
         data-new-content={newContent || undefined}
         className="conversation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        onTouchStart={(e) => {
+          draggedFrom.current = e.touches[0]!.clientY;
+        }}
+        onTouchMove={(e) => {
+          if (e.touches[0]!.clientY - draggedFrom.current > PUT_AWAY_PX) (document.activeElement as HTMLElement | null)?.blur();
+        }}
         onClickCapture={(e) => {
           const target = e.target as Element;
           reading.current = target.closest(".tools-head") ?? target.closest(".process");
@@ -739,9 +774,8 @@ function linked(text: string) {
 /** A card's button puts text in the composer of the chat on screen for the owner to finish. */
 const COMPOSE = "bucky:compose";
 const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.TerminalView })));
-const AbilityCard = lazy(() => import("./Cards").then((m) => ({ default: m.AbilityCard })).catch(() => ({
-  default: ({ card }: { card: NonNullable<MessageView["card"]> }) => <p className="note">{cardLine(card)} · Reload to view card</p>,
-})));
+const AbilityCard = part<CardProps>(() => import("./Cards").then((m) => m.AbilityCard, () => ({ card }) => <p className="note">{cardLine(card)} · Reload to view card</p>));
+void AbilityCard.ahead();
 
 const Message = memo(function Message({ message, said, onAnswer, onScreen, onChrome, offline, active }: { active: boolean; message: MessageView; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; onChrome: CardHost["openChrome"]; offline: boolean }) {
   if (!message.card) return <p className="note">{linked(message.text)}</p>;
@@ -933,10 +967,10 @@ interface Handled {
   problem: string | null;
 }
 
-const ROUND_BUTTON = "m-0 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full border-0 p-0 outline-none focus-visible:shadow-focus";
+const ROUND_BUTTON = "m-0 grid size-7 pointer-coarse:size-9 shrink-0 cursor-pointer place-items-center rounded-full border-0 p-0 outline-none focus-visible:shadow-focus";
 const MORPH = "grid place-items-center transition-[opacity,scale,filter] duration-160 [grid-area:1/1] motion-reduce:transition-opacity";
 const MORPHED_AWAY = "scale-60 opacity-0 blur-[2px]";
-const StopMark = () => <span className="block size-2.5 rounded-[2px] bg-current" />;
+const StopMark = () => <span className="block size-2.5 rounded-[2px] bg-current pointer-coarse:size-3" />;
 
 function Composer(props: {
   bot: string;
@@ -989,7 +1023,7 @@ function Composer(props: {
   const problem = refused ?? tooMuch;
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+  const touch = isTouch();
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
   const written = isWritten(draft);
   // The message is saved a moment before its turn is announced.
@@ -1004,7 +1038,7 @@ function Composer(props: {
   useEffect(() => {
     const onCompose = (event: Event) => {
       setText(String((event as CustomEvent<string>).detail));
-      area.current?.focus();
+      area.current?.focus({ preventScroll: true });
     };
     window.addEventListener(COMPOSE, onCompose);
     return () => window.removeEventListener(COMPOSE, onCompose);
@@ -1050,7 +1084,7 @@ function Composer(props: {
     setText(el.value);
     setCaret(el.selectionEnd);
     setActive(null);
-    el.focus();
+    el.focus({ preventScroll: true });
     setDismissed(true);
   }
 
@@ -1074,9 +1108,9 @@ function Composer(props: {
   return (
     <form
       className={cx(
-        "thread composer relative mx-auto mt-2 flex flex-col border-0 border-t border-solid border-line bg-white pt-3.5 transition-[border-color,box-shadow,opacity]",
-        "max-md:w-full max-md:gap-2 max-md:px-3 max-md:pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]",
-        "md:mb-[calc(--spacing(5)+env(safe-area-inset-bottom))] md:gap-3 md:rounded-[22px] md:border md:border-line-2 md:px-3.5 md:pb-2.5 md:shadow-[0_2px_6px_rgb(0_0_0/0.025)] md:focus-within:border-ink/25 md:focus-within:shadow-[0_2px_10px_rgb(0_0_0/0.05)]",
+        "thread composer relative mx-auto mt-2 flex flex-col border border-solid border-line-2 bg-white pt-3.5 shadow-[0_2px_6px_rgb(0_0_0/0.025)] transition-[border-color,box-shadow,opacity] focus-within:border-ink/25 focus-within:shadow-[0_2px_10px_rgb(0_0_0/0.05)]",
+        "max-md:mb-(--foot) max-md:gap-1 max-md:rounded-[28px] max-md:px-3 max-md:pt-3 max-md:pb-2",
+        "md:mb-[calc(--spacing(5)+env(safe-area-inset-bottom))] md:gap-3 md:rounded-[22px] md:px-3.5 md:pb-2.5",
         props.locked && "opacity-55",
       )}
       onSubmit={(e) => {
@@ -1120,7 +1154,7 @@ function Composer(props: {
                   setText(`/${effect.skill} `);
                   setQuestion(props.actions.skills.find((s) => s.name === effect.skill)?.ask ?? null);
                 } else setText(effect.compose);
-                area.current?.focus();
+                area.current?.focus({ preventScroll: true });
               }}
             >
               {a.label}
@@ -1129,7 +1163,7 @@ function Composer(props: {
         </div>
       )}
       {offering && (
-        <div id={listId} className="commands absolute inset-x-0 bottom-full z-10 mb-2 overscroll-contain max-md:inset-x-3" role="listbox" aria-label="Commands">
+        <div id={listId} className="commands absolute inset-x-0 bottom-full z-10 mb-2 overscroll-contain pointer-coarse:glass pointer-coarse:border-0" role="listbox" aria-label="Commands">
           {suggestions.options.map((command, i) => (
             <button
               key={command.name}
@@ -1258,7 +1292,7 @@ function Composer(props: {
           disabled={stopping ? !busy || offline : !ready}
           className={cx(ROUND_BUTTON, "bg-ink text-white transition-[background-color] hover:bg-ink/90 disabled:cursor-default disabled:opacity-100", (!stopping || offline) && "disabled:bg-ink/65")}
         >
-          <span className={cx(MORPH, stopping && MORPHED_AWAY)}><Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} /></span>
+          <span className={cx(MORPH, stopping && MORPHED_AWAY)}><Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} className="pointer-coarse:size-5.5" /></span>
           <span className={cx(MORPH, !stopping && MORPHED_AWAY)}><StopMark /></span>
         </button>
       </div>

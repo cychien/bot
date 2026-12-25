@@ -18,9 +18,9 @@ const VARIANTS: Record<ButtonVariant, string> = {
 };
 
 const SIZES: Record<ButtonSize, string> = {
-  sm: "h-7.5 rounded-sm px-3 text-13",
-  md: "h-9 rounded-md px-3.5 text-14",
-  lg: "h-10.5 rounded-lg px-4 text-14",
+  sm: "h-7.5 rounded-sm px-3 text-13 pointer-coarse:h-9 pointer-coarse:rounded-full pointer-coarse:px-3.5",
+  md: "h-9 rounded-md px-3.5 text-14 pointer-coarse:h-11 pointer-coarse:rounded-full pointer-coarse:px-4.5",
+  lg: "h-10.5 rounded-lg px-4 text-14 pointer-coarse:h-12.5 pointer-coarse:rounded-full pointer-coarse:px-5",
 };
 
 export function buttonClass({ variant = "secondary", size = "md", className }: { readonly variant?: ButtonVariant | undefined; readonly size?: ButtonSize | undefined; readonly className?: string | undefined } = {}): string {
@@ -77,7 +77,8 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
         title={label}
         className={cx(
           "m-0 grid shrink-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 outline-none transition-colors hover:duration-0 focus-visible:shadow-focus hover:bg-subtle hover:text-ink aria-pressed:bg-subtle aria-pressed:text-ink disabled:pointer-events-none disabled:opacity-40",
-          iconSize <= 16 ? "size-6" : "size-6.5",
+          "reach pointer-coarse:size-9 pointer-coarse:rounded-full",
+          iconSize <= 16 ? "size-6 pointer-coarse:[&>svg]:size-5" : "size-6.5 pointer-coarse:[&>svg]:size-6",
           className,
         )}
         {...props}

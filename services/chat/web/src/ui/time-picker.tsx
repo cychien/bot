@@ -2,12 +2,25 @@ import { Popover } from "@base-ui/react/popover";
 import { Clock01Icon } from "@hugeicons/core-free-icons";
 import { useId, useLayoutEffect, useRef } from "react";
 import { Button } from "./button";
+import { DevicePicker } from "./device-picker";
 import { Icon } from "./icon";
+import { isTouch } from "./media";
 
 const HOURS = Array.from({ length: 24 }, (_, n) => String(n).padStart(2, "0"));
 const MINUTES = Array.from({ length: 60 }, (_, n) => String(n).padStart(2, "0"));
 
-export function TimePicker({ id, value, onChange }: { id: string; value: string; onChange: (value: string) => void }) {
+interface TimePickerProps {
+  readonly id: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}
+
+/** A time as `08:30`, picked from two columns, and under a finger on the device's own clock. */
+export function TimePicker(props: TimePickerProps) {
+  return isTouch() ? <DevicePicker {...props} type="time" icon={Clock01Icon}>{props.value}</DevicePicker> : <TimeColumns {...props} />;
+}
+
+function TimeColumns({ id, value, onChange }: TimePickerProps) {
   const [hour, minute] = value.split(":");
   return (
     <Popover.Root>

@@ -22,7 +22,7 @@ type RangeInput = HTMLTextAreaElement & {
 
 const nativeHighlights = typeof HTMLTextAreaElement !== "undefined" && "createValueRange" in HTMLTextAreaElement.prototype
   && typeof Highlight !== "undefined" && "highlights" in CSS;
-const typography = "px-1 py-0.5 font-sans text-15 leading-[1.6] max-md:text-14";
+const typography = "px-1 py-0.5 font-sans text-15 leading-[1.6]";
 
 type InputProps = ComponentPropsWithoutRef<"textarea"> & {
   area: RefObject<HTMLTextAreaElement | null>;

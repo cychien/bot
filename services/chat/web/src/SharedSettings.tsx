@@ -1,4 +1,4 @@
-import { ArrowLeft01Icon, Notification01Icon } from "@hugeicons/core-free-icons";
+import { CreditCardIcon, Notification01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useId, useState } from "react";
 import type { BotView } from "../../src/clientwire";
 import type { ComputerView } from "../../src/computerwire";
@@ -9,47 +9,37 @@ import { ModelSignIns } from "./ModelSignIns";
 import type { useNotifications } from "./notifications";
 import { Plan } from "./Plan";
 import { Skills } from "./Skills";
-import { Button, IconButton } from "./ui/button";
+import { Button } from "./ui/button";
 import { Textarea } from "./ui/field";
-import { Group, Hint, Pill, Problem } from "./ui/panel";
+import { useNarrow } from "./ui/media";
+import { Page } from "./ui/page";
+import { BigButton, Group, Hint, List, Pill, Problem, Row, RowIcon } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 
 const SCOPE = "*";
 
 export type SettingsPath = "/settings" | "/billing";
 
-type Props = {
-  path: SettingsPath;
-  seq: number | undefined;
-  offline: boolean;
-  bots: BotView[];
-  computers: ComputerView[];
-  onForget: (id: string) => void;
-  notifications: ReturnType<typeof useNotifications>;
-  onBack: () => void;
-};
-
-export function SettingsPage({ path, seq, offline, bots, computers, onForget, notifications, onBack }: Props) {
-  const id = useId();
-  const billing = path === "/billing";
+export function Billing({ offline, bots, onBack }: { offline: boolean; bots: BotView[]; onBack: () => void }) {
   return (
-    <section className="h-full overflow-y-auto bg-white font-sans text-14 text-ink antialiased" aria-labelledby={`${id}-title`}>
-      <div className="mx-auto w-full max-w-180 px-5 pt-[calc(--spacing(5)+var(--inset-top))] pb-[calc(--spacing(10)+env(safe-area-inset-bottom))] md:px-8 md:pt-11">
-        <header className="mb-7 flex items-center gap-2">
-          <IconButton icon={ArrowLeft01Icon} label="Back" onClick={onBack} className="-ml-1.5 md:hidden" />
-          <h2 id={`${id}-title`} className="m-0 text-24 font-semibold tracking-[-0.025em]">{billing ? "Billing" : "Global settings"}</h2>
-        </header>
-        {billing ? (
-          <Plan offline={offline} bots={bots} />
-        ) : (
-          <GlobalSettings seq={seq} offline={offline} computers={computers} onForget={onForget} notifications={notifications} />
-        )}
-      </div>
-    </section>
+    <Page title="Billing" onBack={onBack}>
+      <Plan offline={offline} bots={bots} />
+    </Page>
   );
 }
 
-function GlobalSettings({ seq, offline, computers, onForget, notifications }: Pick<Props, "seq" | "offline" | "computers" | "onForget" | "notifications">) {
+interface Props {
+  seq: number | undefined;
+  offline: boolean;
+  computers: ComputerView[];
+  onForget: (id: string) => void;
+  notifications: ReturnType<typeof useNotifications>;
+  onBilling: () => void;
+  onSignOut: () => void;
+}
+
+export function GlobalSettings({ seq, offline, computers, onForget, notifications, onBilling, onSignOut }: Props) {
+  const narrow = useNarrow();
   const [info, setInfo] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -90,8 +80,11 @@ function GlobalSettings({ seq, offline, computers, onForget, notifications }: Pi
   const instructions = items.find((i) => i.kind === "role")?.body.text ?? "";
 
   return (
-    <>
+    <Page title={narrow ? "Settings" : "Global settings"}>
       {problem && <Problem>{problem}</Problem>}
+      <div className="mb-6 md:hidden">
+        <List><Row lead={<RowIcon icon={CreditCardIcon} />} title="Billing" onClick={onBilling} /></List>
+      </div>
       {info?.detail && <p className="m-0 mb-4 rounded-field bg-subtle px-3 py-2 text-13 text-ink-2">{info.detail}</p>}
       {!info ? (
         !problem && <div className="grid place-items-center py-10"><Spinner size={20} /></div>
@@ -124,7 +117,8 @@ function GlobalSettings({ seq, offline, computers, onForget, notifications }: Pi
           )}
         </Group>
       )}
-    </>
+      <div className="mt-6 md:hidden"><BigButton onClick={onSignOut}><span className="text-bad">Sign out</span></BigButton></div>
+    </Page>
   );
 }
 

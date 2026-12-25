@@ -2,6 +2,7 @@ import { Select as BaseSelect } from "@base-ui/react/select";
 import { ArrowDown01Icon, CheckIcon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import { cx } from "./cx";
+import { POPUP } from "./menu";
 import { Icon } from "./icon";
 
 export interface SelectOption<V extends string> {
@@ -37,7 +38,7 @@ export function Select<V extends string>({ id, value, onChange, options, label, 
         aria-label={label}
         className={cx(
           "m-0 flex w-full min-w-0 cursor-pointer items-center border-0 bg-white text-left font-sans text-ink shadow-field outline-none transition-shadow focus-visible:shadow-focus disabled:cursor-default disabled:bg-canvas disabled:text-ink-3 data-[popup-open]:shadow-focus",
-          small ? "h-8 gap-2 rounded-md px-2.5 text-13" : "h-10 gap-2.5 rounded-field px-3 text-14",
+          small ? "h-8 gap-2 rounded-md px-2.5 text-13 pointer-coarse:h-9 pointer-coarse:px-3" : "h-10 gap-2.5 rounded-field px-3 text-14 pointer-coarse:h-12 pointer-coarse:rounded-xl pointer-coarse:px-3.5",
         )}
       >
         {selected ? selected.mark : placeholderMark}
@@ -47,7 +48,7 @@ export function Select<V extends string>({ id, value, onChange, options, label, 
       </BaseSelect.Trigger>
       <BaseSelect.Portal>
         <BaseSelect.Positioner sideOffset={6} align={small ? "end" : undefined} alignItemWithTrigger={false} className="z-[60] outline-none">
-          <BaseSelect.Popup className="max-h-[min(var(--available-height),--spacing(80))] min-w-[var(--anchor-width)] origin-[var(--transform-origin)] overflow-y-auto rounded-lg bg-white p-1 font-sans shadow-pop outline-none transition-[opacity,scale] duration-100 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0">
+          <BaseSelect.Popup className={cx(POPUP, "max-h-[min(var(--available-height),--spacing(80))] min-w-[var(--anchor-width)]")}>
             <BaseSelect.List>
               {options.map((option) => (
                 <BaseSelect.Item
@@ -56,6 +57,7 @@ export function Select<V extends string>({ id, value, onChange, options, label, 
                   disabled={option.disabled}
                   className={cx(
                     "flex cursor-pointer items-center rounded-md px-2.5 text-ink outline-none select-none data-disabled:cursor-default data-disabled:opacity-45 data-highlighted:bg-subtle",
+                    "pointer-coarse:h-11 pointer-coarse:rounded-xl pointer-coarse:px-3.5 pointer-coarse:text-15",
                     small ? "h-8 gap-2 text-13" : "h-9 gap-2.5 text-14",
                   )}
                 >

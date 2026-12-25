@@ -5,13 +5,15 @@ import type { BotView, CardView } from "../../src/clientwire";
 import { SCREEN_SIZE } from "../../src/wire";
 import { ApiError, openScreen } from "./api";
 import RichText from "./RichText";
-import { touchOn, typeInto } from "./screenInput";
+import { pinchOn, touchOn, typeInto } from "./screenInput";
 import { ScreenLink, type ScreenState } from "./screenLink";
-import { type Box, type Point, fitting } from "./screenMoves";
+import { type Box, type Point, WHOLE, fitting, pinched } from "./screenMoves";
 import { ScreenVideo, decodesVideo, showWith } from "./screenVideo";
 import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { KeyboardIcon } from "./ui/icon";
+import { isTouch } from "./ui/media";
+import { BarButton } from "./ui/page";
 import { Spinner } from "./ui/spinner";
 
 /** How long the page may be out of sight before the machine may sleep: long enough to fetch a code from another app. */
@@ -39,18 +41,20 @@ interface Props {
 /** The bot's screen, for the owner to watch, and to use while the bot does not. */
 export function Screen({ bot, working, offline, question, lender, beside, full, onFull, onStop, onAnswer, onClose }: Props) {
   const frame = useRef<HTMLDivElement>(null);
+  const lifted = useRef<HTMLDivElement>(null);
   const host = useRef<HTMLDivElement>(null);
   const keys = useRef<HTMLTextAreaElement>(null);
   const [state, setState] = useState<ScreenState>({ at: "opening" });
   const [view, setView] = useState<{ rfb: RFB; canvas: HTMLCanvasElement } | null>(null);
   const [box, setBox] = useState<Box | null>(null);
+  const [shown, setShown] = useState(0);
   const density = useDensity();
   const [typingAt, setTypingAt] = useState<Point>({ x: 0, y: 0 });
   const [composing, setComposing] = useState<string | null>(null);
   const [typing, setTyping] = useState(false);
   const [taking, setTaking] = useState(false);
   const [waits, setWaits] = useState<string | null>(null);
-  const [touch] = useState(() => window.matchMedia("(pointer: coarse)").matches);
+  const [touch] = useState(isTouch);
   const live = state.at === "live";
   const control = live && !working;
 
@@ -116,7 +120,9 @@ export function Screen({ bot, working, offline, question, lender, beside, full, 
   useEffect(() => {
     const area = frame.current!;
     const measure = () => {
-      if (!(touch && document.activeElement === keys.current)) setBox({ width: area.clientWidth, height: area.clientHeight });
+      setShown(area.clientHeight);
+      const keyboard = document.documentElement.clientHeight - document.getElementById("root")!.clientHeight;
+      if (!(touch && document.activeElement === keys.current)) setBox({ width: area.clientWidth, height: area.clientHeight + keyboard });
     };
     const observer = new ResizeObserver(measure);
     observer.observe(area);
@@ -131,12 +137,27 @@ export function Screen({ bot, working, offline, question, lender, beside, full, 
   }, [link, box, touch, density, working, live]);
 
   useEffect(() => {
+    if (!box) return;
+    let at = WHOLE;
+    const zoom = (next: typeof at) => {
+      at = next;
+      host.current!.style.transform = `translate(${at.x}px, ${at.y}px) scale(${at.zoom})`;
+    };
+    zoom(WHOLE);
+    return pinchOn(frame.current!, (was, now) => {
+      const { left, top } = lifted.current!.getBoundingClientRect();
+      const inBox = ({ x, y }: Point) => ({ x: x - left, y: y - top });
+      zoom(pinched(at, box, [inBox(was[0]), inBox(was[1])], [inBox(now[0]), inBox(now[1])]));
+    });
+  }, [box?.width, box?.height]);
+
+  useEffect(() => {
     if (!view) return;
     view.rfb.viewOnly = !control;
     if (!control) return;
     const area = frame.current!;
     const point = (at: Point) => {
-      const { left, top } = host.current!.getBoundingClientRect();
+      const { left, top } = lifted.current!.getBoundingClientRect();
       setTypingAt({ x: at.x - left, y: at.y - top });
     };
     const pressed = (e: PointerEvent) => {
@@ -156,16 +177,15 @@ export function Screen({ bot, working, offline, question, lender, beside, full, 
 
   useEffect(() => setTaking(false), [working]);
 
-  const covered = useCovered(touch && typing);
-  const shown = box ? box.height - covered : 0;
-  const lift = covered && box ? Math.min(covered, Math.max(0, typingAt.y - shown / 2)) : 0;
+  const covered = box ? Math.max(0, box.height - shown) : 0;
+  const lift = Math.min(covered, Math.max(0, typingAt.y - shown / 2));
 
   return (
-    <section aria-label={`${bot.name}'s screen`} className="flex h-full min-h-0 flex-col bg-white font-sans text-14 text-ink antialiased" style={{ paddingBottom: covered }}>
-      <header className="flex shrink-0 items-center gap-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:px-1">
-        {!beside && <IconButton icon={ArrowLeft01Icon} label="Back to chat" onClick={onClose} />}
-        <div className={cx("flex h-10 min-w-0 flex-1 items-center gap-2", beside && "pl-1.5")}>
-          <h2 className="m-0 text-14 font-medium">Screen</h2>
+    <section aria-label={`${bot.name}'s screen`} className="flex h-full min-h-0 flex-col bg-white font-sans text-14 text-ink antialiased">
+      <header className="flex shrink-0 items-center gap-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-2 max-md:px-4 max-md:pb-1.5 max-md:shadow-none">
+        {!beside && <BarButton icon={ArrowLeft01Icon} label="Back to chat" onClick={onClose} />}
+        <div className={cx("flex h-10 min-w-0 flex-1 items-center gap-2 max-md:h-14 max-md:flex-col max-md:items-start max-md:justify-center max-md:gap-0", beside && "pl-1.5")}>
+          <h2 className="m-0 text-14 font-medium max-md:text-16 max-md:leading-5 max-md:font-semibold">Screen</h2>
           {live && <p className="m-0 truncate text-13 text-ink-3">{working ? `${bot.name} is using it` : "You have control"}</p>}
         </div>
         {live && working && (
@@ -174,12 +194,11 @@ export function Screen({ bot, working, offline, question, lender, beside, full, 
           </Button>
         )}
         {control && touch && (
-          <IconButton
+          <BarButton
             icon={KeyboardIcon}
             iconSize={20}
             label="Keyboard"
             aria-pressed={typing}
-            className="size-9"
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => (typing ? keys.current!.blur() : keys.current!.focus({ preventScroll: true }))}
           />
@@ -193,8 +212,10 @@ export function Screen({ bot, working, offline, question, lender, beside, full, 
       </header>
       {live && waits && <Waits site={waits} lender={lender} onDismiss={() => setWaits(null)} />}
       {question && <Question card={question} onAnswer={onAnswer} onChat={beside ? onFull : onClose} />}
-      <div ref={frame} className={cx("relative min-h-0 flex-1 touch-pinch-zoom overflow-hidden bg-[#ecece8] select-none [-webkit-touch-callout:none]", live && !control && "cursor-default")}>
-        <div ref={host} className={cx("absolute inset-x-0 top-0 transition-[translate] duration-200", !live && "opacity-0")} style={{ height: box?.height ?? "100%", translate: `0 ${-lift}px` }} />
+      <div ref={frame} className={cx("relative min-h-0 flex-1 touch-none overflow-hidden bg-[#ecece8] select-none [-webkit-touch-callout:none]", live && !control && "cursor-default")}>
+        <div ref={lifted} className={cx("absolute inset-x-0 top-0 transition-[translate] duration-200", !live && "opacity-0")} style={{ height: box?.height ?? "100%", translate: `0 ${-lift}px` }}>
+          <div ref={host} className="h-full origin-top-left" />
+        </div>
         <textarea
           ref={keys}
           aria-label="Type on the screen"
@@ -250,25 +271,6 @@ const COMPOSED_WIDTH = 220;
 function composingAt(touch: boolean, at: Point, box: Box | null, composing: string | null): CSSProperties {
   if (touch) return composing ? { insetInline: 8, bottom: 8 } : { left: 0, top: 0, width: 1 };
   return { left: Math.max(0, Math.min(at.x, (box?.width ?? 0) - COMPOSED_WIDTH)), top: Math.max(0, Math.min(at.y, (box?.height ?? 0) - 32)), width: COMPOSED_WIDTH };
-}
-
-/** How much of the page's foot a phone's keyboard covers. */
-function useCovered(on: boolean): number {
-  const [covered, setCovered] = useState(0);
-  useEffect(() => {
-    const seen = window.visualViewport;
-    if (!on || !seen) return;
-    const measure = () => setCovered(Math.max(0, Math.round(window.innerHeight - seen.height * seen.scale - seen.offsetTop)));
-    measure();
-    seen.addEventListener("resize", measure);
-    seen.addEventListener("scroll", measure);
-    return () => {
-      seen.removeEventListener("resize", measure);
-      seen.removeEventListener("scroll", measure);
-      setCovered(0);
-    };
-  }, [on]);
-  return covered;
 }
 
 function Waits({ site, lender, onDismiss }: { site: string; lender: string | null; onDismiss: () => void }) {

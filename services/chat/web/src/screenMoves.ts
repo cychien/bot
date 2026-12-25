@@ -32,6 +32,26 @@ export interface Point {
   y: number;
 }
 
+/** How the screen lies in its box: `zoom` times as large, its corner moved by `x` and `y`. */
+export interface View extends Point {
+  zoom: number;
+}
+
+export const WHOLE: View = { zoom: 1, x: 0, y: 0 };
+const MOST_ZOOM = 5;
+
+export type Pair = readonly [Point, Point];
+
+/** The view once two fingers have moved: what lay between them stays there, and the screen still fills `box`. */
+export function pinched({ zoom, x, y }: View, box: Box, was: Pair, now: Pair): View {
+  const apart = ([a, b]: Pair) => Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+  const middle = ([a, b]: Pair) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const next = Math.min(MOST_ZOOM, Math.max(1, (zoom * apart(now)) / apart(was)));
+  const [from, to] = [middle(was), middle(now)];
+  const filling = (corner: number, side: number) => Math.min(0, Math.max(side - side * next, corner));
+  return { zoom: next, x: filling(to.x - ((from.x - x) * next) / zoom, box.width), y: filling(to.y - ((from.y - y) * next) / zoom, box.height) };
+}
+
 /** What a finger comes to, for the pointer on the screen. */
 export type Move = { do: "move" | "down" | "up"; at: Point } | { do: "wheel"; at: Point; by: number };
 
