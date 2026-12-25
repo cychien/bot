@@ -194,6 +194,12 @@ export class Repository {
     if (!removed.ok) throw new Error(removed.err);
   }
 
+  /** Gives the commits of a folder that is on no branch one, `name`. */
+  async keepHead(dir: string, name: string): Promise<void> {
+    const kept = await this.git(dir, ["branch", "--no-track", name, "HEAD"]);
+    if (!kept.ok) throw new Error(kept.err);
+  }
+
   async deleteBranch(branch: string): Promise<void> {
     await this.run("branch", "-D", branch);
   }

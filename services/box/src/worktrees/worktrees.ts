@@ -486,6 +486,7 @@ export class Worktrees {
     if (existsSync(join(w.main, ".git"))) {
       for (const file of await localFiles(this.git, w.path)) if (!existsSync(join(w.main, file))) await copyLocal(w.path, w.main, file);
     }
+    if (!branch && w.record.commits > 0) await repo.keepHead(w.path, basename(w.path));
     // Git takes no worktree with submodules away without it, however clean.
     await repo.remove(w.path, force || existsSync(join(w.path, ".gitmodules")));
     this.all.delete(w.path);

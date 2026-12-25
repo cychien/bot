@@ -483,6 +483,17 @@ describe("removing", () => {
     assert.ok(!existsSync(join(w.work, ".worktrees", "shop")));
   });
 
+  test("commits that are on no branch get one before their worktree goes", async (t) => {
+    const w = workspace(t);
+    await w.open(A, { name: "red" });
+    const folder = w.folder("red");
+    git(folder, "switch", "-q", "--detach");
+    const head = commit(folder, "red", { "page.txt": "red\n" });
+    await w.worktrees.remove(w.last()[0]!.id);
+    assert.ok(!existsSync(folder));
+    assert.equal(git(w.shop, "for-each-ref", "--format=%(refname:short)", "--points-at", head, "refs/heads"), basename(folder));
+  });
+
   test("one whose repository is gone is let go of", async (t) => {
     const w = workspace(t);
     await w.open(A, { name: "red" });

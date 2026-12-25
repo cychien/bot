@@ -138,7 +138,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       reseed: (turn) => link.sendOffer({ t: "reseed", turn }),
       stalled: () => reportStalls(),
       workspace: (session, seeded) => worktrees.note(session, seeded),
-      settled: (session) => void worktrees.settled(session),
+      settled: (session) => void track(worktrees.settled(session)),
     },
     undefined,
     undefined,
