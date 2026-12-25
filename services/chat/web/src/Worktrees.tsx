@@ -7,7 +7,7 @@ import { Icon } from "./ui/icon";
 import { Expandable, Group, List, Row, RowIcon } from "./ui/panel";
 import { deletionText, openPreview, worktreeState } from "./worktreeText";
 
-const SHOWN = 5;
+const SHOWN = 3;
 
 /** Above the composer: the branch this session makes its change on, and where anyone with the link can try it. */
 export function WorktreeLine({ worktree }: { worktree: WorktreeView }) {
@@ -51,7 +51,7 @@ export function Worktrees({ list, working, offline, onOpen, onDelete }: {
               return (
                 <Row
                   key={w.id}
-                  lead={<RowIcon icon={GitBranchIcon} />}
+                  lead={<RowIcon kind="worktree" />}
                   title={w.name}
                   detail={`${worktreeState(w, busy(w), Date.now())} · ${w.repo}`}
                   onClick={w.tab === null ? undefined : () => onOpen(w.tab!)}
@@ -61,6 +61,7 @@ export function Worktrees({ list, working, offline, onOpen, onDelete }: {
                       <IconButton
                         icon={Delete02Icon}
                         size="sm"
+                        className="not-hover:text-ink-3/60"
                         label={busy(w) ? `${w.name} is in use` : `Delete ${w.name}`}
                         disabled={offline || busy(w)}
                         onClick={() => {

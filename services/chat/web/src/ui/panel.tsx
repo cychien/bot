@@ -3,6 +3,7 @@ import { type ButtonHTMLAttributes, type ComponentType, type ReactNode, useState
 import routine from "../assets/routine.svg?inline";
 import skill from "../assets/skill.svg?inline";
 import trigger from "../assets/trigger.svg?inline";
+import worktree from "../assets/worktree.svg?inline";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
 import { isTouch } from "./media";
@@ -50,7 +51,7 @@ export function Expandable<T>({ items, limit, label, children }: { readonly item
           aria-expanded={expanded}
           aria-label={expanded ? `Show fewer ${label}` : `Show ${hidden} more ${label}`}
           onClick={() => setExpanded(!expanded)}
-          className="-mx-2 my-0 flex h-8 pointer-coarse:h-11 pointer-coarse:text-13 w-[calc(100%+--spacing(4))] cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2 text-left font-sans text-12 font-medium text-ink-3 outline-none hover:bg-canvas hover:text-ink focus-visible:shadow-focus"
+          className="-mx-2 mt-1.5 mb-0 flex h-8 pointer-coarse:h-11 pointer-coarse:text-13 w-[calc(100%+--spacing(4))] cursor-pointer items-center gap-2 rounded-md border-0 bg-transparent px-2 text-left font-sans text-12 font-medium text-ink-3 outline-none hover:bg-canvas hover:text-ink focus-visible:shadow-focus"
         >
           <span className="grid w-4 shrink-0 place-items-center">
             <Icon icon={ArrowDown01Icon} size={14} className={cx(expanded && "rotate-180")} />
@@ -69,7 +70,7 @@ export function List({ children }: { readonly children: ReactNode }) {
 
 export const ROW_PADDING = "px-3 py-2 pointer-coarse:px-4 pointer-coarse:py-2.5";
 
-const PEBBLES = { routine, trigger, skill };
+const PEBBLES = { routine, trigger, skill, worktree };
 
 type RowIconProps = { kind: keyof typeof PEBBLES | "ability"; image?: string } | { icon: IconData } | { logo: ComponentType<{ size: number }> };
 
