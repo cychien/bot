@@ -8,6 +8,7 @@ import { marker, pullMode, type PullMode } from "../pull-mode.ts";
 import { entryUrl, type PreviewRuntime } from "../../../services/box/src/preview/runtime.ts";
 import { previewApp, spritePreview } from "./preview.ts";
 import { pagePath } from "../../../services/box/src/preview/app.ts";
+import { linkedGitDir } from "../../../services/box/src/worktrees/record.ts";
 
 type Review = "all" | "visible" | "none";
 interface Options {
@@ -96,6 +97,7 @@ export async function publish(options: Options, setting: Review, runtime: () => 
   const { default_branch: defaultBranch } = await gateway<{ default_branch: string }>(api);
   const branch = git("branch", "--show-current");
   if (!branch || branch === defaultBranch || git("status", "--porcelain")) throw new Error("Publish committed work from a clean topic branch.");
+  if (!linkedGitDir(repoDir)) throw new Error(`${repoDir} is the repository's shared folder. Call chat.open_worktree with this repo and continue "${branch}", then publish from the folder it returns.`);
   const head = git("rev-parse", "HEAD");
   const source = { kind: "commit" as const, repoDir, head };
   const open = (name: string) => gateway<Pull[]>(`${api}/pulls?${new URLSearchParams({ state: "open", head: `${repo.split("/")[0]}:${name}` })}`);
@@ -144,6 +146,7 @@ export async function publish(options: Options, setting: Review, runtime: () => 
     }
   }
   git("push", remote, `${head}:refs/heads/${branch}`);
+  git("update-ref", `refs/remotes/origin/${branch}`, head);
   const pull = existing
     ? await gateway<Pull>(`${api}/pulls/${existing.number}`, "PATCH", { title, body: request.body })
     : await gateway<Pull>(`${api}/pulls`, "POST", { base, head: branch, title, body: request.body });

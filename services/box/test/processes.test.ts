@@ -1,8 +1,12 @@
 // What runs on the machine, read from Linux as it writes it.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
-import { type Program, programFiles, programOf, restartable } from "../src/processes.ts";
+import { endProgramsIn, type Program, programFiles, programOf, restartable } from "../src/processes.ts";
 
 describe("a restart of the machine", () => {
   const system: Program[] = [{ pid: 1, parent: 0, user: 0, startedAt: 54 }, { pid: 29, parent: 1, user: 997, startedAt: 124 }];
@@ -39,4 +43,20 @@ test("a program is told from the kernel's threads and from one that has ended, w
 
 test("the files of the programs that run are told once each", { skip: !existsSync("/proc/self/exe") }, async () => {
   assert.equal((await programFiles()).filter((file) => file === process.execPath).length, 1);
+});
+
+test("the programs of a folder end, one that ignores the request too, and those of a folder named alike go on", { skip: !existsSync("/proc/self/cwd") }, async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "programs-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const run = async (folder: string, script: string) => {
+    mkdirSync(join(root, folder), { recursive: true });
+    const child = spawn("bash", ["-c", `${script} echo up; while :; do sleep 0.05; done`], { cwd: join(root, folder), stdio: ["ignore", "pipe", "ignore"] });
+    t.after(() => child.kill("SIGKILL"));
+    await once(child.stdout, "data");
+    return child;
+  };
+  const [server, deaf, other] = await Promise.all([run("fix/apps/web", ""), run("fix", "trap '' TERM;"), run("fix-2", "")]);
+  await endProgramsIn(join(root, "fix"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual([server, deaf, other].map((child) => child.signalCode), ["SIGTERM", "SIGKILL", null]);
 });

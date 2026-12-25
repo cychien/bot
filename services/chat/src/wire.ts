@@ -171,7 +171,10 @@ export type DeskFrame =
    * change, only to a box with the `companion` cap. */
   | { t: "companion"; lends: Lent[]; here: Lent[] }
   /** The answer to the box's `companion`: the Companion to dial, or null when no computer that lends it is there. */
-  | { t: "companion-link"; wants: Lent; ticket: string | null };
+  | { t: "companion-link"; wants: Lent; ticket: string | null }
+  /** The owner deletes a worktree, with what is only in it. Sent only to a box with the `worktrees` cap, and again after
+   * each hello until `worktrees` answers. */
+  | { t: "worktree-remove"; id: string };
 
 /** What an owner can lend their bots from the computer in front of them: its internet connection, and a Chrome for each
  * bot that runs there. */
@@ -346,6 +349,27 @@ export interface SetupReport {
   rows: SetupRow[];
 }
 
+/** A folder with one change to a repository (a git worktree), as its box sees it. */
+export interface WorktreeReport {
+  id: string;
+  /** The repository's shared folder, from the workspace. */
+  repo: string;
+  /** Its own folder's name. */
+  name: string;
+  /** Null while no branch is checked out in it. */
+  branch: string | null;
+  /** The conversation that has it, which is the last that asked for it. */
+  session: SessionId;
+  usedAt: number;
+  /** The files that are only in it, and the commits that only its branch has. */
+  changes: number;
+  commits: number;
+  /** The draft of it that anyone with the link can open, and since when. */
+  preview: { url: string; at: number } | null;
+}
+
+export const WORKTREES_LIMIT = 100;
+
 export type BoxFrame =
   /** First frame on every connection. `project` is the bot this Sprite runs (its id in the client),
    * `sprite` the Sprite this box runs on, and `url` its own HTTP URL, refused unless it is the doorbell the Desk
@@ -423,6 +447,8 @@ export type BoxFrame =
    * says how in the box's own words, and `output` is the end of what it printed, its errors last. */
   | { t: "checked"; id: string; output: string; state: string; error?: undefined }
   | { t: "checked"; id: string; output: string; error: string }
+  /** Not durable: every worktree on this machine, sent on each change, on every link open and after a removal. */
+  | { t: "worktrees"; list: WorktreeReport[] }
   /** A setup step only the bot can do: open a tab titled `title` and run `text` there as a turn. */
   | { t: "setup-turn"; ability: string; step: string; target: string | null; title: string; text: string };
 
@@ -607,6 +633,19 @@ function setupReport(value: unknown): SetupReport | null {
     rows.push({ step: row.step, target: row.target as string | null, state: row.state as StepState, detail: row.detail === null ? null : cut(row.detail as string, SETUP_DETAIL_LIMIT) });
   }
   return { at: r.at, targets, rows };
+}
+
+function worktree(value: unknown): WorktreeReport | null {
+  const w = object(value);
+  const named = (name: unknown): name is string => typeof name === "string" && name !== "";
+  if (!w || !id(w.id) || !named(w.repo) || !named(w.name) || !(w.branch === null || named(w.branch)) || !id(w.session) || !finite(w.usedAt) || !count(w.changes) || !count(w.commits)) return null;
+  const draft = object(w.preview);
+  const open = draft !== null && typeof draft.url === "string" && URL.canParse(draft.url) && new URL(draft.url).protocol === "https:" && finite(draft.at);
+  if (w.preview !== null && !open) return null;
+  return {
+    id: w.id, repo: cut(w.repo, SUMMARY_LIMIT), name: cut(w.name, SUMMARY_LIMIT), branch: w.branch === null ? null : cut(w.branch, SUMMARY_LIMIT), session: w.session,
+    usedAt: w.usedAt, changes: w.changes, commits: w.commits, preview: open ? { url: draft.url as string, at: draft.at as number } : null,
+  };
 }
 
 function id(value: unknown): value is string {
@@ -841,6 +880,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       return id(f.id) && typeof f.path === "string" && f.path !== "" && f.path.length <= PATH_LIMIT ? { t: "file", id: f.id, path: f.path } : null;
     case "setup":
       return abilityId(f.ability) && (f.target === null || target(f.target)) && typeof f.run === "boolean" ? { t: "setup", ability: f.ability, target: f.target, run: f.run } : null;
+    case "worktree-remove":
+      return id(f.id) ? { t: "worktree-remove", id: f.id } : null;
     case "check":
       if (!id(f.id) || typeof f.script !== "string" || f.script === "" || typeof f.state !== "string" || !(f.event === undefined || typeof f.event === "string")) return null;
       return { t: "check", id: f.id, script: f.script, state: f.state, ...(f.event === undefined ? {} : { event: f.event }), ...(typeof f.timezone === "string" ? { timezone: f.timezone } : {}) };
@@ -887,7 +928,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "worktrees") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),
@@ -993,6 +1034,10 @@ export function parseBoxFrame(data: string): BoxFrame | null {
       if (!count(f.seq) || !id(f.id) || typeof f.pr !== "string" || !PR.test(f.pr) || typeof f.text !== "string" || f.text === "") return null;
       if (f.session !== undefined && !id(f.session)) return null;
       return { t: "landed", seq: f.seq, id: f.id, pr: f.pr, text: cut(f.text, TEXT_LIMIT), ...(f.session === undefined ? {} : { session: f.session }) };
+    case "worktrees": {
+      const list = Array.isArray(f.list) ? f.list.slice(0, WORKTREES_LIMIT).map(worktree) : null;
+      return list?.every((w) => w !== null) ? { t: "worktrees", list } : null;
+    }
     case "setup": {
       const report = setupReport(f.report);
       return abilityId(f.ability) && report ? { t: "setup", ability: f.ability, report } : null;

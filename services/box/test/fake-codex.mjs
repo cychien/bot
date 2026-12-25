@@ -10,13 +10,14 @@
 // "long:<ms>" runs one command, which an interrupt leaves running, "both:<ms>" that and a tool, "answer first" says a
 // long answer before it works, "team" starts an agent that talks, runs a command and outlives the turn, "new work"
 // reports an item nobody has heard of, "stream:<n>" streams n words 30 ms apart, "model?" says the model and effort of
-// the turn, "last words?" says the last message put into the thread's history, "deaf" never ends and ignores an
-// interrupt; anything else is echoed. Like the real one, it accepts a steer at once, says that it read it once it did,
+// the turn, "last words?" says the last message put into the thread's history, "worktree:<args>" says what the box's
+// open_worktree answers, "deaf" never ends and ignores an interrupt; anything else is echoed. Like the real one, it accepts a steer at once, says that it read it once it did,
 // and an interrupt makes it forget the steers it had not read and the message it was writing.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { callChat } from "./fake-chat.mjs";
 
 const state = process.env.FAKE_CODEX_STATE;
 appendFileSync(
@@ -147,6 +148,10 @@ async function run(turnId, content, clientId, model, effort) {
     if (info.error?.code !== -32601) return done("failed", { message: "Expected the chat host to decline the request" });
     if (text.endsWith("blocked")) return done("completed");
     if (text.endsWith("failed")) return done("failed", { message: "Job cancelled upstream" });
+  }
+  if (text.startsWith("worktree:")) {
+    const url = JSON.parse(process.argv.find((arg) => arg.startsWith("mcp_servers.chat.url=")).split("=").slice(1).join("="));
+    text = await callChat({ url, authorization: `Bearer ${process.env.BOX_CHAT_SECRET}` }, "open_worktree", JSON.parse(text.slice(9)));
   }
   if (text === "tool" || text.startsWith("bg:")) {
     const id = text === "tool" ? "c1" : "c2";

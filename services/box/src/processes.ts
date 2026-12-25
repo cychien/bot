@@ -1,5 +1,6 @@
 // The programs that run on this machine, as Linux tells of them. Elsewhere there are none to be seen.
 import { readFile, readdir, readlink, stat } from "node:fs/promises";
+import { setTimeout } from "node:timers/promises";
 
 const KERNEL_THREAD = 0x200000;
 
@@ -47,6 +48,28 @@ export function restartable(all: readonly Program[], box: number, harnesses: rea
 const sharedFiles = async () => (await readdir("/dev/shm").catch(() => [])).length;
 
 export const mayRestart = async (harnesses: readonly number[]) => (await sharedFiles()) === 0 && restartable(await running(), process.pid, harnesses);
+
+const ENDS_WITHIN_MS = 3_000;
+
+/** Ends the programs that run in `folder`, the hard way for one that does not end when asked. */
+export async function endProgramsIn(folder: string): Promise<void> {
+  const inside = async () => {
+    const found = await Promise.all((await pids()).map(async (pid) => {
+      const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => "");
+      return cwd === folder || cwd.startsWith(`${folder}/`) ? [Number(pid)] : [];
+    }));
+    return found.flat();
+  };
+  const send = (signal: NodeJS.Signals, to: number[]) => to.forEach((pid) => {
+    try {
+      process.kill(pid, signal);
+    } catch {}
+  });
+  send("SIGTERM", await inside());
+  const until = Date.now() + ENDS_WITHIN_MS;
+  while ((await inside()).length && Date.now() < until) await setTimeout(100);
+  send("SIGKILL", await inside());
+}
 
 /** The files of the programs that run. */
 export async function programFiles(): Promise<string[]> {

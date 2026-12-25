@@ -1,6 +1,7 @@
 // The daemon end to end on this machine: the real journal, supervisor, link, and doorbell, against a fake Desk and a
 // fake `claude` that keeps transcripts and session locks the way the real one does.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -13,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, test, type TestContext } from "node:test";
 import { WebSocket, WebSocketServer } from "ws";
 import { catalog, installOf } from "../../chat/src/abilities.ts";
-import type { BoxFrame, Step } from "../../chat/src/wire.ts";
+import type { BoxFrame, Handoff, Step } from "../../chat/src/wire.ts";
 import type { Emit } from "../src/claude.ts";
 import type { BoxConfig } from "../src/config.ts";
 import { Journal } from "../src/journal.ts";
@@ -122,7 +123,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze", "worktrees"], harnesses: ["claude", "codex"] });
   });
 
   test("a reconnect says which settings it runs", async () => {
@@ -1198,6 +1199,46 @@ describe("box against a fake Desk", () => {
     assert.deepEqual(asked.map(({ seq: _seq, ...f }) => f), [{ t: "ask", turn: "tg:1:16", question: "Ship it now?", options: ["Yes", "No"], multi: false }]);
     const commands = desk.frames.filter((f) => f.t === "commands");
     assert.deepEqual(commands, [{ t: "commands", commands: [{ name: "compact", description: "Summarize the conversation so far to free up context" }, { name: "seo-data", description: "Search data for SEO." }] }]);
+  });
+
+  test("a conversation on each harness changes the same repository at once, each in a worktree of its own", async () => {
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" }).trim();
+    const shop = join(realpathSync(root), "project", "shop");
+    const folder = (name: string) => join(realpathSync(root), "project", ".worktrees", "shop", name);
+    mkdirSync(shop);
+    git(shop, "init", "-q", "-b", "main");
+    git(shop, "commit", "-q", "--allow-empty", "-m", "first");
+    await boot();
+    await desk.until("hello", () => desk.connected && desk.frames.length > 0);
+    const held = () => desk.frames.findLast((f) => f.t === "worktrees")!.list;
+    const run = async (turn: string, id: string, harness: "claude" | "codex", text: string, handoff?: Handoff) => {
+      desk.send({ t: "turn", turn, session: { id, fresh: true, harness }, text, ...(handoff ? { handoff } : {}) });
+      await desk.until(turn, () => desk.finished(turn) !== undefined);
+      return reply(turn);
+    };
+    const [red, blue] = await Promise.all([
+      run("w1", S1, "claude", 'worktree:{"repo":"shop","name":"red"}'),
+      run("w2", S2, "codex", 'worktree:{"repo":"shop","name":"blue"}'),
+    ]);
+    assert.ok(red.includes(`Make this change in ${folder("red")}, on red, a new branch from main`), red);
+    assert.ok(blue.includes(`Make this change in ${folder("blue")}, on blue, a new branch from main`), blue);
+    await desk.until("both worktrees", () => held().length === 2);
+    assert.deepEqual(new Map(held().map((w) => [w.name, w.session])), new Map([["red", S1], ["blue", S2]]));
+
+    writeFileSync(join(folder("red"), "page.txt"), "red");
+    git(folder("red"), "add", "-A");
+    git(folder("red"), "commit", "-qm", "red");
+    assert.match(await run("w3", S2, "codex", 'worktree:{"repo":"shop","continue":"red"}'), /on red, as another chat left it/);
+    await desk.until("the commit", () => held().some((w) => w.name === "red" && w.commits === 1 && w.session === S2));
+    assert.ok((await run("w4", S1, "claude", "and the header")).startsWith(`echo: The state of the workspace, from Bucky. The current request follows it.\nAnother chat went on with ${folder("red")}.`));
+    const moved = await run("w5", S2, "claude", "go on", { kind: "seed", omitted: 0, messages: [{ role: "owner", text: "make it red", at: 1, via: null }] });
+    assert.ok(moved.includes(`This chat makes its change on red in ${folder("red")}.`), moved);
+
+    desk.send({ t: "worktree-remove", id: held().find((w) => w.name === "blue")!.id });
+    await desk.until("the removal", () => held().length === 1);
+    assert.deepEqual([existsSync(folder("blue")), existsSync(folder("red"))], [false, true]);
+    assert.equal(git(shop, "status", "--porcelain"), "");
+    assert.equal(git(shop, "branch", "--format=%(refname:short)"), "main\nred");
   });
 
   test("a linked Desk warms a session once without sending any prompt", async () => {

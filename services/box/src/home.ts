@@ -66,6 +66,11 @@ ${instructions.replaceAll("</bucky-settings>", "</ bucky-settings>")}
   return [{ type: "text", text }, ...owner];
 }
 
+export function withWorkspace(content: string | UserBlock[], state: string): UserBlock[] {
+  const owner: UserBlock[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
+  return [{ type: "text", text: `The state of the workspace, from Bucky. The current request follows it.\n${state}` }, ...owner];
+}
+
 function instructionsFor(home: BotHome, bucky: boolean): string {
   const instructions = sessionInstructions(home);
   if (!bucky) return instructions;

@@ -334,11 +334,16 @@ describe("working previews", () => {
     const world = new World();
     world.testValues.set(draft, { PRIVATE: "repository-value" });
     const runtime = world.runtime();
-    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft };
+    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft, page: "/settings" };
     const first = await runtime.up(request);
     assert.ok("targets" in first);
     assert.deepEqual(first.targets.map(t => [t.service, t.public, t.waiting]), [[service, true, ["PRIVATE"]]]);
+    const kept = () => [world.state.read(service)!.url, world.state.read(service)!.folder];
+    assert.deepEqual(kept(), [`${first.url}settings`, repoDir]);
+    await runtime.up({ ...request, page: "/demo?next=/prices" });
+    assert.deepEqual(kept(), [`${first.url}demo?next=/prices`, repoDir]);
     await runtime.up({ repoDir, source: request.source, pr: 7, only: "web", slug: "owner/site" });
+    assert.equal(world.state.list().find(({ state }) => state.pr === 7)?.state.folder, undefined);
     world.broken.add(B);
     const next = { ...request, source: world.source(B, text) };
     assert.ok("failed" in await runtime.up(next));
@@ -376,7 +381,7 @@ describe("working previews", () => {
   test("stop and uninstall affect only the intended drafts and cannot create private or misnamed links", async () => {
     const world = new World();
     const runtime = world.runtime();
-    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft };
+    const request = { repoDir, source: world.source(A, text), pr: null, only: "web", draft, page: "/" };
     assert.ok("failed" in await world.runtime(null).up(request));
     assert.ok("failed" in await runtime.up({ ...request, draft: "site-pr-7" }));
     await assert.rejects(runtime.up({ ...request, checkLink: async () => { throw new Error("unreachable"); } }), /unreachable/);
