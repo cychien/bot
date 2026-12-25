@@ -413,17 +413,40 @@ describe("the pull request of that work", () => {
     expect((await cards()).map((c) => c.outcome)).toEqual(["Merged"]);
   });
 
-  it("leaves the news to the turn that asked while that still runs", async () => {
+  it("keeps the news of a merge until the turn that asked has said its last word, and tells it once", async () => {
     await connect();
     const asked = await say("/auto make the hero blue");
     await begin(asked);
     await bucky(asked, "show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: HEAD } });
     await tick(LONG_WORK_MS);
-    await news({ type: "merged", unattended: asked });
-    await end(asked, "It is live.");
-    await tick(LONG_WORK_MS);
-    expect(await pushed()).toEqual(["Finished: It is live."]);
+    expect(await news({ type: "merged", unattended: asked })).toBe("busy");
+    expect((await cards()).map((c) => c.outcome)).toEqual(["Merged"]);
     expect(await notes()).toEqual([]);
+    await end(asked, "It merges once the checks pass.");
+    await tick(LONG_WORK_MS);
+    expect(await pushed()).toEqual([]);
+
+    expect(await news({ type: "merged", unattended: asked })).toBe(true);
+    await tick(LONG_WORK_MS);
+    expect(await pushed()).toEqual(["Finished: cychien/brew-site#12 merged"]);
+    expect((await rows("SELECT text FROM chat_messages WHERE role != 'card' ORDER BY id")).map((r) => r.text)).toEqual([
+      "/auto make the hero blue", "It merges once the checks pass.", "cychien/brew-site#12 merged",
+    ]);
+  });
+
+  it("keeps the news of a merge until a repair has said its last word, but not for work that has yet to start", async () => {
+    const asked = await published();
+    await news(repair("one", { unattended: asked }));
+    const id = String((await repairs())[0]!.id);
+    await begin(id);
+    expect(await news({ type: "merged", unattended: asked })).toBe("busy");
+    await end(id, "The test waits for the image now.");
+    expect(await news({ type: "merged", unattended: asked })).toBe(true);
+    expect((await inSide()).slice(-2).map((m) => m.text)).toEqual(["The test waits for the image now.", "cychien/brew-site#12 merged"]);
+
+    const next = await run("/auto make the footer blue", "side");
+    await rows("UPDATE turns SET state = 'queued' WHERE id = ?", next);
+    expect(await news({ type: "merged", number: 13, unattended: next })).toBe(true);
   });
 
   it("tells the owner where they asked what it waits for, each reason once a commit", async () => {
