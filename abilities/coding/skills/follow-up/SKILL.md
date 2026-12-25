@@ -2,6 +2,8 @@
 
 Read the live PR, checks and recent reviews with the [GitHub helper](../setup/SKILL.md). Work only on this bot's open, non-draft PR at the requested commit. Stop on a different head, a hold label, or a decision that belongs to the owner. When the owner left the PR to you with `/auto`, such a decision is yours as the [guide for that](../auto/SKILL.md) says.
 
+Under `/auto` the work is done once the PR has merged, so a red check is never the intended result. Where the request itself asks for what a required check refuses, change that part to the nearest thing that passes. End the turn with a push that can turn it green or, when only the owner can make that possible, with one `notify_user` that says what you need.
+
 - List the checks, then read the end of each step that failed in a run, whose id is in the check's link. `--log` in place of `--log-failed` prints everything.
 
   ```sh

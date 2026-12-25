@@ -257,10 +257,10 @@ describe("the pull request of that work", () => {
   const repairs = () => rows("SELECT t.id, t.text, t.unattended, s.tab FROM turns t JOIN sessions s ON s.id = t.session WHERE t.id GLOB 'e:*:coding:*' ORDER BY t.rowid");
 
   /** The owner leaves a change to the bot in a side conversation, which publishes it. */
-  async function published(ms = 0): Promise<string> {
+  async function published(ms = 0, request = "/auto make the hero blue"): Promise<string> {
     await connect();
     await phone.send({ t: "tab", op: "open", bot: BOT, tab: "side" });
-    const turn = await say("/auto make the hero blue", "side");
+    const turn = await say(request, "side");
     await begin(turn);
     await bucky(turn, "show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: HEAD } });
     if (ms) await tick(ms);
@@ -273,7 +273,7 @@ describe("the pull request of that work", () => {
     expect(await news(repair("one", { unattended: asked }))).toBe(true);
     const [first] = await repairs();
     expect(first).toMatchObject({ unattended: asked });
-    expect(first!.text).toMatch(/left this PR to you with \/auto/);
+    expect(first!.text).toMatch(/left this PR to you with \/auto and counts on it to merge/);
     expect(first!.text).not.toMatch(/last repair/);
     expect(frame(String(first!.id)).unattended).toBe(true);
 
@@ -300,6 +300,34 @@ describe("the pull request of that work", () => {
     const plain = (await repairs())[2]!;
     expect(plain.unattended).toBeNull();
     expect(plain.text).not.toMatch(/\/auto|last repair/);
+  });
+
+  it.each([
+    ["the owner left to the bot", "/auto 把首圖改成藍色，不要動文案"],
+    ["the owner reviews", "把首圖改成藍色，不要動文案"],
+  ])("starts the repair of work %s from what they said where they asked", async (_, request) => {
+    const asked = await published(0, request);
+    await phone.send({ t: "tab", op: "open", bot: BOT, tab: "other" });
+    await run("read the logs", "other");
+    const unattended = request.startsWith("/auto") ? { unattended: asked } : {};
+    await news(repair("one", unattended));
+    const [first] = await repairs();
+    const { handoff } = frame(String(first!.id));
+    expect(handoff).toMatchObject({ kind: "seed", beside: true });
+    expect(handoff!.messages.map((m) => [m.role, m.text.replace(/^\[.*?\] /, "")])).toEqual([["owner", request], ["bot", "Done."]]);
+    await begin(String(first!.id));
+    expect((await bucky(String(first!.id), "read_conversation", {})).text).toContain("不要動文案");
+    await end(String(first!.id));
+
+    await news(repair("two", unattended));
+    expect(frame(String((await repairs())[1]!.id)).handoff).toBeUndefined();
+  });
+
+  it("starts a repair with nothing to go by once the owner deleted the conversation that asked", async () => {
+    const asked = await published();
+    await phone.send({ t: "tab", op: "delete", bot: BOT, tab: "side" });
+    expect(await news(repair("one", { unattended: asked }))).toBe(true);
+    expect(frame(String((await repairs())[0]!.id)).handoff).toBeUndefined();
   });
 
   it.each([

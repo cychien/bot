@@ -1104,6 +1104,33 @@ describe("Coding auto-merge", () => {
       expect(notices).toEqual([expect.objectContaining({ type: "repair", unattended: "c:owner-2" })]);
     });
 
+    it("stops asking about a commit that three repairs left as it was, and starts over with a new one or new feedback", async () => {
+      const { publish } = await setup();
+      asks = { s1: unattended };
+      let sha = head;
+      codingApi = (c) => {
+        if (c.url.endsWith("/status")) return Response.json({ state: "failure" });
+        if (c.url.endsWith("/pulls/12")) return Response.json({ ...live(), head: { ...live().head, sha } });
+        return undefined;
+      };
+      const looks = async (times: number) => {
+        notices = [];
+        for (let i = 0; i < times; i++) {
+          clock += 600_000;
+          await run();
+        }
+        return reasons();
+      };
+      const spent = ["repair", "repair", "repair", "failed CI after 3 repairs that changed nothing"];
+      await publish({ session: "s1" });
+      expect(await looks(6)).toEqual(spent);
+      sha = "b".repeat(40);
+      await publish({ head: sha, session: "s1" });
+      expect(await looks(6)).toEqual(spent);
+      await deliver("pull_request_review", { action: "submitted", review: { state: "changes_requested", commit_id: sha } });
+      expect(await looks(1)).toEqual(["repair"]);
+    });
+
     it("tells the owner once why one waits for their approval all the same", async () => {
       const { publish } = await setup();
       asks = { s1: unattended };
