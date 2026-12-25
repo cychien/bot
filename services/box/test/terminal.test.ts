@@ -1,7 +1,7 @@
 // The terminal view on the box: the transcript readers against lines shaped like the real ones, and Terminals with a
 // real PTY, a real journal, and a WebSocket server standing in for the Terminal the Desk opened.
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { WebSocketServer, type WebSocket as ServerSocket } from "ws";
 import { type BackfillMessage, type BoxFrame, type HarnessId, TERMINAL_REDRAW } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "../src/config.ts";
 import type { Harness } from "../src/harness/harness.ts";
+import { harnesses } from "../src/harness/index.ts";
 import { claudeMessages, claudeModel, claudeProjectDir, codexMessages, codexModel, saidSince } from "../src/harness/transcripts.ts";
 import { Journal } from "../src/journal.ts";
 import type { Backfill } from "../src/link.ts";
@@ -58,6 +59,27 @@ describe("reading a harness's transcript", () => {
       { id: "a4", role: "bot", text: "Udon.", at: Date.parse(at(10)) },
     ]);
     assert.equal(claudeProjectDir("/home/sprite/.claude", "/home/sprite/.work/brew"), "/home/sprite/.claude/projects/-home-sprite--work-brew");
+  });
+
+  test("Claude Code's follows the session: its own worktree tool moves the file to another folder, and leaving moves it back", () => {
+    const home = mkdtempSync(join(tmpdir(), "claude-home-"));
+    try {
+      const claude = harnesses({ project: { name: "brew", dir: "/home/sprite/work" }, claude: "claude", codex: "codex" } as BoxConfig, undefined, undefined, { HOME: home }).get("claude")!;
+      const write = (cwd: string, text: string, when: number) => {
+        const dir = claudeProjectDir(join(home, ".claude"), cwd);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, `${S1}.jsonl`), JSON.stringify({ type: "user", uuid: "u1", parentUuid: null, timestamp: at(1), message: { role: "user", content: text } }));
+        utimesSync(join(dir, `${S1}.jsonl`), when, when);
+      };
+      const said = () => claude.transcript(S1).map((m) => m.text);
+      assert.deepEqual(said(), []);
+      write("/home/sprite/work/shop/.claude/worktrees/spring-sale", "said in the worktree", 100);
+      assert.deepEqual(said(), ["said in the worktree"]);
+      write("/home/sprite/work", "said after it came back", 200);
+      assert.deepEqual(said(), ["said after it came back"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test("a Codex rollout: its user and assistant messages, without the instructions and environment Codex adds", () => {
