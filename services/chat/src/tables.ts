@@ -1,5 +1,5 @@
 import { createMessageSearch } from "./messageSearch";
-import { IN_INBOX, NEEDS_OWNER } from "./clientwire";
+import { NEEDS_OWNER } from "./clientwire";
 import { SESSION_INDEXES } from "./sessions";
 
 const SCHEMA = [
@@ -127,7 +127,7 @@ const COLUMNS = [
 ] as const;
 
 const INDEXES = [
-  `CREATE INDEX IF NOT EXISTS chat_messages_listed ON chat_messages (id) WHERE ${IN_INBOX}`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_inbox_by_id ON chat_messages (id) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_inbox_turn ON chat_messages (turn) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_unread ON chat_messages (bot) WHERE inbox IS NOT NULL AND inbox_read = 0`,
   `CREATE INDEX IF NOT EXISTS chat_messages_connection ON chat_messages (bot, inbox_ref) WHERE inbox = 'connection'`,
@@ -145,9 +145,9 @@ function counts(sql: SqlStorage) {
   ));
 }
 
-/** An Inbox that listed everything ever sent to it becomes one of what the owner has yet to see or resolve. What they
- * saw under the old rules is over. */
-function emptySeen(sql: SqlStorage) {
+/** An Inbox whose warnings needed the owner until they were read becomes one where only what blocks a bot does, until it
+ * is resolved. What they saw under the old rules is over. */
+function sortNeeds(sql: SqlStorage) {
   sql.exec(`UPDATE chat_messages SET inbox_read = 1
     WHERE inbox IS NOT NULL AND inbox_read = 0 AND id <= (SELECT seen FROM tabs WHERE tabs.id = chat_messages.tab)`);
   sql.exec("UPDATE chat_messages SET inbox = NULL WHERE inbox = 'native' AND inbox_read = 1");
@@ -155,7 +155,6 @@ function emptySeen(sql: SqlStorage) {
     OR (EXISTS (SELECT 1 FROM turns WHERE turns.id = m.turn AND turns.unattended IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM chat_messages said WHERE said.tab = m.tab AND said.role = 'owner' AND said.id > m.id)))`);
   sql.exec("DROP INDEX chat_messages_needs");
-  sql.exec("DROP INDEX IF EXISTS chat_messages_inbox_by_id");
 }
 
 /** Brings a Desk up to this schema on every start, so a table or column added here reaches objects made before it.
@@ -171,7 +170,8 @@ export function migrateDesk(sql: SqlStorage) {
   sql.exec(`UPDATE projects SET position = named.at FROM (SELECT name, row_number() OVER (ORDER BY name) AS at FROM projects) AS named
     WHERE projects.name = named.name AND NOT EXISTS (SELECT 1 FROM projects WHERE position IS NOT NULL)`);
   sql.exec("DROP INDEX IF EXISTS chat_messages_inbox");
-  if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_messages_needs'").toArray().length) emptySeen(sql);
+  if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_messages_needs'").toArray().length) sortNeeds(sql);
+  sql.exec("DROP INDEX IF EXISTS chat_messages_listed");
   for (const statement of INDEXES) sql.exec(statement);
   createMessageSearch(sql);
   if (!before) return;

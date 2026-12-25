@@ -329,14 +329,14 @@ Owner 需確認網域屬於服務供應商，並提供限縮權限的 key。Gate
 
 ## Inbox 與執行完成時的通知
 
-Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 中 owner 還沒看過的內容，以及卡住 bot、等 owner 解決的事，按時間由新到舊排列。每筆顯示來源 bot。
+Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 送來的結果和通知，以及卡住 bot、等 owner 解決的事，按時間由新到舊排列。邏輯和 email 的收件匣相同。每筆顯示來源 bot。
 
-- **看過就離開** 在任一裝置打開那段對話，或在 Inbox 點開該筆，它就從所有裝置的 Inbox 消失。結果送達時 owner 正在看那段對話，就不會進 Inbox。「Mark all as read」清掉所有 bot 還沒看過的項目。
-- **Needs you 留到解決為止** 看過也不會消失。
+- **看過只是變成已讀** 在任一裝置打開那段對話，或在 Inbox 點開該筆，所有裝置上的綠點都會消失，項目留在原處。「Mark all as read」把所有 bot 的項目標為已讀，不移除任何一筆。通知送達時 owner 正在看那段對話，就直接是已讀。直接交辦的回覆如果 owner 當場就看到，不進 Inbox。
+- **Needs you 解決後離開** 看過仍留著桃紅點，解決後從 All 和 Needs you 一起消失，目標是清到零。
 
 Routine 和 Trigger 在背景跑完會自動關閉 session，執行紀錄可從 Bot info 的 Run history 開啟。屬於某段對話的 routine 把結果貼回那裡，Inbox 的項目也定位到那則訊息。如果 owner 在這次執行期間加入或開啟新對話、正在使用 terminal，或還有其他 turn 執行中，就保留 session。過去的追問不影響下一次執行。
 
-用「Send results to Inbox」或 automation 的 `body.inbox` 控制一般成功結果的投遞。無提醒條件的 Routine 預設開啟，Trigger 和設有提醒條件的 Routine 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會定位到原 session 的該則訊息，該筆同時離開 Inbox。沿用同一 session 的多次執行各有一筆結果，打開該 session 就全部算看過。
+用「Send results to Inbox」或 automation 的 `body.inbox` 控制一般成功結果的投遞。無提醒條件的 Routine 預設開啟，Trigger 和設有提醒條件的 Routine 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會定位到原 session 的該則訊息，該筆同時變成已讀。沿用同一 session 的多次執行各有一筆結果，打開該 session 就全部算看過。
 
 Needs you 只列沒有 owner 就無法繼續的事，每種各有解除的時機。
 
@@ -351,13 +351,13 @@ Needs you 只列沒有 owner 就無法繼續的事，每種各有解除的時機
 
 除了第一列，其他項目沒有卡片可以關閉，所以 Inbox 上有「Dismiss」，只移除該筆，不會讓 bot 動作。
 
-執行失敗、一般的 `notify_user`、連不到 bot、Slack 回覆沒送出、公開預覽已關閉等通知不列入 Needs you，看過就離開。失敗的項目以紅色圖示標示。以上都不受 `body.inbox` 影響。
+執行失敗、一般的 `notify_user`、連不到 bot、Slack 回覆沒送出、公開預覽已關閉等通知不列入 Needs you，看過就變成已讀。失敗的項目以紅色圖示標示。以上都不受 `body.inbox` 影響。
 
 Sidebar、session tab、History 和 Inbox 共用三種提示顏色。
 
 - 桃紅色表示 Needs you。Sidebar 的 bot 會寫出原因。Inbox 的數字只計算這些項目。
 - 黃色表示工作中。
-- 綠色表示有新內容可看。沒有 Needs you 時，Inbox 有任何還沒看過的項目就顯示綠點。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。貼回對話的 routine 結果同時算那段對話的未讀回覆。
+- 綠色表示有新內容可看。沒有 Needs you 時，Inbox 有任何未讀的項目就顯示綠點。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。貼回對話的 routine 結果同時算那段對話的未讀回覆。
 
 點有綠點的 bot 會定位到最新的未讀回覆。開啟後只清除該 session 的未讀，還有其他未讀回覆時綠點會保留。如果同一個 bot 也有 Needs you，點頭像或綠點開未讀，點名稱或桃紅色說明開待辦。工作中收到新回覆時，頭像顯示綠點，文字繼續顯示工作狀態。沒有待辦或未讀時，點 bot 回到上次的位置。
 

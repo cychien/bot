@@ -138,10 +138,10 @@ describe("a file whose machine sleeps", () => {
   async function sleep(files?: string[]): Promise<void> {
     await box.send({ t: "busy", why: [] });
     await rows("UPDATE projects SET generation = 1");
+    const rests = () => box.received.filter((f) => f.t === "rest").length;
+    const before = rests();
     const answer = runInDurableObject(desk(env), (instance: Desk) => instance.confirmIdle("brew-site", 1));
-    const asked = box.received.filter((f) => f.t === "rest").length;
-    await vi.waitFor(() => expect(box.received.filter((f) => f.t === "rest").length).toBeGreaterThan(asked - 1));
-    await settle();
+    await vi.waitFor(() => expect(rests()).toBe(before + 1));
     await box.send({ t: "rested", ...(files ? { files } : {}) });
     expect(await answer).toBe("fenced");
     await settle();
