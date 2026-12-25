@@ -1,5 +1,5 @@
 import type { Recipe, ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
-import type { CheckPermit, PlanView, PolarPage } from "./meter";
+import type { PlanView, PolarPage, ProgramPermit } from "./meter";
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import type { AccountId, BotId, Identity, SignedIn } from "./identity";
 import type { GithubContract, GoogleContract, SlackContract } from "./connector";
@@ -278,8 +278,11 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   cancelWake(account: AccountId, bot: BotId, machine: MachineRef): Promise<void>;
   /** A Desk's facts about one bot; the pool answers whether it now holds the machine's keep-awake lease. */
   reportMachine(account: AccountId, bot: BotId, machine: MachineRef, report: LivenessReport): Promise<Hold>;
-  /** Before a check that runs without the bot's machine: counts it, or says why the account has no time left for it. */
-  countCheck(account: AccountId, bot: BotId): Promise<CheckPermit>;
+  /** Before a program of a bot runs in the cloud, in the isolate that `program` names: counts it, or says why the
+   * account has no time left for it. */
+  countProgram(account: AccountId, bot: BotId, program: string): Promise<ProgramPermit>;
+  /** The same for a caller of Tools. Only a bot's programs count. */
+  countToolProgram(onBehalf: OnBehalf, program: string): Promise<ProgramPermit>;
   /** Where a new bot's machine goes, on `provider` (Fly Sprites when absent), answered before its box starts so the
    * Desk records its name first. It takes no running slot. Refused with `out_of_stock` when no cell of the provider
    * takes new bots. */

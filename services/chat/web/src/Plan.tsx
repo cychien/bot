@@ -128,8 +128,9 @@ function Hours({ view }: { view: PlanView }) {
       <div className="flex items-center gap-1 text-13 font-medium text-ink-2">
         Compute hours
         <InfoTip label="How compute hours count">
-          <p>All your bots share these hours. An hour of work uses one hour, counted by the second, and two bots at work use two.</p>
-          <p>Tasks, background work, open terminals and open screens count. Work that a bot starts by itself also counts its start and stop, up to 10 seconds each time. Waiting for its turn or for your answer, idle time and our own retries are free.</p>
+          <p>All your bots share these hours. A bot uses them while its computer is on, counted by the second, so two at once use two.</p>
+          <p>It starts when you open a conversation, so replies come fast, or when a routine or trigger runs. It stays on while the bot works, up to a minute after an answer you still have open, and while a terminal or screen is open.</p>
+          <p>Waiting in line, sleep, our updates and our own retries are free.</p>
         </InfoTip>
       </div>
       <p className="m-0 mt-0.5 text-20 leading-7 font-semibold tracking-[-0.015em]">

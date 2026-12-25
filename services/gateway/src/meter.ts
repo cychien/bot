@@ -18,7 +18,7 @@ export interface PlanLimits {
 }
 
 export const HOUR_MS = 3_600_000;
-const DAY_MS = 24 * HOUR_MS;
+export const DAY_MS = 24 * HOUR_MS;
 
 /** A period keeps the time it opened with, so a new number here reaches an account at its next period. */
 export const PLANS: Readonly<Record<PlanId, PlanLimits>> = {
@@ -30,11 +30,11 @@ export const PLANS: Readonly<Record<PlanId, PlanLimits>> = {
 /** Add-on time, sold on Plus by the pack. */
 export const PACK_SECONDS = 60 * 3600;
 
-/** A computer that woke for a routine or an event, with nobody there, runs for that work alone, so the seconds it takes
- * to start and to sleep again count with it, up to this much a time: what takes longer is Bucky's to bear. */
-export const AROUND_WORK_MS = 10_000;
-/** What a check counts that runs without the bot's computer. */
-export const CHECK_MS = 1_000;
+/** What a program that runs in the cloud counts each time, unless the bot's computer is on, which counts already. */
+export const PROGRAM_RUN_MS = 1_000;
+/** And once a day for each different program: Cloudflare charges $0.002 for its isolate that day, less than a minute
+ * sells for. */
+export const PROGRAM_DAY_MS = 60_000;
 
 /** What Polar's products cost, for the pages that offer them. */
 export const PLUS_USD = 20;
@@ -64,7 +64,7 @@ export interface PlanTerms {
   endsAt: number | null;
 }
 
-/** One allotment of compute time, for the work done between its `start` and `end`; null time is unmetered. */
+/** One allotment of compute time, for what is used between its `start` and `end`; null time is unmetered. */
 export interface Period extends Span {
   plan: PlanId;
   includedMs: number | null;
@@ -100,7 +100,7 @@ export function periodAt(known: PlanTerms | null, now: number): Period {
 /** An account's compute time at one moment, in ms. */
 export interface Meter {
   period: Period;
-  /** Work of this period that ended, what running bots have worked since, and the rest of their permits. */
+  /** This period's stretches that ended, what running bots have used since, and the rest of their permits. */
   usedMs: number;
   runningMs: number;
   promisedMs: number;
@@ -117,12 +117,17 @@ export function leftMs(m: Meter): number {
   return m.period.includedMs === null ? Number.POSITIVE_INFINITY : Math.max(0, m.period.includedMs + addOnMs(m) - m.usedMs - m.runningMs - m.promisedMs);
 }
 
+/** Whether `ms` more fit beside what the account has used, whatever its bots' permits still hold. */
+export function fits(m: Meter, ms: number): boolean {
+  return leftMs({ ...m, promisedMs: 0 }) >= ms;
+}
+
 /** How much of it one permit takes: near the end only half, so the account's other bots can go on with the rest. */
 export function windowMs(left: number): number {
   return Math.min(left, PERMIT_WINDOW_MS, Math.max(SHORT_WINDOW_MS, Math.floor(left / 2)));
 }
 
-/** The period's work past its own time, which add-on time covers. */
+/** The period's use past its own time, which add-on time covers. */
 function pastMs({ period, usedMs, runningMs }: Meter): number {
   return period.includedMs === null ? 0 : Math.max(0, usedMs + runningMs - period.includedMs);
 }
@@ -131,17 +136,17 @@ export function addOnLeftMs(m: Meter): number {
   return Math.max(0, addOnMs(m) - pastMs(m));
 }
 
-/** What to add to the add-on time paid for, so that what is left of it moves by `moved`, never below none. Work past
+/** What to add to the add-on time paid for, so that what is left of it moves by `moved`, never below none. Use past
  * every hour paid for is forgiven, so a new order gives all of its time. */
 export function creditFor(m: Meter, moved: number): number {
   return m.drawnMs + pastMs(m) + Math.max(0, addOnLeftMs(m) + moved) - m.creditMs;
 }
 
 export type Refusal = { reason: "plan_limit"; message: string; resetsAt: number };
-/** A permit the Ledger recorded: the bot may work until `until` before the pool asks again. `running`: how many bots the
+/** A permit the Ledger recorded: the bot may stay awake until `until` before the pool asks again. `running`: how many bots the
  * account's plan runs at once. */
 export type PermitAnswer = { ok: true; until: number; running: number | null } | ({ ok: false } & Refusal);
-export type CheckPermit = { ok: true } | ({ ok: false } & Refusal);
+export type ProgramPermit = { ok: true } | ({ ok: false } & Refusal);
 
 /** `next`: what the account can buy to go on before `resetsAt`, once billing is set up. */
 export function refusal(m: Meter, sold: { plus: boolean; hours: boolean }): Refusal {
@@ -158,13 +163,13 @@ export interface MeterState {
   periodEnd: number;
   includedSeconds: number | null;
   usedSeconds: number;
-  /** What running bots have worked so far, recorded only once they stop; `byBot` includes it. */
+  /** What running bots used so far in their stretches, recorded only once they end; `byBot` includes it. */
   runningSeconds: number;
-  /** Unfinished work plus the unused part of each permit. */
+  /** Unfinished stretches plus the unused part of each permit. */
   heldSeconds: number;
   /** Add-on time left. */
   addOnSeconds: number;
-  /** Work in the last FORECAST_DAYS days; null for an account whose work does not go back that far. */
+  /** Used in the last FORECAST_DAYS days; null for an account whose use does not go back that far. */
   recentSeconds: number | null;
   /** The latest checkouts whose add-on time arrived. */
   credited: string[];

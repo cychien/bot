@@ -301,10 +301,10 @@ export class GatewayRpc extends WorkerEntrypoint {
     return pool?.options ?? [FLY];
   }
 
-  async countCheck(account, bot) {
-    poolCalls.push({ op: "check", account, bot });
+  async countProgram(account, bot, program) {
+    poolCalls.push({ op: "program", account, bot, program });
     if (pool?.unavailable) throw new Error("pool unavailable");
-    return pool?.check ?? { ok: true };
+    return pool?.program ?? { ok: true };
   }
 
   async poolSeen() {

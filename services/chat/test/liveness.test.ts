@@ -8,7 +8,7 @@ describe("the Desk's liveness report", () => {
     expect(livenessReport({ ...idle, turns: 2, box: ["session", "land"] }, 3, null)).toEqual({ generation: 3, seq: 1, busy: ["land", "session", "turn"], interactedAt: null, answeredAt: null, workDueAt: null });
   });
 
-  it("names the turns of a box that is lost apart from work, as that alone is active time", () => {
+  it("names the turns of a box that is lost apart from work, which alone its account pays for", () => {
     expect(livenessReport({ ...idle, lost: true }, 3, null)).toMatchObject({ busy: ["lost"] });
   });
 

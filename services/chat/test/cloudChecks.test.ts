@@ -1,10 +1,12 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { CloudChecks } from "../src/cloudChecks";
+import { type CloudAnswer, CloudChecks, type ProgramOwner } from "../src/cloudChecks";
 
 const none = { state: "" };
+const owner = (id: string, count: ProgramOwner["count"] = async () => null): ProgramOwner => ({ id, count });
+const ran = async (answer: ReturnType<CloudChecks["run"]>) => (await answer) as CloudAnswer;
 const cloud = (waits = {}) => new CloudChecks(env.READ_LOADER, { againMs: 0, runMs: 5_000, tryMs: 5_000, ...waits });
-const run = (program: string, input: Parameters<CloudChecks["run"]>[3] = none, waits = {}) => cloud(waits).run("acc:bot", { seats: program }, "seats", input);
+const run = (program: string, input: Parameters<CloudChecks["run"]>[3] = none, waits = {}) => ran(cloud(waits).run(owner("acc:bot"), { seats: program }, "seats", input));
 
 describe("a check in the cloud", () => {
   it("reads the web and says what it found, with what it keeps for the next one", async () => {
@@ -58,13 +60,13 @@ describe("a check in the cloud", () => {
   ])("does not start %s", async (_what, program, said) => {
     const answer = { output: expect.stringMatching(said), error: "It does not start.", starts: false };
     expect(await run(program)).toEqual(answer);
-    expect(await cloud().try("acc:bot", program, null)).toEqual(answer);
+    expect(await cloud().try(owner("acc:bot"), "seats", program, null)).toEqual(answer);
   });
 
   it("tells a program that Cloudflare cannot read from one that it stopped", async () => {
     const answers = (error: Error) => {
       const loader = { get: () => ({ getEntrypoint: () => ({ run: () => Promise.reject(error) }) }) } as unknown as WorkerLoader;
-      return new CloudChecks(loader).try("acc:bot", "() => null", none);
+      return new CloudChecks(loader).try(owner("acc:bot"), "seats", "() => null", none);
     };
     expect(await answers(new SyntaxError("Unexpected identifier 'https'"))).toEqual({ output: "SyntaxError: Unexpected identifier 'https'", error: "It does not start.", starts: false });
     expect(await answers(new Error("Worker exceeded CPU time limit."))).toEqual({ output: "Worker exceeded CPU time limit.", error: "It was stopped.", starts: true });
@@ -79,18 +81,41 @@ describe("a check in the cloud", () => {
   it("goes on beside others of its bot that are broken, and is not tried twice when it works", async () => {
     const good = '() => ({ found: "fine", state: (globalThis.runs = (globalThis.runs ?? 0) + 1) })';
     const programs = { seats: good, broken: "async () => {", empty: "() => null" };
-    expect(await cloud().run("acc:bot", programs, "seats", none)).toEqual({ output: "fine", state: "1" });
-    expect(await cloud().run("acc:bot", programs, "broken", none)).toMatchObject({ starts: false });
-    expect(await cloud().run("acc:other", { seats: good }, "seats", none)).toEqual({ output: "fine", state: "1" });
+    expect(await cloud().run(owner("acc:bot"), programs, "seats", none)).toEqual({ output: "fine", state: "1" });
+    expect(await cloud().run(owner("acc:bot"), programs, "broken", none)).toMatchObject({ starts: false });
+    expect(await cloud().run(owner("acc:other"), { seats: good }, "seats", none)).toEqual({ output: "fine", state: "1" });
   });
 
   it("is tried once more after a failure, by itself", async () => {
     const twice = '() => { globalThis.asked = (globalThis.asked ?? 0) + 1; if (Object.keys(globalThis).length && globalThis.asked < 2) throw new Error("busy"); return { found: "at last" }; }';
-    expect(await cloud().run("acc:retry", { seats: twice }, "seats", none)).toMatchObject({ output: "at last" });
+    expect(await cloud().run(owner("acc:retry"), { seats: twice }, "seats", none)).toMatchObject({ output: "at last" });
+  });
+
+  it("counts each run for the isolate it runs in, which a trial shares with the runs after it", async () => {
+    const counted: string[] = [];
+    const bot = owner("acc:counted", async (isolate) => (counted.push(isolate), { ok: true }));
+    const [fine, broken] = ["() => null", "() => { throw new Error('no page'); }"];
+    await cloud().try(bot, "seats", fine, none);
+    await cloud().run(bot, { seats: fine }, "seats", none);
+    await cloud().run(bot, { seats: fine, trains: broken }, "seats", none);
+    await cloud().run(bot, { seats: fine, trains: broken }, "trains", none);
+    const [alone, , both, , again] = counted;
+    expect(counted).toEqual([alone, alone, both, both, again]);
+    expect(new Set([alone, both, again]).size).toBe(3);
+    for (const isolate of counted) expect(isolate).toMatch(/^acc:counted:[0-9a-f]{64}$/);
+  });
+
+  it("does not run without time left for it", async () => {
+    const web = () => ({ found: "never" });
+    const refused = { refused: { ok: false, reason: "plan_limit", message: "No time left this month.", resetsAt: 1 } } as const;
+    const bot = owner("acc:refused", async () => refused.refused);
+    const loader = { get: () => { throw new Error("It ran."); } } as unknown as WorkerLoader;
+    expect(await new CloudChecks(loader).try(bot, "seats", String(web), none)).toEqual(refused);
+    expect(await new CloudChecks(loader).run(bot, { seats: String(web) }, "seats", none)).toEqual(refused);
   });
 
   it("can be tried without being run, for one that waits for an event", async () => {
-    expect(await cloud().try("acc:bot", "({ event }) => ({ found: event.text })", null)).toEqual({ output: "", state: "" });
+    expect(await cloud().try(owner("acc:bot"), "seats", "({ event }) => ({ found: event.text })", null)).toEqual({ output: "", state: "" });
   });
 
   it("reaches no cache that others of this Worker share", async () => {
@@ -100,11 +125,11 @@ describe("a check in the cloud", () => {
   it("runs only a few at once", async () => {
     const checks = cloud();
     const programs = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`c${i}`, `async () => { await scheduler.wait(5); return { found: "${i}" }; }`]));
-    const answers = await Promise.all(Object.keys(programs).map((id) => checks.run(`acc:${id}`, { [id]: programs[id]! }, id, none)));
+    const answers = await Promise.all(Object.keys(programs).map((id) => ran(checks.run(owner(`acc:${id}`), { [id]: programs[id]! }, id, none))));
     expect(answers.map((a) => a.output)).toEqual(Object.keys(programs).map((id) => id.slice(1)));
   });
 
   it("says so where it cannot run any", async () => {
-    expect(await new CloudChecks(undefined, { againMs: 0, runMs: 1, tryMs: 1 }).run("acc:bot", { seats: "() => null" }, "seats", none)).toMatchObject({ error: "It cannot run in the cloud here." });
+    expect(await new CloudChecks(undefined, { againMs: 0, runMs: 1, tryMs: 1 }).run(owner("acc:bot"), { seats: "() => null" }, "seats", none)).toMatchObject({ error: "It cannot run in the cloud here." });
   });
 });

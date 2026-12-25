@@ -353,7 +353,7 @@ function machinesSection(pool: PoolView): string {
          ${field("idleTimeoutS", "Idle timeout, seconds", seconds(s.sleep.idleTimeoutMs))}
          ${field("watchWindowS", "Watch window, seconds", seconds(s.sleep.watchWindowMs))}
          ${field("lingerS", "Stay awake after an answer still in front, seconds", seconds(s.sleep.lingerMs))}
-         ${field("prewakeS", "Prewake, seconds", seconds(s.sleep.prewakeMs))}
+         ${field("prewakeS", "Stay awake for a routine due within, seconds", seconds(s.sleep.prewakeMs))}
          ${field("slowWakeS", "Move bots that wake slower than, seconds (0: never)", seconds(s.sleep.slowWakeMs))}
          ${field("freeSlotMargin", "Free slots per cell", s.pool.freeSlotMargin)}
          ${field("alertAt", "Alert at share of slots", s.pool.alertAt, "0.05")}

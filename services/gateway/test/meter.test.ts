@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   type Meter, type MeterState, PLANS, type PlanId, type PlanTerms,
-  addOnLeftMs, creditFor, forecast, leftMs, monthOf, periodAt, planView, refusal, windowMs,
+  addOnLeftMs, creditFor, fits, forecast, leftMs, monthOf, periodAt, planView, refusal, windowMs,
 } from "../src/meter";
 
 const M = 60_000;
@@ -58,6 +58,12 @@ describe("what is left", () => {
     expect(leftMs(meter("plus", { usedMs: 130 * H, creditMs: 60 * H }))).toBe(50 * H);
     expect(leftMs(meter("plus", { usedMs: 130 * H }))).toBe(0);
     expect(leftMs(meter("founder", { usedMs: 10_000 * H }))).toBe(Infinity);
+  });
+
+  it("is room for a short run while the account has not used it, whatever its bots still hold", () => {
+    const left = (over: Partial<Meter>) => fits(meter("free", { usedMs: 14 * H, runningMs: 59 * M, promisedMs: M, ...over }), M);
+    expect([left({}), left({ runningMs: 59 * M + 1 }), left({ runningMs: 60 * M, creditMs: M })]).toEqual([true, false, true]);
+    expect(fits(meter("founder", { usedMs: 10_000 * H }), M)).toBe(true);
   });
 
   it("draws on add-on time only past the period's own, and carries the rest over", () => {

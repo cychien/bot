@@ -315,7 +315,7 @@ describe("a check in the cloud", () => {
   const SEATS = 'async ({ state }) => { const page = await (await fetch("https://web.test/seats")).text(); return { found: page === state ? null : page, state: page }; }';
   const PAGE = "https://web.test/seats for Mozilla/5.0 (compatible; web-check/1.0)";
   const watch = (extra: Record<string, unknown> = {}) => tickets({ check: SEATS, ...extra });
-  const pool = async (op: string) => (await gateway().poolSeen()).filter((c) => c.op === op);
+  const pool = async (op: string) => (await gateway().poolSeen()).filter((c) => c.op === op) as unknown as { op: string; program?: string }[];
   const usePool = (answers: unknown) => (env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void> }).usePool(answers);
   const wake = { kind: "waking", generation: 2 };
 
@@ -327,13 +327,15 @@ describe("a check in the cloud", () => {
     await tick(1000);
   }
 
-  it("wakes no computer while it finds nothing, and counts for a second each time", async () => {
+  it("wakes no computer while it finds nothing, and counts its trial and each run for the same isolate", async () => {
     await asleep(watch({ check: "({ state }) => ({ state: (state ?? 0) + 1 })" }));
     await tick(DUE - now());
     await tick(5 * MINUTE);
     await tick(5 * MINUTE);
     expect(await stored()).toEqual({ check_state: "3", check_edition: 0, checked_at: DUE + 10 * MINUTE, check_error: null });
-    expect(await pool("check")).toEqual(Array(3).fill({ op: "check", account: FOUNDER, bot: "brew-site" }));
+    const counted = await pool("program");
+    expect(counted).toEqual(Array(4).fill({ op: "program", account: FOUNDER, bot: "brew-site", program: expect.stringMatching(/^owner:brew-site:[0-9a-f]{64}$/) }));
+    expect(new Set(counted.map((c) => c.program)).size).toBe(1);
     expect(await pool("wake")).toEqual([]);
     expect(await rows("SELECT id FROM turns")).toEqual([]);
     expect(await rows("SELECT id FROM checks")).toEqual([]);
@@ -375,7 +377,7 @@ describe("a check in the cloud", () => {
     await tick(0);
     expect((await inbox()).items.map((i) => i.summary).reverse()).toEqual(["Max: it is broken, number 1", "Max: still broken, number 2"]);
     expect(await pool("wake")).toEqual([]);
-    expect(await pool("check")).toHaveLength(3);
+    expect(await pool("program")).toHaveLength(1 + 3);
   });
 
   it("asks a run to mend it once it failed twice in a row, and keeps its state", async () => {
@@ -406,11 +408,10 @@ describe("a check in the cloud", () => {
 
   it("waits while the account has no time left, says so once, and goes on once it has", async () => {
     await asleep(watch({ prompt: "" }));
-    await usePool({ wake, check: { ok: false, reason: "plan_limit", message: "No time left this month." } });
+    await usePool({ wake, program: { ok: false, reason: "plan_limit", message: "No time left this month." } });
     await tick(DUE - now());
-    await tick(5 * MINUTE);
-    await tick(5 * MINUTE);
-    expect(await pool("check")).toHaveLength(3);
+    for (const _ of [2, 3, 4, 5, 6]) await tick(5 * MINUTE);
+    expect(await pool("program")).toHaveLength(1 + 6);
     expect((await inbox()).items.map((i) => i.summary)).toEqual(["brew-site is paused. No time left this month."]);
     expect(await rows("SELECT told FROM projects")).toEqual([{ told: "paused" }]);
     await usePool({ wake });
@@ -433,9 +434,10 @@ describe("a check in the cloud", () => {
       state.storage.sql.exec("INSERT INTO checks (id, bot, automation, due, missed, at, sent) VALUES (?, 'brew-site', 'morning', ?, 0, ?, ?)", `r:brew-site:morning:${sent}`, now(), now(), sent);
       await (instance as unknown as { reschedule(): Promise<void> }).reschedule();
     });
+    const before = await pool("program");
     await lost(1);
     await tick(89_000);
-    expect(await pool("check")).toEqual([]);
+    expect(await pool("program")).toEqual(before);
     await tick(1_000);
     expect((await inbox()).items.map((i) => i.summary)).toEqual([PAGE]);
     await lost(4);
@@ -517,9 +519,9 @@ describe("a check the bot writes", () => {
   it("is told what it comes to, and that a check would save its owner time", async () => {
     await ask(CAPS);
     expect((await change(tickets({ check: undefined }))).text).toContain(
-      "It runs about 8,030 times a month. At one minute a run that is about 145 hours of active time. Tell the owner, and give it a check if a program can tell whether there is anything to do.",
+      "It runs about 8,030 times a month. At one minute a run that is about 145 compute hours. Tell the owner, and give it a check if a program can tell whether there is anything to do.",
     );
-    expect((await change({ ...tickets(), ifVersion: 1 })).text).toContain("Its check runs about 8,030 times a month and uses about 11 hours of active time. Runs it starts add to that. Tell the owner.");
+    expect((await change({ ...tickets(), ifVersion: 1 })).text).toContain("Its check runs about 8,030 times a month and uses about 11 compute hours. Runs it starts add to that. Tell the owner.");
   });
 
   it("is told how it goes", async () => {
@@ -557,6 +559,16 @@ describe("a check the bot writes", () => {
     expect(await rows("SELECT id FROM automations")).toEqual([]);
     expect((await owner(tickets({ check: "curl -s https://web.test/ | grep seats" }))).error).toEqual(refused.text);
     expect((await owner(tickets({ check: "() => { throw new Error('later'); }" }))).error).toBeUndefined();
+  });
+
+  it("is neither tried nor saved without time left for that, and says why", async () => {
+    await ask(CAPS);
+    const refused = "This month's 15 compute hours on Free are used up. Nothing was saved.";
+    await (env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void> }).usePool({ program: { ok: false, reason: "plan_limit", message: "This month's 15 compute hours on Free are used up." } });
+    expect(await change(tickets({ check: "() => null" }))).toEqual({ ok: false, text: refused });
+    expect((await owner(tickets({ check: "() => null" }))).error).toBe(refused);
+    expect(await rows("SELECT id FROM automations")).toEqual([]);
+    expect((await owner(tickets())).error).toBeUndefined();
   });
 
   it("is not saved once the owner stopped the turn that asked for it", async () => {

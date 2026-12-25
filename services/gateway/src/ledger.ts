@@ -4,8 +4,8 @@ import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
 import { type AccountPlan, accountPlan } from "./directory";
 import {
-  AROUND_WORK_MS, CHECK_MS, type CheckPermit, FORECAST_DAYS, HOUR_MS, LEAST_MS, type Meter, type MeterState, PLANS, type Period, type PermitAnswer,
-  type PlanTerms, type Refusal, type WorkInterval, addOnLeftMs, creditFor, leftMs, periodAt, refusal, windowMs,
+  DAY_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, type Meter, type MeterState, PLANS, PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer,
+  type PlanTerms, type ProgramPermit, type Refusal, type WorkInterval, addOnLeftMs, creditFor, fits, leftMs, periodAt, refusal, windowMs,
 } from "./meter";
 import { type PackOrder, offersTo } from "./polar";
 
@@ -160,6 +160,7 @@ export class Ledger extends DurableObject<Env> {
         PRIMARY KEY (bot, generation, seq));
       CREATE INDEX IF NOT EXISTS work_end ON work (to_ms);
       CREATE TABLE IF NOT EXISTS permits (bot TEXT PRIMARY KEY, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, day INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS periods (plan TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, included_ms INTEGER, drawn_ms INTEGER,
         PRIMARY KEY (plan, start_ms));
       CREATE TABLE IF NOT EXISTS spans (from_ms INTEGER PRIMARY KEY, plan TEXT NOT NULL, period_start INTEGER NOT NULL);
@@ -636,20 +637,15 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("UPDATE client_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", Date.now(), id);
   }
 
-  /** Physical uptime is separate from usage: only rows predating work intervals count toward the plan, and for an
-   * `unattended` stretch the seconds around its work (`AROUND_WORK_MS`), without those it only `waited`. The bot's
-   * permit ends with it, unless the end of some work is still to come: until then the permit bounds what that work took. */
-  async observed(bot: string, generation: number, fromMs: number, toMs: number, unattended = false, waitedMs = 0): Promise<void> {
+  /** Physical uptime is separate from usage: only rows predating work intervals count toward the plan. The bot's permit
+   * ends with it. While the end of its use is still to come, a permit cut to the stretch bounds how long that took. */
+  async observed(bot: string, generation: number, fromMs: number, toMs: number): Promise<void> {
     this.sql.exec(
       "INSERT INTO awake (bot, generation, from_ms, to_ms, legacy) VALUES (?, ?, ?, ?, 0) ON CONFLICT (bot, generation) DO NOTHING",
       bot, generation, fromMs, toMs,
     );
-    if (unattended) {
-      const { ms } = this.sql.exec<{ ms: number }>("SELECT COALESCE(SUM(to_ms - from_ms), 0) AS ms FROM work WHERE bot = ? AND generation = ? AND to_ms IS NOT NULL", bot, generation).one();
-      const around = Math.min(AROUND_WORK_MS, toMs - fromMs - ms - waitedMs);
-      if (ms > 0 && around > 0) await this.recordWork({ bot, generation, seq: 0, fromMs: toMs - around, toMs });
-    }
     this.sql.exec("DELETE FROM permits WHERE bot = ?1 AND from_ms <= ?2 AND NOT EXISTS (SELECT 1 FROM work WHERE bot = ?1 AND to_ms IS NULL)", bot, toMs);
+    this.sql.exec("UPDATE permits SET until_ms = MIN(until_ms, ?2) WHERE bot = ?1 AND from_ms <= ?2", bot, toMs);
   }
 
   async recordWork({ bot, generation, seq, fromMs, toMs }: WorkInterval): Promise<void> {
@@ -666,7 +662,7 @@ export class Ledger extends DurableObject<Env> {
   }
 
   /** The period `now` counts in, on the terms it opened with. When the account's plan or period changed, a new span
-   * starts where the last one stopped counting, so every moment of work belongs to one period. */
+   * starts where the last one stopped counting, so every moment of use belongs to one period. */
   private periodNow(terms: PlanTerms | null, now: number): Period {
     const due = periodAt(terms, now);
     const opened = (where: string, ...values: SqlStorageValue[]) =>
@@ -687,8 +683,8 @@ export class Ledger extends DurableObject<Env> {
     return opened("WHERE p.plan = ? AND p.start_ms = ?", due.plan, due.start)!;
   }
 
-  /** Each bot's work between two moments, in ms: what ended, and what running bots have done of it by `now`, never
-   * past their permits. */
+  /** What each bot used between two moments, in ms: the stretches that ended, and what running bots have used by `now`,
+   * never past their permits. */
   private workBetween(from: number, to: number, now: number): { bot: string; closed: number; live: number }[] {
     return this.sql.exec<{ bot: string; closed: number; live: number }>(
       `SELECT bot, SUM(closed) AS closed, SUM(live) AS live FROM (
@@ -699,7 +695,7 @@ export class Ledger extends DurableObject<Env> {
     ).toArray();
   }
 
-  /** Each bot's work in a period, which counts in more than one span when another plan ran in between. */
+  /** What each bot used in a period, which counts in more than one span when another plan ran in between. */
   private workIn(period: Period, now: number): { bot: string; closed: number; live: number }[] {
     const spans = this.sql.exec<{ from: number; to: number }>(
       `SELECT from_ms AS "from", MIN(?3, next_ms) AS "to"
@@ -715,7 +711,7 @@ export class Ledger extends DurableObject<Env> {
   }
 
   /** What every period but the current one took from the add-on time. Each is summed once it is over, and again only
-   * after work recorded late fell in it. */
+   * after use recorded late fell in it. */
   private drawnBefore(current: Period, now: number): number {
     const unsummed = this.sql.exec<{ plan: Period["plan"]; start: number; end: number; includedMs: number }>(
       `SELECT plan, start_ms AS start, end_ms AS "end", included_ms AS includedMs FROM periods
@@ -789,7 +785,7 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("DELETE FROM permits WHERE bot = ? AND until_ms = ?", bot, until);
   }
 
-  /** The account's plan was just written: its work counts on the new terms from now on, and what waited for time goes
+  /** The account's plan was just written: its use counts on the new terms from now on, and what waited for time goes
    * on. Answers how many bots the plan runs at once. */
   async planChanged(account: AccountId, now: number): Promise<number | null> {
     const terms = await accountPlan(this.env, account);
@@ -838,21 +834,25 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("DELETE FROM settings WHERE key = 'refused' AND value = ?", refused);
   }
 
-  /** Counts a check that runs without the bot's computer, or says why no time is left for it, just as a wake would. One
-   * that runs while the bot works is part of that work. */
-  async check(account: AccountId, bot: string, now: number): Promise<CheckPermit> {
+  /** Counts a run of a bot's program in the cloud, or says why no time is left for it, just as a wake would, but never
+   * to a bot whose computer is on. `program` names its isolate. */
+  async program(account: AccountId, bot: string, program: string, now: number): Promise<ProgramPermit> {
     this.sql.exec("INSERT OR IGNORE INTO settings (key, value) VALUES ('account', ?)", account);
-    if (this.sql.exec("SELECT 1 FROM permits WHERE bot = ? AND until_ms > ?", bot, now).toArray().length === 0) {
-      const terms = await accountPlan(this.env, account);
-      const meter = this.meter(terms, now);
-      if (leftMs(meter) < CHECK_MS) return { ok: false, ...(await this.refuse(meter, terms)) };
-    }
-    if (this.sql.exec("SELECT 1 FROM work WHERE bot = ? AND to_ms IS NULL LIMIT 1", bot).toArray().length) return { ok: true };
+    const terms = await accountPlan(this.env, account);
+    const day = Math.floor(now / DAY_MS);
+    const known = this.sql.exec("SELECT 1 FROM programs WHERE id = ? AND day = ?", program, day).toArray().length > 0;
+    const on = this.sql.exec("SELECT 1 FROM work WHERE bot = ? AND to_ms IS NULL LIMIT 1", bot).toArray().length > 0;
+    const ms = (known ? 0 : PROGRAM_DAY_MS) + (on ? 0 : PROGRAM_RUN_MS);
+    if (ms === 0) return { ok: true };
+    const meter = this.meter(terms, now);
+    if (!on && !fits(meter, ms)) return { ok: false, ...(await this.refuse(meter, terms)) };
+    this.sql.exec("DELETE FROM programs WHERE day < ?", day);
+    this.sql.exec("INSERT OR IGNORE INTO programs (id, day) VALUES (?, ?)", program, day);
     const hour = Math.floor(now / HOUR_MS);
     this.sql.exec(
       `INSERT INTO work (bot, generation, seq, from_ms, to_ms) VALUES (?1, 0, ?2, ?3, ?3 + ?4)
        ON CONFLICT (bot, generation, seq) DO UPDATE SET to_ms = to_ms + ?4`,
-      bot, hour, hour * HOUR_MS, CHECK_MS,
+      bot, hour, hour * HOUR_MS, ms,
     );
     return { ok: true };
   }

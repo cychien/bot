@@ -7,7 +7,8 @@ import type { Generation, LivenessReport } from "../../gateway/src/machine";
 export interface DeskFacts {
   /** Turns sent to the box and still in flight. */
   turns: number;
-  /** A box that nobody can reach may still work on its turns. It gets a while to come back, at no active time. */
+  /** A box that nobody can reach may still work on its turns. It gets a while to come back, which its account does not
+   * pay for. */
   lost: boolean;
   /** What a person waits for from the machine: its screen, or a file. */
   asks: number;

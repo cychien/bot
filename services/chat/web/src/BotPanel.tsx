@@ -453,7 +453,7 @@ function EditBot({
   );
 }
 
-/** This month's active seconds of `bot`, or null until the plan is read or when it cannot be. */
+/** This period's compute seconds of `bot`, or null until the plan is read or when it cannot be. */
 function useActiveSeconds(bot: string, online: boolean, working: boolean): number | null {
   const [seconds, setSeconds] = useState<number | null>(null);
   const previous = useRef<{ online: boolean; working: boolean } | null>(null);

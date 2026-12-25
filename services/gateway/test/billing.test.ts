@@ -243,12 +243,14 @@ describe("compute hours", () => {
     expect((await book().meterState(DANA, Date.now())).heldSeconds).toBe(0);
   });
 
-  it("keep counting work whose end is still to come by the bot's last permit, however late it arrives", async () => {
+  it("keep counting use whose end is still to come up to the end of its stretch, however late it arrives, and hold no more", async () => {
     await book().permit(DANA, "garden", BOUGHT);
     await work("garden", BOUGHT, null, 1);
     await book().observed("garden", 1, BOUGHT, BOUGHT + 5 * M);
-    at(BOUGHT + 3 * H);
-    expect(await book().meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 0, runningSeconds: 900 });
+    for (const later of [6 * M, 3 * H]) {
+      at(BOUGHT + later);
+      expect(await book().meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 0, runningSeconds: 300, heldSeconds: 300 });
+    }
     await work("garden", BOUGHT, BOUGHT + 5 * M, 1);
     expect(await book().meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 300, runningSeconds: 0, heldSeconds: 0 });
   });
@@ -336,9 +338,9 @@ describe("going on after a pause", () => {
     expect(hoursBack).toEqual([DANA]);
   });
 
-  it("tells the Desk after a routine's check was refused too", async () => {
+  it("tells the Desk after a program in the cloud was refused too", async () => {
     await work("garden", BOUGHT - 15 * H, BOUGHT);
-    expect(await book().check(DANA, "garden", Date.now())).toMatchObject({ ok: false, resetsAt: RESET });
+    expect(await book().program(DANA, "garden", "seats", Date.now())).toMatchObject({ ok: false, resetsAt: RESET });
     await subscription("active", BOUGHT);
     await runDurableObjectAlarm(book());
     expect(hoursBack).toEqual([DANA]);

@@ -1,7 +1,7 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { ownerOnly } from "../../box/src/invocation";
-import { type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, localTime, onComputer } from "./automations";
+import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, localTime, onComputer } from "./automations";
 import type { CloudAnswer } from "./cloudChecks";
 import { expectedUsage } from "./usage";
 import { EVENT_KINDS, type GithubGrant } from "../../gateway/src/connector";
@@ -56,7 +56,7 @@ export function cloudCheckIn(change: unknown): { key: string; check: string; tri
   if (!object(change) || change.op !== "put" || !object(change.item) || change.item.kind !== "automation" || !object(change.item.body)) return null;
   const { key, body } = change.item;
   const check = typeof body.check === "string" ? body.check.trim() : "";
-  if (typeof key !== "string" || !check || check.length > CHECK_LIMIT || onComputer(check)) return null;
+  if (typeof key !== "string" || !AUTOMATION_ID.test(key) || !check || check.length > CHECK_LIMIT || onComputer(check)) return null;
   return { key, check, trigger: object(body.trigger) ? (body.trigger as Partial<Trigger>) : {} };
 }
 

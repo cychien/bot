@@ -43,9 +43,9 @@ export interface SleepSettings {
   /** A bot a person interacted with this recently is watched: kept awake and never evicted. */
   watchWindowMs: number;
   /** How long a bot lingers after an answer that a person still has in front of them, so what they write next finds it
-   * awake. It gives its slot up to a bot that needs one, and none of it counts as active time. */
+   * awake. It gives its slot up to a bot that needs one. */
   lingerMs: number;
-  /** How far ahead of a routine's due time its machine is woken, so the run starts on time (A6). */
+  /** A bot that is up stays up for a routine due this soon. None is woken ahead of time. */
   prewakeMs: number;
   /** A bot whose wakes usually take longer than this moves to another host while nobody needs it. 0: none ever moves. */
   slowWakeMs: number;
@@ -172,8 +172,7 @@ export function alerts(cells: readonly CellLoad[], settings: PoolSettings): stri
 export type Standing = "busy" | "watched" | "lingering" | "idle";
 
 /** busy when the report names work; watched when `interactedAt` is within the watch window or `workDueAt` is within
- * the prewake; lingering when `answeredAt` is within the linger time; otherwise idle. Pure, and the only place these
- * windows are applied. */
+ * the prewake; lingering when `answeredAt` is within the linger time; otherwise idle. Pure. */
 export function standing(report: LivenessReport | null, sleep: SleepSettings, now: number): Standing {
   if (!report || report.busy.length) return "busy";
   if (report.interactedAt !== null && now - report.interactedAt < sleep.watchWindowMs) return "watched";
@@ -209,6 +208,9 @@ export interface Host {
   movedAt: number;
 }
 
+/** What a machine is up for: its person, or the bot's own routines and events; `pool` when nobody of its account woke it. */
+export type AwakeFor = "person" | "background" | "pool";
+
 /** A machine of a cell and what the pool knows of it. */
 export interface Resident {
   machine: MachineName;
@@ -226,12 +228,11 @@ export interface Resident {
   host: Host;
   /** Asleep, and a restart would end nothing its bot left running. */
   restartable: boolean;
-  /** Awake for a routine or an event, and nobody has come to the bot since. */
-  unattended: boolean;
+  awakeFor: AwakeFor;
 }
 
 export function newResident(machine: MachineName, owner: Resident["owner"], since: number): Resident {
-  return { machine, owner, phase: "asleep", generation: 0, report: null, idleSince: null, since, host: { wakes: [], moves: 0, movedAt: 0 }, restartable: false, unattended: false };
+  return { machine, owner, phase: "asleep", generation: 0, report: null, idleSince: null, since, host: { wakes: [], moves: 0, movedAt: 0 }, restartable: false, awakeFor: "person" };
 }
 
 export interface CellState {
@@ -309,7 +310,8 @@ export function admit(state: CellState, machine: MachineName, why: WakeReason, w
   const resident = state.residents.get(machine);
   if (!resident) throw new Error(`${machine} is not a resident of this cell`);
   if (resident.phase === "waking" || resident.phase === "running") {
-    return { state: resident.unattended && forPerson(why) ? withResident(state, { ...resident, unattended: false }) : state, admission: { kind: "already" } };
+    const awakeFor = foremost(resident.awakeFor, wokenFor(why));
+    return { state: awakeFor === resident.awakeFor ? state : withResident(state, { ...resident, awakeFor }), admission: { kind: "already" } };
   }
   const account = resident.owner?.account ?? null;
   const atShare = account !== null && accountAwake(state, account) >= share(account);
@@ -327,7 +329,7 @@ export function admit(state: CellState, machine: MachineName, why: WakeReason, w
   }
   const generation = resident.generation + 1;
   const fenced = evict === null ? state : withResident(state, { ...state.residents.get(evict)!, phase: "suspending", since: now });
-  const next = withResident(fenced, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false, unattended: !forPerson(why) });
+  const next = withResident(fenced, { ...resident, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false, awakeFor: wokenFor(why) });
   return { state: next, admission: { kind: "go", generation, evict } };
 }
 
@@ -372,17 +374,46 @@ export function reported(state: CellState, machine: MachineName, report: Livenes
   if (!resident || report.generation !== resident.generation || (resident.report && report.seq <= resident.report.seq) || resident.phase === "asleep" || resident.phase === "suspending") {
     return { state, hold: null, dropped: true };
   }
-  const standingNow = standing(report, sleep, now);
-  const idle = standingNow === "idle";
-  const came = report.interactedAt !== null && report.interactedAt > (resident.report ? (resident.report.interactedAt ?? 0) : resident.since);
+  const idle = standing(report, sleep, now) === "idle";
   const next: Resident = {
     ...resident,
     ...(resident.phase === "waking" ? { phase: "running", since: now } : {}),
     report,
-    idleSince: report.busy.length ? null : (resident.idleSince ?? now),
-    unattended: resident.unattended && !came,
+    idleSince: report.busy.length ? null : (resident.idleSince ?? Math.min(now, report.firstAttemptAt ?? now)),
+    awakeFor: foremost(resident.awakeFor, usedFor(resident, report)),
   };
   return { state: withResident(state, next), hold: idle ? null : now + HOLD_MS, dropped: false };
+}
+
+/** Who a report shows the machine to be used for, as others can use one that is already up. */
+function usedFor(before: Resident, { busy, interactedAt }: LivenessReport): AwakeFor {
+  const came = interactedAt !== null && interactedAt > (before.report ? (before.report.interactedAt ?? 0) : before.since);
+  if (came || busy.includes("ask")) return "person";
+  return busy.some((why) => WORK.includes(why)) ? "background" : "pool";
+}
+
+/** From when a report has the account pay for its machine, from the start on when it was woken for it. Null when the
+ * report adds nothing to pay for: nobody of the account uses the machine, or none does again after `paidUntil`. */
+export function paidFrom(before: Resident, after: Resident, wokenAt: number, now: number): number | null {
+  if (after.awakeFor === "pool") return null;
+  if (before.phase === "waking") return Math.max(wokenAt, now - STARTING_MS);
+  return usedFor(before, after.report!) === "pool" ? null : now;
+}
+
+/** Until when the account pays for a machine with nothing more to do: while it waits for more, and falls asleep after.
+ * An update or a provider can keep it up longer, and nobody can reach one that is lost: neither is the account's to
+ * pay. Null while it is in use. */
+export function paidUntil(before: Resident, after: Resident, sleep: SleepSettings, now: number): number | null {
+  const { busy, interactedAt, answeredAt, workDueAt } = after.report!;
+  if (busy.length) return busy.every((why) => why === "lost") ? now : null;
+  const lingered = before.report?.answeredAt == null ? 0 : Math.min(now, before.report.answeredAt + sleep.lingerMs);
+  const waits = Math.max(
+    sleepsAt(after, sleep, new Map()),
+    interactedAt === null ? 0 : interactedAt + sleep.watchWindowMs,
+    answeredAt == null ? lingered : answeredAt + sleep.lingerMs,
+  );
+  const due = workDueAt !== null && workDueAt - sleep.prewakeMs <= waits ? workDueAt : 0;
+  return Math.max(waits, due) + FALLING_ASLEEP_MS;
 }
 
 /** Until when bots are held for new software on its way to them. */
@@ -390,8 +421,8 @@ export type Updating = ReadonlyMap<MachineName, number>;
 
 /** When an idle bot may sleep. With nobody there it sleeps at once, if it can: what it was awake for is done. */
 export function sleepsAt(r: Resident, sleep: SleepSettings, updating: Updating): number {
-  const at = r.unattended && r.report?.freezable ? idleAt(r) : idleAt(r) + sleep.idleTimeoutMs;
-  return r.unattended ? Math.max(at, updating.get(r.machine) ?? 0) : at;
+  if (r.awakeFor !== "background") return idleAt(r) + sleep.idleTimeoutMs;
+  return Math.max(r.report?.freezable ? idleAt(r) : idleAt(r) + sleep.idleTimeoutMs, updating.get(r.machine) ?? 0);
 }
 
 /** Bots to suspend now, each to be confirmed idle at its Desk first (`MachineSink.confirmIdle`):
@@ -525,7 +556,7 @@ export function reconcile(state: CellState, occupancy: Occupancy, now: number): 
     if (now - r.since < SETTLE_MS[r.phase]) continue;
     const seen = running.has(r.machine);
     if (seen && (r.phase === "asleep" || r.phase === "suspending")) {
-      next = withResident(next, { ...r, phase: "running", generation: r.generation + 1, report: null, idleSince: null, since: now, restartable: false, unattended: false });
+      next = withResident(next, { ...r, phase: "running", generation: r.generation + 1, report: null, idleSince: null, since: now, restartable: false, awakeFor: "pool" });
     } else if (!seen && r.phase !== "asleep") {
       ended.push({ machine: r.machine, generation: r.generation, at: now });
       next = suspended(next, r.machine, now);
@@ -573,6 +604,13 @@ const MOST_MOVES = 3;
 /** Moves further apart than this do not add up. */
 const MOVES_COUNT_MS = 7 * 24 * 60 * 60_000;
 
+/** What of a machine's reasons to be busy is the bot's own work. The rest is the box's own upkeep. */
+const WORK = ["turn", "session", "land", "check"];
+/** How long a machine takes to start, and to fall asleep, when all is well. What it takes beyond that is not the account's
+ * to pay. */
+export const STARTING_MS = 10_000;
+export const FALLING_ASLEEP_MS = 10_000;
+
 /** How far ahead the keep-awake lease is set for a busy or watched bot; the pool renews it before it lapses. */
 export const HOLD_MS = 10 * 60_000;
 /** Far past any box's first word after a wake, a first boot on a slow host included. */
@@ -586,17 +624,24 @@ function withResident(state: CellState, resident: Resident): CellState {
   return { ...state, residents };
 }
 
-export function idleAt(r: Resident): number {
+function idleAt(r: Resident): number {
   return r.idleSince ?? r.since;
 }
 
-/** A turn, an event, a create, a terminal or a routine outranks a mere intent. */
+/** A turn, an event, a create, a terminal or a routine outranks a mere intent, and a move, which can wait. */
 function urgent(why: WakeReason): boolean {
-  return why !== "intent";
+  return why !== "intent" && why !== "move";
 }
 
-function forPerson(why: WakeReason): boolean {
-  return why !== "automation" && why !== "event";
+function wokenFor(why: WakeReason): AwakeFor {
+  if (why === "move") return "pool";
+  return why === "automation" || why === "event" ? "background" : "person";
+}
+
+const forPerson = (why: WakeReason) => wokenFor(why) === "person";
+
+function foremost(a: AwakeFor, b: AwakeFor): AwakeFor {
+  return a === "person" || b === "pool" ? a : b === "person" || a === "pool" ? b : a;
 }
 
 function line(state: CellState, machine: MachineName, why: WakeReason, warm: string | null, behind: "account" | "cell", now: number): { state: CellState; admission: Admission } {
@@ -648,7 +693,7 @@ export function advanced(state: CellState, share: ShareOf, now: number): { state
       continue;
     }
     const generation = r.generation + 1;
-    next = withResident(next, { ...r, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false, unattended: !forPerson(w.why) });
+    next = withResident(next, { ...r, phase: "waking", generation, report: null, idleSince: null, since: now, restartable: false, awakeFor: wokenFor(w.why) });
     admitted.push({ machine: r.machine, generation, why: w.why, warm: w.warm });
   }
   return { state: { ...next, waiting: kept }, admitted };

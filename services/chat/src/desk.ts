@@ -42,7 +42,7 @@ import { type CodingEvent, type ConnectionView, type ConnectorEvent, EVENT_KINDS
 import { type Applied, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
 import { type Automation, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, checkInfo, dateText, dueNow, onComputer, runText, sendsToInbox } from "./automations";
 import { type Answer, Checks, type WaitingCheck, askId } from "./checks";
-import { type CloudAnswer, CloudChecks } from "./cloudChecks";
+import { type CloudAnswer, CloudChecks, type ProgramOwner } from "./cloudChecks";
 import { backfillInbox, inboxPage, needs, unreadCount } from "./inbox";
 import { inlineSkills, skillInput } from "./skillCommands";
 import { migrateDesk } from "./tables";
@@ -1105,20 +1105,22 @@ export class Desk extends DurableObject<Env> {
 
   /** The owner's own change, from a device. */
   async save(scope: string, request: string, change: unknown, base?: number): Promise<ConfigOutcome> {
-    const tried = await this.tryCheck(scope, change, false);
-    return tried?.error !== undefined && !tried.starts ? { error: cloudCheckProblem(tried) } : this.configure(scope, request, change, "user", base);
+    const trial = await this.tryCheck(scope, change, false);
+    return "refused" in trial ? { error: trial.refused } : this.configure(scope, request, change, "user", base);
   }
 
-  /** What a new check for the cloud does, before it is saved. Null when `change` brings none. Without `look`, or for one
-   * that needs an event, it only has to start. */
-  private async tryCheck(bot: string, change: unknown, look: boolean): Promise<CloudAnswer | null> {
+  /** What a new check for the cloud does, before it is saved, or why it is not. `tried` is null when `change` brings
+   * none. Without `look`, or for one that needs an event, it only has to start. */
+  private async tryCheck(bot: string, change: unknown, look: boolean): Promise<{ tried: CloudAnswer | null } | { refused: string }> {
     const given = cloudCheckIn(change);
-    if (!given) return null;
+    if (!given) return { tried: null };
     const [row] = this.sql.exec<{ body: string }>("SELECT body FROM automations WHERE bot = ? AND id = ?", bot, given.key).toArray();
     const saved = row && (JSON.parse(row.body) as Automation);
-    if (saved?.check === given.check) return null;
+    if (saved?.check === given.check) return { tried: null };
     const { on = "schedule", timezone = this.ownerTimezone() }: { on?: string; timezone?: string } = { ...saved?.trigger, ...given.trigger };
-    return this.cloudChecks.try(`${this.account()}:${bot}`, given.check, look && on !== "event" ? { state: "", timezone } : null);
+    const tried = await this.cloudChecks.try(this.programOwner(bot), given.key, given.check, look && on !== "event" ? { state: "", timezone } : null);
+    if ("refused" in tried) return { refused: `${tried.refused.message} Nothing was saved.` };
+    return tried.error !== undefined && !tried.starts ? { refused: cloudCheckProblem(tried) } : { tried };
   }
 
   /** The gateway finished attaching a bot's connection, or removed it. Who may ask survives a reconnect. */
@@ -1516,6 +1518,7 @@ export class Desk extends DurableObject<Env> {
       if (call.tool === "batch_read") {
         return readBatch(this.env, {
           sql: this.sql, account: this.account(), bot: bot as BotId, active,
+          count: this.programOwner(bot).count,
           skill: key => this.versions.skill(bot, key),
           connector: id => {
             const row = this.sql.exec<{ proposal: string }>(
@@ -1571,8 +1574,9 @@ export class Desk extends DurableObject<Env> {
     }
     if (call.tool === "show_card" || call.tool === "update_card") return this.cardTool(bot, turn, call.tool, call.args);
     const change = requestedChange(call);
-    const tried = await this.tryCheck(bot, change, true);
-    if (tried?.error !== undefined && !tried.starts) return { ok: false, text: cloudCheckProblem(tried) };
+    const trial = await this.tryCheck(bot, change, true);
+    if ("refused" in trial) return { ok: false, text: trial.refused };
+    const { tried } = trial;
     if (tried && this.turn(turn.id)?.state === "finished") return { ok: false, text: "This turn is over, so nothing was saved." };
     const here = this.chatOf(turn);
     const tab = this.session(turn.session)?.tab ?? null;
@@ -3971,20 +3975,33 @@ export class Desk extends DurableObject<Env> {
     if (r.kind === "ring" && r.ringAgain) this.ringNow(project, null, now);
   }
 
-  /** Runs a check in the cloud, which counts a second of the account's hours. */
+  /** A bot whose programs run in the cloud. Each run counts for its account, which holds nothing up while the gateway
+   * gives no answer. */
+  private programOwner(bot: string): ProgramOwner {
+    return {
+      id: `${this.account()}:${bot}`,
+      count: async (isolate) => {
+        const permit = await this.env.GATEWAY.countProgram(this.account(), bot as BotId, isolate).catch(() => null);
+        const project = this.project(bot);
+        if (permit?.ok && project?.paused) this.unpause(project, Date.now());
+        return permit;
+      },
+    };
+  }
+
   private async look(bot: BotId, check: WaitingCheck): Promise<void> {
     const id = askId(check);
     if (this.looking.has(id)) return;
     this.looking.add(id);
     try {
-      const permit = await this.env.GATEWAY.countCheck(this.account(), bot).catch(() => null);
-      if (permit?.ok === false) return this.paused(bot, permit);
-      const asking = this.project(bot);
-      if (permit && asking?.paused) this.unpause(asking, Date.now());
       const input = this.checks.look(check);
       const { automation } = check;
       const answer = "problem" in input ? { output: "", error: input.problem }
-        : await this.cloudChecks.run(`${this.account()}:${bot}`, { ...this.checks.programs(bot), [automation.id]: automation.check! }, automation.id, input);
+        : await this.cloudChecks.run(this.programOwner(bot), { ...this.checks.programs(bot), [automation.id]: automation.check! }, automation.id, input);
+      if ("refused" in answer) {
+        this.checks.held(check);
+        return this.paused(bot, answer.refused);
+      }
       const project = this.project(bot);
       if (project) this.checked(project, id, answer, Date.now());
     } finally {

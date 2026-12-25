@@ -1882,7 +1882,7 @@ describe("the machine pool", () => {
     });
 
     it.each([
-      ["its account has no active time left", "UPDATE projects SET told = 'paused'"],
+      ["its account has no hours left", "UPDATE projects SET told = 'paused'"],
       ["its machine is still being made", "UPDATE projects SET state = 'making'"],
       ["the model's usage limit holds", `INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', '${T0 + 3_600_000}')`],
     ])("leaves it asleep while %s", async (_why, sql) => {
@@ -2230,6 +2230,16 @@ describe("a conversation across harnesses", () => {
       { harness: "codex", generation: 1, through: 6 },
     ]);
     expect(notes()).toEqual(["Moved to Codex.", "Moved to Claude Code."]);
+  });
+
+  it("starts the agent they pick ahead of their next message, though the bot sleeps", async () => {
+    const box = await both();
+    const { session } = await exchange(box, "hi", "hello");
+    await box.leave(1000, "leaving");
+    await tick(60_000);
+    expect(await wakes()).toEqual([]);
+    await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-5.5", effort: null, harness: "codex" });
+    await vi.waitFor(async () => expect((await wakes()).map(({ warm }) => warm)).toEqual([{ id: session.id, fresh: false, harness: "codex" }]));
   });
 
   it("moves a conversation with a turn running once that turn finishes, waking nothing, and never hands over a message still queued", async () => {

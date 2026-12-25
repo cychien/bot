@@ -12,6 +12,7 @@ interface FakeControls {
   settle(id: string, status: Decided["status"]): Promise<boolean>;
   revoke(machine: string): Promise<void>;
   issue(token: string, machine: string): Promise<void>;
+  useUpTime(message: string): Promise<void>;
 }
 
 // SHA-256 of the fake gateway's bot tokens, from Python's hashlib.
@@ -207,6 +208,25 @@ describe("run", () => {
     });
     expect(ran.text).toBe(JSON.stringify(ran.out));
     expect((await fake.snapshot()).ran).toEqual({ "user-data": 1, "gsc-sites": 1 });
+  });
+
+  it("counts a program as itself however often it runs, in the isolate that it shares with nobody else", async () => {
+    const [program, other] = ["async () => (globalThis.runs = (globalThis.runs ?? 0) + 1)", "async () => 'other'"];
+    const run = async (code: string, token: string) => (await tool("run", { code }, { token, session: newSession() })).out.result;
+    expect([await run(program, "bot-laptop"), await run(program, "bot-laptop"), await run(program, "bot-sprite")]).toEqual([1, 2, 1]);
+    expect(await run(other, "bot-laptop")).toBe("other");
+    const { programs } = await fake.snapshot();
+    expect(programs.map((p) => p.machine)).toEqual(["laptop", "laptop", "sprite", "laptop"]);
+    const [first, again, sprite, second] = programs.map((p) => p.program);
+    expect(again).toBe(first);
+    expect(new Set([first, sprite, second]).size).toBe(3);
+  });
+
+  it("runs nothing once its account has no time left, and says why", async () => {
+    await fake.useUpTime("This month's 15 compute hours on Free are used up.");
+    const ran = await tool("run", { code: "async () => dataforseo.userData()" }, { session: newSession() });
+    expect(ran).toMatchObject({ isError: true, out: { status: "failed", error: "This month's 15 compute hours on Free are used up.", logs: [] } });
+    expect((await fake.snapshot()).ran).toEqual({});
   });
 
   it("pauses a paid call, and replays it after approval without re-running the calls before it", async () => {

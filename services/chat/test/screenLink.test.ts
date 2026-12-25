@@ -142,10 +142,10 @@ describe("a look at the bot's screen", () => {
     (await live()).ends(SCREEN_FAILED, "Chrome did not start.");
     await settle(60_000);
     expect(states.at(-1)).toBe("failed: Chrome did not start.");
-    tickets.push(async () => ({ why: "The plan's active time is used up." }));
+    tickets.push(async () => ({ why: "The plan's compute hours are used up." }));
     link.start();
     await settle(60_000);
-    expect(states.at(-1)).toBe("failed: The plan's active time is used up.");
+    expect(states.at(-1)).toBe("failed: The plan's compute hours are used up.");
     expect(sockets).toHaveLength(2);
   });
 
