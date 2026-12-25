@@ -77,6 +77,8 @@ export const HOT_LIMIT = 6;
 /** Conversations whose process outlasts the idle seconds before a sleep. Each one more makes every wake slower: a
  * machine takes a second or two longer to resume for each GB its processes hold. */
 const RESTING = 2;
+/** A harness that was to have a message read now has done it by then. */
+const READ_NOW_MS = 5_000;
 /** A model that is back sooner was never missed. */
 const BLIP_MS = 1_500;
 /** Its machine costs money while it waits, so after this long the harness hears of the outage and ends the turn. */
@@ -137,6 +139,18 @@ export class Supervisor implements ModelWatch {
     const hot = this.hot.get(frame.session);
     if (!hot?.process.steer || !this.canSteer(frame.session, frame.target) || this.journal.turn(frame.turn)) return;
     hot.process.steer({ turn: frame.turn, content: withSkillCommand(content, this.home, hot.process.harness), choice: frame.choice });
+  }
+
+  /** The owner does not wait for the running turn to read `turns`. One that cannot read them now is stopped, so that they
+   * run next. */
+  steerNow({ session, target, turns }: Extract<DeskFrame, { t: "steer-now" }>): void {
+    const hot = this.hot.get(session);
+    const unread = () => (hot?.inflight === target && hot.ending === null ? turns.filter((turn) => !this.journal.turn(turn)) : []);
+    if (!hot || !unread().length) return;
+    if (!hot.process.steerNow?.(unread())) return this.cut(hot);
+    setTimeout(() => {
+      if (unread().length) this.cut(hot);
+    }, READ_NOW_MS).unref();
   }
 
   /** A turn from the Desk, on the harness it names (none: Claude Code).
@@ -237,11 +251,17 @@ export class Supervisor implements ModelWatch {
     if (this.idle(hot)) this.retire(hot);
   }
 
-  /** The owner's Stop: its in-flight turn finishes `stopped`, and a new process takes the session up again at once, so
-   * what the owner writes next does not wait for one to start. */
+  /** The owner's Stop: its in-flight turn and those waiting behind it finish `stopped`. */
   stop(session: SessionId): void {
     const hot = this.hot.get(session);
-    if (!hot || hot.ending !== null) return;
+    if (!hot) return;
+    for (const frame of hot.waiting.splice(0)) this.refuse(frame, "", { kind: "stopped" });
+    if (hot.inflight !== null && hot.ending === null) this.cut(hot);
+  }
+
+  /** The in-flight turn finishes `stopped`, and a new process takes the session up again at once, so what the owner writes
+   * next does not wait for one to start. */
+  private cut(hot: Hot): void {
     hot.ending = "stop";
     hot.process.interrupt();
   }
@@ -521,6 +541,8 @@ export class Supervisor implements ModelWatch {
       case "started":
         return this.out.emit({ t: "started", turn: event.turn, session: hot.session, at: event.at });
       case "steered":
+        // It came as a turn too, behind one that the harness had started itself.
+        hot.waiting = hot.waiting.filter((frame) => frame.turn !== event.turn);
         return this.out.emit({ ...event, session: hot.session });
       case "own":
         this.record(hot, event.turn, event.at);

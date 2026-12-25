@@ -6,9 +6,10 @@ Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責
 
 - 既有對話從 Chat 開啟時，Terminal 接管同一個 native session。Desk 以 writer epoch 約束並行寫入，Box 關閉 Chat 程序後才啟動 TUI。回 Chat 時，Box 在終止 TUI 後匯回該 session 可讀的訊息。
 - Chat 遇到尚未支援的 host request 時會回覆協定錯誤，讓 agent 自行決定能否換方法。若 harness 完成並給出答覆，保留答覆和狀態，在 Chat 標示曾有互動無法處理。發生錯誤或中斷時也保留原始狀態。若 harness 回報完成卻沒有答覆，Chat 和 Inbox 會提供原生接續入口。Bucky 不代替使用者批准，也不自動重送可能已生效的操作。
-- 使用者在執行中補充指令時，Desk 僅向支援 steering 的 Box 提議合併佇列首筆。Box 檢查目前 session 的能力。只有收到對應的確認，Desk 才會把該訊息記到執行中的 harness。未確認的訊息仍在佇列，稍後照常送出。Harness 只在兩個步驟之間讀新訊息，所以等超過 2 秒的訊息會在下方註明 bot 還沒讀，讀了就消失。
+- 使用者在執行中寫的訊息會交給執行中的回合，harness 在兩個步驟之間讀。Desk 把還沒讀的訊息全部提議給 Box（舊 Box 一次一則），Box 檢查目前 session 的能力後交給 harness。Harness 真的讀到了，Box 才會確認，Desk 才把該訊息記到那個回合，所以每則訊息只會跑一次。Harness 自己開始的回合也一樣，讀到訊息後就照使用者的權限做事。只有 routine 和事件的回合不讀，因為它們的回覆是給別人的。等超過 2 秒的訊息會在下方註明 bot 還沒讀，讀了就消失。
+- **Send now** 還沒讀的訊息可以按 Send now，或在輸入框按 Esc，不等目前的步驟做完。Claude Code 會把執行中的指令移到背景，同一個回合馬上讀完所有未讀的訊息。做不到時（Codex，或 Claude Code 正在寫回覆、指令剛開始），目前的回合就停在這裡，未讀的訊息一起成為下一個回合。用哪一種由 Box 決定，Desk 只轉達。舊 Box 沒有這個能力，Desk 會改為停止目前的回合，讓訊息接著執行。
 - 回覆以 owner 在原生 CLI 會看到的內容為準。Harness 結束回合時只交出最後一則訊息。若它在繼續工作前已給出完整回答，Box 會把那段回答一併放進回覆。
-- 按 Stop 時，Box 先請 harness 自行中斷，2 秒內沒有回應就強制結束。中斷後程序一律換新，Box 立刻為同一個 session 開好下一個，owner 接著寫訊息時不用等它啟動。已寫出的內容留在回覆，也留在該 session 的原生紀錄，下一則訊息可以接著做。
+- 按 Stop 時，Box 先請 harness 自行中斷，2 秒內沒有回應就強制結束。中斷後程序一律換新，Box 立刻為同一個 session 開好下一個，owner 接著寫訊息時不用等它啟動。已寫出的內容留在回覆，也留在該 session 的原生紀錄，下一則訊息可以接著做。Bot 還沒讀的訊息不會執行，會回到按下 Stop 的那個頁面，連同附件排在正在打的字前面，和兩個 CLI 一樣。Bot 還沒開始做的時候也是如此。
 - Subagent 的工具操作列為過程，它說的話不算 bot 的回覆。Adapter 不認得的工作類型以 harness 自己的名稱顯示。這些規則寫在 [harness 合約](../services/box/src/harness/harness.ts)，每個 harness 都要通過 `services/box/test/harness-contract.test.ts`。
 - 空白對話可直接開原生 TUI。既有對話也可從 Session actions 開一個 separate native session。它們使用相同 bot 的工作目錄與 harness。獨立 session 的檔案留在 workspace，對話由 harness 管理。目前原生啟動缺少跨 harness 的 session identity 回傳協定，因此不從多份 native transcript 猜測要接哪一條。
 - 可自行配置的 Box 可在本機 `config.json` 設定 `modelAuth: { "kind": "native" }`。CLI 使用該執行環境的原生 provider 設定與憑證，Codex Chat 也沿用原生的 sandbox 與 approval 設定。此方式適用於已能註冊的隔離 Box。使用短效 machine session 的代管環境仍走 Gateway。

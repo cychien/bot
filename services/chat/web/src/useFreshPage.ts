@@ -1,14 +1,12 @@
 import { useEffect } from "react";
+import { anyWritten } from "./drafts";
 import { Freshness } from "./freshness";
-
-/** What the owner typed in each tab and has not sent, kept while the page is open. */
-export const drafts = new Map<string, string>();
 
 const FIELDS = "textarea, input:not([type=file], [type=checkbox], [type=radio])";
 
 function halfDone(): boolean {
   const typed = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(FIELDS)].some(({ value }) => value !== "");
-  return typed || drafts.size > 0 || document.querySelector('[role="dialog"], [contenteditable="true"], .terminal-screen') !== null;
+  return typed || anyWritten() || document.querySelector('[role="dialog"], [contenteditable="true"], .terminal-screen') !== null;
 }
 
 export function useFreshPage(): void {

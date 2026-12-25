@@ -251,7 +251,12 @@ describe("reading stream-json", () => {
       ),
       { type: "models", models: [{ value: "opus", name: "Opus", description: "Opus 5.5", efforts: ["low", "max"] }, { value: "haiku", name: "Haiku", description: "Haiku 4.5", efforts: [] }] },
     );
-    assert.deepEqual(parseLine('{"type":"control_response","response":{"subtype":"success","request_id":"r"}}'), { type: "control" });
+    assert.deepEqual(parseLine('{"type":"control_response","response":{"subtype":"success","request_id":"r"}}'), { type: "control", id: "r", cut: false });
+    // What a real claude 2.1.358 answers to `interrupt` with `send_now`, and prints about a message it was sent.
+    assert.deepEqual(parseLine('{"type":"control_response","response":{"subtype":"success","request_id":"r","response":{"still_queued":["u1"],"send_now":"stopped"}}}'), { type: "control", id: "r", cut: true });
+    assert.deepEqual(parseLine('{"type":"control_response","response":{"subtype":"success","request_id":"r","response":{"still_queued":[],"send_now":"nothing_waiting"}}}'), { type: "control", id: "r", cut: false });
+    assert.equal(parseLine('{"type":"command_lifecycle","command_uuid":"u1","state":"queued","uuid":"l1","session_id":"s"}'), null);
+    assert.deepEqual(parseLine('{"type":"command_lifecycle","command_uuid":"u1","state":"started","uuid":"l2","session_id":"s"}'), { type: "read", uuid: "u1" });
     assert.equal(parseLine("not json"), null);
     assert.equal(parseLine("[1,2]"), null);
     assert.deepEqual(

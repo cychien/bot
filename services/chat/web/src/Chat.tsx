@@ -14,7 +14,7 @@ import {
   PlusIcon,
 } from "@hugeicons/core-free-icons";
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type Process as ProcessView, type TabView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageView, type Outcome, type Process as ProcessView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { inlineSkills } from "../../src/skillCommands";
 import { MessageInput, OwnerText } from "./CommandText";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
@@ -25,7 +25,7 @@ import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthoriz
 import { pastedFile, preview } from "./longText";
 import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
 import { ModelPicker } from "./ModelPicker";
-import { drafts } from "./useFreshPage";
+import { clearDraft, editDraft, isWritten, useDraft } from "./drafts";
 import { useBotsChrome } from "./macApp";
 import { modelCommand } from "./models";
 import { chatHistory, composerOffers } from "./api";
@@ -50,7 +50,7 @@ import { List, Row } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 import { TextAction } from "./ui/textAction";
 import { type Live, type Pending, conversationStarted, liveReply, visibleInChat } from "./store";
-import { type Upload, attachmentUrl, fileSize, newUpload, uploadFile } from "./uploads";
+import { type Upload, attachmentUrl, fileSize, newUpload, previewable, uploadFile } from "./uploads";
 
 interface SessionProps {
   bot: BotView;
@@ -87,7 +87,7 @@ interface Props extends SessionProps {
   pending: Pending[];
   live: Live | null;
   /** The turns of the owner's messages that the running one has not read. */
-  unread: ReadonlySet<string>;
+  unread: ReadonlyMap<string, TurnView>;
   complete: boolean;
   onRename: (title: string) => void;
   onCloseTab: (tab: TabView) => void;
@@ -103,6 +103,8 @@ interface Props extends SessionProps {
   onResend: (pending: Pending) => void;
   onDiscard: (pending: Pending) => void;
   onStop: () => void;
+  /** The running turn reads what it has not read now, or ends for it. */
+  onSendNow: () => void;
   onRetry: () => void;
   onOlder: () => Promise<void>;
 }
@@ -518,7 +520,7 @@ function Conversation(props: Props) {
       m.role === "bot" ? (
         <BotReply key={key} turn={m.turn} reveal={m.turn === reveal?.turn ? reveal : undefined} process={m.process} text={m.text} outcome={m.outcome} attachments={m.attachments} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
       ) : m.role === "owner" ? (
-        <OwnerMessage key={key} text={m.text} attachments={m.attachments} skills={skills} unreadBy={m === unread ? bot.name : undefined} />
+        <OwnerMessage key={key} text={m.text} attachments={m.attachments} skills={skills} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow } : undefined} offline={offline} onSendNow={props.onSendNow} />
       ) : (
         <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
@@ -643,6 +645,8 @@ function Conversation(props: Props) {
           }
           onSend={send}
           onStop={props.onStop}
+          stopping={live?.turn.stopping === true}
+          onSendNow={props.unread.size > 0 ? props.onSendNow : undefined}
         />
       )}
     </BotFiles>
@@ -772,17 +776,19 @@ const SENDING_SHOWN_MS = 400;
 /** A bot between two steps reads a message at once. */
 const UNREAD_SHOWN_MS = 2_000;
 
-function OwnerMessage({ text, attachments, skills, unsent, unreadBy, offline = false, entering = false, onResend, onDiscard }: {
+function OwnerMessage({ text, attachments, skills, unsent, unread, offline = false, entering = false, onResend, onDiscard, onSendNow }: {
   text: string;
   attachments: AttachmentRef[];
   skills: ReadonlySet<string>;
   /** Set until the server has the message. */
   unsent?: Pending;
-  unreadBy?: string;
+  /** Set while the running turn has not read it. */
+  unread?: { by: string; sendNow?: true };
   offline?: boolean;
   entering?: boolean;
   onResend?: (pending: Pending) => void;
   onDiscard?: (pending: Pending) => void;
+  onSendNow?: () => void;
 }) {
   const row = useEntrance<HTMLDivElement>(entering, true);
   return (
@@ -790,7 +796,7 @@ function OwnerMessage({ text, attachments, skills, unsent, unreadBy, offline = f
       <Attachments items={attachments} />
       {text && <OwnerBubble text={text} skills={skills} className={unsent?.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : undefined} />}
       {unsent?.failed ? (
-        <p className="m-0 text-12 text-ink-3">
+        <p className="m-0 text-right text-12 text-ink-3">
           <span className="text-bad">{unsent.failed}</span>{" "}
           <span className="inline-flex gap-2.5">
             <TextAction label="Retry" onClick={() => onResend?.(unsent)} />
@@ -799,14 +805,18 @@ function OwnerMessage({ text, attachments, skills, unsent, unreadBy, offline = f
         </p>
       ) : unsent ? (
         <Waits key={unsent.at} after={SENDING_SHOWN_MS}>{offline ? "Sends when you’re back online" : "Sending…"}</Waits>
-      ) : unreadBy !== undefined && <Waits after={UNREAD_SHOWN_MS}>{unreadBy} hasn’t read this yet</Waits>}
+      ) : unread && (
+        <Waits after={UNREAD_SHOWN_MS}>
+          {unread.sendNow ? "Sending now…" : <>{unread.by} hasn’t read this yet <TextAction label="Send now" title="Send now (Esc)" disabled={offline} onClick={() => onSendNow?.()} /></>}
+        </Waits>
+      )}
     </div>
   );
 }
 
 /** What a message waits for. Most wait for less than anyone notices, so only a slow one says it. */
 function Waits({ after, children }: { after: number; children: React.ReactNode }) {
-  return useLasting(true, after) && <p className="m-0 animate-fade-in text-12 text-ink-3">{children}</p>;
+  return useLasting(true, after) && <p className="m-0 animate-fade-in text-right text-12 text-ink-3">{children}</p>;
 }
 
 const BotReply = memo(function BotReply({ turn, process, text, status, halted, startedAt, outcome, reveal, attachments, entering = false, onRetry, onBilling, onContinueNative }: {
@@ -825,7 +835,8 @@ const BotReply = memo(function BotReply({ turn, process, text, status, halted, s
   onBilling?: () => void;
   onContinueNative?: () => void;
 }) {
-  const note = outcomeNote(outcome ?? null);
+  const madeWay = outcome?.kind === "stopped" && outcome.by === "message";
+  const note = madeWay && !text && !process ? null : outcomeNote(outcome ?? null);
   const streaming = status !== undefined;
   const row = useEntrance<HTMLElement>(entering);
   if (!streaming && !text && !note && !process && !attachments?.length) return null;
@@ -858,7 +869,7 @@ function outcomeNote(outcome: Outcome | null): string | null {
     case "done":
       return null;
     case "stopped":
-      return "Stopped.";
+      return outcome.by ? "Stopped here to read your message." : "Stopped.";
     case "error":
       if (workspaceUnauthorized(outcome.message) || outcome.message === CODEX_SIGN_IN) return CODEX_SIGN_IN;
       return `Error: ${outcome.message}`;
@@ -878,7 +889,7 @@ function Attachments({ items }: { items: AttachmentRef[] | undefined }) {
   return (
     <div className="attachments">
       {items.map((a) =>
-        /^image\/(png|jpeg|gif|webp)$/.test(a.mime) ? (
+        previewable(a.mime) ? (
           <a key={a.key} className="thumb" href={attachmentUrl(a.key)} target="_blank" rel="noreferrer">
             <img src={attachmentUrl(a.key)} alt={a.name} loading="lazy" />
           </a>
@@ -951,10 +962,16 @@ function Composer(props: {
   model: React.ReactNode;
   onSend: (text: string, attachments: AttachmentRef[]) => void;
   onStop: () => void;
+  /** The running turn ends by the owner's Stop. */
+  stopping: boolean;
+  /** Set while the running turn has not read something. */
+  onSendNow?: () => void;
 }) {
   const { busy } = props;
   const offline = props.offline || props.locked;
-  const [text, setText] = useState(() => drafts.get(props.draft) ?? "");
+  const draft = useDraft(props.draft);
+  const { text, uploads, returned } = draft;
+  const setText = (text: string) => editDraft(props.draft, { text });
   const [question, setQuestion] = useState<string | null>(null);
   const [active, setActive] = useState<number | null>(null);
   const listId = useId();
@@ -967,17 +984,18 @@ function Composer(props: {
   const offering = suggestions !== null;
   const selected = offering ? Math.min(active ?? suggestions.preferred, suggestions.options.length - 1) : 0;
   const selectedOption = useRef<HTMLButtonElement>(null);
-  const [uploads, setUploads] = useState<Upload[]>([]);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [refused, setProblem] = useState<string | null>(null);
+  const tooMuch = attachmentProblem(uploads);
+  const problem = refused ?? tooMuch;
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const touch = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
-  const written = text.trim() !== "" || uploads.length > 0;
+  const written = isWritten(draft);
   // The message is saved a moment before its turn is announced.
   const working = useLinger(busy || props.sending, 150);
   const stopping = working && !written;
-  const ready = !props.locked && !uploading && uploads.every((u) => u.ref) && written;
+  const ready = !props.locked && !uploading && uploads.every((u) => u.ref) && !tooMuch && written;
 
   useLayoutEffect(() => {
     selectedOption.current?.scrollIntoView({ block: "nearest" });
@@ -992,38 +1010,34 @@ function Composer(props: {
     return () => window.removeEventListener(COMPOSE, onCompose);
   }, []);
 
-  useEffect(() => () => uploads.forEach((u) => u.preview && URL.revokeObjectURL(u.preview)), []);
-
+  const before = useRef(returned);
   useEffect(() => {
-    if (written) drafts.set(props.draft, text);
-    else drafts.delete(props.draft);
-    return () => {
-      if (!text) drafts.delete(props.draft);
-    };
-  }, [props.draft, text, written]);
+    if (returned > before.current && !touch) area.current?.focus();
+    before.current = returned;
+  }, [returned, touch]);
 
   function patch(id: string, change: Partial<Upload>) {
-    setUploads((all) => all.map((u) => (u.id === id ? { ...u, ...change } : u)));
+    editDraft(props.draft, ({ uploads }) => ({ uploads: uploads.map((u) => (u.id === id ? { ...u, ...change } : u)) }));
   }
 
   function add(files: File[]) {
     if (files.length === 0) return;
-    const why = props.offline ? "You’re offline. Attach files once you’re back." : attachmentProblem([...uploads.map((u) => u.file), ...files]);
+    const why = props.offline ? "You’re offline. Attach files once you’re back." : attachmentProblem([...uploads, ...files]);
     setProblem(why);
     if (why) return;
     props.onCompose();
-    const added = files.map(newUpload);
-    setUploads((all) => [...all, ...added]);
-    for (const u of added) {
-      uploadFile(props.bot, u.file, (progress) => patch(u.id, { progress }))
-        .then((ref) => patch(u.id, { ref, progress: 1 }))
-        .catch((error: Error) => patch(u.id, { error: error.message }));
+    for (const file of files) {
+      const added = newUpload(file);
+      editDraft(props.draft, ({ uploads }) => ({ uploads: [...uploads, added] }));
+      uploadFile(props.bot, file, (progress) => patch(added.id, { progress }))
+        .then((ref) => patch(added.id, { ref, progress: 1 }))
+        .catch((error: Error) => patch(added.id, { error: error.message }));
     }
   }
 
   function remove(u: Upload) {
     if (u.preview) URL.revokeObjectURL(u.preview);
-    setUploads((all) => all.filter((x) => x.id !== u.id));
+    editDraft(props.draft, ({ uploads }) => ({ uploads: uploads.filter((x) => x.id !== u.id) }));
     setProblem(null);
   }
 
@@ -1046,14 +1060,14 @@ function Composer(props: {
     if (handled) {
       setProblem(handled.problem);
       if (handled.problem) return;
-      setText("");
+      clearDraft(props.draft);
       setQuestion(null);
       return;
     }
     props.onSend(text.trim(), uploads.map((u) => u.ref!));
-    setText("");
+    for (const { preview } of uploads) if (preview) URL.revokeObjectURL(preview);
+    clearDraft(props.draft);
     setQuestion(null);
-    setUploads([]);
     setProblem(null);
   }
 
@@ -1074,14 +1088,14 @@ function Composer(props: {
         <div className="tray">
           {problem && <p className="tray-problem">{problem}</p>}
           {uploads.map((u) => (
-            <div key={u.id} className={`chip${u.error ? " failed" : ""}`} title={u.error ?? u.file.name}>
+            <div key={u.id} className={`chip${u.error ? " failed" : ""}`} title={u.error ?? u.name}>
               {u.preview ? <img src={u.preview} alt="" /> : <FileIcon />}
               <span className="chip-text">
-                <span className="file-name">{u.file.name}</span>
-                <span className="file-size">{u.error ? "Not uploaded" : u.ref ? fileSize(u.file.size) : `${Math.round(u.progress * 100)}%`}</span>
+                <span className="file-name">{u.name}</span>
+                <span className="file-size">{u.error ? "Not uploaded" : u.ref ? fileSize(u.size) : `${Math.round(u.progress * 100)}%`}</span>
               </span>
               {!u.ref && !u.error && <span className="chip-progress" style={{ width: `${u.progress * 100}%` }} />}
-              <button type="button" className="chip-remove" aria-label={`Remove ${u.file.name}`} onClick={() => remove(u)}>
+              <button type="button" className="chip-remove" aria-label={`Remove ${u.name}`} onClick={() => remove(u)}>
                 ×
               </button>
             </div>
@@ -1197,9 +1211,14 @@ function Composer(props: {
               return;
             }
           }
-          if (e.key === "Enter" && !e.shiftKey && !touch && !e.nativeEvent.isComposing) {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter" && !e.shiftKey && !touch) {
             e.preventDefault();
             submit();
+          }
+          if (e.key === "Escape" && props.onSendNow && !offline) {
+            e.preventDefault();
+            props.onSendNow();
           }
         }}
       />
@@ -1226,7 +1245,7 @@ function Composer(props: {
         />
         <span className="flex-1" />
         {props.model}
-        {busy && written && (
+        {busy && written && !props.stopping && (
           <button type="button" onClick={props.onStop} disabled={offline} aria-label="Stop" title="Stop" className={cx(ROUND_BUTTON, "animate-fade-in bg-subtle text-ink hover:bg-line disabled:cursor-default disabled:opacity-45 disabled:hover:bg-subtle")}>
             <StopMark />
           </button>

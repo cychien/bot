@@ -290,7 +290,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "handoff_through", "steer_target", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping", "report_to"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "handoff_through", "steer_target", "send_now", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping", "report_to"]);
       expect(sql.exec("SELECT id, session, state, silent_completion, alert FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent", silent_completion: 0, alert: null }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
@@ -466,6 +466,191 @@ describe("turns", () => {
     await again.durable({ t: "steered", ...second, target: "c:other", at: now() });
     await again.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "one", usage: null, at: now() });
     expect(again.turns()).toMatchObject([{ turn: second.turn, text: "two" }]);
+  });
+
+  describe("what the owner writes while a turn runs", () => {
+    const hello = { caps: ["config", "steer", "steer-now"], harnesses: ["claude" as const] };
+    const offers = (box: Box) => box.received.flatMap((f) => (f.t === "steer" ? [[f.turn, f.target]] : []));
+    const orders = (box: Box) => box.received.filter((f) => f.t === "steer-now" || f.t === "stop" || f.t === "turn");
+    const views = (turn: string) => phone.events().flatMap((e) => (e.kind === "turn" && e.turn.id === turn ? [[e.turn.state, e.turn.sendNow ?? false]] : []));
+    const outcomeOf = async (turn: string) => JSON.parse(String((await rows("SELECT outcome FROM turns WHERE id = ?", turn))[0]!.outcome));
+    const running = async (caps = hello) => {
+      const box = await Box.connect("bot-brew", caps);
+      phone = await device();
+      const first = await ask(box, "build it");
+      await box.durable({ t: "started", ...first, at: now() });
+      return { box, first };
+    };
+
+    it("is offered to it as it comes, and what it read is not run again", async () => {
+      const { box, first } = await running();
+      const second = await ask(box, "in English");
+      const third = await ask(box, "and shorter");
+      expect(offers(box)).toEqual([[second.turn, first.turn], [third.turn, first.turn]]);
+      await box.durable({ t: "steered", ...third, target: first.turn, at: now() });
+      await box.durable({ t: "steered", ...second, target: first.turn, at: now() });
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "Done.", usage: null, at: now() });
+      expect(box.turns()).toHaveLength(1);
+      expect(offers(box)).toHaveLength(2);
+      expect(await rows("SELECT state FROM turns WHERE state != 'finished'")).toEqual([]);
+    });
+
+    it("becomes the next turn, all of it, when that turn ended before it read any", async () => {
+      const { box, first } = await running();
+      const second = await ask(box, "in English");
+      const third = await ask(box, "and shorter");
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "Done.", usage: null, at: now() });
+      await box.durable({ t: "accepted", turn: second.turn });
+      await box.durable({ t: "started", ...second, at: now() });
+      await box.durable({ t: "steered", ...third, target: second.turn, at: now() });
+      expect(box.turns().map((t) => t.turn)).toEqual([first.turn, second.turn]);
+      expect(await rows("SELECT id FROM turns WHERE state != 'finished'")).toEqual([{ id: second.turn }]);
+    });
+
+    it("goes back to the page that stops the turn, and never runs", async () => {
+      const { box, first } = await running();
+      const laptop = await device();
+      const second = await ask(box, "in English");
+      const third = await ask(box, "and shorter");
+      await phone.send({ t: "stop", bot: "brew-site", tab: null, clientId: "stop-1" });
+      for (const page of [phone, laptop]) {
+        expect(page.events().filter((e) => e.kind === "unsent").map((e) => [e.message.text, e.by])).toEqual([["and shorter", "stop-1"], ["in English", "stop-1"]]);
+      }
+      expect(await rows("SELECT text FROM chat_messages WHERE role = 'owner'")).toEqual([{ text: "build it" }]);
+      await box.durable({ t: "steered", ...second, target: first.turn, at: now() });
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "stopped" }, reply: "Half of it", usage: null, at: now() });
+      expect(orders(box).map((f) => f.t)).toEqual(["turn", "stop"]);
+      expect(await rows("SELECT id, state FROM turns WHERE state != 'finished'")).toEqual([]);
+      expect(await outcomeOf(third.turn)).toEqual({ kind: "stopped" });
+      const next = await ask(box, "never mind, something else");
+      expect(box.turns().at(-1)).toMatchObject({ turn: next.turn, text: "never mind, something else" });
+      expect(phone.lines("brew-site").filter(([role]) => role === "bot")).toEqual([["bot", "Half of it"]]);
+    });
+
+    it("goes back too when the bot had not begun on anything, and leaves the session as new", async () => {
+      const box = await project();
+      const tab = "00000000-0000-4000-8000-0000000000aa";
+      await phone.send({ t: "tab", op: "open", bot: "brew-site", tab });
+      await box.leave(1000, "asleep");
+      const write = (clientId: string, text: string) => phone.send({ t: "send", bot: "brew-site", tab, clientId, text, attachments: [] });
+      const view = () => phone.events().filter((e) => e.kind === "tab" && e.tab.id === tab).at(-1);
+      await write("w1", "build it");
+      await write("w2", "in English");
+      expect(view()).toMatchObject({ tab: { title: "build it", queued: true } });
+      await phone.send({ t: "stop", bot: "brew-site", tab, clientId: "stop-1" });
+      expect(phone.events().filter((e) => e.kind === "unsent").map((e) => e.message.text)).toEqual(["in English", "build it"]);
+      expect(view()).toMatchObject({ tab: { title: "", queued: false } });
+      const back = await project();
+      expect(back.turns()).toEqual([]);
+      await write("w3", "build it in English");
+      expect(view()).toMatchObject({ tab: { title: "build it in English" } });
+      expect(back.turns().map((t) => t.text)).toEqual(["build it in English"]);
+    });
+
+    it("is not taken again from a page that never heard it arrived, once it was stopped", async () => {
+      const { box } = await running();
+      const { turn } = await ask(box, "in English");
+      await phone.send({ t: "stop", bot: "brew-site", tab: null, clientId: "stop-1" });
+      await phone.send({ t: "send", bot: "brew-site", tab: null, clientId: turn.slice(2), text: "in English", attachments: [] });
+      expect(phone.frames.filter((f) => f.t === "refused")).toEqual([{ t: "refused", clientId: turn.slice(2), reason: "You stopped this message before it was read." }]);
+      expect(await rows("SELECT text FROM chat_messages WHERE role = 'owner'")).toEqual([{ text: "build it" }]);
+    });
+
+    it("stays where it is, stopped, for an older page, which could not take it back", async () => {
+      const { box, first } = await running();
+      const second = await ask(box, "in English");
+      await phone.send({ t: "stop", bot: "brew-site" });
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "stopped" }, reply: "Half of it", usage: null, at: now() });
+      expect(box.turns()).toHaveLength(1);
+      expect(await outcomeOf(second.turn)).toEqual({ kind: "stopped" });
+      expect(phone.lines("brew-site").filter(([role]) => role === "owner")).toEqual([["owner", "build it"], ["owner", "in English"]]);
+    });
+
+    it("is read at once when the owner sends it now, and shown so until it is", async () => {
+      const { box, first } = await running();
+      const second = await ask(box, "in English");
+      const third = await ask(box, "and shorter");
+      await phone.send({ t: "send-now", bot: "brew-site", tab: null });
+      expect(orders(box).at(-1)).toEqual({ t: "steer-now", session: first.session, target: first.turn, turns: [second.turn, third.turn] });
+      expect(views(second.turn)).toEqual([["queued", false], ["queued", true]]);
+      await box.durable({ t: "steered", ...second, target: first.turn, at: now() });
+      await box.durable({ t: "steered", ...third, target: first.turn, at: now() });
+      expect(views(third.turn).at(-1)![0]).toBe("finished");
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "Done.", usage: null, at: now() });
+      expect(await outcomeOf(first.turn)).toEqual({ kind: "done" });
+      expect(box.turns()).toHaveLength(1);
+    });
+
+    it.each([["steer-now", hello], ["stop", { ...hello, caps: ["config", "steer"] }], ["stop", { ...hello, caps: ["config"] }]] as const)("ends a turn that cannot read it, by a $0, and runs next without being cut itself", async (order, caps) => {
+      const { box, first } = await running(caps as typeof hello);
+      const second = await ask(box, "in English");
+      const third = await ask(box, "and shorter");
+      await phone.send({ t: "send-now", bot: "brew-site", tab: null });
+      expect(orders(box).at(-1)).toMatchObject({ t: order, session: first.session });
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "stopped" }, reply: "", usage: null, at: now() });
+      expect(await outcomeOf(first.turn)).toEqual({ kind: "stopped", by: "message" });
+      await box.durable({ t: "started", ...second, at: now() });
+      expect(orders(box).map((f) => f.t)).toEqual(["turn", order, "turn"]);
+      expect(views(third.turn).at(-1)).toEqual(["queued", false]);
+      await phone.send({ t: "send-now", bot: "brew-site", tab: null });
+      expect(orders(box).map((f) => f.t)).toEqual(["turn", order, "turn", order]);
+    });
+
+    it("waits for the turn to start, or the box to come back, to be read now", async () => {
+      const box = await Box.connect("bot-brew", hello);
+      phone = await device();
+      const first = await ask(box, "build it");
+      const second = await ask(box, "in English");
+      await phone.send({ t: "send-now", bot: "brew-site", tab: null });
+      expect(orders(box).map((f) => f.t)).toEqual(["turn"]);
+      await box.durable({ t: "started", ...first, at: now() });
+      const now1 = { t: "steer-now", session: first.session, target: first.turn, turns: [second.turn] };
+      expect(orders(box).slice(1)).toEqual([now1]);
+      const back = await Box.connect("bot-brew", hello);
+      expect(offers(back)).toEqual([[second.turn, first.turn]]);
+      expect(orders(back)).toEqual([now1]);
+    });
+
+    it("is read in a turn that the harness started itself, which then does the owner's work, with their say", async () => {
+      const { box, first } = await running();
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "Building.", usage: null, at: now() });
+      const second = await ask(box, "in English");
+      const own = { turn: "own:1", session: first.session };
+      await box.durable({ t: "started", ...own, at: now(), own: true });
+      expect(offers(box)).toEqual([[second.turn, own.turn]]);
+      const third = await ask(box, "and shorter");
+      expect(offers(box).at(-1)).toEqual([third.turn, own.turn]);
+      await box.durable({ t: "steered", ...second, target: own.turn, at: now() });
+      expect(await rows("SELECT origin FROM turns WHERE id = ?", own.turn)).toEqual([{ origin: second.turn }]);
+      await phone.send({ t: "stop", bot: "brew-site", tab: null, clientId: "stop-1" });
+      await box.durable({ t: "finished", turn: own.turn, outcome: { kind: "stopped" }, reply: "", usage: null, at: now() });
+      expect(phone.events().filter((e) => e.kind === "unsent").map((e) => e.message.text)).toEqual(["and shorter"]);
+      expect(box.turns()).toHaveLength(2);
+    });
+
+    it("does not reach a run whose reply goes to others, and ends that run only when sent now", async () => {
+      const { box, first } = await running();
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "Built.", usage: null, at: now() });
+      await runInDurableObject(desk(env), (_, state) => {
+        state.storage.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps, origin) VALUES ('connected:1', ?, 'brew-site', 'go on', 'accepted', ?, '[]', 'e:mail:1')", first.session, now());
+      });
+      const run = { turn: "connected:1", session: first.session };
+      await box.durable({ t: "started", ...run, at: now() });
+      await ask(box, "in English");
+      expect(offers(box)).toEqual([]);
+      await phone.send({ t: "send-now", bot: "brew-site", tab: null });
+      expect(orders(box).at(-1)).toMatchObject({ t: "steer-now", target: run.turn });
+    });
+
+    it("leaves what others wait for in the queue at a Stop: a merge the session waits on still reaches it", async () => {
+      const { box, first } = await running();
+      await runInDurableObject(desk(env), (_, state) => {
+        state.storage.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps) VALUES ('landed:1', ?, 'brew-site', '[bot] Merged.', 'queued', ?, '[]')", first.session, now());
+      });
+      await phone.send({ t: "stop", bot: "brew-site", tab: null, clientId: "stop-1" });
+      await box.durable({ t: "finished", turn: first.turn, outcome: { kind: "stopped" }, reply: "", usage: null, at: now() });
+      expect(box.turns().at(-1)).toMatchObject({ turn: "landed:1" });
+    });
   });
 
   it("frames resent after a reconnect are acked again and change nothing", async () => {

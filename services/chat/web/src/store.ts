@@ -167,6 +167,11 @@ function withMessage(state: State, message: MessageView): State {
   return { ...state, messages, pending, seen };
 }
 
+function withoutMessage(state: State, { tab, id }: MessageView): State {
+  const messages = state.messages[tab];
+  return messages ? { ...state, messages: { ...state.messages, [tab]: messages.filter((m) => m.id !== id) } } : state;
+}
+
 function withTurn(state: State, turn: TurnView): State {
   const live = { ...state.live };
   if (turn.state === "finished") delete live[turn.id];
@@ -329,6 +334,7 @@ function frame(state: State, f: ServerFrame): State {
     case "event": {
       const next = { ...state, seq: Math.max(state.seq ?? 0, f.seq) };
       if (f.kind === "message") return withMessage(next, f.message);
+      if (f.kind === "unsent") return withoutMessage(next, f.message);
       if (f.kind === "turn") return withTurn(next, f.turn);
       if (f.kind === "gone") return withoutBot(next, f.id);
       if (f.kind === "tab-gone") return withoutBot(closeTab(next, f.bot, f.id), f.bot, f.id);
@@ -384,11 +390,12 @@ export function taken({ state }: TurnView): boolean {
   return state === "accepted" || state === "started";
 }
 
-/** The owner's messages the running turn has not read, each by the turn it becomes if it never is. */
-export function unreadBy(state: State, tab: string): ReadonlySet<string> {
+/** The turns that the owner's messages become if the running one, which has not read them, never does. */
+export function unreadBy(state: State, tab: string): ReadonlyMap<string, TurnView> {
   const live = liveTurn(state, tab);
-  if (!live || !taken(live.turn)) return new Set();
-  return new Set(Object.values(state.live).flatMap(({ turn }) => (turn.tab === tab && turn.state === "queued" ? [turn.id] : [])));
+  if (!live || !taken(live.turn) || live.turn.stopping) return new Map();
+  const waits = Object.values(state.live).filter(({ turn }) => turn.tab === tab && turn.id !== live.turn.id && !taken(turn));
+  return new Map(waits.map(({ turn }) => [turn.id, turn]));
 }
 
 /** The question of this conversation that still waits for the owner: a message of theirs answers every open one. */

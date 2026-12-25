@@ -329,13 +329,26 @@ describe("tabs in the client", () => {
 
   it("knows which messages the running turn has not read: none while nothing runs, nor once they are read", () => {
     const at = (state: State, id: string, over: Partial<TurnView>) => reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "turn", turn: { id, bot: "brew", tab: "a", state: "queued", steps: [], ...over } } });
+    const unread = (state: State, id: string) => [...unreadBy(state, id).keys()];
     const quiet = snapshot([tab("a"), tab("b")], []);
     const waiting = at(at(quiet, "c:1", {}), "c:2", {});
-    expect([...unreadBy(waiting, "a")]).toEqual([]);
+    expect(unread(waiting, "a")).toEqual([]);
     const running = at(at(waiting, "c:1", { state: "started" }), "c:3", { tab: "b" });
-    expect([...unreadBy(running, "a")]).toEqual(["c:2"]);
-    expect([...unreadBy(running, "b")]).toEqual([]);
-    expect([...unreadBy(at(running, "c:2", { state: "finished" }), "a")]).toEqual([]);
+    expect(unread(running, "a")).toEqual(["c:2"]);
+    expect(unread(running, "b")).toEqual([]);
+    expect(unread(at(running, "c:2", { state: "finished" }), "a")).toEqual([]);
+    expect(unread(at(running, "c:1", { state: "started", stopping: true }), "a")).toEqual([]);
+    expect(unread(at(at(quiet, "own:1", { state: "started" }), "c:4", { state: "sent" }), "a")).toEqual(["c:4"]);
+    expect(unreadBy(at(running, "c:2", { sendNow: true }), "a").get("c:2")?.sendNow).toBe(true);
+  });
+
+  it("drops a message that a Stop took back, and only that one", () => {
+    const unsent = (state: State, message: MessageView) => reduce(state, { kind: "frame", frame: { t: "event", seq: 9, kind: "unsent", message, by: "s1" } });
+    const state = snapshot([tab("a"), tab("b")], [message(1, "a", { role: "owner" }), message(2, "a", { role: "owner" })]);
+    const after = unsent(state, message(2, "a", { role: "owner" }));
+    expect(after.messages.a!.map((m) => m.id)).toEqual([1]);
+    expect(after.seq).toBe(9);
+    expect(unsent(state, message(3, "b", { role: "owner" })).messages.b).toBeUndefined();
   });
 
   it("marks a tab that needs the owner, then one that runs, waits, or said something the owner has not seen", () => {

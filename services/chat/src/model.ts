@@ -112,6 +112,10 @@ export interface Turn {
   steps: readonly Step[];
   stalled?: Stall;
   stopping?: true;
+  /** The running turn it was last offered to. */
+  steerTarget?: TurnId;
+  /** The owner does not want it to wait for the running turn's next step. */
+  sendNow?: true;
 }
 
 export type TabId = string;

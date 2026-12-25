@@ -110,6 +110,8 @@ interface Attachment {
   setup?: boolean;
   warm?: boolean;
   steer?: boolean;
+  /** The box takes several offers at once, and has them read now when told to (its hello's `steer-now` cap). */
+  steerNow?: boolean;
   files?: boolean;
   /** The box ends a session's process when told its tab was closed (its hello's `release` cap). */
   release?: boolean;
@@ -193,6 +195,8 @@ const LOOK_AGAIN_MS = 90_000;
 const LOST_MS = 10 * 60_000;
 /** The turns that routines, events and merges start, which no person waits for. */
 const BACKGROUND_TURN = /^(r|e|landed):/;
+/** Work whose reply goes to others or to a routine's results, so nothing the owner writes meanwhile is read in it. */
+const RUN = /^(r|e):/;
 /** A revoked bot token stops being served within this long. */
 export const TOKEN_RECHECK_MS = 5 * 60_000;
 /** How long a device may stay away and still catch up event by event instead of from a snapshot. */
@@ -483,7 +487,10 @@ export class Desk extends DurableObject<Env> {
         this.lentChanged();
         break;
       case "stop":
-        this.clientStop(frame.bot, frame.tab ?? mainTab(frame.bot), now);
+        this.clientStop(frame.bot, frame.tab ?? mainTab(frame.bot), frame.clientId ?? null, now);
+        break;
+      case "send-now":
+        this.clientSendNow(frame.bot, frame.tab ?? mainTab(frame.bot));
         break;
       case "tab":
         this.clientTab(ws, frame, now);
@@ -673,6 +680,7 @@ export class Desk extends DurableObject<Env> {
   private clientSend(ws: WebSocket, bot: string, tabId: TabId, clientId: string, text: string, attachments: AttachmentRef[], now: number): void {
     const known = this.sql.exec("SELECT * FROM chat_messages WHERE client_id = ?", clientId).toArray()[0];
     if (known) return send(ws, { t: "sent", clientId, message: toMessageView(known) });
+    if (this.turn(`c:${clientId}`)) return send(ws, { t: "refused", clientId, reason: "You stopped this message before it was read." });
     const project = this.project(bot);
     if (!project) return send(ws, { t: "refused", clientId, reason: `There is no bot named ${bot}.` });
     if (!text.trim() && attachments.length === 0) return send(ws, { t: "refused", clientId, reason: "The message is empty." });
@@ -689,7 +697,7 @@ export class Desk extends DurableObject<Env> {
       "UPDATE tabs SET current = ?, last_activity_at = ?, away = 0, title = CASE WHEN title = '' THEN ? ELSE title END WHERE id = ?",
       p.session.id,
       now,
-      tabTitle(text) || (attachments[0]?.name ?? ""),
+      titleFrom({ text, attachments }),
       tab.id,
     );
     this.tryAnew(project.name);
@@ -709,23 +717,76 @@ export class Desk extends DurableObject<Env> {
     this.insertTurn({ id: turn, session: p.session.id, project: project.name, text, reportTo }, now);
     if (attachments.length) this.sql.exec("UPDATE turns SET attachments = ? WHERE id = ?", JSON.stringify(attachments), turn);
     this.turnChanged(turn);
-    this.dispatch(p.session.id, now, turn);
+    this.dispatch(p.session.id, now);
     this.tabChanged(tab.id);
   }
 
-  /** Stop the tab's running turn, or what waits there when none runs; in the main tab, also any land fix the bot's box is
-   * running. */
-  private clientStop(bot: string, tabId: TabId, now: number): void {
+  /** Stop the tab's running turn, or what waits there when none runs, and take back what the owner wrote that the bot has
+   * not read; in the main tab, also stop any land fix the bot's box is running. */
+  private clientStop(bot: string, tabId: TabId, clientId: string | null, now: number): void {
     const project = this.project(bot);
     const tab = this.tab(tabId);
     if (!project || !tab || tab.bot !== project.name) return;
     const running = this.runningSessions(project.name, tab.id);
+    this.takeBack(tab, clientId, now);
     if (running.length === 0) this.stopWaiting(tab, now);
     for (const session of running) this.rememberStop(session);
     const socket = this.socket(project.sprite);
     if (!socket) return;
     if (tab.main) this.send(socket, { t: "land-stop" });
     for (const session of running) this.send(socket, { t: "stop", session });
+  }
+
+  /** What the owner wrote in the tab that the bot has not read, oldest first: queued, or already at the box behind a turn
+   * that the harness started itself. */
+  private unreadIn(tab: TabId): Turn[] {
+    return this.sql
+      .exec(
+        `SELECT turns.* FROM turns JOIN sessions ON sessions.id = turns.session
+         WHERE sessions.tab = ? AND turns.id GLOB 'c:*' AND (turns.state = 'queued' OR (turns.state = 'sent'
+           AND EXISTS (SELECT 1 FROM turns active WHERE active.session = turns.session AND active.state = 'started')))
+         ORDER BY turns.queued_at, turns.rowid`,
+        tab,
+      )
+      .toArray()
+      .map(toTurn);
+  }
+
+  /** What the bot has not read never runs. It goes back to the page whose Stop it was; an older page cannot take it, so it
+   * stays in its chat. */
+  private takeBack(tab: Tab, clientId: string | null, now: number): void {
+    const unread = this.unreadIn(tab.id);
+    if (clientId === null) return unread.forEach((turn) => this.stopTurn(turn, now));
+    for (const turn of unread.reverse()) {
+      const [row] = this.sql.exec("SELECT * FROM chat_messages WHERE turn = ? AND role = 'owner'", turn.id).toArray();
+      if (row) {
+        const message = toMessageView(row);
+        forgetMessages(this.sql, "turn", turn.id);
+        this.sql.exec("DELETE FROM chat_messages WHERE id = ?", message.id);
+        this.sql.exec("UPDATE tabs SET title = '' WHERE id = ? AND title = ? AND NOT EXISTS (SELECT 1 FROM chat_messages WHERE tab = tabs.id AND role = 'owner')", tab.id, titleFrom(message));
+        this.event(tab.bot, { kind: "unsent", message, by: clientId }, now);
+      }
+      this.sql.exec("UPDATE turns SET state = 'finished', outcome = ?, finished_at = ? WHERE id = ?", JSON.stringify({ kind: "stopped" } satisfies Outcome), now, turn.id);
+      this.turnChanged(turn.id);
+    }
+    if (unread.length) this.tabChanged(tab.id);
+  }
+
+  /** The owner does not want the tab's unread messages to wait for the running turn's next step. */
+  private clientSendNow(bot: string, tabId: TabId): void {
+    const project = this.project(bot);
+    const tab = this.tab(tabId);
+    if (!project || !tab || tab.bot !== project.name) return;
+    for (const turn of this.unreadIn(tab.id).filter((t) => !t.sendNow)) {
+      this.sql.exec("UPDATE turns SET send_now = 1 WHERE id = ?", turn.id);
+      this.turnChanged(turn.id);
+    }
+    const ws = this.socket(project.sprite);
+    if (!ws) return;
+    for (const session of this.runningSessions(project.name, tab.id)) {
+      const active = this.openTurnsOf(session).find((t) => t.state === "started");
+      if (active) this.hurry(ws, active);
+    }
   }
 
   /** Kept until the turn ends, for a box whose link is down, or dead before anyone knows (`deliver`). */
@@ -2472,39 +2533,55 @@ export class Desk extends DurableObject<Env> {
     await this.reschedule();
   }
 
-  private offerSteer(ws: WebSocket, active: Turn, next: Turn): void {
-    if (!attachment(ws).steer || !active.harness || !active.id.startsWith("c:") || !next.id.startsWith("c:")) return;
-    if (this.harnessOf(active.session) !== active.harness || this.limitedUntil(Date.now()) !== null) return;
-    const row = this.sql.exec("UPDATE turns SET steer_target = ? WHERE id = ? AND state = 'queued' RETURNING attachments", active.id, next.id).toArray()[0];
-    if (!row) return;
-    this.send(ws, {
-      t: "steer", session: active.session, target: active.id, turn: next.id, text: this.boxText(next.project, next.id, next.text),
-      choice: this.choiceOf(active.session),
-      ...(row?.attachments ? { attachments: json<AttachmentRef[]>(row.attachments) } : {}),
-    });
+  /** Offer the running turn what the owner wrote since, which it reads between two of its steps. `again`: the box may
+   * have lost what it was offered. */
+  private offerUnread(ws: WebSocket, active: Turn, again = false): void {
+    const { steer, steerNow } = attachment(ws);
+    if (!steer || active.stopping || RUN.test(active.origin) || this.limitedUntil(Date.now()) !== null) return;
+    if (active.harness && active.harness !== this.harnessOf(active.session)) return;
+    const unread = this.openTurnsOf(active.session).filter((t) => t.id.startsWith("c:") && (t.state === "queued" || (steerNow && t.state === "sent")));
+    for (const next of steerNow ? unread : unread.slice(0, 1)) {
+      if (next.steerTarget === active.id && !again) continue;
+      const { attachments } = this.sql.exec("UPDATE turns SET steer_target = ? WHERE id = ? RETURNING attachments", active.id, next.id).one();
+      this.send(ws, {
+        t: "steer", session: active.session, target: active.id, turn: next.id, text: this.boxText(next.project, next.id, next.text),
+        choice: this.choiceOf(active.session),
+        ...(attachments ? { attachments: json<AttachmentRef[]>(attachments) } : {}),
+      });
+    }
+  }
+
+  /** Have the running turn read what the owner sent now, or end so that it runs next. */
+  private hurry(ws: WebSocket, active: Turn): void {
+    if (active.stopping || this.limitedUntil(Date.now()) !== null) return;
+    const turns = this.openTurnsOf(active.session).filter((t) => t.sendNow && t.id !== active.id).map((t) => t.id);
+    if (!turns.length) return;
+    this.send(ws, attachment(ws).steerNow ? { t: "steer-now", session: active.session, target: active.id, turns } : { t: "stop", session: active.session });
   }
 
   private steered(sprite: string, ws: WebSocket, frame: Extract<BoxFrame, { t: "steered" }>, now: number): void {
     const project = this.projectOfSprite(sprite);
     const active = this.turn(frame.target);
-    if (!project || !active?.harness || active.project !== project.name || active.session !== frame.session || active.state !== "started") return;
-    const [next, following] = this.openTurnsOf(active.session).filter(t => t.state === "queued");
-    if (!next || next.id !== frame.turn || !next.id.startsWith("c:") || !active.id.startsWith("c:")) return;
+    const read = this.turn(frame.turn);
+    if (!project || active?.project !== project.name || active.session !== frame.session || active.state !== "started" || !read) return;
     const outcome = { kind: "done" } as const;
-    const accepted = this.sql.exec(
-      "UPDATE turns SET state = 'finished', outcome = ?, finished_at = ?, harness = ?, steer_target = NULL WHERE id = ? AND steer_target = ?",
-      JSON.stringify(outcome), frame.at, active.harness, next.id, active.id,
+    const { rowsWritten } = this.sql.exec(
+      "UPDATE turns SET state = 'finished', outcome = ?, finished_at = ?, harness = ?, steer_target = NULL WHERE id = ? AND session = ? AND state IN ('queued', 'sent') AND steer_target = ?",
+      JSON.stringify(outcome), frame.at, active.harness ?? this.harnessOf(active.session), read.id, active.session, active.id,
     );
-    if (!accepted.rowsWritten) return;
-    this.consumed(next.id, active.session, now);
-    this.tabChanged(this.publishTurn({ ...next, state: "finished", outcome, finishedAt: frame.at }));
-    if (following) this.offerSteer(ws, active, following);
+    if (!rowsWritten) return;
+    // From here on the turn does what the owner asked, with their say, whatever began it.
+    const origin = active.origin.startsWith("c:") ? active.origin : read.id;
+    this.sql.exec("UPDATE turns SET origin = ?, report_to = coalesce(report_to, ?) WHERE id = ?", origin, read.reportTo ?? null, active.id);
+    this.consumed(read.id, active.session, now);
+    this.tabChanged(this.publishTurn({ ...read, state: "finished", outcome, finishedAt: frame.at }));
+    this.offerUnread(ws, active);
   }
 
   /** Send the session's oldest queued turn, if nothing of it is on the wire: one turn per session in flight, so the
    * box maps each Claude Code `result` to exactly one turn. Sessions are independent: any number of a project run at
    * once on its Sprite. */
-  private dispatch(sessionId: SessionId, now: number, enqueued?: TurnId): void {
+  private dispatch(sessionId: SessionId, now: number): void {
     const session = this.session(sessionId);
     if (!session) return;
     const project = this.project(session.project);
@@ -2514,10 +2591,9 @@ export class Desk extends DurableObject<Env> {
     const next = turns.find((t) => t.state === "queued");
     if (!next) return;
     if (busy(turns)) {
-      if (next.id !== enqueued) return;
       const active = turns.find(t => t.state === "started");
       const ws = active && this.socket(project.sprite);
-      if (ws && active) this.offerSteer(ws, active, next);
+      if (ws && active) this.offerUnread(ws, active);
       return;
     }
     if (!hasSlot(this.runningSessions(project.name), sessionId)) return;
@@ -2643,8 +2719,8 @@ export class Desk extends DurableObject<Env> {
     if (project && turn && turn.project === project.name) {
       this.advanceTurn(turn, frame, now);
       if (frame.t === "started" && (turn.state === "sent" || turn.state === "accepted")) {
-        const queued = this.openTurnsOf(turn.session).find(t => t.state === "queued");
-        if (queued) this.offerSteer(ws, turn, queued);
+        this.offerUnread(ws, turn);
+        this.hurry(ws, turn);
       }
     }
     this.send(ws, { t: "ack", seq: frame.seq });
@@ -2693,6 +2769,11 @@ export class Desk extends DurableObject<Env> {
     const next = advance(turn, frame);
     if (next === turn) return;
     if (next.timing && (next.state === "accepted" || next.state === "started")) next.timing = { ...next.timing, [next.state]: now };
+    // What waited for this turn to read it, or to end for it, runs next in any case.
+    const sentNow = next.state === "finished" && turn.state !== "queued"
+      ? this.sql.exec<{ id: string }>("UPDATE turns SET send_now = 0 WHERE session = ? AND id != ? AND state != 'finished' AND send_now = 1 RETURNING id", turn.session, turn.id).toArray()
+      : [];
+    if (sentNow.length && next.outcome?.kind === "stopped" && !turn.stopping) next.outcome = { kind: "stopped", by: "message" };
     this.sql.exec(
       "UPDATE turns SET state = ?, outcome = ?, reply = ?, usage = ?, started_at = ?, finished_at = ?, timing = ? WHERE id = ?",
       next.state,
@@ -2713,6 +2794,7 @@ export class Desk extends DurableObject<Env> {
       this.liveness(next.project);
     }
     const tab = this.publishTurn(next);
+    for (const { id } of sentNow) this.turnChanged(id);
     if (next.state === "started" && turn.state !== "started") this.mirror(turn.id, "", false, now);
     if (next.state !== "finished") return;
     this.mirror(turn.id, next.reply ?? "", true, now);
@@ -2892,6 +2974,10 @@ export class Desk extends DurableObject<Env> {
     const project = this.projectOfSprite(sprite);
     const turn = this.turn(turnId);
     if (!project || !turn || turn.project !== project.name || turn.state !== "sent") return;
+    if (turn.stopping) {
+      this.stopTurn(turn, Date.now());
+      return this.dispatchWaiting(project.name, Date.now());
+    }
     const t = this.sql.exec("SELECT harness FROM turns WHERE id = ?", turnId).toArray()[0];
     this.sql.exec("UPDATE harness_sessions SET generation = generation + 1, through = 0 WHERE session = ? AND harness = ?", turn.session, t?.harness ?? "claude");
     this.sql.exec("UPDATE turns SET reseed = 1 WHERE id = ?", turnId);
@@ -2923,8 +3009,8 @@ export class Desk extends DurableObject<Env> {
   private own(project: Project | null, frame: Extract<BoxFrame, { t: "started" }>, now: number): void {
     const session = this.session(frame.session);
     if (!project || session?.project !== project.name || this.turn(frame.turn)) return;
-    this.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps) VALUES (?, ?, ?, ?, 'accepted', ?, '[]')",
-      frame.turn, session.id, project.name, OWN_TURN_TEXT, now);
+    this.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps, harness) VALUES (?, ?, ?, ?, 'accepted', ?, '[]', ?)",
+      frame.turn, session.id, project.name, OWN_TURN_TEXT, now, this.harnessOf(session.id));
   }
 
   /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. One naming a
@@ -2985,7 +3071,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), anew: frame.hot.length === 0 });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), anew: frame.hot.length === 0 });
     this.sql.exec("UPDATE projects SET fenced = 0, came_up = 1, box_busy = NULL, box_harnesses = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -3080,12 +3166,9 @@ export class Desk extends DurableObject<Env> {
       if (t.state === "sent") this.stopTurn(t, Date.now());
     }
     const open = openTurns();
-    if (attachment(ws).steer) {
-      for (const active of open) {
-        if (active.state !== "started") continue;
-        const next = open.find(t => t.session === active.session && t.state === "queued");
-        if (next) this.offerSteer(ws, active, next);
-      }
+    for (const active of open.filter((t) => t.state === "started")) {
+      this.offerUnread(ws, active, true);
+      this.hurry(ws, active);
     }
     for (const t of resendOnHello(open)) {
       const session = this.session(t.session)!;
@@ -4319,6 +4402,8 @@ function toTurn(r: Row): Turn {
     steps: json<Step[]>(r.steps),
     ...(r.stalled ? { stalled: String(r.stalled) as Stall } : {}),
     ...(r.stopping === 1 && { stopping: true }),
+    ...(r.steer_target != null && { steerTarget: String(r.steer_target) }),
+    ...(r.send_now === 1 && { sendNow: true }),
   };
 }
 
@@ -4453,6 +4538,11 @@ function runView(run: StoredRun | null, tab: TabId): { run?: MessageRun } {
   return run && run.tab !== tab ? { run: { automation: run.automation, title: run.title, tab: run.tab } } : {};
 }
 
+/** The name a session gets from its first message. */
+function titleFrom({ text, attachments }: Pick<MessageView, "text" | "attachments">): string {
+  return tabTitle(text) || (attachments[0]?.name ?? "");
+}
+
 function toMessageView(r: Row): MessageView {
   const card = r.card === null || r.card === undefined ? null : storedCard(json<unknown>(r.card));
   const note = card && "note" in card ? card.note : null;
@@ -4477,7 +4567,7 @@ function toMessageView(r: Row): MessageView {
 function turnView(turn: Turn, tab: TabId): TurnView {
   return {
     id: turn.id, bot: turn.project, tab, state: turn.state, startedAt: turn.startedAt ?? undefined, steps: fold([], turn.steps),
-    ...(turn.stalled && { stalled: turn.stalled }), ...(turn.stopping && { stopping: turn.stopping }),
+    ...(turn.stalled && { stalled: turn.stalled }), ...(turn.stopping && { stopping: turn.stopping }), ...(turn.sendNow && { sendNow: turn.sendNow }),
   };
 }
 

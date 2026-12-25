@@ -240,6 +240,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       if (frame.t === "turn" || frame.t === "steer") {
         const turn = { ...frame, receivedAt: Date.now() };
         intake = track(intake.then(() => take(turn))).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
+      } else if (frame.t === "steer-now") {
+        intake = track(intake.then(() => supervisor.steerNow(frame))).catch((error) => console.error(`box: turn ${frame.target}:`, error));
       } else if (frame.t === "warm") prewarm(frame.session);
       else if (frame.t === "release") supervisor.letGo(frame.session);
       else if (frame.t === "attach") attach(frame);
@@ -251,7 +253,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       }
       else if (frame.t === "companion") companion.told(frame);
       else if (frame.t === "companion-link") companion.linked(frame);
-      else if (frame.t === "stop") supervisor.stop(frame.session);
+      else if (frame.t === "stop") {
+        supervisor.stop(frame.session);
+        // A turn that came before it may not have reached the supervisor yet.
+        intake = track(intake.then(() => supervisor.stop(frame.session)));
+      }
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
       else if (frame.t === "library") library.sync(frame.commit);

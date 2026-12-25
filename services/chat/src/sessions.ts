@@ -49,7 +49,7 @@ export function sessionLine(sql: SqlStorage, row: SessionRow, query: string): st
     row.message === null
       ? `SELECT role, substr(text, 1, 600) AS text, card, outcome, attachments FROM chat_messages
          WHERE tab = ? AND role IN ('owner', 'bot', 'card') AND coalesce(json_extract(card, '$.card'), '') != 'change'
-           AND (text != '' OR card IS NOT NULL OR coalesce(attachments, '[]') != '[]' OR json_extract(outcome, '$.kind') = 'stopped')
+           AND (text != '' OR card IS NOT NULL OR coalesce(attachments, '[]') != '[]' OR (json_extract(outcome, '$.kind') = 'stopped' AND json_extract(outcome, '$.by') IS NULL))
          ORDER BY id DESC LIMIT 1`
       : "SELECT role, text, card, outcome, attachments FROM chat_messages WHERE id = ?",
     row.message ?? row.id,
