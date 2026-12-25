@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -37,6 +37,8 @@ function commit(dir: string, message: string, files: Record<string, string>): st
   git(dir, "commit", "-qm", message);
   return git(dir, "rev-parse", "HEAD");
 }
+
+const nameOf = (folder: string) => basename(folder).replace(/-[0-9a-f]{4}$/, "");
 
 /** A workspace with the repository `shop`, cloned from a remote that works like GitHub's: pull requests are refs. */
 function workspace(t: TestContext, { remote = true } = {}) {
@@ -77,17 +79,20 @@ function workspace(t: TestContext, { remote = true } = {}) {
     working: (session) => world.working.has(session),
     pull: async (_slug, branch) => world.pulls.get(branch) ?? null,
     preview: (folder) => world.previews.get(folder) ?? null,
-    stopPreviews: async (folder) => void (world.previews.delete(folder) && world.log.push(`stopped the preview of ${basename(folder)}`)),
+    stopPreviews: async (folder) => void (world.previews.delete(folder) && world.log.push(`stopped the preview of ${nameOf(folder)}`)),
     services: async () => world.services,
     endService: async (name) => void world.log.push(`ended the service ${name}`),
-    endPrograms: async (folder) => void world.log.push(`ended programs in ${basename(folder)}`),
+    endPrograms: async (folder) => void world.log.push(`ended programs in ${nameOf(folder)}`),
     report: (list, removal) => (world.reports.push(list), world.removals.push(removal), true),
     changed: () => world.busy.push(worktrees.busy()),
     now: () => world.now,
   };
   const start = () => new Worktrees(host);
   const worktrees: Worktrees = start();
-  const folder = (name: string) => join(work, ".worktrees", "shop", name);
+  const folder = (name: string) => {
+    const all = join(work, ".worktrees", "shop");
+    return join(all, (existsSync(all) && readdirSync(all).find((one) => nameOf(one) === name)) || name);
+  };
   const open = async (session: string, args: object) => {
     const answer = await worktrees.open(session, { repo: "shop", ...args });
     assert.ok(answer.ok, answer.text);
@@ -224,7 +229,7 @@ describe("a change of its own", () => {
     const { open, shop, folder } = workspace(t);
     mkdirSync(join(shop, "node_modules", "x"), { recursive: true });
     await open(A, { repo: join(shop, "node_modules"), name: "red" });
-    await open(A, { repo: ".worktrees/shop/red", name: "blue" });
+    await open(A, { repo: folder("red"), name: "blue" });
     assert.ok(existsSync(folder("blue")));
   });
 });
@@ -259,14 +264,14 @@ describe("going on with a change", () => {
     await open(A, { name: "red" });
     put(folder("red"), { "page.txt": "half\n" });
     world.working.add(A);
-    assert.match(await refused(B, { continue: "red" }), /Another chat is working in \S+red now, so leave it alone\./);
+    assert.match(await refused(B, { continue: "red" }), /Another chat is working in \S+\/red-\w+ now, so leave it alone\./);
     world.working.clear();
     const text = await open(B, { continue: "red" });
     assert.match(text, /on red, as another chat left it\./);
     assert.match(text, /It has 1 file not committed\./);
     assert.equal(last()[0]!.session, B);
     assert.equal(worktrees.note(B, false), null);
-    assert.match(worktrees.note(A, false)!, /^Another chat went on with \S+red\. Before you change anything there again, call chat\.open_worktree with continue: "red"\.$/);
+    assert.match(worktrees.note(A, false)!, /^Another chat went on with \S+\/red-\w+\. Before you change anything there again, call chat\.open_worktree with continue: "red"\.$/);
     world.working.add(B);
     assert.match(await refused(A, { name: "red" }), /Another chat is working in/);
     world.working.clear();
@@ -457,21 +462,44 @@ describe("removing", () => {
     assert.deepEqual(w.world.log, []);
   });
 
-  test("one left alone for two weeks goes, and its branch stays when only it has the commits", async (t) => {
+  test("one with nothing that main lacks goes after a day unused, any other after two weeks, and its branch stays", async (t) => {
     const w = workspace(t);
-    await w.open(A, { name: "red" });
-    await w.open(A, { name: "blue" });
+    for (const name of ["red", "empty", "merged"]) await w.open(A, { name });
     commit(w.folder("red"), "red", { "page.txt": "red\n" });
+    commit(w.folder("merged"), "merged", { "merged.txt": "1" });
+    git(w.shop, "merge", "-q", "merged");
     const past = (Date.now() - 1000) / 1000;
-    for (const name of ["red", "blue"]) for (const file of ["index", "HEAD", "logs/HEAD"]) utimesSync(join(linkedGitDir(w.folder(name))!, file), past, past);
-    w.world.now = Date.now() + 13 * DAY;
-    await w.worktrees.clean();
-    assert.ok(existsSync(w.folder("red")) && existsSync(w.folder("blue")));
-    w.world.now += 2 * DAY;
-    await w.worktrees.settled(C);
-    assert.ok(!existsSync(w.folder("red")) && !existsSync(w.folder("blue")));
+    for (const name of ["red", "empty", "merged"]) for (const file of ["index", "HEAD", "logs/HEAD"]) utimesSync(join(linkedGitDir(w.folder(name))!, file), past, past);
+    const left = async (hours: number) => {
+      w.world.now = Date.now() + hours * 60 * 60_000;
+      await w.worktrees.clean();
+      return ["red", "empty", "merged"].filter((name) => existsSync(w.folder(name)));
+    };
+    assert.deepEqual(await left(23), ["red", "empty", "merged"]);
+    assert.deepEqual(await left(25), ["red"]);
+    assert.deepEqual(await left(13 * 24), ["red"]);
+    assert.deepEqual(await left(15 * 24), []);
     assert.equal(git(w.shop, "branch", "--format=%(refname:short)"), "main\nred");
     assert.ok(!existsSync(join(w.work, ".worktrees", "shop")));
+  });
+
+  test("one whose repository is gone is let go of", async (t) => {
+    const w = workspace(t);
+    await w.open(A, { name: "red" });
+    w.world.previews.set(w.folder("red"), null);
+    rmSync(w.shop, { recursive: true });
+    await w.worktrees.clean();
+    assert.deepEqual([w.last(), w.world.log], [[], ["stopped the preview of red"]]);
+  });
+
+  test("a folder that is gone does not come back, so no chat finds another's work where its own was", async (t) => {
+    const w = workspace(t);
+    await w.open(A, { name: "red" });
+    const first = w.folder("red");
+    await w.worktrees.remove(w.last()[0]!.id);
+    assert.match(await w.open(B, { name: "red" }), /http:\/\/red\.localhost:\d+/);
+    assert.notEqual(w.folder("red"), first);
+    assert.ok(!existsSync(first));
   });
 
   test("the owner's delete takes unsaved work too, but keeps commits on their branch and keys in the shared folder", async (t) => {

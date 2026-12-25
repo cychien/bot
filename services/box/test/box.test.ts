@@ -2,7 +2,7 @@
 // fake `claude` that keeps transcripts and session locks the way the real one does.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { type Server, createServer } from "node:http";
@@ -1204,7 +1204,8 @@ describe("box against a fake Desk", () => {
   test("a conversation on each harness changes the same repository at once, each in a worktree of its own", async () => {
     const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, encoding: "utf8" }).trim();
     const shop = join(realpathSync(root), "project", "shop");
-    const folder = (name: string) => join(realpathSync(root), "project", ".worktrees", "shop", name);
+    const all = join(realpathSync(root), "project", ".worktrees", "shop");
+    const folder = (name: string) => join(all, readdirSync(all).find((one) => new RegExp(`^${name}-[0-9a-f]{4}$`).test(one)) ?? name);
     mkdirSync(shop);
     git(shop, "init", "-q", "-b", "main");
     git(shop, "commit", "-q", "--allow-empty", "-m", "first");

@@ -14,7 +14,8 @@ import { branchAt, count, Refusal, refuse, Repository, uncommitted } from "./rep
 
 const FOLDER = ".worktrees";
 const PORTS = { first: 10_000, last: 19_999, each: 10 };
-const UNUSED_MS = 14 * 24 * 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
+const KEPT_MS = { withWork: 14 * DAY_MS, empty: DAY_MS };
 const CLEANED_EVERY_MS = 10 * 60_000;
 const OTHERS_SHOWN = 8;
 const SESSIONS_KEPT = 20;
@@ -71,6 +72,9 @@ function ago(ms: number): string {
 }
 
 const folderOf = (branch: string) => branch.replaceAll("/", "-");
+/** Ends the name of a worktree's folder. No folder has the name of one that is gone, so what a chat remembers of its own,
+ * and the link of a preview, never lead to the work of another. */
+const tagOf = (id: string) => `-${id.slice(0, 4)}`;
 const hostOf = (folder: string) => `${folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, LABEL_MAX).replace(/^-|-$/g, "")}.localhost`;
 
 export class Worktrees {
@@ -182,10 +186,11 @@ export class Worktrees {
     for (const w of [...this.all.values()]) {
       await this.careful(w, async () => {
         if (this.taken(w)) return;
-        const landed = await this.landed(w);
-        if (!landed && this.now() - this.usedAt(w) < UNUSED_MS) return;
         await this.refresh(w);
-        if (!this.all.has(w.path) || w.record.changes > 0 || (await this.host.services(w.path)).length) return;
+        if (!this.all.has(w.path) || w.record.changes > 0) return;
+        const landed = await this.landed(w);
+        if (!landed && this.now() - w.record.usedAt < (await this.keptFor(w))) return;
+        if ((await this.host.services(w.path)).length || this.taken(w)) return;
         await this.take(w, { landed, force: false });
       });
     }
@@ -219,7 +224,7 @@ export class Worktrees {
 
   private keep(path: string, gitDir: string, record: WorktreeRecord): Worktree {
     const common = resolve(gitDir, "../..");
-    const w = { path, gitDir, main: basename(common) === ".git" ? dirname(common) : common, name: basename(path), record };
+    const w = { path, gitDir, main: basename(common) === ".git" ? dirname(common) : common, name: basename(path, tagOf(record.id)), record };
     this.all.set(path, w);
     return w;
   }
@@ -351,7 +356,8 @@ export class Worktrees {
   }
 
   private async add(session: SessionId, repo: Repository, branch: string, start: string, options: string[]): Promise<Worktree> {
-    const path = join(this.root, this.nameOf(repo.main), folderOf(branch));
+    const id = randomBytes(6).toString("hex");
+    const path = join(this.root, this.nameOf(repo.main), folderOf(branch) + tagOf(id));
     await mkdir(this.root, { recursive: true });
     // The workspace can be a repository itself, which would list them as new files.
     if (!existsSync(join(this.root, ".gitignore"))) await writeFile(join(this.root, ".gitignore"), "*\n");
@@ -360,7 +366,7 @@ export class Worktrees {
       await repo.add(path, start, options);
       const files = await this.bringFiles(repo.main, path);
       const now = this.now();
-      const record = { id: randomBytes(6).toString("hex"), sessions: [session], port, files, openedAt: now, usedAt: now, changes: 0, commits: 0 };
+      const record = { id, sessions: [session], port, files, openedAt: now, usedAt: now, changes: 0, commits: 0 };
       const gitDir = linkedGitDir(path)!;
       writeRecord(gitDir, record);
       return this.keep(path, gitDir, record);
@@ -465,6 +471,11 @@ export class Worktrees {
     const slug = await repo?.slug();
     const pull = slug ? await this.host.pull(slug, branch!).catch(() => null) : null;
     return !!pull?.closedAt && pull.closedAt > w.record.openedAt && repo!.isInPull(w.path, pull.number, pull.head);
+  }
+
+  /** How long it stays while no chat uses it. */
+  private async keptFor(w: Worktree): Promise<number> {
+    return (await (await this.repository(w.main)).isInMain(w.path)) ? KEPT_MS.empty : KEPT_MS.withWork;
   }
 
   private async take(w: Worktree, { landed, force }: { landed: boolean; force: boolean }): Promise<void> {

@@ -129,6 +129,14 @@ export class Repository {
     return Number((await this.git(dir, ["rev-list", "--count", `${from}..${to}`])).out);
   }
 
+  /** Whether the main branch, here or on the remote, has every commit of `dir`. */
+  async isInMain(dir: string): Promise<boolean> {
+    const main = await this.standard();
+    const refs = [(await this.hasLocal(main)) && `refs/heads/${main}`, (await this.hasTracked(main)) && `refs/remotes/${this.tracked(main)}`].filter((ref) => ref !== false);
+    const others = await this.git(dir, ["rev-list", "--count", "HEAD", "--not", ...refs]);
+    return others.ok && Number(others.out) === 0;
+  }
+
   async describe(commit: string): Promise<{ short: string; at: number; subject: string }> {
     const [short = "", at, subject = ""] = (await this.run("log", "-1", "--format=%h%x00%ct%x00%s", commit)).out.trim().split("\0");
     return { short, at: Number(at) * 1000, subject };
