@@ -125,7 +125,7 @@ Owner 也可以在 Bot info 刪除。這時未 commit 的檔案和用到資料�
 ### 介面
 
 - 輸入框上方顯示這個對話的 branch，preview 開著時附上連結。
-- Bot info 的 Worktrees 列出每個 worktree 的 branch、repo、狀態（`Working`、`3 uncommitted` 或 `Used 2h ago`）、preview 連結和刪除按鈕。點一列會打開使用它的對話。
+- Bot info 的 Worktrees 列出每個 worktree 的 branch、狀態（`Working`、`3 uncommitted` 或 `Used 2h ago`）、repo、preview 連結和刪除按鈕。點一列會打開使用它的對話。
 
 Box 在 worktree 有變化和連線時把清單告訴 Desk，由 Desk 存著，所以機器沒在跑時也看得到。因為訪客用滿一小時而關閉的 preview 會從畫面消失，直到 bot 重新分享。
 

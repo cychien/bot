@@ -53,11 +53,11 @@ export function Worktrees({ list, working, offline, onOpen, onDelete }: {
                   key={w.id}
                   lead={<RowIcon icon={GitBranchIcon} />}
                   title={w.name}
-                  detail={`${w.repo} · ${worktreeState(w, busy(w), Date.now())}`}
+                  detail={`${worktreeState(w, busy(w), Date.now())} · ${w.repo}`}
                   onClick={w.tab === null ? undefined : () => onOpen(w.tab!)}
                   actions={
                     <>
-                      {url && <ButtonAnchor variant="ghost" size="sm" href={url} target="_blank" rel="noreferrer" className="px-2">Preview</ButtonAnchor>}
+                      {url && <ButtonAnchor variant="ghost" size="sm" href={url} target="_blank" rel="noreferrer" className="-ml-2 px-2">Preview</ButtonAnchor>}
                       <IconButton
                         icon={Delete02Icon}
                         size="sm"
