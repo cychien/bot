@@ -488,6 +488,7 @@ describe("wire", () => {
     expect(parseBoxFrame('{"t":"rested"}')).toEqual({ t: "rested" });
     expect(parseBoxFrame('{"t":"rested","restartable":true}')).toEqual({ t: "rested", restartable: true });
     expect(parseBoxFrame('{"t":"rested","restartable":"yes"}')).toEqual({ t: "rested" });
+    expect(parseBoxFrame('{"t":"rested","files":["a.md",1]}')).toEqual({ t: "rested", files: ["a.md"] });
   });
 
   it("a box's worktrees parse whole, or not at all, and only a preview anyone can open is one", () => {

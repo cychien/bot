@@ -187,7 +187,7 @@ Connector: check list_settings kind connector by key first. Use {source:"connect
   },
   {
     name: "notify_finished",
-    description: "Notify the owner on every device when this turn ends well, however short it was and even if they watch it. Use only when the owner asked to be told once the work is done, in the turn that completes it. Without it they still hear of long work that ends while they are away.",
+    description: "Notify the owner on every device when this turn ends well, however short it was and even if they watch it. Use only when the owner asked to be told once the work is done, in the turn that completes it. Without it they still hear of work whose end they did not see.",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
   },
   {

@@ -317,12 +317,12 @@ describe("tabs in the client", () => {
     const asked = { id: 9, bot: "brew", tab: "closed-run", kind: "question" as const };
     const waiting = (needs: Need[]) => reduce(working, { kind: "frame", frame: { t: "event", seq: 3, kind: "inbox", unread: needs.length, needs } });
     expect(say(waiting([asked]))).toEqual({ kind: "needs", line: "Has a question" });
-    expect(say(waiting([asked, { ...asked, id: 8, kind: "error" }]))).toEqual({ kind: "needs", line: "2 things need you" });
+    expect(say(waiting([asked, { ...asked, id: 8, kind: "approval" }]))).toEqual({ kind: "needs", line: "2 things need you" });
     expect(say(waiting([{ ...asked, bot: "seo" }]))).toEqual({ kind: "working", line: "Working…" });
-    const told = waiting([{ ...asked, kind: "notice" }]);
-    expect(say(told)).toEqual({ kind: "needs", line: "Has a message for you" });
+    const told = waiting([{ ...asked, kind: "blocked" }]);
+    expect(say(told)).toEqual({ kind: "needs", line: "Waiting for you" });
     expect(say(told, { online: false, paused: true })).toEqual({ kind: "needs", line: "Out of compute hours" });
-    expect(say(told, { online: false, waiting: 3 })).toEqual({ kind: "needs", line: "Has a message for you" });
+    expect(say(told, { online: false, waiting: 3 })).toEqual({ kind: "needs", line: "Waiting for you" });
     expect(say(quiet, { state: "failed" })).toEqual({ kind: "needs", line: "Setup failed" });
 
     const turn = (tab: string, over: Partial<TurnView> = {}): Parameters<typeof reduce>[1] => ({ kind: "frame", frame: { t: "event", seq: 3, kind: "turn", turn: { id: `c:${tab}`, bot: "brew", tab, state: "started", steps: [], ...over } } });

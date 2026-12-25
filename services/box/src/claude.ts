@@ -12,7 +12,7 @@ import type { UserBlock } from "./attachments.ts";
 import { type BoxFrame, DEFAULT_MODEL, DETAIL_LIMIT, type ModelChoice, type ModelOption, type Outcome, effortValue, models, type SessionRef, type Step, type TurnId, type TurnUsage, cut } from "../../chat/src/wire.ts";
 import type { BoxConfig, ModelAuth } from "./config.ts";
 import type { MachineAuth } from "./machineauth.ts";
-import { type OwnerChannel, SECRET_ENV } from "./owner.ts";
+import { CHAT_TOOL_MS, type OwnerChannel, SECRET_ENV } from "./owner.ts";
 import { homedir } from "node:os";
 import { botHome, claudeArgs } from "./home.ts";
 
@@ -68,7 +68,7 @@ export function mcpConfig(config: BoxConfig, session: string, owner: OwnerChanne
       tools: { type: "http", url: config.tools.href, headers: { Authorization: "Bearer ${BOT_TOKEN}", "X-Session": session } },
       ...(owner
         ? {
-            chat: { type: "http", url: `${owner.url}/mcp/${session}`, headers: { Authorization: `Bearer \${${SECRET_ENV}}` } },
+            chat: { type: "http", url: `${owner.url}/mcp/${session}`, headers: { Authorization: `Bearer \${${SECRET_ENV}}` }, timeout: CHAT_TOOL_MS },
             bucky: { type: "http", url: `${owner.url}/bucky/${session}`, headers: { Authorization: `Bearer \${${SECRET_ENV}}` } },
           }
         : {}),

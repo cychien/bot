@@ -5,7 +5,7 @@ import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { bareLinks } from "./bareLinks";
 import { OpenPreview } from "./FilePreview";
-import { previewKind, workspaceName } from "./preview";
+import { workspaceName } from "./preview";
 import { workspaceFileUrl, workspacePath } from "./links";
 import { BotFiles } from "./MessageText";
 import { wordStarts } from "./textReveal";
@@ -33,7 +33,7 @@ function Link({ href = "", children, node: _, ...props }: AnchorHTMLAttributes<H
   const name = workspaceName(path);
   return (
     <a {...props} href={url} title={path} target="_blank" rel="noreferrer" onClick={event => {
-      if (!open || !previewKind({ name }) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      if (!open || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
       event.preventDefault();
       open({ files: [{ name, url }], index: 0 });
     }}>{children}</a>

@@ -20,6 +20,7 @@ import type { LatencyRecord } from "../../telemetry/src/contract";
 import { clientDevice, resolveBot } from "../../gateway/src/principal";
 import { FOUNDER, accountId, type AccountId, type BotId, type Identity, type SignedIn } from "../../gateway/src/identity";
 import { isBotAttachment } from "./attachments";
+import { BotFiles } from "./botFiles";
 import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
@@ -48,7 +49,7 @@ import { boxInput, handover, unattendedSkills } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { arranged, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isWarning, LONG_WORK_MS, type LibrarySync, type Need, needsOwner, NOTIFICATIONS, type NotificationKind, type NotificationSettings, REQUEST_KINDS, WARNING_KINDS, type SessionPage, type TabView, tabTitle, type MessageRun, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, type WorktreeView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
+import { arranged, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isUrgent, type LibrarySync, type Need, NOTIFICATIONS, type NotificationKind, type NotificationSettings, NEEDS_OWNER, needsOwner, REQUEST_KINDS, type SessionPage, type TabView, tabTitle, type MessageRun, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, type WorktreeView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -156,10 +157,36 @@ interface MachineAsk<T = unknown> {
   /** Its box is there to be told, at once or when the link opens. */
   tell: (ws: WebSocket) => void;
   settle: (answer: T | { error: string }) => void;
+  /** The machine is still at it. */
+  goesOn: () => void;
+  file?: { path: string; look: FileLook };
 }
 
-/** Longer than a machine takes to wake, dial in and upload. */
+/** Longer than a machine takes to wake and dial in, or to upload one part of a file. */
 const MACHINE_WAIT_MS = 60_000;
+
+/** How much of a file the machine has sent. */
+export interface Sending {
+  sent: number;
+  size: number;
+}
+
+type FileAnswer = AttachmentRef | { error: string };
+
+/** A file the owner opens. Whoever watches it come asks again every so often, and finds here how far it got. */
+interface FileLook {
+  answer: Promise<FileAnswer>;
+  sending: Sending | null;
+  over: boolean;
+}
+
+/** What a box says of a machine that is ready to sleep. */
+type Rested = Omit<Extract<BoxFrame, { t: "rested" }>, "t">;
+
+/** A device that watches a file come hears this often how far it got. */
+const SENDING_MS = 1_000;
+/** Longer than a device takes to ask again, so it hears how the file it watched ended. */
+const LOOK_KEPT_MS = 30_000;
 
 /** A conversation the owner's terminal holds: its Terminal's ticket, the size it opened at, and how far the box's
  * backfill got. `attaching` until the box's TUI dialed, `attached`, then `detaching` from the end until the last page. */
@@ -178,6 +205,8 @@ const NO_TERMINAL = "This bot's machine cannot open a terminal yet. It can once 
 /** Marks the Inbox's word that a bot cannot be reached, to take it back once it is. */
 const UNREACHABLE = "unreachable";
 const PAUSED = "paused";
+const UNPLACED = "unplaced";
+const pullRef = (repo: string, number: number) => `pull:${repo.toLowerCase()}#${number}`;
 
 /** A signed-in client device's socket: its session token, checked with the gateway as a box's bot token is. */
 interface ClientAttachment {
@@ -327,10 +356,12 @@ export class Desk extends DurableObject<Env> {
   /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
   private readonly rechecks = new Map<WebSocket, Promise<boolean>>();
   private readonly asks = new Map<string, MachineAsk>();
+  private readonly looks = new Map<string, FileLook>();
+  private readonly files: BotFiles;
   /** Bots leaving the pool's line. Their next wake waits for that, or it would be the one called off. */
   private readonly leaving = new Map<string, Promise<void>>();
   /** Who waits for a box to get its machine ready to sleep, by Sprite. */
-  private readonly resting = new Map<string, ((restartable: boolean) => void)[]>();
+  private readonly resting = new Map<string, ((rested: Rested | null) => void)[]>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -346,6 +377,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("CREATE INDEX IF NOT EXISTS sessions_tab ON sessions (tab)");
     if (this.setting("tabs_migrated") === null) this.intoTabs(Date.now());
     migrateDesk(this.sql);
+    this.files = new BotFiles(this.sql, env.FILES);
     if (this.setting("context_positions") === null) this.giveContextPositions();
     this.checks = new Checks(this.sql);
     this.cloudChecks = new CloudChecks(env.READ_LOADER);
@@ -494,6 +526,8 @@ export class Desk extends DurableObject<Env> {
         if (read.rowsWritten) this.inboxChanged(now);
         return;
       }
+      case "inbox-dismiss":
+        return this.settled("id = ? AND inbox IN ('blocked', 'native')", now, frame.id);
       case "send":
         this.clientSend(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.clientId, frame.text, frame.attachments, now);
         break;
@@ -552,9 +586,9 @@ export class Desk extends DurableObject<Env> {
     return { inboxUnread: unreadCount(this.sql) || undefined, needs: open.length ? open : undefined };
   }
 
-  /** The owner has a tab in front of them, so its warnings are read, and the results that ended up there. */
+  /** The owner has a tab in front of them, so all that the Inbox lists of it is read. */
   private seen(bot: string, tab: TabId, now: number): void {
-    const read = this.sql.exec(`UPDATE chat_messages SET inbox_read = 1 WHERE inbox IS NOT NULL AND inbox_read = 0 AND bot = ? AND tab = ? AND (inbox IN (${WARNING_KINDS}, 'finished') OR run IS NOT NULL)`, bot, tab);
+    const read = this.sql.exec("UPDATE chat_messages SET inbox_read = 1 WHERE inbox IS NOT NULL AND inbox_read = 0 AND bot = ? AND tab = ?", bot, tab);
     if (read.rowsWritten) this.inboxChanged(now);
     const last = num(this.sql.exec("SELECT MAX(id) AS id FROM chat_messages WHERE tab = ?", tab).one().id);
     if (last !== null && this.sql.exec("UPDATE tabs SET seen = ?1 WHERE id = ?2 AND COALESCE(seen, 0) < ?1", last, tab).rowsWritten) this.tabChanged(tab);
@@ -1131,7 +1165,7 @@ export class Desk extends DurableObject<Env> {
         message.process === null ? null : JSON.stringify(message.process),
         now,
         inbox,
-        inbox && isWarning(inbox) && this.watched(message.bot, message.tab) ? 1 : 0,
+        inbox && this.watched(message.bot, message.tab) ? 1 : 0,
         m.inboxRef ?? null,
         m.run ? JSON.stringify(m.run) : null,
         m.via ?? null,
@@ -1154,7 +1188,7 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE tabs SET closed_at = NULL WHERE id = ?", home.id);
       this.tabChanged(home.id);
     }
-    if (inbox === "alert" || (inbox && needsOwner({ kind: inbox, read: false }) && this.notifies("needs"))) this.pushInbox(view);
+    if (inbox === "alert" || (inbox && isUrgent(inbox) && this.notifies("needs"))) this.pushInbox(view);
     return view;
   }
 
@@ -1490,16 +1524,44 @@ export class Desk extends DurableObject<Env> {
     if (files.length >= ATTACHMENTS_PER_MESSAGE) return `A reply holds at most ${ATTACHMENTS_PER_MESSAGE} files.`;
     if (!record) return "ready";
     this.sql.exec("UPDATE turns SET artifacts = ? WHERE id = ?", JSON.stringify([...files, ref]), id);
+    this.ctx.waitUntil(this.files.keep(ref, Date.now()));
     return "attached";
   }
 
   /** A file of the bot's workspace as it is now, for the owner who opened a link to it. */
-  async workspaceFile(bot: string, path: string): Promise<AttachmentRef | { error: string }> {
+  async workspaceFile(bot: string, path: string): Promise<FileAnswer> {
+    return this.lookAt(bot, path, false).answer;
+  }
+
+  /** The same for a device that shows how far a large one got: it asks `again` until the file is there. */
+  async watchFile(bot: string, path: string, again: boolean): Promise<FileAnswer | { sending: Sending }> {
+    const look = this.lookAt(bot, path, again);
+    for (;;) {
+      const answer = await Promise.race([look.answer, new Promise<null>((resolve) => setTimeout(resolve, SENDING_MS, null))]);
+      if (answer) return answer;
+      if (look.sending) return { sending: look.sending };
+    }
+  }
+
+  private lookAt(bot: string, path: string, again: boolean): FileLook {
+    const name = JSON.stringify([bot, path]);
+    const known = this.looks.get(name);
+    if (known && (again || !known.over)) return known;
+    const look: FileLook = { answer: Promise.resolve({ error: "" }), sending: null, over: false };
+    look.answer = this.fileNow(bot, path, look).finally(() => {
+      look.over = true;
+      setTimeout(() => this.looks.get(name) === look && this.looks.delete(name), LOOK_KEPT_MS);
+    });
+    this.looks.set(name, look);
+    return look;
+  }
+
+  private async fileNow(bot: string, path: string, look: FileLook): Promise<FileAnswer> {
     if (!path || path.length > PATH_LIMIT) return { error: "This link does not name a file." };
-    return this.askMachine<AttachmentRef>(bot, (id, ws, settle) => {
+    return (await this.files.current(bot, path)) ?? this.askMachine<AttachmentRef>(bot, (id, ws, settle) => {
       if (attachment(ws).files) this.send(ws, { t: "file", id, path });
       else settle({ error: "Update this bot's machine to open its files from the chat." });
-    });
+    }, { path, look });
   }
 
   /** The owner looks at a bot's screen: the ticket of a Screen, which its box was told to dial too. */
@@ -1539,7 +1601,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** Has a bot's machine do something the owner waits for, and wakes it first if it sleeps. */
-  private async askMachine<T>(bot: string, tell: (id: string, ws: WebSocket, settle: MachineAsk<T>["settle"]) => void): Promise<T | { error: string }> {
+  private async askMachine<T>(bot: string, tell: (id: string, ws: WebSocket, settle: MachineAsk<T>["settle"]) => void, file?: MachineAsk["file"]): Promise<T | { error: string }> {
     const project = this.project(bot);
     if (!project) return { error: "This bot is not here any more." };
     const computer = `${project.label ?? project.name}'s computer`;
@@ -1560,10 +1622,15 @@ export class Desk extends DurableObject<Env> {
             tell(id, ws, settle);
           },
           settle,
+          goesOn: () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => settle({ error: `${computer} did not answer. Try again in a moment.` }), MACHINE_WAIT_MS);
+          },
+          file,
         };
         this.asks.set(id, ask as MachineAsk);
         this.liveness(project.name);
-        timer = setTimeout(() => settle({ error: `${computer} did not answer. Try again in a moment.` }), MACHINE_WAIT_MS);
+        ask.goesOn();
         const socket = this.socket(project.sprite);
         if (socket) ask.tell(socket);
         else {
@@ -1578,12 +1645,17 @@ export class Desk extends DurableObject<Env> {
     }
   }
 
-  /** The bot's machine uploads the file ask `id` wants: "ready" while someone waits for it, "attached" once stored. */
-  boxFile(who: Identity, id: string, ref: AttachmentRef, stored: boolean): string {
+  /** The bot's machine uploads the file ask `id` wants: "ready" while someone waits for it, "attached" once stored.
+   * `sent`: how much of it came before, for one that comes in parts. */
+  boxFile(who: Identity, id: string, ref: AttachmentRef, stored: boolean, sent?: number): string {
     const ask = this.asks.get(id);
     const bot = this.botForBox(who);
-    if (!ask || ask.bot !== bot || !isBotAttachment(ref.key, this.account(), bot)) return "Nobody waits for this file any more.";
+    if (!ask?.file || ask.bot !== bot || !isBotAttachment(ref.key, this.account(), bot)) return "Nobody waits for this file any more.";
+    ask.goesOn();
+    if (sent !== undefined) ask.file.look.sending = { sent: Math.min(sent, ref.size), size: ref.size };
     if (!stored) return "ready";
+    this.files.copied(bot, ask.file.path, ref);
+    this.ctx.waitUntil(this.files.keep(ref, Date.now()));
     ask.settle(ref);
     return "attached";
   }
@@ -1859,7 +1931,7 @@ export class Desk extends DurableObject<Env> {
     const turns = this.sql.exec(
       `SELECT t.* FROM chat_messages m JOIN turns t ON t.id = m.turn
        WHERE m.tab = ?1 AND ((m.card_id LIKE 'q:%' AND json_extract(m.card, '$.state') = 'open')
-         OR (m.inbox = 'notice' AND t.unattended IS NOT NULL AND NOT EXISTS (SELECT 1 FROM chat_messages said WHERE said.tab = ?1 AND said.role = 'owner' AND said.id > m.id)))
+         OR (m.inbox = 'blocked' AND t.unattended IS NOT NULL))
        ORDER BY m.id DESC`, tab,
     ).toArray().map(toTurn);
     return { reportTo: turns.find((t) => t.reportTo)?.reportTo, unattended: turns.find((t) => t.unattended)?.unattended };
@@ -1983,6 +2055,7 @@ export class Desk extends DurableObject<Env> {
       return answer(null, "The conversation changed while opening the terminal. Try again when it is idle.");
     }
     this.sql.exec("UPDATE tabs SET listed = 1 WHERE id = ?", tab.id);
+    this.settled("inbox = 'native' AND (tab = ?1 OR json_extract(run, '$.tab') = ?1)", now, tab.id);
     // The opener learns it holds the ticket before any device sees the tab show it, so it alone dials.
     answer({ ticket }, null);
     this.tabChanged(tab.id);
@@ -2315,6 +2388,7 @@ export class Desk extends DurableObject<Env> {
     }
     if (project?.state !== "failed") return;
     this.sql.exec("UPDATE projects SET state = 'making' WHERE name = ?", bot);
+    this.troubleOver(bot, now);
     this.botChanged(bot);
     await this.provision(bot, (ws.deserializeAttachment() as ClientAttachment).token);
   }
@@ -2330,7 +2404,7 @@ export class Desk extends DurableObject<Env> {
     if (!("error" in answer) || ("unanswered" in answer && this.inLine(bot))) return this.reschedule();
     const failed = this.sql.exec("UPDATE projects SET state = 'failed' WHERE name = ? AND state = 'making' RETURNING name", bot).toArray().length > 0;
     if (!failed) return;
-    this.post({ bot, role: "note", inbox: "notice", text: `Could not set up ${project.label ?? bot}: ${answer.error}` }, Date.now());
+    this.post({ bot, role: "note", inbox: "blocked", inboxRef: UNPLACED, text: `Could not set up ${project.label ?? bot}: ${answer.error}` }, Date.now());
     this.botChanged(bot);
   }
 
@@ -2413,7 +2487,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("DELETE FROM events WHERE bot = ?", bot);
     this.discovery.invalidate(bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
-    for (const table of ["automations", "connections", "bot_storage", "ability_activity", "outbox", "ability_setup", "setup_asks", "asks", "deleted_event_runs", "checks", "worktrees"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
+    for (const table of ["automations", "connections", "bot_storage", "ability_activity", "outbox", "ability_setup", "setup_asks", "asks", "deleted_event_runs", "checks", "worktrees", "file_copies"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
     this.event(bot, { kind: "gone", id: bot }, Date.now());
     if (hadInbox) this.inboxChanged(Date.now());
@@ -2577,7 +2651,7 @@ export class Desk extends DurableObject<Env> {
       if (project) {
         this.botChanged(project.name, ws);
         if (this.socket(project.sprite, ws) === null) {
-          this.rested(project.sprite, false);
+          this.rested(project.sprite, null);
           this.sql.exec("UPDATE projects SET box_busy = NULL, lost_at = ? WHERE name = ?", Date.now(), project.name);
           this.liveness(project.name);
           await this.reschedule();
@@ -2765,7 +2839,7 @@ export class Desk extends DurableObject<Env> {
       if (project) this.botChanged(project.name, ws);
       return;
     }
-    if (frame.t === "rested") return this.rested(sprite, frame.restartable ?? false);
+    if (frame.t === "rested") return this.rested(sprite, frame);
     if (frame.t === "companion") return void this.ctx.waitUntil(this.companionLink(sprite, ws, frame.wants));
     if (frame.t === "busy") {
       const project = this.projectOfSprite(sprite);
@@ -2943,12 +3017,12 @@ export class Desk extends DurableObject<Env> {
     const { artifacts, alert } = this.sql.exec<{ artifacts: string | null; alert: string | null }>("SELECT artifacts, alert FROM turns WHERE id = ?", turn.id).one();
     const files = artifacts ? json<AttachmentRef[]>(artifacts) : [];
     const quiet = turn.silentCompletion || (!next.reply?.trim() && files.length === 0);
-    const asked = this.askedAt(turn);
+    const asked = this.ownerAsked(turn);
     const goesOn = this.takeUp(turn, next.outcome!, now);
-    const failed = !done && !goesOn && next.outcome?.kind !== "stopped" && (automation || asked !== null);
+    const failed = !done && !goesOn && next.outcome?.kind !== "stopped" && (automation || asked);
     const alreadyNotified = (automation || failed) && this.sql.exec<{ inbox: InboxItem["kind"] | null; card_id: string | null }>(
       "SELECT inbox, card_id FROM chat_messages WHERE bot = ? AND turn = ? AND (inbox IS NOT NULL OR card_id IS NOT NULL)", turn.project, turn.id,
-    ).toArray().some(({ inbox, card_id }) => card_id?.startsWith("q:") || (inbox && needsOwner({ kind: inbox, read: false })));
+    ).toArray().some(({ inbox, card_id }) => card_id?.startsWith("q:") || (inbox && (failed ? needsOwner(inbox) : isUrgent(inbox))));
     const routine = turn.origin.startsWith("r:");
     const delivery = alert && automation && done && !alreadyNotified ? completeAlert(this.sql, turn.project, alert) : null;
     const news = done
@@ -2956,8 +3030,7 @@ export class Desk extends DurableObject<Env> {
       : !goesOn && next.outcome?.kind !== "stopped" && next.outcome?.kind !== "native-required";
     const chat = news ? this.chatTab(turn.reportTo ?? this.leftBy(turn, tab)) : null;
     const always = turn.tell === "always";
-    const long = asked !== null && turn.inbox !== false && now - asked >= LONG_WORK_MS;
-    const tells = done && !quiet && !alert && (always || (long && !this.stillLands(turn, tab))) && !this.leftRequest(turn, tab);
+    const tells = done && !quiet && !alert && (always || (asked && turn.inbox !== false && !this.stillLands(turn, tab))) && !this.leftRequest(turn, tab);
     let inbox: InboxItem["kind"] | null = next.outcome?.kind === "native-required" ? "native" : null;
     let textToPost = next.reply ?? "";
     if (failed && !inbox && !alreadyNotified) inbox = "error";
@@ -3009,14 +3082,15 @@ export class Desk extends DurableObject<Env> {
     if (until !== null) this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('limited_until', ?)", String(until));
   }
 
-  /** When the owner last asked for the work a turn did, or null for work they did not ask for in a chat: a recurring
-   * routine's, an event's, or what someone else asked in Slack. */
-  private askedAt(turn: Turn): number | null {
-    const tab = turn.reportTo ?? this.session(turn.session)?.tab ?? mainTab(turn.project);
-    const said = num(this.sql.exec("SELECT MAX(at) AS at FROM chat_messages WHERE tab = ? AND role = 'owner'", tab).one().at);
-    if (/^(own|landed):/.test(turn.origin) || (AGAIN.test(turn.id) && !RUN.test(turn.origin))) return said;
-    if (/^(c|card|notice):/.test(turn.origin)) return Math.max(said ?? 0, turn.queuedAt);
-    return turn.tell === "finished" ? said ?? 0 : null;
+  /** Whether the owner asked for the work a turn did, unlike a recurring routine's, an event's, or what someone else asked
+   * in Slack. */
+  private ownerAsked(turn: Turn): boolean {
+    if (/^(c|card|notice):/.test(turn.origin)) return true;
+    if (/^(own|landed):/.test(turn.origin) || (AGAIN.test(turn.id) && !RUN.test(turn.origin))) {
+      const tab = turn.reportTo ?? this.session(turn.session)?.tab ?? mainTab(turn.project);
+      return this.sql.exec("SELECT 1 FROM chat_messages WHERE tab = ? AND role = 'owner' LIMIT 1", tab).toArray().length > 0;
+    }
+    return turn.tell === "finished";
   }
 
   /** Whether the turn asked the owner for something they have not answered, which told them already. */
@@ -3069,7 +3143,7 @@ export class Desk extends DurableObject<Env> {
     const key = `${sprite}:${frame.t}:${frame.turn}:${frame.seq}`;
     if (this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", key, now).rowsWritten === 0) return;
     if (frame.t === "notify") {
-      const note = this.post({ bot: project.name, session: turn.session, turn: turn.id, role: "note", inbox: "notice", text: frame.text }, now);
+      const note = this.post({ bot: project.name, session: turn.session, turn: turn.id, role: "note", inbox: turn.unattended === undefined ? "notice" : "blocked", text: frame.text }, now);
       this.written(turn.id, turn.session, note.id, now);
       return;
     }
@@ -3091,6 +3165,13 @@ export class Desk extends DurableObject<Env> {
       .exec("SELECT card_id FROM chat_messages WHERE tab = ? AND card_id LIKE 'q:%' AND json_extract(card, '$.state') = 'open'", tab)
       .toArray();
     for (const r of open) this.settleCard(String(r.card_id), "closed", "Answered", now);
+    this.settled("tab = ? AND inbox IN ('blocked', 'native')", now, tab);
+  }
+
+  /** What `items` picks is resolved, so it leaves the Inbox. */
+  private settled(items: string, now: number, ...values: SqlStorageValue[]): void {
+    const left = this.sql.exec(`UPDATE chat_messages SET inbox = NULL WHERE inbox IS NOT NULL AND ${items}`, ...values);
+    if (left.rowsWritten) this.inboxChanged(now);
   }
 
   /** The slash commands on `sprite`'s bot, told to every device when they change. */
@@ -3270,6 +3351,7 @@ export class Desk extends DurableObject<Env> {
     }
     ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), anew: frame.hot.length === 0 });
     if (!attachment(ws).worktrees) this.sql.exec("DELETE FROM worktrees WHERE bot = ?", frame.project);
+    this.files.awake(frame.project);
     this.sql.exec("UPDATE projects SET fenced = 0, came_up = 1, box_busy = NULL, box_harnesses = ?, unattended = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), Number(!!frame.caps?.includes("unattended")), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -3660,11 +3742,13 @@ export class Desk extends DurableObject<Env> {
       if (event.approval && working) return "busy";
       const asks = event.approval && this.pullCards(bot, event.repo, event.number).some((card) => card.inbox === "review");
       this.recordActivity(bot, "coding", `${prefix}blocked:${event.head}:${event.reason}`, `Needs attention · ${event.reason} · ${pr}`, now);
-      this.post({ ...note, ...(!asks && { inbox: "notice" }), text: `${pr} · ${event.reason}` }, now);
+      this.settled("bot = ? AND inbox_ref = ?", now, bot, pullRef(event.repo, event.number));
+      this.post({ ...note, ...(!asks && { inbox: "blocked", inboxRef: pullRef(event.repo, event.number) }), text: `${pr} · ${event.reason}` }, now);
       return true;
     }
     const outcome = event.type === "merged" ? "Merged" : "Closed";
     this.closePullCards(bot, event.repo, event.number, outcome, now);
+    this.settled("bot = ? AND inbox_ref = ?", now, bot, pullRef(event.repo, event.number));
     this.recordActivity(bot, "coding", prefix + event.type, `${outcome} · ${pr}`, now);
     if (!event.unattended) return true;
     // What the turn says last can be out of date by now, so the news comes after it.
@@ -3694,6 +3778,7 @@ export class Desk extends DurableObject<Env> {
     ].filter(Boolean).join(" ");
     const opened = this.ctx.storage.transactionSync(() =>
       this.openRun(project, null, pr, `${pr} · ${event.reasons.join(", ")}`, { id, text, info: [], unattended: event.unattended }, now, last?.tab as string | undefined));
+    this.settled("bot = ? AND inbox_ref = ?", now, bot, pullRef(event.repo, event.number));
     this.turnChanged(id);
     this.tabChanged(opened.tab);
     this.dispatch(opened.session, now);
@@ -3706,7 +3791,7 @@ export class Desk extends DurableObject<Env> {
     const outcome = repair.outcome === null ? null : json<Outcome>(repair.outcome);
     if (outcome?.kind === "stopped" && !outcome.by) return true;
     return this.sql.exec(
-      `SELECT 1 FROM chat_messages m WHERE tab = ?1 AND at >= ?2 AND inbox IN (${REQUEST_KINDS}, 'notice', 'native')
+      `SELECT 1 FROM chat_messages m WHERE tab = ?1 AND at >= ?2 AND (${NEEDS_OWNER} OR inbox = 'notice')
        AND NOT EXISTS (SELECT 1 FROM chat_messages said WHERE said.tab = ?1 AND said.role = 'owner' AND said.id > m.id) LIMIT 1`, repair.tab, repair.queued_at,
     ).toArray().length > 0;
   }
@@ -3717,12 +3802,13 @@ export class Desk extends DurableObject<Env> {
     const now = Date.now();
     for (const r of reviews) {
       const id = `review:${r.repo.toLowerCase()}#${r.number}`;
+      if (r.state !== "parked") this.settled("inbox_ref = ?", now, pullRef(r.repo, r.number));
       if (r.state !== "held") {
         const bot = this.settleCard(id, "closed", { merged: "Merged", closed: "Closed", parked: "Parked: it needs you" }[r.state], now);
         if (bot && r.state === "merged" && this.lands(bot)) this.recordActivity(bot, "coding", id, `Merged ${r.repo}#${r.number}`, now);
         if (bot && r.state === "parked") {
           const line = `${r.repo}#${r.number} is parked and needs you`;
-          this.post({ bot, role: "note", inbox: "notice", text: line }, now);
+          this.post({ bot, role: "note", inbox: "blocked", inboxRef: pullRef(r.repo, r.number), text: line }, now);
         }
         continue;
       }
@@ -3868,8 +3954,7 @@ export class Desk extends DurableObject<Env> {
 
   /** What kept the bot from its work is over, so its notice leaves the inbox. */
   private troubleOver(name: string, now: number): void {
-    const cleared = this.sql.exec("UPDATE chat_messages SET inbox = NULL WHERE bot = ? AND inbox IS NOT NULL AND inbox_ref IN (?, ?)", name, UNREACHABLE, PAUSED);
-    if (cleared.rowsWritten) this.inboxChanged(now);
+    this.settled("bot = ? AND inbox_ref IN (?, ?, ?)", now, name, UNREACHABLE, PAUSED, UNPLACED);
   }
 
   /** The owner dropped work, and maybe all that the bot was rung for. */
@@ -3931,6 +4016,7 @@ export class Desk extends DurableObject<Env> {
   /** Fenced: the Desk wants nothing of the machine, so one that resumes anyway, for a preview or a shell, stays off the
    * link. The pool counts it as asleep, and would neither hold it awake for a turn nor charge for it. */
   private fence(name: string, fenced: boolean): void {
+    if (!fenced) this.files.awake(name);
     this.sql.exec("UPDATE projects SET fenced = ? WHERE name = ?", Number(fenced), name);
   }
 
@@ -3974,7 +4060,7 @@ export class Desk extends DurableObject<Env> {
     this.troubleOver(name, now);
     const text = `${project.label ?? name} is paused. ${message}${resetsAt === undefined ? "" : ` ${resumesLine(project.state === "making", resetsAt, this.timezone)}`}`;
     const listed = this.sql.exec("SELECT 1 FROM chat_messages WHERE inbox IS NOT NULL AND inbox_ref = ? LIMIT 1", PAUSED).toArray().length > 0;
-    this.post({ bot: name, session: this.waitingTurn(name)?.session, role: "note", inbox: listed ? null : "notice", inboxRef: PAUSED, text }, now);
+    this.post({ bot: name, session: this.waitingTurn(name)?.session, role: "note", inbox: listed ? null : "blocked", inboxRef: PAUSED, text }, now);
     this.botChanged(name);
   }
 
@@ -4105,6 +4191,7 @@ export class Desk extends DurableObject<Env> {
   /** Its machine runs though it was let sleep: the pool finds out who started it, a visitor of a page it shows or a wake
    * whose answer is still on its way here. */
   private foundAwake(project: Project): void {
+    this.files.awake(project.name);
     const ref = this.machineRef(project);
     if (!ref) return;
     this.ctx.waitUntil(
@@ -4124,7 +4211,7 @@ export class Desk extends DurableObject<Env> {
     const busy = (row: Record<string, SqlStorageValue>) =>
       row.interacted_at !== before || confirmIdle(this.facts(project), generation, num(row.generation), json<LivenessReport | null>(row.reported)) === "busy";
     const box = this.socket(project.sprite);
-    const restartable = box !== null && !busy(this.projectRow(bot)!) && (await this.rest(project.sprite, box));
+    const rested = box !== null && !busy(this.projectRow(bot)!) ? await this.rest(project.sprite, box) : null;
     const row = this.projectRow(bot);
     if (!row) return "fenced";
     if (busy(row)) {
@@ -4132,30 +4219,31 @@ export class Desk extends DurableObject<Env> {
       return "busy";
     }
     this.sql.exec("UPDATE projects SET fenced = 1, held = 0 WHERE name = ?", bot);
+    if (rested?.files) this.files.asleep(bot, rested.files);
     const socket = this.socket(project.sprite);
     if (socket) hangUp(socket, 1000, "sleeping");
-    return restartable ? "restartable" : "fenced";
+    return rested?.restartable ? "restartable" : "fenced";
   }
 
-  /** Has the box get its machine ready to sleep, and says whether a restart meanwhile would do no harm. */
-  private async rest(sprite: string, box: WebSocket): Promise<boolean> {
-    if (!attachment(box).rest) return false;
+  /** Has the box get its machine ready to sleep. Null: it did not say that it is. */
+  private async rest(sprite: string, box: WebSocket): Promise<Rested | null> {
+    if (!attachment(box).rest) return null;
     const asked = this.resting.get(sprite);
     const waits = asked ?? [];
     if (!asked) {
       this.resting.set(sprite, waits);
       this.send(box, { t: "rest" });
     }
-    const late = setTimeout(() => this.rested(sprite, false), REST_MS);
-    const restartable = await new Promise<boolean>((done) => waits.push(done));
+    const late = setTimeout(() => this.rested(sprite, null), REST_MS);
+    const rested = await new Promise<Rested | null>((done) => waits.push(done));
     clearTimeout(late);
-    return restartable;
+    return rested;
   }
 
-  private rested(sprite: string, restartable: boolean): void {
+  private rested(sprite: string, rested: Rested | null): void {
     const waits = this.resting.get(sprite) ?? [];
     this.resting.delete(sprite);
-    for (const done of waits) done(restartable);
+    for (const done of waits) done(rested);
   }
 
   /** From the pool, through ChatRpc. `admitted`: a queued wake got its turn, and the pool rings it now. That ring can get

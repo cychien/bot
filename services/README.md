@@ -72,7 +72,7 @@ The client and the gateway live on the owner's domain, and Telegram is gone. In 
 1. Add `hirebucky.com` to the Cloudflare account as a zone. Deploying makes the custom domains `app.hirebucky.com`
    (chat) and `gateway.hirebucky.com` (gateway) from each `wrangler.jsonc`'s `routes`.
 2. From `services/chat`: create the buckets, `npx wrangler r2 bucket create chat-files` (and `chat-staging-files`),
-   each with a lifecycle rule that deletes `att/` after 30 days. Make a key pair with
+   each with lifecycle rules that delete `att/` and `files/` after 30 days. Make a key pair with
    `node scripts/vapid-keys.mjs` and set both lines it prints with `npx wrangler secret put VAPID_PUBLIC_KEY` and
    `VAPID_PRIVATE_KEY`. Only the gateway needs a Sprites credential.
 3. From `services/gateway`: set `KEK` (32 random bytes, base64url) with `npx wrangler secret put`; it seals every

@@ -11,8 +11,7 @@ const NEEDS: Record<Need["kind"], string> = {
   approval: "Needs your OK",
   connection: "Needs a connection",
   review: "Ready for review",
-  notice: "Has a message for you",
-  error: "Run failed",
+  blocked: "Waiting for you",
   native: "Needs you in the terminal",
 };
 
@@ -38,9 +37,9 @@ export function botStatus(state: State, bot: BotView, lost: boolean): BotStatus 
   return null;
 }
 
-/** A bot that cannot go on says why in its notice. */
+/** A bot whose machine cannot go on says why. */
 function needLine({ kind }: Need, bot: BotView): string {
-  const why = kind === "notice" ? halted(bot) : null;
+  const why = kind === "blocked" ? halted(bot) : null;
   return why?.kind === "quiet" ? why.line : NEEDS[kind];
 }
 

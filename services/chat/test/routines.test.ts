@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotId } from "../../gateway/src/identity";
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
-import { backfillInbox } from "../src/inbox";
 import { Box, T0, call, device, fakeWorld, finishSilently, inbox, keepsOneConversation, now, reset, rows, setNow, tick, type World } from "./harness";
 import { subscriber } from "./push";
 
@@ -137,7 +136,7 @@ describe("alert delivery", () => {
     await tick(0);
     const items = (await inbox()).items;
     expect(items.map(i => i.kind)).toEqual(["alert", "notice", "alert"]);
-    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "notice" }]);
+    expect((await inbox("?filter=actions")).items).toEqual([]);
     expect(world.pushes).toHaveLength(3);
     const messages = await Promise.all(world.pushes.map(async p => JSON.parse(await read(p.body))));
     expect(messages.map(m => m.body)).toEqual(["Size M is in stock", expect.stringContaining("verify"), "Size M is in stock"]);
@@ -236,7 +235,7 @@ describe("routines", () => {
     await tick(0);
     expect(await rows("SELECT text FROM chat_messages WHERE role = 'bot' AND turn = ?", turn)).toEqual([{ text: reply }]);
     if (mode === "error") {
-      expect((await inbox()).items).toMatchObject([{ kind: "error", summary: "Connection failed", read: true }]);
+      expect((await inbox()).items).toEqual([]);
       await vi.waitFor(() => expect(world.pushes).toHaveLength(1));
       expect(JSON.parse(await read(world.pushes[0]!.body)).body).toBe("Connection failed");
       return;
@@ -337,7 +336,7 @@ describe("routines", () => {
     expect(await rows("SELECT closed_at FROM tabs WHERE automation = 'morning'")).toEqual([{ closed_at: null }]);
     await tick(DAY);
     await finish("Second report", DUE + DAY);
-    expect((await inbox()).items).toMatchObject([{ tab, summary: "Second report" }, { tab, summary: "First report" }]);
+    expect((await inbox()).items).toMatchObject([{ tab, summary: "Second report" }, { tab, summary: "More detail" }, { tab, summary: "First report" }]);
     expect(await rows("SELECT closed_at FROM tabs WHERE automation = 'morning'")).toEqual([{ closed_at: expect.any(Number) }]);
   });
 
@@ -366,33 +365,10 @@ describe("routines", () => {
     expect((await inbox("?filter=actions")).items).toEqual([]);
     expect((await inbox(`?before=${id}`)).items).toEqual([previous]);
     await phone.send({ t: "inbox-read", id, through: false });
-    expect((await inbox()).items).toEqual([{ ...items[0], read: true }, previous]);
+    expect((await inbox()).items).toEqual([previous]);
     expect(laptop.events().at(-1)).toMatchObject({ kind: "inbox", unread: 1 });
     await laptop.send({ t: "inbox-read", id, through: true });
-    expect((await inbox()).items.every(item => item.read)).toBe(true);
-    await phone.send({ t: "tab", op: "delete", bot: "brew-site", tab });
     expect((await inbox()).items).toEqual([]);
-  });
-
-  it("backfills previous reports as read without surfacing silent runs or splitting a report into multiple items", async () => {
-    const box = await linked();
-    await holds(box, (await change("brew-site", morning())).body);
-    for (let day = 0; day < 2; day++) {
-      await tick(day ? DAY : DUE - T0);
-      const { turn, session } = box.turns().at(-1)!;
-      await box.durable({ t: "accepted", turn });
-      await box.durable({ t: "started", turn, session: session.id, at: DUE + day * DAY });
-      if (day) await finishSilently(turn);
-      await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: day ? "Nothing changed" : "Report", usage: null, at: DUE + day * DAY });
-    }
-    await runInDurableObject(desk(env), (_, state) => {
-      const sql = state.storage.sql;
-      sql.exec("UPDATE chat_messages SET inbox = NULL");
-      sql.exec(`INSERT INTO chat_messages (bot, tab, session, role, text, turn, outcome, at)
-        SELECT bot, tab, session, role, 'Part two', turn, outcome, at FROM chat_messages WHERE text = 'Report'`);
-      backfillInbox(sql);
-    });
-    expect((await inbox()).items).toMatchObject([{ summary: "Report", kind: "routine", read: true }]);
   });
 
   it("keeps a background run out of Inbox even if the settings change while it runs", async () => {

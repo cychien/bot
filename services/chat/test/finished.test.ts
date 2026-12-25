@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NotificationSettings } from "../src/clientwire";
 import { desk, TOKEN_RECHECK_MS } from "../src/desk";
-import { Box, type Device, type World, bucky, call, device, fakeWorld, gateway, inbox, now, reset, rows, settle, socket, tick } from "./harness";
+import { Box, type Device, type World, bucky, call, device, fakeWorld, gateway, inbox, now, reset, rows, settle, socket, tick, watched } from "./harness";
 import { subscriber } from "./push";
 
 const MINUTE = 60_000;
@@ -59,13 +59,12 @@ async function backgroundTurn(): Promise<string> {
   return turn;
 }
 
-describe("long work that is done", () => {
+describe("work that is done", () => {
   it("is pushed to every device once the owner is at none of them", async () => {
     const laptop = await device("cs_laptop");
     await at(laptop, MAIN);
     const turn = await ask(laptop);
     await at(laptop, null, false);
-    await tick(MINUTE);
     await end(turn);
     expect(told()).toEqual([LAPTOP, PHONE]);
     const { items: [item] } = await inbox();
@@ -78,15 +77,10 @@ describe("long work that is done", () => {
     expect((await inbox("?filter=actions")).items).toEqual([]);
   });
 
-  it("stays quiet when it was short, stopped, or said nothing", async () => {
+  it("stays quiet when it was stopped or said nothing", async () => {
     const laptop = await device("cs_laptop");
-    const short = await ask(laptop);
-    await tick(MINUTE - 1);
-    await end(short);
     for (const [reply, outcome] of [["", { kind: "stopped" }], [" ", { kind: "done" }]] as const) {
-      const turn = await ask(laptop);
-      await tick(MINUTE);
-      await end(turn, reply, outcome);
+      await end(await ask(laptop), reply, outcome);
     }
     await tick(MINUTE);
     expect([told(), await items()]).toEqual([[], []]);
@@ -127,7 +121,7 @@ describe("long work that is done", () => {
     await at(laptop, MAIN, false);
     expect(await items()).toEqual([["finished", "Done: the report is ready.", false]]);
     await at(laptop, MAIN);
-    expect(await items()).toEqual([["finished", "Done: the report is ready.", true]]);
+    expect(await items()).toEqual([]);
   });
 
   it("goes only to the device the owner uses for something else in Bucky", async () => {
@@ -171,19 +165,16 @@ describe("long work that is done", () => {
     expect([frames(other), told()]).toEqual([[], []]);
   });
 
-  it("counts from what the owner said last, also when the running work read it midway", async () => {
+  it("is pushed although the owner said something more just before it ended", async () => {
     const laptop = await device("cs_laptop");
     box = await Box.connect("bot-brew", STEERED);
-    for (const [after, pushed] of [[MINUTE - 1, []], [MINUTE, [LAPTOP, PHONE]]] as const) {
-      const turn = await ask(laptop);
-      await tick(5 * MINUTE);
-      await laptop.send({ t: "send", bot: "brew-site", tab: null, clientId: `m${++sent}`, text: "In English" });
-      await box.durable({ t: "steered", turn: `c:m${sent}`, session: box.turns().at(-1)!.session.id, target: turn, at: now() });
-      await tick(after);
-      await end(turn);
-      expect(told()).toEqual(pushed);
-    }
-    expect(box.turns()).toHaveLength(2);
+    const turn = await ask(laptop);
+    await tick(5 * MINUTE);
+    await laptop.send({ t: "send", bot: "brew-site", tab: null, clientId: `m${++sent}`, text: "In English" });
+    await box.durable({ t: "steered", turn: `c:m${sent}`, session: box.turns().at(-1)!.session.id, target: turn, at: now() });
+    await end(turn);
+    expect(told()).toEqual([LAPTOP, PHONE]);
+    expect(box.turns()).toHaveLength(1);
   });
 
   it("is not work that ended to make room for a message sent now", async () => {
@@ -194,6 +185,19 @@ describe("long work that is done", () => {
     await laptop.send({ t: "send-now", bot: "brew-site", tab: null });
     await end(turn, "Half of it", { kind: "stopped" });
     expect([told(), await items()]).toEqual([[], []]);
+  });
+
+  it("is told after a note that asked the owner to act meanwhile", async () => {
+    const laptop = await device("cs_laptop");
+    await at(laptop, MAIN);
+    const turn = await ask(laptop);
+    await box.durable({ t: "notify", turn, text: "Review the pull request." });
+    await settle();
+    expect(told()).toEqual([LAPTOP, PHONE]);
+    await at(laptop, null, false);
+    await end(turn);
+    expect(world.pushes).toHaveLength(4);
+    expect(await items()).toEqual([["finished", "Done: the report is ready.", false]]);
   });
 
   it("says nothing more when the bot already asked the owner for something", async () => {
@@ -211,7 +215,8 @@ describe("long work that is done", () => {
 describe("work that went on in the background", () => {
   it("is told when it ends, and when it fails", async () => {
     const laptop = await device("cs_laptop");
-    await end(await ask(laptop), "Started. I will report back.");
+    const asked = await ask(laptop);
+    await watched(laptop, () => end(asked, "Started. I will report back."));
     await tick(10 * MINUTE);
     await end(await backgroundTurn(), "The import is through.");
     expect(told()).toEqual([LAPTOP, PHONE]);
@@ -224,7 +229,7 @@ describe("work that went on in the background", () => {
     const laptop = await device("cs_laptop");
     const asked = await ask(laptop);
     expect((await bucky(asked, "finish_silently")).ok).toBe(false);
-    await end(asked, "Started three.");
+    await watched(laptop, () => end(asked, "Started three."));
     await tick(10 * MINUTE);
     const turn = await backgroundTurn();
     expect((await bucky(turn, "finish_silently")).ok).toBe(true);
@@ -244,7 +249,7 @@ describe("the owner asked to be told when it is done", () => {
     await end(turn, "It is up.");
     await at(laptop, MAIN);
     expect(told()).toEqual([LAPTOP, PHONE]);
-    expect(await items()).toEqual([["finished", "It is up.", true]]);
+    expect(await items()).toEqual([]);
   });
 
   it("is not for a run that reports a condition", async () => {

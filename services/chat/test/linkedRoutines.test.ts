@@ -3,7 +3,7 @@ import type { BuckyAnswer, DeskFrame } from "../src/wire";
 import type { Settings } from "../src/config";
 import { env } from "cloudflare:test";
 import { desk } from "../src/desk";
-import { Box, T0, type World, call, device, fakeWorld, finishSilently, inbox, now, reset, rows, tick } from "./harness";
+import { Box, T0, type World, call, device, fakeWorld, finishSilently, inbox, now, reset, rows, tick, watched } from "./harness";
 import { subscriber } from "./push";
 
 let world: World;
@@ -77,7 +77,7 @@ async function asked(change: unknown = morning()) {
   await phone.send({ t: "hello", since: null, timezone: "UTC" });
   const turn = await say(phone, box, "Every morning at 01:05 UTC, summarize my inbox.");
   const answer = await set(turn.turn, change);
-  await finish(box, turn, "I will.");
+  await watched(phone, () => finish(box, turn, "I will."));
   await synced(box);
   return { box, phone, answer };
 }
@@ -89,7 +89,8 @@ describe("a routine that belongs to a chat", () => {
   it("starts each run from what was said there, and brings only its result back", async () => {
     const { box, phone, answer } = await asked();
     expect(answer.text).toContain("Each run starts from the latest of this chat and posts its result back there.");
-    await finish(box, await say(phone, box, "From now on leave newsletters out."), "Noted.");
+    const more = await say(phone, box, "From now on leave newsletters out.");
+    await watched(phone, () => finish(box, more, "Noted."));
 
     await tick(DUE - T0);
     const run = await start(box);
@@ -148,17 +149,17 @@ describe("a routine that belongs to a chat", () => {
     expect((await say(phone, box, "Anything?")).handoff).toBeUndefined();
   });
 
-  it("counts a result as read once the owner opens its chat", async () => {
+  it("leaves the Inbox once the owner opens its chat", async () => {
     const { box, phone } = await asked();
     await tick(DUE - T0);
     await finish(box, await start(box), "3 mails need an answer.");
     const read = async (tab: string) => {
       await phone.send({ t: "focus", bot: "brew-site", tab });
       await phone.send({ t: "hello", since: null });
-      return (await inbox()).items.map((i) => i.read);
+      return (await inbox()).items.map((i) => i.summary);
     };
-    expect(await read("tab-of-another-session")).toEqual([false]);
-    expect(await read(MAIN)).toEqual([true]);
+    expect(await read("tab-of-another-session")).toEqual(["3 mails need an answer."]);
+    expect(await read(MAIN)).toEqual([]);
     expect(phone.events()).toContainEqual(expect.objectContaining({ kind: "inbox", unread: 0 }));
   });
 

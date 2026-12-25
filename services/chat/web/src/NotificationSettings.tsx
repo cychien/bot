@@ -8,7 +8,7 @@ import { Group, Hint, List, Pill, Problem, Row, Toggle } from "./ui/panel";
 
 const KINDS: { kind: NotificationKind; title: string; detail: string }[] = [
   { kind: "needs", title: "Needs you", detail: "Questions, approvals and failures" },
-  { kind: "finished", title: "Finished work", detail: "Long tasks, unless you saw them end" },
+  { kind: "finished", title: "Finished work", detail: "What you asked for, unless you saw it end" },
 ];
 
 const PHONE = /iPhone|iPad|Android/;

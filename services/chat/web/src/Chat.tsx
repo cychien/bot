@@ -607,7 +607,7 @@ function Conversation(props: Props) {
         hidden={terminal}
         ref={scroller}
         data-new-content={newContent || undefined}
-        className="conversation-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        className="conversation-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onTouchStart={(e) => {
           draggedFrom.current = e.touches[0]!.clientY;
         }}

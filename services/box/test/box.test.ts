@@ -1303,6 +1303,7 @@ describe("box against a fake Desk", () => {
       await desk.until("the process", () => supervisor.starting());
       desk.send({ t: "rest" });
       await desk.until("rested", () => rested() === 1);
+      assert.deepEqual(desk.frames.find((f) => f.t === "rested")!.files, []);
       assert.equal(supervisor.starting(), false);
     });
   }

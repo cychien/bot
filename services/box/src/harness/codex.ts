@@ -11,7 +11,7 @@ import type { UserBlock } from "../attachments.ts";
 import { AuthError, summary, telemetryEnv } from "../claude.ts";
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
-import { type OwnerChannel, SECRET_ENV } from "../owner.ts";
+import { CHAT_TOOL_MS, type OwnerChannel, SECRET_ENV } from "../owner.ts";
 import { botHome, codexOverrides } from "../home.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -75,7 +75,7 @@ export function codexArgs(config: BoxConfig, session: string, machine: MachineAu
   for (const [key, value] of Object.entries(machine?.codex?.config ?? {})) overrides.push(`${key}=${value}`);
   overrides.push(`mcp_servers.tools.url=${toml(config.tools.href)}`, `mcp_servers.tools.bearer_token_env_var=${toml("BOT_TOKEN")}`, `mcp_servers.tools.http_headers={ "X-Session" = ${toml(session)} }`);
   if (owner) {
-    overrides.push(`mcp_servers.chat.url=${toml(`${owner.url}/mcp/${session}`)}`, `mcp_servers.chat.bearer_token_env_var=${toml(SECRET_ENV)}`);
+    overrides.push(`mcp_servers.chat.url=${toml(`${owner.url}/mcp/${session}`)}`, `mcp_servers.chat.bearer_token_env_var=${toml(SECRET_ENV)}`, `mcp_servers.chat.tool_timeout_sec=${CHAT_TOOL_MS / 1000}`);
     overrides.push(`mcp_servers.bucky.url=${toml(`${owner.url}/bucky/${session}`)}`, `mcp_servers.bucky.bearer_token_env_var=${toml(SECRET_ENV)}`);
   }
   overrides.push(...codexOverrides(botHome(home), !!owner));

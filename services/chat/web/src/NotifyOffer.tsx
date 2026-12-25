@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { LONG_WORK_MS } from "../../src/clientwire";
 import { changeNotifications } from "./api";
 import type { useNotifications } from "./notifications";
 import { Banner } from "./ui/banner";
 import { Button } from "./ui/button";
 
 const OFFER = "notify-offer";
+/** Work that takes this long is worth walking away from, so the offer is worth its place. */
+const LONG_WORK_MS = 60_000;
 
 /** Offers to tell of the running work's end on a device that would not, once it takes long enough to walk away from.
  * `asked`: when the owner last asked for something. */

@@ -3,7 +3,7 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComposerOffers } from "../src/abilities";
-import { type CardView, LONG_WORK_MS } from "../src/clientwire";
+import type { CardView } from "../src/clientwire";
 import { desk } from "../src/desk";
 import type { DeskFrame } from "../src/wire";
 import { Box, type Device, type World, bucky, call, device, fakeWorld, now, reset, rows, settle, tick, withCoding } from "./harness";
@@ -16,7 +16,8 @@ const READY = { ...PR, title: "Make the hero blue", summary: "The hero is blue n
 const HEAD = "a".repeat(40);
 const CAPS = ["config", "steer", "unattended"];
 const DONE = { kind: "done" as const };
-const HOUR = 3600_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
 let world: World;
 let box: Box;
@@ -190,7 +191,7 @@ describe("work that something cut short", () => {
     await connect();
     const asked = await say("/auto make the hero blue");
     await begin(asked);
-    await tick(LONG_WORK_MS);
+    await tick(MINUTE);
     await end(asked, "", { kind: "limited", until: now() + HOUR });
     const [next, ...more] = await taken();
     expect(more).toEqual([]);
@@ -202,7 +203,7 @@ describe("work that something cut short", () => {
     expect(await pushed()).toEqual([]);
     await begin(next!.id);
     await end(next!.id, "The hero is blue.");
-    await tick(LONG_WORK_MS);
+    await tick(MINUTE);
     expect(await taken()).toHaveLength(1);
     expect(await pushed()).toEqual(["Finished: The hero is blue."]);
   });
@@ -257,13 +258,12 @@ describe("the pull request of that work", () => {
   const repairs = () => rows("SELECT t.id, t.text, t.unattended, s.tab FROM turns t JOIN sessions s ON s.id = t.session WHERE t.id GLOB 'e:*:coding:*' ORDER BY t.rowid");
 
   /** The owner leaves a change to the bot in a side conversation, which publishes it. */
-  async function published(ms = 0, request = "/auto make the hero blue"): Promise<string> {
+  async function published(request = "/auto make the hero blue"): Promise<string> {
     await connect();
     await phone.send({ t: "tab", op: "open", bot: BOT, tab: "side" });
     const turn = await say(request, "side");
     await begin(turn);
     await bucky(turn, "show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: HEAD } });
-    if (ms) await tick(ms);
     await end(turn);
     return turn;
   }
@@ -306,7 +306,7 @@ describe("the pull request of that work", () => {
     ["the owner left to the bot", "/auto 把首圖改成藍色，不要動文案"],
     ["the owner reviews", "把首圖改成藍色，不要動文案"],
   ])("starts the repair of work %s from what they said where they asked", async (_, request) => {
-    const asked = await published(0, request);
+    const asked = await published(request);
     await phone.send({ t: "tab", op: "open", bot: BOT, tab: "other" });
     await run("read the logs", "other");
     const unattended = request.startsWith("/auto") ? { unattended: asked } : {};
@@ -347,7 +347,7 @@ describe("the pull request of that work", () => {
   });
 
   it("keeps a repair in its own conversation when the owner reviews the pull request, or deleted the one that asked", async () => {
-    await published(0, "make the hero blue");
+    await published("make the hero blue");
     await news(repair("one"));
     const [first] = await repairs();
     await begin(String(first!.id));
@@ -403,11 +403,11 @@ describe("the pull request of that work", () => {
   });
 
   it("tells the owner once, where they asked, when it merged", async () => {
-    const asked = await published(LONG_WORK_MS);
-    await tick(LONG_WORK_MS);
+    const asked = await published();
+    await tick(MINUTE);
     expect(await pushed()).toEqual([]);
     expect(await news({ type: "merged", unattended: asked })).toBe(true);
-    await tick(LONG_WORK_MS);
+    await tick(MINUTE);
     expect(await pushed()).toEqual(["Finished: cychien/brew-site#12 merged"]);
     expect(await notes()).toEqual([["side", "cychien/brew-site#12 merged", "finished"]]);
     expect((await cards()).map((c) => c.outcome)).toEqual(["Merged"]);
@@ -418,16 +418,16 @@ describe("the pull request of that work", () => {
     const asked = await say("/auto make the hero blue");
     await begin(asked);
     await bucky(asked, "show_card", { ability: "coding", card: "change-ready", data: { ...READY, head: HEAD } });
-    await tick(LONG_WORK_MS);
+    await tick(MINUTE);
     expect(await news({ type: "merged", unattended: asked })).toBe("busy");
     expect((await cards()).map((c) => c.outcome)).toEqual(["Merged"]);
     expect(await notes()).toEqual([]);
     await end(asked, "It merges once the checks pass.");
-    await tick(LONG_WORK_MS);
+    await tick(MINUTE);
     expect(await pushed()).toEqual([]);
 
     expect(await news({ type: "merged", unattended: asked })).toBe(true);
-    await tick(LONG_WORK_MS);
+    await tick(MINUTE);
     expect(await pushed()).toEqual(["Finished: cychien/brew-site#12 merged"]);
     expect((await rows("SELECT text FROM chat_messages WHERE role != 'card' ORDER BY id")).map((r) => r.text)).toEqual([
       "/auto make the hero blue", "It merges once the checks pass.", "cychien/brew-site#12 merged",
@@ -450,10 +450,10 @@ describe("the pull request of that work", () => {
   });
 
   it("tells the owner where they asked what it waits for, each reason once a commit", async () => {
-    const asked = await published(LONG_WORK_MS);
+    const asked = await published();
     await news({ type: "blocked", reason: "failed CI after 10 repairs", unattended: asked });
     await tick(0);
-    expect(await notes()).toEqual([["side", "cychien/brew-site#12 · failed CI after 10 repairs", "notice"]]);
+    expect(await notes()).toEqual([["side", "cychien/brew-site#12 · failed CI after 10 repairs", "blocked"]]);
     expect(await pushed()).toEqual(["cychien/brew-site#12 · failed CI after 10 repairs"]);
     expect(await mark(await run("try once more", "side"))).toBe(asked);
   });

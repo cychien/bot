@@ -1,5 +1,5 @@
 import { createMessageSearch } from "./messageSearch";
-import { NEEDS_OWNER } from "./clientwire";
+import { IN_INBOX, NEEDS_OWNER } from "./clientwire";
 import { SESSION_INDEXES } from "./sessions";
 
 const SCHEMA = [
@@ -44,6 +44,8 @@ const SCHEMA = [
   `CREATE INDEX IF NOT EXISTS checks_bot ON checks (bot, automation)`,
   // The worktrees on each bot's machine as its box last told of them (wire.ts WorktreeReport). `removing` from when the
   // owner deletes one until the box answers.
+  `CREATE TABLE IF NOT EXISTS file_copies (bot TEXT NOT NULL, path TEXT NOT NULL, ref TEXT NOT NULL, current INTEGER NOT NULL, PRIMARY KEY (bot, path))`,
+  `CREATE TABLE IF NOT EXISTS large_files (key TEXT PRIMARY KEY, size INTEGER NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS worktrees (bot TEXT NOT NULL, id TEXT NOT NULL, report TEXT NOT NULL, removing INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (bot, id))`,
 ] as const;
@@ -125,12 +127,12 @@ const COLUMNS = [
 ] as const;
 
 const INDEXES = [
-  `CREATE INDEX IF NOT EXISTS chat_messages_inbox_by_id ON chat_messages (id) WHERE inbox IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_listed ON chat_messages (id) WHERE ${IN_INBOX}`,
   `CREATE INDEX IF NOT EXISTS chat_messages_inbox_turn ON chat_messages (turn) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_unread ON chat_messages (bot) WHERE inbox IS NOT NULL AND inbox_read = 0`,
   `CREATE INDEX IF NOT EXISTS chat_messages_connection ON chat_messages (bot, inbox_ref) WHERE inbox = 'connection'`,
   `CREATE INDEX IF NOT EXISTS chat_messages_waiting ON chat_messages (tab) WHERE inbox IN ('question', 'approval')`,
-  `CREATE INDEX IF NOT EXISTS chat_messages_needs ON chat_messages (tab) WHERE ${NEEDS_OWNER}`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_blockers ON chat_messages (tab) WHERE ${NEEDS_OWNER}`,
   `CREATE INDEX IF NOT EXISTS sessions_terminal ON sessions (tab) WHERE writer = 'terminal'`,
   ...SESSION_INDEXES,
   `CREATE INDEX IF NOT EXISTS chat_messages_context ON chat_messages (session, context_seq) WHERE context_seq IS NOT NULL`,
@@ -141,6 +143,19 @@ function counts(sql: SqlStorage) {
   return Object.fromEntries(["projects", "tabs", "sessions", "turns", "chat_messages"].map((table) =>
     [table, sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`).one().n],
   ));
+}
+
+/** An Inbox that listed everything ever sent to it becomes one of what the owner has yet to see or resolve. What they
+ * saw under the old rules is over. */
+function emptySeen(sql: SqlStorage) {
+  sql.exec(`UPDATE chat_messages SET inbox_read = 1
+    WHERE inbox IS NOT NULL AND inbox_read = 0 AND id <= (SELECT seen FROM tabs WHERE tabs.id = chat_messages.tab)`);
+  sql.exec("UPDATE chat_messages SET inbox = NULL WHERE inbox = 'native' AND inbox_read = 1");
+  sql.exec(`UPDATE chat_messages AS m SET inbox = 'blocked' WHERE inbox = 'notice' AND (inbox_ref = 'paused'
+    OR (EXISTS (SELECT 1 FROM turns WHERE turns.id = m.turn AND turns.unattended IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM chat_messages said WHERE said.tab = m.tab AND said.role = 'owner' AND said.id > m.id)))`);
+  sql.exec("DROP INDEX chat_messages_needs");
+  sql.exec("DROP INDEX IF EXISTS chat_messages_inbox_by_id");
 }
 
 /** Brings a Desk up to this schema on every start, so a table or column added here reaches objects made before it.
@@ -156,6 +171,7 @@ export function migrateDesk(sql: SqlStorage) {
   sql.exec(`UPDATE projects SET position = named.at FROM (SELECT name, row_number() OVER (ORDER BY name) AS at FROM projects) AS named
     WHERE projects.name = named.name AND NOT EXISTS (SELECT 1 FROM projects WHERE position IS NOT NULL)`);
   sql.exec("DROP INDEX IF EXISTS chat_messages_inbox");
+  if (sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'chat_messages_needs'").toArray().length) emptySeen(sql);
   for (const statement of INDEXES) sql.exec(statement);
   createMessageSearch(sql);
   if (!before) return;

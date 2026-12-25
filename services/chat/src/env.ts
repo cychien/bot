@@ -30,7 +30,7 @@ export interface Env {
   /** Other origins a Google sign-in may come back to, comma-separated, any port as `:*` (`http://127.0.0.1:*`): a dev
    * proxy in front of the client. Unset, only APP_ORIGIN. */
   SIGNIN_RETURN_ORIGINS?: string;
-  /** Attachments, under `att/<bot>/<uuid>/<name>` for the founder and `files/<account>/<bot>/...` for any other account; a lifecycle rule deletes them after 30 days. */
+  /** Attachments, under `att/<bot>/<uuid>/<name>` for the founder and `files/<account>/<bot>/...` for any other account; lifecycle rules on both prefixes delete them after 30 days. */
   FILES?: R2Bucket;
   /** The app server's VAPID key pair for Web Push (see webpush.ts); without both, nothing is pushed. */
   VAPID_PUBLIC_KEY?: string;

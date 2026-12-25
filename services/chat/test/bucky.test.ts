@@ -9,7 +9,7 @@ import type { CardView } from "../src/clientwire";
 import { Desk, desk } from "../src/desk";
 import type { Settings } from "../src/config";
 import type { BuckyAnswer, BuckyCall } from "../src/wire";
-import { Box, T0, type World, call, device, fakeWorld, inbox, keepsOneConversation, now, reset, rows, setNow, tick } from "./harness";
+import { Box, T0, type World, call, device, fakeWorld, inbox, keepsOneConversation, now, reset, rows, setNow, tick, watched } from "./harness";
 import { subscriber } from "./push";
 
 let world: World;
@@ -292,7 +292,7 @@ describe("the bot's own settings", () => {
     expect(due).toBeGreaterThan(T0 + 10 * 60_000 - 1);
     expect(due).toBeLessThan(T0 + 10 * 60_000 + 2_000);
 
-    await box.durable({ t: "finished", turn: asking.turn, outcome: { kind: "done" }, reply: "I will.", usage: null, at: T0 });
+    await watched(phone, () => box.durable({ t: "finished", turn: asking.turn, outcome: { kind: "done" }, reply: "I will.", usage: null, at: T0 }));
     await tick(due - T0);
     const ran = box.turns()[1]!;
     expect(ran).toMatchObject({ turn: `r:brew-site:later:${due}`, session: { id: asking.session.id } });
@@ -317,7 +317,7 @@ describe("the bot's own settings", () => {
     const { box, phone } = await asked("check the site again in 10 minutes");
     const asking = box.turns()[0]!;
     await bucky({ id: "1", tool: "change_setting", args: { change: later() } });
-    await box.durable({ t: "finished", turn: asking.turn, outcome: { kind: "done" }, reply: "I will.", usage: null, at: T0 });
+    await watched(phone, () => box.durable({ t: "finished", turn: asking.turn, outcome: { kind: "done" }, reply: "I will.", usage: null, at: T0 }));
     await phone.send({ t: "focus", bot: "brew-site", tab: null });
     await tick(10 * 60_000 + 2_000);
     const ran = box.turns()[1]!;
@@ -474,10 +474,10 @@ describe("a connection the bot asked for", () => {
   });
 
   it("does not carry on when the owner declines", async () => {
-    const { box } = await asked("What is on my Todoist?");
+    const { box, phone } = await asked("What is on my Todoist?");
     await request();
     await edit({ op: "remove" });
-    await finish(box);
+    await watched(phone, () => finish(box));
     expect((await inbox()).items).toEqual([]);
     expect(box.turns()).toHaveLength(1);
   });
@@ -521,11 +521,11 @@ describe("a connection the bot asked for", () => {
   });
 
   it("asks for a new key when the service refuses the saved one, and carries on once the owner replaces it", async () => {
-    const { box } = await asked("What is on my Todoist?");
+    const { box, phone } = await asked("What is on my Todoist?");
     await request();
     expect((await request("c:c1", { replace: true })).ok).toBe(false);
     await connect();
-    await finish(box);
+    await watched(phone, () => finish(box));
     const { turn, session } = box.turns()[1]!;
     await box.durable({ t: "accepted", turn });
     await box.durable({ t: "started", turn, session: session.id, at: now() });
@@ -546,10 +546,10 @@ describe("a connection the bot asked for", () => {
   });
 
   it("withdraws a request for a new key once the saved one works, but not one for another key", async () => {
-    const { box } = await asked("What is on my Todoist?");
+    const { box, phone } = await asked("What is on my Todoist?");
     await request();
     await connect();
-    await finish(box);
+    await watched(phone, () => finish(box));
     const { turn, session } = box.turns()[1]!;
     await box.durable({ t: "accepted", turn });
     await box.durable({ t: "started", turn, session: session.id, at: now() });
@@ -607,10 +607,10 @@ describe("a connection the bot asked for", () => {
   });
 
   it.each(["approve", "decline"] as const)("asks for another key of a connection it has, and the owner can %s it", async (op) => {
-    const { box } = await asked("Move my Todoist tasks");
+    const { box, phone } = await asked("Move my Todoist tasks");
     await request();
     await connect();
-    await finish(box);
+    await watched(phone, () => finish(box));
     const { turn, session } = box.turns()[1]!;
     await box.durable({ t: "accepted", turn });
     await box.durable({ t: "started", turn, session: session.id, at: now() });

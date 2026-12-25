@@ -201,7 +201,7 @@ describe("the way from a bot's machine to a computer", () => {
 });
 
 describe("what a computer is told to show", () => {
-  it("keeps ordinary replies quiet and delivers each request even when a device shows the bot", async () => {
+  it("is told of replies the owner did not see, and of each request even when a device shows the bot", async () => {
     const box = await Box.connect("bot-brew");
     const mac = await computer({ lends: [] });
     const phone = await device();
@@ -215,10 +215,12 @@ describe("what a computer is told to show", () => {
     };
     await phone.send({ t: "focus", bot: "brew-site" });
     await finish("c-1", "Seen as it came.");
+    await phone.send({ t: "focus", bot: "brew-site" });
+    await tick(5_000);
     expect(mac.got).toEqual([]);
     await phone.send({ t: "focus", bot: null });
     await finish("c-2", "The site is up.");
-    expect(mac.got).toEqual([]);
+    await vi.waitFor(() => expect(mac.got.splice(0)).toMatchObject([{ t: "notice", body: "Finished: The site is up." }]));
     await phone.send({ t: "focus", bot: "brew-site" });
     await finish("c-3", "Waiting for you.", "Which account?");
     const { items } = await inbox("?filter=actions");

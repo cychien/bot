@@ -1,7 +1,7 @@
 import { BUILT_IN } from "./abilityFormat";
 import { dateText } from "./automations";
 import { type MessageRun, storedCard } from "./clientwire";
-import { attachmentRefs, type BuckyAnswer, type Handoff, type HandoffMessage, type Outcome, cut, harnessId } from "./wire";
+import { attachmentRefs, type BuckyAnswer, type Handoff, type HandoffMessage, type Outcome, cut, harnessId, OUTPUT_MAX_BYTES } from "./wire";
 
 /** The run a message tells of when the conversation it stands in did not write it. */
 export interface StoredRun extends MessageRun {
@@ -14,7 +14,7 @@ export type ConversationRow = { id: number; role: string; text: string; card: st
 export const CONVERSATION_COLUMNS = "id, role, text, card, attachments, run, outcome";
 
 function files(row: ConversationRow) {
-  return row.attachments ? attachmentRefs(JSON.parse(row.attachments)) ?? [] : [];
+  return row.attachments ? attachmentRefs(JSON.parse(row.attachments), OUTPUT_MAX_BYTES) ?? [] : [];
 }
 
 function told({ kind, title, when, printed }: StoredRun, outcome: Outcome | null): string {

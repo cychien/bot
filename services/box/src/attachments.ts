@@ -1,9 +1,13 @@
 // The owner's attachments for a turn: each downloaded from the chat Worker with the bot token into the project's
 // attachments folder, where the bot's tools can open it again, and handed to Claude as content blocks: an image the
 // model can see inline, every file by its path.
-import { lstat, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { attachmentRefs, type AttachmentRef, type BuckyAnswer } from "../../chat/src/wire.ts";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as WebStream } from "node:stream/web";
+import { attachmentRefs, type AttachmentRef, type BuckyAnswer, OUTPUT_MAX_BYTES } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "./config.ts";
 import { freshFetch } from "./freshfetch.ts";
 
@@ -15,6 +19,9 @@ const INLINE_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/we
 /** The Messages API refuses an image over 5 MB once base64-encoded. */
 const INLINE_IMAGE_MAX_BYTES = 3_750_000;
 
+/** Below this rate a download is taken for a dead one. */
+const SLOWEST_BYTES_PER_MS = 500;
+
 export function attachmentsUrl(desk: URL, key: string): string {
   const base = new URL(desk.href.replace(/^ws/, "http"));
   return new URL(`/v1/box/attachments/${encodeURIComponent(key)}`, base).href;
@@ -25,21 +32,20 @@ type FileConfig = Pick<BoxConfig, "desk" | "botToken" | "project">;
 export async function openReplyFile(config: FileConfig, answer: BuckyAnswer, fetcher: typeof fetch = freshFetch): Promise<BuckyAnswer> {
   if (!answer.attachment) return answer;
   try {
-    const { path, bytes } = await downloadAttachment(config, answer.attachment, fetcher);
-    return { ok: true, text: JSON.stringify({ path, size: bytes.length }) };
+    const path = await downloadAttachment(config, answer.attachment, fetcher);
+    return { ok: true, text: JSON.stringify({ path, size: answer.attachment.size }) };
   } catch (error) {
     return { ok: false, text: `Could not open this file: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
 
-async function downloadAttachment(config: FileConfig, ref: AttachmentRef, fetcher: typeof fetch = freshFetch) {
-  if (!attachmentRefs([ref]) || /[/\\\x00-\x1f]/.test(ref.name) || ref.name === "." || ref.name === "..") throw new Error("invalid attachment");
+/** Where the file now is. */
+async function downloadAttachment(config: FileConfig, ref: AttachmentRef, fetcher: typeof fetch = freshFetch): Promise<string> {
+  if (!attachmentRefs([ref], OUTPUT_MAX_BYTES) || /[/\\\x00-\x1f]/.test(ref.name) || ref.name === "." || ref.name === "..") throw new Error("invalid attachment");
   const response = await fetcher(attachmentsUrl(config.desk, ref.key), {
-    headers: { authorization: `Bearer ${config.botToken}` }, redirect: "error", signal: AbortSignal.timeout(60_000),
+    headers: { authorization: `Bearer ${config.botToken}` }, redirect: "error", signal: AbortSignal.timeout(60_000 + Math.ceil(ref.size / SLOWEST_BYTES_PER_MS)),
   });
   if (!response.ok) throw new Error(`the chat answered ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length !== ref.size) throw new Error("the file size does not match the upload");
   const root = join(config.project.dir, "attachments");
   await mkdir(root, { recursive: true });
   if (!(await lstat(root)).isDirectory()) throw new Error("invalid attachments directory");
@@ -49,8 +55,15 @@ async function downloadAttachment(config: FileConfig, ref: AttachmentRef, fetche
     return mkdtemp(base + "-");
   });
   const path = join(dir, ref.name);
-  await writeFile(path, bytes, { flag: "wx" });
-  return { path, bytes };
+  const body = response.body ? Readable.fromWeb(response.body as WebStream<Uint8Array>) : Readable.from([]);
+  try {
+    await pipeline(body, createWriteStream(path, { flags: "wx" }));
+    if ((await lstat(path)).size !== ref.size) throw new Error("the file size does not match the upload");
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true });
+    throw error;
+  }
+  return path;
 }
 
 /** The turn's content: its text, a line naming where each file was saved (or why it was not), and each image small
@@ -65,10 +78,10 @@ export async function turnContent(
   const images: UserBlock[] = [];
   for (const ref of refs) {
     try {
-      const { path, bytes } = await downloadAttachment(config, ref, fetcher);
-      lines.push(`- ${path} (${ref.mime}, ${bytes.length} bytes)`);
-      if (INLINE_IMAGES.has(ref.mime) && bytes.length <= INLINE_IMAGE_MAX_BYTES) {
-        images.push({ type: "image", source: { type: "base64", media_type: ref.mime, data: bytes.toString("base64") } });
+      const path = await downloadAttachment(config, ref, fetcher);
+      lines.push(`- ${path} (${ref.mime}, ${ref.size} bytes)`);
+      if (INLINE_IMAGES.has(ref.mime) && ref.size <= INLINE_IMAGE_MAX_BYTES) {
+        images.push({ type: "image", source: { type: "base64", media_type: ref.mime, data: (await readFile(path)).toString("base64") } });
       }
     } catch (error) {
       lines.push(`- ${ref.name}: could not be downloaded (${error instanceof Error ? error.message : String(error)})`);
