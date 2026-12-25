@@ -69,6 +69,8 @@ interface Case {
   newWork: string;
   /** What becomes of a message offered to a turn that has no chance to read it before it ends. */
   late: "taken" | "left";
+  /** It can move a running command to the background, so its turn reads on beside it. */
+  movesCommands: boolean;
 }
 
 const HARNESSES: [string, Case][] = [
@@ -87,6 +89,7 @@ const HARNESSES: [string, Case][] = [
       ],
       newWork: "Hologram",
       late: "taken",
+      movesCommands: true,
     },
   ],
   [
@@ -104,15 +107,19 @@ const HARNESSES: [string, Case][] = [
       ],
       newWork: "hologram render",
       late: "left",
+      movesCommands: false,
     },
   ],
 ];
+
+const opened: HarnessSession[] = [];
 
 class Run {
   readonly events: HarnessEvent[] = [];
   readonly session: HarnessSession;
   constructor(harness: Harness, resume = false, native: string | null = null, machine: MachineAuth | null = null) {
     this.session = harness.open({ session: { id: SESSION, fresh: !resume }, resume, native, choice: { model: null, effort: null }, owner: null, machine }, (e) => this.events.push(e));
+    opened.push(this.session);
   }
   native(): string | null {
     return (this.events.find((e) => e.t === "native") as { id: string } | undefined)?.id ?? null;
@@ -127,6 +134,16 @@ class Run {
   steps(): Step[] {
     return this.events.flatMap((e) => (e.t === "progress" ? e.steps : []));
   }
+  /** The messages it was offered and read: which turn read each, or that one became a turn. */
+  read(): string[][] {
+    return this.events.flatMap((e) => (e.t === "steered" ? [[e.turn, "in", e.target]] : e.t === "taken" ? [[e.turn, "next"]] : []));
+  }
+  /** A turn on `content` that runs a tool by now, with `messages` offered to it. */
+  async working(content: string, messages: Record<string, string>): Promise<void> {
+    this.session.send({ turn: "t1", content, choice: null });
+    await this.until("work", () => this.events.some((e) => e.t === "started") && (content.startsWith("slow:") || this.steps().some((s) => s.kind === "tool") || this.writing("t1").startsWith("1 2 3 ")));
+    for (const [turn, text] of Object.entries(messages)) this.session.steer!({ turn, content: text, choice: null });
+  }
   async until(what: string, test: () => boolean, ms = 5000): Promise<void> {
     for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 10))) if (test()) return;
     assert.fail(`timed out waiting for ${what}: ${JSON.stringify(this.events)}`);
@@ -138,7 +155,10 @@ beforeEach(() => {
   for (const dir of ["project", "state", "box"]) mkdirSync(join(root, dir));
 });
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(async () => {
+  await Promise.all(opened.splice(0).map((session) => session.close("now")));
+  rmSync(root, { recursive: true, force: true });
+});
 
 for (const [name, the] of HARNESSES) {
   const make = the.make;
@@ -340,6 +360,90 @@ for (const [name, the] of HARNESSES) {
       assert.match(run.finished("t1")[0]!.reply, /^echo: in English \(turn 1 /);
       assert.deepEqual(run.events.filter((e) => e.t === "steered" || e.t === "taken").map((e) => ({ ...e, at: 0 })), [{ t: "steered", turn: "t2", target: "t1", at: 0 }]);
       assert.equal(run.session.background(60_000).working, false);
+      await run.session.close("wait");
+    });
+
+    it("reads all it was offered during a step together, and says so no sooner than it does", async () => {
+      const run = new Run(make());
+      await run.working("long:500", { t2: "in English", t3: "and shorter" });
+      await new Promise((r) => setTimeout(r, 250));
+      assert.deepEqual(run.read(), []);
+      await run.until("t1", () => run.finished("t1").length === 1);
+      assert.match(run.finished("t1")[0]!.reply, /^echo: in English and shorter \(turn 1 /);
+      assert.deepEqual(run.read(), [["t2", "in", "t1"], ["t3", "in", "t1"]]);
+      await run.session.close("wait");
+    });
+
+    it("reads what it was offered at once when asked to, and the running command goes on", async () => {
+      const run = new Run(make());
+      await run.working("long:1500", { t2: "in English", t3: "and shorter" });
+      assert.equal(run.session.steerNow!(["t2", "t3"]), true);
+      const answering = the.movesCommands ? "t1" : "t2";
+      await run.until("the answer", () => run.finished(answering).length === 1, 1000);
+      assert.match(run.finished(answering)[0]!.reply, /^echo: in English and shorter /);
+      assert.deepEqual(run.read(), the.movesCommands ? [["t2", "in", "t1"], ["t3", "in", "t1"]] : [["t2", "next"], ["t3", "in", "t2"]]);
+      assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: the.movesCommands ? "done" : "stopped" }]);
+      assert.equal(run.session.background(60_000).working, true);
+      await run.until("the command's end", () => !run.session.background(60_000).working);
+      assert.equal(run.events.some((e) => e.t === "exited"), false);
+      await run.session.close("wait");
+    });
+
+    for (const [what, content] of [["a model that says nothing", "slow:20000"], ["a tool that nothing can run beside", "both:20000"]] as const) {
+      it(`cuts a turn held by ${what} for a message to read now, which is the next turn`, async () => {
+        const run = new Run(make());
+        await run.working(content, { t2: "in English", t3: "and shorter" });
+        run.session.steerNow!(["t2", "t3"]);
+        await run.until("t2", () => run.finished("t2").length === 1);
+        assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "stopped" }]);
+        assert.match(run.finished("t2")[0]!.reply, /^echo: in English and shorter /);
+        assert.deepEqual(run.read(), [["t2", "next"], ["t3", "in", "t2"]]);
+        assert.deepEqual(run.steps().filter((s) => s.kind === "result" && s.failed), []);
+        await run.session.close("now");
+      });
+    }
+
+    it("keeps what a turn had written when it is cut for a message, which can build on it", async () => {
+      const run = new Run(make());
+      await run.working("stream:200", { t2: "last words?" });
+      run.session.steerNow!(["t2"]);
+      await run.until("t2", () => run.finished("t2").length === 1);
+      assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "stopped" }]);
+      assert.ok(run.finished("t2")[0]!.reply.startsWith(`echo: ${run.writing("t1").trim()} `), run.finished("t2")[0]!.reply);
+      await run.session.close("wait");
+    });
+
+    it("says that it was offered nothing to read now, and its turn goes on", async () => {
+      const run = new Run(make());
+      await run.working("steps:2", {});
+      assert.equal(run.session.steerNow!(["t2"]), false);
+      await run.until("t1", () => run.finished("t1").length === 1);
+      assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "done" }]);
+      await run.session.close("wait");
+    });
+
+    for (const now of [false, true]) {
+      it(`runs nothing it was offered after a Stop${now ? ", not even what it was to read now" : ""}`, async () => {
+        const run = new Run(make());
+        await run.working("long:20000", { t2: "in English" });
+        if (now) run.session.steerNow!(["t2"]);
+        run.session.interrupt();
+        await run.until("exit", () => run.events.some((e) => e.t === "exited"));
+        assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "stopped" }]);
+        assert.deepEqual(run.read(), []);
+        assert.equal(run.events.filter((e) => e.t === "finished").length, 1);
+      });
+    }
+
+    if (the.ownTurns) it("reads a message in a turn it started itself", async () => {
+      const run = new Run(make());
+      run.session.send({ turn: "t1", content: "bgsteps:50:0", choice: null });
+      await run.until("its own work", () => run.events.some((e) => e.t === "own") && run.steps().some((s) => s.kind === "tool" && s.id === "s1"));
+      const own = (run.events.find((e) => e.t === "own") as { turn: string }).turn;
+      run.session.steer!({ turn: "t2", content: "in English", choice: null });
+      await run.until("its end", () => run.finished(own).length === 1);
+      assert.equal(run.finished(own)[0]!.reply, "echo: in English");
+      assert.deepEqual(run.read(), [["t2", "in", own]]);
       await run.session.close("wait");
     });
 

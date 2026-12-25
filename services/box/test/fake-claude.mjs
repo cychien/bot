@@ -7,16 +7,20 @@
 // Messages: "slow:<ms>" waits before answering, "gone:<ms>" waits and then says its model does not answer, as a real
 // claude 2.1.358 words it, "die" exits mid-turn, "limit" answers with the usage-limit error,
 // "tool" uses a tool first, "bg:<ms>" and "bgsentinel:<ms>" start a background shell (a sentinel's, for the second) that
-// runs <ms>, then start a turn of their own when it ends, with the task events a real claude 2.1.286 printed,
+// runs <ms>, then start a turn of their own when it ends, with the task events a real claude 2.1.286 printed, and so does
+// "bgsteps:<ms>:<turn ms>", whose own turn runs 4 commands,
 // "stream:<n>" streams its reply as n partial chunks 30 ms apart, "ask:<question>" asks the
 // owner through the box's `chat` MCP server, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes
-// meanwhile between two of them (a slash command waits for the turn's end), "answer first" says a long answer before it
+// meanwhile between two of them (a slash command waits for the turn's end), "long:<ms>" runs one command that can go on in
+// the background, "both:<ms>" that and a tool that cannot, "answer first" says a long answer before it
 // works, "team" starts a subagent that talks and runs a command, "new work" calls a tool nobody has heard of, "model?"
 // says the model and effort it runs with, "last words?" says what an interrupted turn had written, "deaf" never ends and
 // ignores an interrupt; anything else is echoed.
-// Control requests are answered as Claude Code does: `initialize` with its models, `set_model` and
+// Control requests are answered as Claude Code 2.1.358 does: `initialize` with its models, `set_model` and
 // `apply_flag_settings` by switching what "model?" says, `interrupt` at once, by writing the cut-off message to the
-// transcript (a killed process never does) and ending the turn with an error result.
+// transcript (a killed process never does) and ending the turn with an error result, and `background_tasks` by moving the
+// running command to the background. What is unread as a turn ends, or is cut, is the next turn, together.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -48,9 +52,14 @@ const fail = (words) => process.stderr.write(words, () => process.exit(1));
 
 const line = (message) => JSON.stringify({ ...message, session_id: session }) + "\n";
 let running = null;
-/** An interrupted turn says nothing more. */
-let interrupted = false;
-const out = (message) => interrupted || process.stdout.write(line(message));
+/** The turn that writes: an interrupted one says nothing more. */
+const writer = new AsyncLocalStorage();
+const out = (message) => writer.getStore()?.interrupted || process.stdout.write(line(message));
+/** Time in a turn, which an interrupted one never gets to the end of. */
+const pass = async (ms) => {
+  await new Promise((r) => setTimeout(r, ms));
+  if (writer.getStore()?.interrupted) await new Promise(() => {});
+};
 const saved = () => (existsSync(transcript) ? readFileSync(transcript, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 const prior = saved().filter((m) => m.text !== undefined).length;
 let turns = 0;
@@ -83,24 +92,32 @@ const init = () => out({ type: "system", subtype: "init", cwd: process.cwd(), to
 
 function serve() {
   init();
-  let queue = Promise.resolve();
   createInterface({ input: process.stdin }).on("line", (line) => {
     const message = JSON.parse(line);
     if (message.type === "control_response") return responded?.(message.response);
     if (message.type === "control_request" && message.request.subtype === "interrupt") return interrupt(message);
+    if (message.type === "control_request" && message.request.subtype === "background_tasks") return background(message);
     inbox.push(message);
-    queue = queue.then(() => {
+    if (message.type === "user") lifecycle(message, "queued");
+    then(() => {
       const next = inbox.shift();
-      if (next && turns > 0 && next.type === "user") init();
-      return next && answer(next);
+      if (next?.type !== "user") return next && control(next);
+      const together = [next];
+      while (plain(next) && inbox[0]?.type === "user" && plain(inbox[0])) together.push(inbox.shift());
+      return answer(together);
     });
   });
   process.stdin.on("end", () => queue.then(() => process.exit(0)));
 }
 
+let queue = Promise.resolve();
+const then = (next) => (queue = queue.then(next));
+
 const inbox = [];
 const typedOf = (message) => message.message.content.filter((b) => b.type === "text").map((b) => b.text).join(" ");
+const plain = (message) => !typedOf(message).startsWith("/");
 const replayOf = (message) => JSON.stringify({ type: "user", message: message.message, isReplay: true, session_id: session, ...(message.uuid ? { uuid: message.uuid } : {}) }) + "\n";
+const lifecycle = (message, state) => message.uuid && process.stdout.write(line({ type: "command_lifecycle", command_uuid: message.uuid, state }));
 const say = (text) => out({ type: "assistant", message: { content: [{ type: "text", text }] } });
 const open = new Set();
 const use = (id, name, input, parent) => {
@@ -113,48 +130,97 @@ const use = (id, name, input, parent) => {
   };
 };
 
-/** The message a turn already running reads between two tool calls. */
+/** What a turn already running reads between two tool calls: every message that waits. */
 function readMidTurn() {
-  const at = inbox.findIndex((m) => m.type === "user" && !typedOf(m).startsWith("/"));
-  if (at === -1) return null;
-  const [message] = inbox.splice(at, 1);
-  process.stdout.write(replayOf(message));
-  return typedOf(message);
+  const read = inbox.filter((m) => m.type === "user" && plain(m));
+  for (const message of read) inbox.splice(inbox.indexOf(message), 1);
+  for (const message of read) process.stdout.write(replayOf(message));
+  for (const message of read) lifecycle(message, "started");
+  return read.map(typedOf).join(" ");
 }
+
+async function steps(count, text) {
+  for (let i = 1; i <= count; i++) {
+    const done = use(`s${i}`, "Bash", { command: `step ${i}` });
+    await pass(100);
+    done();
+    text = readMidTurn() || text;
+  }
+  return text;
+}
+
+const respond = (request_id, response) => process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, ...response } }) + "\n");
 
 function control({ request_id, request }) {
   if (request.subtype === "set_model") model = request.model ?? "default";
   if (request.subtype === "apply_flag_settings") effort = request.settings.effortLevel ?? "auto";
-  const response = request.subtype === "initialize" ? { response: { commands: [], models: MODELS } } : {};
-  process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, ...response } }) + "\n");
+  respond(request_id, request.subtype === "initialize" ? { response: { commands: [], models: MODELS } } : {});
+}
+
+/** Moves the running command to the background, once one runs that can. */
+let toBackground = null;
+
+function background({ request_id }) {
+  if (running === "deaf") return;
+  toBackground?.();
+  respond(request_id, {});
 }
 
 function interrupt({ request_id, request }) {
   if (running === "deaf") return;
-  const cancelled = request.cancel_queued ? inbox.splice(0).flatMap((m) => m.uuid ?? []) : [];
-  process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, response: { still_queued: [], cancelled } } }) + "\n");
+  const unread = inbox.flatMap((m) => m.uuid ?? []);
+  if (request.send_now && !unread.length) return respond(request_id, { response: { still_queued: [], send_now: "nothing_waiting" } });
+  if (request.cancel_queued) inbox.length = 0;
+  respond(request_id, { response: request.cancel_queued ? { still_queued: [], cancelled: unread } : { still_queued: unread, send_now: "stopped" } });
   if (running === null) return;
   if (streamed) {
     say(streamed);
     appendFileSync(transcript, JSON.stringify({ said: streamed }) + "\n");
   }
   for (const id of open) out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: "The user doesn't want to proceed with this tool use." }] } });
+  open.clear();
   out({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } });
   result("", true);
-  interrupted = true;
+  cut();
 }
 
 let responded;
 /** What the running turn has written of the message it is on. */
 let streamed = "";
 
-async function answer(message) {
-  if (message.type === "control_request") return control(message);
-  running = typedOf(message);
-  interrupted = false;
+/** Ends the running turn where it is. */
+let cut;
+
+async function run(text, work) {
+  const turn = { interrupted: false };
+  const ended = new Promise((resolve) => {
+    cut = () => resolve((turn.interrupted = true));
+  });
+  running = text;
   streamed = "";
-  await work(message);
+  await writer.run(turn, () => Promise.race([work(), ended]));
   running = null;
+  toBackground = null;
+}
+
+function answer(messages) {
+  for (const message of messages) lifecycle(message, "started");
+  if (turns > 0) init();
+  for (const message of messages.slice(1)) process.stdout.write(replayOf(message));
+  const together = { ...messages[0], message: { role: "user", content: messages.flatMap((m) => m.message.content) } };
+  return run(typedOf(together), () => work(together));
+}
+
+/** A turn Claude Code starts itself, as the task `id` ends. */
+function ownTurn(id, work) {
+  then(() => run("", async () => {
+    out({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+    out({ type: "system", subtype: "task_notification", task_id: id, status: "completed" });
+    init();
+    const words = await work();
+    say(words);
+    out({ type: "result", subtype: "success", is_error: false, result: words, origin: { kind: "task-notification" } });
+  }));
 }
 
 async function work(message) {
@@ -184,9 +250,9 @@ async function work(message) {
     if (text.endsWith("failed")) return result("Job cancelled upstream", true);
   }
   if (text === "wait-until-stopped" || text === "deaf") return new Promise(() => {});
-  if (text.startsWith("slow:")) await new Promise((r) => setTimeout(r, Number(text.slice(5))));
+  if (text.startsWith("slow:")) await pass(Number(text.slice(5)));
   if (text.startsWith("gone:")) {
-    await new Promise((r) => setTimeout(r, Number(text.slice(5))));
+    await pass(Number(text.slice(5)));
     const words = "API Error: 503 status code (no body)";
     out({ type: "assistant", error: "server_error", is_api_error_message: true, message: { model: "<synthetic>", content: [{ type: "text", text: words }] } });
     return result(words, true);
@@ -196,14 +262,25 @@ async function work(message) {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git status\ngit log" } }] } });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "clean" }] } });
   }
-  if (text.startsWith("steps:")) {
-    for (let i = 1, last = Number(text.slice(6)); i <= last; i++) {
-      const done = use(`s${i}`, "Bash", { command: `step ${i}` });
-      await new Promise((r) => setTimeout(r, 100));
-      done();
-      const read = readMidTurn();
-      if (read) text = read;
-    }
+  if (text.startsWith("steps:")) text = await steps(Number(text.slice(6)), text);
+  if (text.startsWith("long:") || text.startsWith("both:")) {
+    const ms = Number(text.slice(5));
+    const ended = new Promise((r) => setTimeout(r, ms));
+    const done = use("l1", "Bash", { command: "npm run build" });
+    const other = text.startsWith("both:") && use("l2", "mcp__slow__wait", {});
+    const moved = new Promise((resolve) => {
+      toBackground = () => {
+        toBackground = null;
+        out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "l1", task_type: "local_bash", description: "the build" }] });
+        void ended.then(() => ownTurn("l1", async () => "the build ended"));
+        resolve(pass(50));
+      };
+    });
+    await Promise.race([pass(ms), moved]);
+    toBackground = null;
+    done();
+    if (other) await pass(ms).then(other);
+    text = readMidTurn() || text;
   }
   if (text === "answer first") {
     say(process.env.FAKE_ANSWER);
@@ -238,6 +315,12 @@ async function work(message) {
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "t2", name: "mcp__chat__ask_user", input: call.params.arguments }] } });
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: reply.result.content[0].text }] } });
   }
+  if (text.startsWith("bgsteps:")) {
+    out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "b1", task_type: "local_bash", description: "the job" }] });
+    const [, ms, turnMs] = text.split(":").map(Number);
+    setTimeout(() => ownTurn("b1", async () => `echo: ${await steps(4, "the job ended")}`), ms);
+    await pass(turnMs);
+  }
   if (text.startsWith("bg:") || text.startsWith("bgsentinel:")) {
     const command = text.startsWith("bg:") ? "npm test" : "python3 /a/sentinel/scripts/sentinel.py until -- gh pr checks 3";
     out({ type: "assistant", message: { content: [{ type: "tool_use", id: "tb1", name: "Bash", input: { command, run_in_background: true } }] } });
@@ -262,8 +345,7 @@ async function work(message) {
     for (let i = 1; i <= Number(text.slice(7)); i++) {
       out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: `${i} ` } } });
       streamed += `${i} `;
-      await new Promise((r) => setTimeout(r, 30));
-      if (interrupted) return;
+      await pass(30);
     }
   }
   out({ type: "assistant", message: { content: [{ type: "text", text: `echo: ${text}` }] } });

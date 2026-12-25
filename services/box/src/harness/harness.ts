@@ -12,6 +12,7 @@
 //   6. Work of a kind the adapter does not know is still a step, under the harness's own name for it. So is a
 //      compaction of the conversation.
 //   7. What a stopped turn had written stays in the session: the owner still sees it, so the next message may build on it.
+//   8. A message is `steered` once the agent read it, never sooner, and it runs once. After a Stop none runs.
 import type { UserBlock } from "../attachments.ts";
 import type { Emit } from "../claude.ts";
 import type { BackfillMessage, HarnessId, ModelChoice, ModelOption, Outcome, SessionRef, Step, TurnId, TurnUsage } from "../../../chat/src/wire.ts";
@@ -105,9 +106,13 @@ export interface HarnessSession {
   readonly closing?: boolean;
   /** Start a turn. One at a time: the supervisor sends the next after `finished`. */
   send(turn: TurnInput): void;
-  /** Offer a message to the turn in flight. `steered` says that turn read it and `taken` that it became the next one;
-   * with neither, the harness did not take it and it is sent again as a turn. */
+  /** Offer a message to the turn in flight, which reads all it was offered between two of its steps. `steered` says that
+   * it read one and `taken` that one became the next turn; with neither, the harness did not take it and it is sent again
+   * as a turn. */
   steer?(turn: TurnInput): void;
+  /** Have the offered messages read now rather than after the running step: within the turn in flight where the harness
+   * can, else that turn finishes `stopped` and they are the next one, together. False when it holds none of them. */
+  steerNow?(turns: TurnId[]): boolean;
   /** Stop the turn in flight (the owner's Stop); it finishes `stopped` and the session stays resumable. */
   interrupt(): void;
   background(stuckMs: number): Background;

@@ -9,6 +9,7 @@ const MINUTE = 60_000;
 const MAIN = "main:brew-site";
 const PHONE = "https://push.example/phone";
 const LAPTOP = "https://push.example/laptop";
+const STEERED = { caps: ["config", "steer", "steer-now"] };
 
 let world: World;
 let box: Box;
@@ -168,6 +169,31 @@ describe("long work that is done", () => {
     await tick(5_000);
     expect(frames(app)).toMatchObject([{ body: "Finished: Done: the report is ready." }]);
     expect([frames(other), told()]).toEqual([[], []]);
+  });
+
+  it("counts from what the owner said last, also when the running work read it midway", async () => {
+    const laptop = await device("cs_laptop");
+    box = await Box.connect("bot-brew", STEERED);
+    for (const [after, pushed] of [[MINUTE - 1, []], [MINUTE, [LAPTOP, PHONE]]] as const) {
+      const turn = await ask(laptop);
+      await tick(5 * MINUTE);
+      await laptop.send({ t: "send", bot: "brew-site", tab: null, clientId: `m${++sent}`, text: "In English" });
+      await box.durable({ t: "steered", turn: `c:m${sent}`, session: box.turns().at(-1)!.session.id, target: turn, at: now() });
+      await tick(after);
+      await end(turn);
+      expect(told()).toEqual(pushed);
+    }
+    expect(box.turns()).toHaveLength(2);
+  });
+
+  it("is not work that ended to make room for a message sent now", async () => {
+    const laptop = await device("cs_laptop");
+    const turn = await ask(laptop);
+    await tick(5 * MINUTE);
+    await laptop.send({ t: "send", bot: "brew-site", tab: null, clientId: `m${++sent}`, text: "In English" });
+    await laptop.send({ t: "send-now", bot: "brew-site", tab: null });
+    await end(turn, "Half of it", { kind: "stopped" });
+    expect([told(), await items()]).toEqual([[], []]);
   });
 
   it("says nothing more when the bot already asked the owner for something", async () => {

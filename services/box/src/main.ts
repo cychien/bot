@@ -40,6 +40,7 @@ import { attachFile, sendFile } from "./artifacts.ts";
 import { freshFetch } from "./freshfetch.ts";
 import { type BuckyAnswer, type BusyReason, type DeskFrame, type HarnessId, type ModelOption, type SessionRef, type SetupReport, locale } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
+import { linkShellClis } from "./runtime/shellclis.ts";
 import { mayRestart } from "./processes.ts";
 import { endConnections, getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
@@ -146,6 +147,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     { skit: config.skit, skitState, checkout: config.checkout, packages, run: runCommand },
   );
   const runners = new LibraryWatch(config.land.runnerJson, () => link.redial());
+  const linkClis = (paths: Offer["paths"]) => linkShellClis(home, join(config.home, "runtime"), paths);
+  if (retire && !trial) linkClis(config);
   if (!trial) land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
@@ -240,6 +243,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       if (frame.t === "turn" || frame.t === "steer") {
         const turn = { ...frame, receivedAt: Date.now() };
         intake = track(intake.then(() => take(turn))).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
+      } else if (frame.t === "steer-now") {
+        intake = track(intake.then(() => supervisor.steerNow(frame))).catch((error) => console.error(`box: turn ${frame.target}:`, error));
       } else if (frame.t === "warm") prewarm(frame.session);
       else if (frame.t === "release") supervisor.letGo(frame.session);
       else if (frame.t === "attach") attach(frame);
@@ -251,7 +256,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       }
       else if (frame.t === "companion") companion.told(frame);
       else if (frame.t === "companion-link") companion.linked(frame);
-      else if (frame.t === "stop") supervisor.stop(frame.session);
+      else if (frame.t === "stop") {
+        supervisor.stop(frame.session);
+        // A turn that came before it may not have reached the supervisor yet.
+        intake = track(intake.then(() => supervisor.stop(frame.session)));
+      }
       else if (frame.t === "land") land.run();
       else if (frame.t === "land-stop") land.stop();
       else if (frame.t === "library") library.sync(frame.commit);
@@ -381,6 +390,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         offer = null;
         return;
       }
+      linkClis(offer.paths);
       for (const id of offer.changed) models.delete(id);
       tell({ t: "applied", revision: offer.revision });
       offer = null;
@@ -398,6 +408,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (msg.t === "serve") {
       trial = false;
       link.serve();
+      linkClis(config);
       land.sweep();
       void catalogs();
     }

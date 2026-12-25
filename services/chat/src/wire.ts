@@ -115,8 +115,11 @@ export type DeskFrame =
    * is the model the session runs the turn with: the box switches a live process to it before the turn. `handoff` is
    * what the turn's harness has not seen of the conversation, absent in the common case. */
   | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; connectors?: string[]; rev?: number }
-  /** Offer the queue head to the running turn. It stays queued until the box confirms it with steered. */
+  /** Offer a waiting message to the running turn. It stays as it is until the box confirms it with steered. */
   | { t: "steer"; turn: TurnId; target: TurnId; session: SessionId; text: string; choice: ModelChoice; attachments?: AttachmentRef[] }
+  /** The owner does not wait for the running turn's next step: it reads `turns` now, or ends so that they run next. Only
+   * for a box with the `steer-now` cap, which also takes more than one offer at a time. */
+  | { t: "steer-now"; session: SessionId; target: TurnId; turns: TurnId[] }
   | { t: "warm"; session: SessionRef }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
@@ -272,8 +275,8 @@ export type Outcome = { nativeUnavailable?: true } & (
   | { kind: "done" }
   | { kind: "error"; message: string }
   | { kind: "native-required" }
-  /** Ended by the owner's Stop. */
-  | { kind: "stopped" }
+  /** Ended by the owner's Stop, or, as only the Desk knows, `by` a message to make room for one they sent now. */
+  | { kind: "stopped"; by?: "message" }
   /** The box restarted or the process died mid-turn. Not retried by anyone: the turn may have had effects. `lost`: the
    * bot's machine no longer knew the turn at all (its Sprite replaced, or its disk lost). */
   | { kind: "interrupted"; lost?: true }
@@ -787,6 +790,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       if (!id(f.session) || !id(f.turn) || !id(f.target) || f.target === f.turn || typeof f.text !== "string" || !choice || !attachments) return null;
       return { t: "steer", turn: f.turn, target: f.target, session: f.session, text: f.text, choice, ...(attachments.length ? { attachments } : {}) };
     }
+    case "steer-now":
+      return id(f.session) && id(f.target) && Array.isArray(f.turns) && f.turns.length > 0 && f.turns.every(id) ? { t: "steer-now", session: f.session, target: f.target, turns: f.turns } : null;
     case "turn": {
       const session = sessionRef(f.session);
       if (!id(f.turn) || !session || typeof f.text !== "string") return null;
@@ -882,7 +887,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),

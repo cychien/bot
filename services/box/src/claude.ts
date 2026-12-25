@@ -150,8 +150,9 @@ export function userLine(content: string | UserBlock[], uuid?: string): string {
 
 export const NO_CHOICE: ModelChoice = { model: null, effort: null };
 
-function controlLine(request: Record<string, unknown>): string {
-  return JSON.stringify({ type: "control_request", request_id: crypto.randomUUID(), request }) + "\n";
+/** A request of the box's own, whose answer carries the same `id`. */
+export function controlLine(request: Record<string, unknown>, id: string = crypto.randomUUID()): string {
+  return JSON.stringify({ type: "control_request", request_id: id, request }) + "\n";
 }
 
 /** Asks Claude Code what it offers, its models among them: answered by a `control_response` that parseLine reads. */
@@ -159,6 +160,10 @@ export const INITIALIZE_LINE = controlLine({ subtype: "initialize" });
 
 /** Ends the turn in flight and hands back a message queued behind it. */
 export const INTERRUPT_LINE = controlLine({ subtype: "interrupt", cancel_queued: true });
+
+/** Ends the turn in flight for the messages queued behind it, which run as the next one. With none queued it changes
+ * nothing. */
+export const SEND_NOW_LINE = controlLine({ subtype: "interrupt", send_now: true });
 
 function selectedModel(model: string | null): string | null {
   return model === DEFAULT_MODEL ? null : model;
@@ -184,11 +189,14 @@ export type StreamMessage =
   | { type: "system"; subtype: "init"; session_id: string; commands: string[]; skills: string[] }
   /** The answer to INITIALIZE_LINE: the models `/model` offers. */
   | { type: "models"; models: ModelOption[] }
-  /** Any other answer to a control request the box wrote. */
-  | { type: "control" }
+  /** Any other answer to a control request the box wrote, by its id. `cut`: the turn in flight ends for the messages
+   * queued behind it. */
+  | { type: "control"; id: string | null; cut: boolean }
   | { type: "host-request"; id: string }
-  /** With --replay-user-messages, the owner's message echoed back when Claude Code reads it: at the start of a turn, or
-   * between two tool calls of one that was already running. */
+  /** Claude Code took up the message written under `uuid`: a turn begins with it, or one that runs reads it between two
+   * tool calls. */
+  | { type: "read"; uuid: string }
+  /** With --replay-user-messages, the owner's message echoed back. A turn's own waits for the model's first words. */
   | { type: "user"; isReplay: true; uuid: string | null }
   /** What one of Claude Code's own commands told the owner, which the result of its turn can leave out. */
   | { type: "printed"; text: string }
@@ -260,10 +268,13 @@ export function parseLine(line: string): StreamMessage | null {
     return { type: "host-request", id: m.request_id };
   }
   if (m.type === "control_response") {
-    const list = object(object(m.response)?.response)?.models;
-    const offered = Array.isArray(list) ? models(list.map(modelOption)) : null;
-    return offered ? { type: "models", models: offered } : { type: "control" };
+    const response = object(m.response);
+    const answer = object(response?.response);
+    const offered = Array.isArray(answer?.models) ? models(answer.models.map(modelOption)) : null;
+    if (offered) return { type: "models", models: offered };
+    return { type: "control", id: typeof response?.request_id === "string" ? response.request_id : null, cut: answer?.send_now === "stopped" };
   }
+  if (m.type === "command_lifecycle") return m.state === "started" && typeof m.command_uuid === "string" ? { type: "read", uuid: m.command_uuid } : null;
   if (m.type === "user") {
     const content = object(m.message)?.content;
     const printed = typeof content === "string" ? /^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/.exec(content)?.[1]?.trim() : undefined;
@@ -358,11 +369,10 @@ export function resultOutcome(text: string, isError: boolean, subtype: string, n
 }
 
 /** The frames one message yields, and the reading after it:
- *   user replay (first of the turn)  -> started
+ *   read or user replay (the first)  -> started
  *   assistant                        -> progress (text blocks, and tool_use as { id, name, summary, detail })
  *   tool results                     -> progress ({ result } per tool call)
- *   compacting                       -> progress (a step of its own), and started when no replay said so yet: a command
- *                                       of Claude Code's own is only echoed once it ran
+ *   compacting                       -> progress (a step of its own), and started when nothing said so yet
  *   printed                          -> kept, for a result that says nothing
  *   result                           -> finished { resultOutcome, reply: result or printed, none with an error, whose
  *                                       outcome has its words, usage: turnUsage(before, after) };
@@ -395,6 +405,7 @@ export function translate(message: StreamMessage, reading: Reading, session: str
     }
     case "printed":
       return { emits: [], reading: { ...reading, printed: message.text } };
+    case "read":
     case "user":
       if (turn === null || reading.started) return { emits: [], reading };
       return { emits: [{ t: "started", turn, session, at: now }], reading: { ...reading, started: true } };

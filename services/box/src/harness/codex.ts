@@ -283,7 +283,10 @@ class CodexSession implements HarnessSession {
   private inflight: TurnId | null = null;
   /** Codex's id for the turn in flight, once it says it. */
   private codexTurn: string | null = null;
-  private steering: TurnId | null = null;
+  /** The messages offered to the turn in flight that nothing says it read; `read` waits for a turn being cut to end. */
+  private offered: (TurnInput & { read?: true })[] = [];
+  /** The turn in flight is cut for them. */
+  private cutting = false;
   private started = false;
   /** The message being written; empty once Codex has all of it. */
   private draft = "";
@@ -344,7 +347,7 @@ class CodexSession implements HarnessSession {
     this.on({ t: "ready" });
     const queued = this.queued;
     this.queued = null;
-    if (queued) this.start(queued);
+    if (queued) this.start([queued]);
     if (askCatalog) void this.listModels();
   }
 
@@ -354,43 +357,77 @@ class CodexSession implements HarnessSession {
   }
 
   send(turn: TurnInput): void {
-    this.inflight = turn.turn;
-    this.steering = null;
-    this.started = false;
+    this.begun(turn.turn, false);
+    if (this.ready) this.start([turn]);
+    else this.queued = turn;
+  }
+
+  private begun(turn: TurnId, started: boolean): void {
+    this.inflight = turn;
+    this.started = started;
     this.codexTurn = null;
     this.draft = "";
     this.reply = "";
     this.usage = null;
     this.active = this.now();
-    if (this.ready) this.start(turn);
-    else this.queued = turn;
   }
 
-  private start(turn: TurnInput): void {
-    this.choice = turn.choice ?? this.choice;
-    this.call("turn/start", { threadId: this.native, input: input(turn.content), model: this.choice.model, effort: this.choice.effort })
+  /** Start the turn in flight, on its message and those read with it. */
+  private start(messages: [TurnInput, ...TurnInput[]]): void {
+    const { turn, choice } = messages[0];
+    this.choice = choice ?? this.choice;
+    this.call("turn/start", { threadId: this.native, clientUserMessageId: turn, input: messages.flatMap((m) => input(m.content)), model: this.choice.model, effort: this.choice.effort })
       .then((result) => {
         const id = (result.turn as { id?: unknown } | undefined)?.id;
-        if (typeof id === "string" && this.inflight === turn.turn) this.codexTurn ??= id;
+        if (typeof id === "string" && this.inflight === turn) this.codexTurn ??= id;
       })
       .catch((error: { message?: string }) => {
-        if (this.inflight === turn.turn) this.finish({ kind: "error", message: String(error?.message ?? error) });
+        if (this.inflight === turn) this.finish({ kind: "error", message: String(error?.message ?? error) });
       });
   }
 
-  steer({ turn, content, choice }: TurnInput): void {
-    const target = this.inflight;
-    const expectedTurnId = this.codexTurn;
-    if (!target || !expectedTurnId || !this.native || this.closing || this.steering === turn) return;
+  /** Codex accepts a message at once, and reads it between two of the turn's steps. */
+  steer(offer: TurnInput): void {
+    const { turn, content, choice } = offer;
+    if (this.inflight === null || !this.codexTurn || !this.native || this.closing || this.offered.some((o) => o.turn === turn)) return;
     if (choice && (choice.model !== this.choice.model || choice.effort !== this.choice.effort)) return;
-    this.steering = turn;
-    // Record acceptance before a turn/completed notification in the same stdout chunk.
-    this.rpc("turn/steer", { threadId: this.native, expectedTurnId, input: input(content) }, {
-      resolve: ({ turnId }) => {
-        if (turnId === expectedTurnId && target === this.inflight) this.on({ t: "steered", turn, target, at: this.now() });
-      },
-      reject: () => {},
+    this.offered.push(offer);
+    this.call("turn/steer", { threadId: this.native, expectedTurnId: this.codexTurn, clientUserMessageId: turn, input: input(content) }).catch(() => {
+      this.offered = this.offered.filter((o) => o !== offer);
     });
+  }
+
+  /** As Esc in Codex's own prompt box: the turn is cut, and what it had not read is the next one. Its running command goes
+   * on in the background. */
+  steerNow(turns: TurnId[]): boolean {
+    if (this.inflight === null || !this.codexTurn || this.closing || !this.offered.some((o) => turns.includes(o.turn))) return false;
+    if (!this.cutting) void this.call("turn/interrupt", { threadId: this.native, turnId: this.codexTurn }).catch(() => {});
+    this.cutting = true;
+    return true;
+  }
+
+  private heeded(message: Record<string, unknown>): void {
+    const offer = this.offered.find((o) => o.turn === message.clientId);
+    if (!offer || this.inflight === null) return;
+    if (this.cutting) offer.read = true;
+    else this.steered(offer, this.inflight);
+  }
+
+  private steered(offer: TurnInput, target: TurnId): void {
+    this.offered = this.offered.filter((o) => o !== offer);
+    this.on({ t: "steered", turn: offer.turn, target, at: this.now() });
+  }
+
+  /** The turn was cut for the messages offered to it, which Codex forgets with it: they are the next one, together. */
+  private goOn(): void {
+    const [first, ...rest] = this.offered;
+    const draft = this.draft;
+    this.finish({ kind: "stopped" });
+    if (!first || this.inflight !== null || this.closing) return;
+    this.begun(first.turn, true);
+    this.on({ t: "taken", turn: first.turn, at: this.now() });
+    for (const offer of rest) this.steered(offer, first.turn);
+    void this.remember(draft).then(() => this.start([first, ...rest]));
   }
 
   interrupt(): void {
@@ -496,14 +533,16 @@ class CodexSession implements HarnessSession {
           this.on({ t: "own", turn: own, at: this.now() });
           return;
         }
-        if (this.inflight === null || this.started) return;
+        if (this.inflight === null) return;
         this.codexTurn ??= id;
+        if (this.started) return;
         this.started = true;
         this.on({ t: "started", turn: this.inflight, at: this.now() });
         return;
       }
       case "item/started":
         if (item?.type === "agentMessage") this.draft = "";
+        else if (item?.type === "userMessage") this.heeded(item);
         else if (item) this.worked(item, false);
         return;
       case "item/agentMessage/delta":
@@ -549,7 +588,11 @@ class CodexSession implements HarnessSession {
         const turn = (p.turn ?? {}) as { id?: string; status?: string; error?: { message?: string; codexErrorInfo?: unknown } | null; durationMs?: number | null };
         if (this.inflight === null || (this.codexTurn !== null && turn.id !== this.codexTurn)) return;
         if (this.usage && typeof turn.durationMs === "number") this.usage = { ...this.usage, durationMs: turn.durationMs };
-        if (turn.status === "completed") return this.finish({ kind: "done" }, this.reply);
+        if (turn.status === "completed") {
+          for (const offer of this.offered.filter((o) => o.read)) this.steered(offer, this.inflight);
+          return this.finish({ kind: "done" }, this.reply);
+        }
+        if (turn.status === "interrupted" && this.cutting && this.ending === null) return this.goOn();
         if (turn.status === "interrupted") return this.finish(this.ending === "stop" ? { kind: "stopped" } : { kind: "interrupted" });
         if (turn.error?.codexErrorInfo === "usageLimitExceeded") return this.finish({ kind: "limited", until: null });
         const message = turn.error?.message || "Codex reported an error.";
@@ -593,6 +636,7 @@ class CodexSession implements HarnessSession {
 
   /** The session could not be opened: a turn waiting for it finishes with Codex's words, then the process ends. */
   private refused(message: string): void {
+    if (this.gone) return;
     this.ending ??= "now";
     const turn = this.queued?.turn ?? this.inflight;
     this.queued = null;
@@ -618,6 +662,8 @@ class CodexSession implements HarnessSession {
     const resolved = this.interaction.outcome(turn, outcome, reply);
     this.inflight = null;
     this.codexTurn = null;
+    this.offered = [];
+    this.cutting = false;
     this.steps = new Set();
     this.questions.clear();
     this.on({ t: "finished", turn, outcome: resolved, reply: resolved.kind === "native-required" || resolved.nativeUnavailable ? reply || this.draft || this.reply : reply, usage, at: this.now() });

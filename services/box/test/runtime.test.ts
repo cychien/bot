@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, fork } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, verify } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,6 +14,7 @@ import { SILENT_MS } from "../src/link.ts";
 import { MAIN, REGISTRY, tarball } from "../src/runtime/artifacts.ts";
 import type { Answer } from "../src/runtime/control.ts";
 import type { Release, Report } from "../src/runtime/release.ts";
+import { linkShellClis } from "../src/runtime/shellclis.ts";
 import { FakeDesk } from "./fake-desk.ts";
 
 const publisher = "../../../scripts/release-runtime.mjs";
@@ -338,10 +339,12 @@ test("a bad checksum never stops the active box", async (t) => {
 });
 
 test("a Codex-only update refreshes the catalog and resumes the thread while Claude works", async (t) => {
-  const { desk, child, codex, claude, home, turn } = await machine(t, "harness");
+  const { desk, child, codex, claude, home, box, turn } = await machine(t, "harness");
   turn("first", "hello", true, "codex");
   await desk.until("codex", () => !!desk.finished("first"));
-  const path = join(home, "replacement.mjs");
+  const slot = join(box, "runtime/slots/codex-new");
+  mkdirSync(slot, { recursive: true });
+  const path = join(slot, "codex.mjs");
   writeFileSync(path, readFileSync(codex, "utf8").replaceAll("gpt-6.3-astra", "new-model"), { mode: 0o700 });
   let applied = false;
   child.on("message", (msg: Answer) => {
@@ -350,6 +353,7 @@ test("a Codex-only update refreshes the catalog and resumes the thread while Cla
   });
   child.send({ t: "offer", offer: { box: false, changed: ["codex"], paths: { claude, codex: path }, revision: 2 } });
   await desk.until("catalog", () => applied && desk.frames.some((f) => f.t === "models" && JSON.stringify(f).includes("new-model")));
+  assert.equal(readlinkSync(join(home, ".local/bin/codex")), path);
   assert(!desk.finished("one"));
   turn("next", "again", false, "codex");
   await desk.until("resumed", () => !!desk.finished("next"));
@@ -365,4 +369,26 @@ test("a Codex-only update refreshes the catalog and resumes the thread while Cla
   await desk.until("Claude resumed", () => !!desk.finished("other"));
   assert.match(desk.finished("other")!.reply, /2 in session/);
   assert.equal(desk.connections, 1);
+});
+
+test("a shell runs the CLIs the box runs, unless the owner put their own there", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "runtime-shell-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const runtime = join(home, ".agents/box/runtime");
+  const slot = (name: string) => join(runtime, "slots", name);
+  const link = (id: string) => join(home, ".local/bin", id);
+
+  linkShellClis(home, runtime, { claude: "/opt/image/claude", codex: slot("codex-1/codex") });
+  assert.throws(() => readlinkSync(link("claude")), /ENOENT/);
+  assert.equal(readlinkSync(link("codex")), slot("codex-1/codex"));
+
+  symlinkSync(join(home, ".local/share/claude/versions/9.9.9"), link("claude"));
+  linkShellClis(home, runtime, { claude: slot("claude-2/claude"), codex: slot("codex-2/codex") });
+  assert.equal(readlinkSync(link("claude")), join(home, ".local/share/claude/versions/9.9.9"));
+  assert.equal(readlinkSync(link("codex")), slot("codex-2/codex"));
+
+  rmSync(link("codex"));
+  writeFileSync(link("codex"), "the owner's own");
+  linkShellClis(home, runtime, { claude: slot("claude-2/claude"), codex: slot("codex-3/codex") });
+  assert.equal(readFileSync(link("codex"), "utf8"), "the owner's own");
 });

@@ -8,6 +8,7 @@ import { clear, load, save } from "./cache";
 import { LendNetwork } from "./LendNetwork";
 import { macApp, useMacState } from "./macApp";
 import { takeOpenIntent } from "./intent";
+import { putBack } from "./drafts";
 import { useFreshPage } from "./useFreshPage";
 import type { Make } from "./NewBot";
 import { landFace, liftFace } from "./newBotFlight";
@@ -102,6 +103,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   cursor.current = state;
   const pending = useRef(state.pending);
   pending.current = state.pending;
+  const stops = useRef(new Set<string>());
 
   useEffect(() => {
     load().then((cached) => {
@@ -134,6 +136,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         const timing = timings.frame(frame);
         if (timing && !document.hidden) linkRef.current?.send(timing);
         if ((frame.t === "made" || frame.t === "refused") && frame.clientId) waiting.current.get(frame.clientId)?.(frame);
+        if (frame.t === "event" && frame.kind === "unsent" && stops.current.has(frame.by)) putBack(frame.message);
         if (frame.t === "view") {
           setNotice(frame.reason ? { tab: frame.tab, text: frame.reason } : null);
           if (frame.terminal) holdTerminal(frame.terminal.ticket);
@@ -319,6 +322,13 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const sendHere = useCallback((text: string, attachments: AttachmentRef[]) => {
     if (selected && tabId) send(selected, tabId, text, attachments);
   }, [send, selected, tabId]);
+
+  function stopHere() {
+    if (!selected || !tabId) return;
+    const clientId = crypto.randomUUID();
+    stops.current.add(clientId);
+    linkRef.current?.send({ t: "stop", bot: selected, tab: tabId, clientId });
+  }
 
   const opened = useRef<Place | null>(null);
   useEffect(() => {
@@ -531,7 +541,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
                 onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}
                 onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
-                onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
+                onStop={stopHere}
+                onSendNow={() => linkRef.current?.send({ t: "send-now", bot: bot.id, tab: tab.id })}
                 onOlder={() => older(bot.id, tab.id)}
               />
             ) : wanted && link !== "offline" ? loading : (
@@ -582,7 +593,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               beside={roomy}
               full={screenFull}
               onFull={() => setScreenFull(!screenFull)}
-              onStop={() => linkRef.current?.send({ t: "stop", bot: bot.id, tab: tab.id })}
+              onStop={stopHere}
               onAnswer={(text) => sendHere(text, [])}
               onClose={toggleScreen}
             />

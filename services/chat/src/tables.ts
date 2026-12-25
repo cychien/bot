@@ -83,6 +83,7 @@ const COLUMNS = [
   ["turns", "harness", "TEXT"],
   ["turns", "handoff_through", "INTEGER"],
   ["turns", "steer_target", "TEXT"],
+  ["turns", "send_now", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "writer_epoch", "INTEGER"],
   ["turns", "info", "TEXT"],
   ["turns", "info_told", "INTEGER NOT NULL DEFAULT 0"],

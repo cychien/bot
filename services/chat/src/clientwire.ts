@@ -326,12 +326,17 @@ export interface TurnView {
   steps: ProcessStep[];
   stalled?: Stall;
   stopping?: true;
+  /** Its message is on its way into the running turn, or that one is ending for it. */
+  sendNow?: true;
 }
 
 export type EventBody =
   | { kind: "info"; bot: string; rev: number }
   | { kind: "inbox"; unread: number; needs?: Need[] }
   | { kind: "message"; message: MessageView }
+  /** A Stop took back a message that the bot had not read: it leaves the chat, and the page whose Stop it was (`by`) puts
+   * it in front of what is typed there. The newest comes first. */
+  | { kind: "unsent"; message: MessageView; by: string }
   | { kind: "turn"; turn: TurnView }
   | { kind: "bot"; bot: BotView }
   /** A tab opened, was renamed, closed, reopened, or started or stopped running. */
@@ -380,7 +385,10 @@ export type ClientFrame =
   | { t: "inbox-read"; id: number; through: boolean }
   /** `tab` null means the bot's main tab, as an older page sends it. */
   | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
-  | { t: "stop"; bot: string; tab: string | null }
+  /** `clientId` names this Stop, for the messages it takes back. An older page sends none and gets none back. */
+  | { t: "stop"; bot: string; tab: string | null; clientId?: string }
+  /** The running turn reads what waits behind it now, or ends for it. */
+  | { t: "send-now"; bot: string; tab: string | null }
   /** The device names a new tab's id itself, so it can show the tab at once and a resent `open` makes one tab. */
   | { t: "tab"; op: "open"; bot: string; tab: string }
   | { t: "tab"; op: "rename"; bot: string; tab: string; title: string }
@@ -535,8 +543,12 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const attachments = frame.attachments === undefined ? [] : attachmentRefs(frame.attachments);
       return bot && clientId && body !== null && attachments ? { t: "send", bot, tab, clientId, text: body, attachments } : null;
     }
-    case "stop":
-      return bot ? { t: "stop", bot, tab } : null;
+    case "stop": {
+      const clientId = text(frame.clientId, 64);
+      return bot ? { t: "stop", bot, tab, ...(clientId ? { clientId } : {}) } : null;
+    }
+    case "send-now":
+      return bot ? { t: "send-now", bot, tab } : null;
     case "tab": {
       if (!bot || tab === null) return null;
       if (frame.op === "open" || frame.op === "leave" || frame.op === "close" || frame.op === "reopen" || frame.op === "delete") return { t: "tab", op: frame.op, bot, tab };

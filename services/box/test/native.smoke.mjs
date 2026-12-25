@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { WebSocketServer } from "ws";
 import { Journal } from "../src/journal.ts";
 import { Supervisor } from "../src/supervisor.ts";
@@ -17,14 +18,21 @@ import { bundle } from "../../chat/src/config.ts";
 const accountId = randomUUID();
 const claudeModel = "claude-sonnet-4-6";
 const codexModel = "gpt-5.4";
+const TAKE_A_STEP = "take a slow step";
 
-function claudeStream(res) {
+function claudeStream(res, command) {
+  const call = command && [
+    { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "toolu_" + randomUUID(), name: "Bash", input: {} } },
+    { type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify({ command, description: "Take a step" }) } },
+    { type: "content_block_stop", index: 1 },
+  ];
   const events = [
-    { type: "message_start", message: { id: "msg_test", type: "message", role: "assistant", model: claudeModel, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+    { type: "message_start", message: { id: "msg_" + randomUUID(), type: "message", role: "assistant", model: claudeModel, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
     { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
     { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Claude via SSE" } },
     { type: "content_block_stop", index: 0 },
-    { type: "message_delta", delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } },
+    ...(call ?? []),
+    { type: "message_delta", delta: { stop_reason: call ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 5 } },
     { type: "message_stop" },
   ];
   res.writeHead(200, { "content-type": "text/event-stream" });
@@ -32,15 +40,17 @@ function claudeStream(res) {
   res.end();
 }
 
-function codexStream(ws) {
+function codexStream(ws, command) {
   const item = { type: "message", id: "msg_1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "Codex via WebSocket", annotations: [] }] };
-  const response = { id: "resp_1", object: "response", created_at: Math.floor(Date.now() / 1000), model: codexModel, status: "completed", output: [item],
+  const call = command && { type: "function_call", id: "fc_" + randomUUID(), call_id: "call_" + randomUUID(), name: "exec_command", arguments: JSON.stringify({ cmd: command, yield_time_ms: 30_000 }), status: "completed" };
+  const response = { id: "resp_1", object: "response", created_at: Math.floor(Date.now() / 1000), model: codexModel, status: "completed", output: call ? [item, call] : [item],
     usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3 } };
   for (const event of [
     { type: "response.created", response: { ...response, output: [], status: "in_progress" } },
     { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
     { type: "response.output_text.delta", delta: item.content[0].text, output_index: 0, content_index: 0, item_id: item.id },
     { type: "response.output_item.done", output_index: 0, item },
+    ...(call ? [{ type: "response.output_item.added", output_index: 1, item: call }, { type: "response.output_item.done", output_index: 1, item: call }] : []),
     { type: "response.completed", response },
   ]) ws.send(JSON.stringify(event));
 }
@@ -81,9 +91,16 @@ function installed(auth, home) {
   };
 }
 
-/** A gateway that answers for both models, with nothing getting through to it while it is `away`. */
-async function standIn(t) {
-  const models = { gateway: null, paths: new Set(), requests: new Map(), liveSearch: false, away: false };
+/** A gateway that answers for both models, with nothing getting through to it while it is `away`. A message that asks for
+ * a `step` gets that command run before its answer. */
+async function standIn(t, step) {
+  const models = { gateway: null, paths: new Set(), requests: new Map(), asked: [], liveSearch: false, away: false };
+  const commandFor = (body, items) => {
+    models.asked.push(body);
+    const newest = items.findLastIndex(item => item.role === "user" && JSON.stringify(item).includes(TAKE_A_STEP));
+    const taken = items.slice(newest).some(item => item.type === "function_call" || JSON.stringify(item).includes("tool_result"));
+    return newest < 0 || taken ? undefined : step;
+  };
   const server = createServer((req, res) => {
     if (models.away) return req.socket.destroy();
     const path = req.url.split("?")[0];
@@ -97,7 +114,7 @@ async function standIn(t) {
       let body = "";
       req.setEncoding("utf8").on("data", chunk => body += chunk).on("end", () => {
         models.requests.set("claude", body);
-        claudeStream(res);
+        claudeStream(res, commandFor(body, JSON.parse(body).messages));
       });
       return;
     }
@@ -113,9 +130,9 @@ async function standIn(t) {
     if (req.headers.authorization !== "Bearer fake-openai" || !req.url.startsWith("/model/chatgpt/backend-api/codex/responses")) return ws.close();
     ws.on("message", body => {
       models.requests.set("codex", body.toString());
-      const { tools } = JSON.parse(body);
+      const { tools, input } = JSON.parse(body);
       models.liveSearch ||= tools?.some(tool => tool.type === "web_search" && tool.external_web_access !== false);
-      codexStream(ws);
+      codexStream(ws, commandFor(body.toString(), input));
     });
   });
   models.leave = () => {
@@ -223,6 +240,72 @@ test("a turn of either CLI waits out a network that is away for longer than one 
       t.diagnostic(`${harness}: ${took} ms with the network away for ${AWAY_MS}, told ${told}`);
       assert.ok(took >= AWAY_MS && took < AWAY_MS + 8_000, `${harness} took ${took} ms`);
       assert.deepEqual(told, ["unreachable", null], harness);
+    } finally {
+      await supervisor.shutdown();
+      journal.close();
+    }
+  }));
+});
+
+test("either CLI reads what is sent now in the middle of a command, and never what a Stop left unread", async t => {
+  await Promise.all([["codex", codexModel], ["claude", claudeModel]].map(async ([harness, model]) => {
+    const home = newHome(t);
+    const steps = join(home, "steps");
+    writeFileSync(steps, "");
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }));
+    const models = await standIn(t, `echo step >> '${steps}'; sleep 40`);
+    const auth = await signIn(t, models);
+    const { config, env } = installed(auth, home);
+    const journal = Journal.open(join(home, "journal.jsonl"));
+    const events = [];
+    const supervisor = new Supervisor(config, journal, { emit: event => events.push(event), delta() {} }, undefined, Date.now, env);
+    supervisor.offer({ url: models.gateway.origin, secret: "test" });
+    supervisor.useMachineAuth(session => auth.current(session));
+    const session = randomUUID();
+    const choice = { model, effort: null };
+    const send = (turn, text) => supervisor.turn({ t: "turn", session: { id: session, harness, fresh: events.length === 0 }, turn, text, choice });
+    const offer = (turn, text, target) => supervisor.steer({ t: "steer", session, target, turn, text, choice }, text);
+    const of = turn => events.filter(event => event.turn === turn && event.t !== "progress").map(event => event.t);
+    const outcome = turn => events.find(event => event.t === "finished" && event.turn === turn)?.outcome.kind;
+    const until = async (what, holds) => {
+      const start = Date.now();
+      while (!holds()) {
+        assert.ok(Date.now() - start < 20_000, `${harness}: no ${what} in time\n${JSON.stringify(events)}`);
+        await delay(50);
+      }
+      return Date.now() - start;
+    };
+    const taken = () => readFileSync(steps, "utf8").split("\n").length - 1;
+    try {
+      send("c:build", TAKE_A_STEP);
+      await until("first step", () => taken() === 1);
+      offer("c:english", "in English", "c:build");
+      offer("c:shorter", "and shorter", "c:build");
+      await delay(4_000);
+      assert.deepEqual([of("c:english"), of("c:shorter")], [[], []], harness);
+      supervisor.steerNow({ t: "steer-now", session, target: "c:build", turns: ["c:english", "c:shorter"] });
+      const took = await until("reading", () => models.asked.some(body => body.includes("in English") && body.includes("and shorter")));
+      t.diagnostic(`${harness}: read both messages ${took} ms after they were sent now`);
+      assert.ok(took < 6_000, `${harness} took ${took} ms`);
+      const answering = harness === "claude" ? "c:build" : "c:english";
+      await until("answer", () => outcome(answering) !== undefined);
+      assert.deepEqual([outcome("c:build"), outcome(answering)], harness === "claude" ? ["done", "done"] : ["stopped", "done"], harness);
+      assert.deepEqual(of("c:shorter"), ["steered"], harness);
+
+      send("c:again", TAKE_A_STEP);
+      await until("second step", () => taken() === 2);
+      offer("c:late", "never read this", "c:again");
+      await delay(500);
+      supervisor.stop(session);
+      await until("stop", () => outcome("c:again") !== undefined);
+      assert.equal(outcome("c:again"), "stopped", harness);
+      send("c:next", "hello");
+      await until("next turn", () => outcome("c:next") !== undefined);
+      await delay(1_000);
+      assert.equal(outcome("c:next"), "done", harness);
+      assert.deepEqual(of("c:late"), [], harness);
+      assert.ok(!models.asked.some(body => body.includes("never read this")), harness);
     } finally {
       await supervisor.shutdown();
       journal.close();
