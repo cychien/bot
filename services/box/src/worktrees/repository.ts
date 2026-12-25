@@ -1,5 +1,5 @@
 // A repository of the bot's, as git tells of it: its shared folder, its worktrees, and its branches here and on its remote.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import type { Git } from "./git.ts";
 
@@ -25,12 +25,20 @@ export function branchAt(gitDir: string): string | null {
   }
 }
 
-/** The files in `dir` that are changed or new and not committed, but for what is in the folders `besides`. */
-export async function uncommitted(git: Git, dir: string, besides: string[] = []): Promise<number> {
+/** The files in `dir` that are changed or new and not committed, but for what is in the folders `besides`. The settings of
+ * a repository can hide some of them from its status. */
+export async function uncommitted(git: Git, dir: string, besides: string[] = []): Promise<string[]> {
   const paths = besides.length ? ["--", ".", ...besides.map((path) => `:(exclude,top,literal)${path}`)] : [];
-  const { ok, out, err } = await git(dir, ["status", "--porcelain", "-z", "--no-renames", ...paths]);
+  const { ok, out, err } = await git(dir, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=normal", "--ignore-submodules=none", ...paths]);
   if (!ok) throw new Error(err);
-  return out.split("\0").filter(Boolean).length;
+  return out.split("\0").filter(Boolean).map((entry) => entry.slice("XY ".length));
+}
+
+/** The repositories inside `dir` that git knows of, submodules or added by accident, as paths from it. */
+export async function repositoriesIn(git: Git, dir: string): Promise<string[]> {
+  const { ok, out, err } = await git(dir, ["ls-files", "--stage", "-z"]);
+  if (!ok) throw new Error(err);
+  return out.split("\0").filter((entry) => entry.startsWith("160000 ")).map((entry) => entry.slice(entry.indexOf("\t") + 1));
 }
 
 /** The GitHub repository a remote's URL names, as owner/name. */
@@ -71,7 +79,9 @@ export class Repository {
   static async at(git: Git, folder: string): Promise<Repository | null> {
     const [listed, remotes] = await Promise.all([git(folder, ["worktree", "list", "--porcelain", "-z"]), git(folder, ["remote"])]);
     const names = remotes.out.split("\n").filter(Boolean);
-    return listed.ok ? new Repository(git, treesIn(listed.out), names.includes("origin") ? "origin" : (names[0] ?? null)) : null;
+    // Git goes on listing a worktree whose folder is gone.
+    const trees = treesIn(listed.out).filter(({ path }, i) => i === 0 || existsSync(path));
+    return listed.ok ? new Repository(git, trees, names.includes("origin") ? "origin" : (names[0] ?? null)) : null;
   }
 
   private run(...args: string[]) {
@@ -80,6 +90,11 @@ export class Repository {
 
   private overNetwork(...args: string[]) {
     return this.git(this.main, args, { remote: true, timeoutMs: REMOTE_MS });
+  }
+
+  /** Writes files into a folder. A partial clone first gets them from the remote. */
+  private checkOut(dir: string, ...args: string[]) {
+    return this.git(dir, args, { remote: true, timeoutMs: CHECKOUT_MS });
   }
 
   tracked(branch: string): string {
@@ -129,12 +144,28 @@ export class Repository {
     return Number((await this.git(dir, ["rev-list", "--count", `${from}..${to}`])).out);
   }
 
-  /** Whether the main branch, here or on the remote, has every commit of `dir`. */
+  /** Whether `others` have every commit of `ref`, as `dir` has it. */
+  private async isIn(others: string[], ref: string, dir = this.main): Promise<boolean> {
+    const own = await this.git(dir, ["rev-list", "--count", ref, "--not", ...others]);
+    return own.ok && Number(own.out) === 0;
+  }
+
+  /** The main branch, here and on the remote. */
+  private async mainRefs(): Promise<string[]> {
+    const main = await this.standard().catch(() => null);
+    if (main === null) return [];
+    const [here, there] = await Promise.all([this.hasLocal(main), this.hasTracked(main)]);
+    return [...(here ? [`refs/heads/${main}`] : []), ...(there ? [`refs/remotes/${this.tracked(main)}`] : [])];
+  }
+
+  /** Whether the main branch has every commit of `dir`. */
   async isInMain(dir: string): Promise<boolean> {
-    const main = await this.standard();
-    const refs = [(await this.hasLocal(main)) && `refs/heads/${main}`, (await this.hasTracked(main)) && `refs/remotes/${this.tracked(main)}`].filter((ref) => ref !== false);
-    const others = await this.git(dir, ["rev-list", "--count", "HEAD", "--not", ...refs]);
-    return others.ok && Number(others.out) === 0;
+    return this.isIn(await this.mainRefs(), "HEAD", dir);
+  }
+
+  /** Whether the main branch or the remote has every commit of a branch. */
+  async isKept(branch: string): Promise<boolean> {
+    return this.isIn([...(await this.mainRefs()), "--remotes"], `refs/heads/${branch}`);
   }
 
   async describe(commit: string): Promise<{ short: string; at: number; subject: string }> {
@@ -169,7 +200,7 @@ export class Repository {
   }
 
   /** The files in the shared folder that are not committed. The worktrees that a harness keeps in there are none. */
-  leftInShared(): Promise<number> {
+  leftInShared(): Promise<string[]> {
     const inside = this.trees.slice(1).map(({ path }) => relative(this.main, path)).filter((path) => !path.startsWith(".."));
     return uncommitted(this.git, this.main, inside);
   }
@@ -177,25 +208,26 @@ export class Repository {
   /** Puts the shared folder back on its main branch, so a worktree can have `branch`. */
   async giveBack(branch: string): Promise<void> {
     const left = await this.leftInShared();
-    if (left > 0) refuse(`${branch} is checked out in the shared folder ${this.main} with ${count(left, "file")} not committed. Commit there what belongs to it, then call open_worktree again.`);
-    const moved = await this.git(this.main, ["switch", await this.standard()], { timeoutMs: CHECKOUT_MS });
+    if (left.length) refuse(`${branch} is checked out in the shared folder ${this.main} with ${count(left.length, "file")} not committed. Commit there what belongs to it, then call open_worktree again.`);
+    const moved = await this.checkOut(this.main, "switch", await this.standard());
     if (!moved.ok) refuse(`${branch} is checked out in the shared folder ${this.main}, which could not go back to its main branch: ${moved.err}`);
   }
 
   async add(path: string, start: string, options: string[]): Promise<void> {
     await this.run("worktree", "prune");
-    const made = await this.git(this.main, ["worktree", "add", ...options, path, start], { timeoutMs: CHECKOUT_MS });
+    const made = await this.checkOut(this.main, "worktree", "add", ...options, path, start);
     if (!made.ok) refuse(`Git could not make the worktree: ${made.err}`);
   }
 
-  /** Takes a worktree away. Without `force`, git itself refuses one with changes or new files. */
+  /** Takes a worktree away. Without `force`, git itself refuses one with changes or new files, or that is locked. */
   async remove(path: string, force: boolean): Promise<void> {
-    const removed = await this.git(this.main, ["worktree", "remove", ...(force ? ["--force"] : []), path], { timeoutMs: CHECKOUT_MS });
+    const removed = await this.git(this.main, ["worktree", "remove", ...(force ? ["--force", "--force"] : []), path], { timeoutMs: CHECKOUT_MS });
     if (!removed.ok) throw new Error(removed.err);
   }
 
-  /** Gives the commits of a folder that is on no branch one, `name`. */
+  /** Gives the commits of a folder that is on no branch one, `name`, unless something else has them. */
   async keepHead(dir: string, name: string): Promise<void> {
+    if (await this.isIn(["--branches", "--remotes", "--tags"], "HEAD", dir)) return;
     const kept = await this.git(dir, ["branch", "--no-track", name, "HEAD"]);
     if (!kept.ok) throw new Error(kept.err);
   }
@@ -210,7 +242,7 @@ export class Repository {
     if (!(await this.fetch(branch)) && !(await this.hasTracked(branch))) return { came: 0, missing: 0 };
     const newest = `refs/remotes/${this.tracked(branch)}`;
     const behind = await this.commitsPast("HEAD", newest, dir);
-    const moved = behind > 0 && (await this.git(dir, ["merge", "--ff-only", "--quiet", newest], { timeoutMs: CHECKOUT_MS })).ok;
+    const moved = behind > 0 && (await this.checkOut(dir, "merge", "--ff-only", "--quiet", newest)).ok;
     return { came: moved ? behind : 0, missing: moved ? 0 : behind };
   }
 }

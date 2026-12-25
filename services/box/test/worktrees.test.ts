@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,6 +18,8 @@ import { type Pull, type WorktreeHost, Worktrees } from "../src/worktrees/worktr
 
 const [A, B, C] = ["a", "b", "c"].map((c) => `${c.repeat(8)}-0000-4000-8000-000000000000`) as [string, string, string];
 const DAY = 24 * 60 * 60_000;
+/** An address that leads to the remote only with the bot's sign-in. */
+const SIGNED_IN = "https://git.invalid/shop.git";
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
 
 function git(cwd: string, ...args: string[]): string {
@@ -69,10 +71,8 @@ function workspace(t: TestContext, { remote = true } = {}) {
     statusFails: false,
     now: Date.now(),
   };
-  const real = gitOf(env, async () => {
-    if (world.online) return env;
-    return { ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${join(root, "nowhere")}.insteadOf`, GIT_CONFIG_VALUE_0: origin };
-  });
+  const insteadOf = (url: string, instead: string) => ({ ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${url}.insteadOf`, GIT_CONFIG_VALUE_0: instead });
+  const real = gitOf(env, async () => (world.online ? insteadOf(`file://${origin}`, SIGNED_IN) : insteadOf(join(root, "nowhere"), origin)));
   const host: WorktreeHost = {
     work,
     git: async (cwd, args, options) => (world.statusFails && args[0] === "status" ? { ok: false, out: "", err: "timed out" } : real(cwd, args, options)),
@@ -126,7 +126,7 @@ describe("a change of its own", () => {
     const ports = [red, blue].map((text) => /Ports (\d+) to (\d+)/.exec(text)!.slice(1).map(Number));
     assert.deepEqual(ports.map(([first, last]) => last! - first!), [9, 9]);
     assert.equal(Math.abs(ports[0]![0]! - ports[1]![0]!), 10);
-    assert.match(red, /http:\/\/red\.localhost:\d+/);
+    assert.match(red, new RegExp(`http://${basename(folder("red"))}\\.localhost:\\d+`));
 
     git(shop, "worktree", "remove", "--force", folder("red"));
     await worktrees.settled(A);
@@ -146,7 +146,7 @@ describe("a change of its own", () => {
     assert.equal(git(folder("fix-header"), "branch", "--show-current"), "fix/header");
     assert.match(text, /main in the shared folder has 1 commit that origin\/main lacks\. They are not in here\./);
     assert.match(text, /The shared folder \S+ has 1 file not committed\. They are not in here\./);
-    assert.match(text, /http:\/\/fix-header\.localhost:/);
+    assert.match(text, /http:\/\/fix-header-[0-9a-f]{4}\.localhost:/);
     assert.equal(git(folder("fix-header"), "config", "--default", "none", "--get", "branch.fix/header.merge"), "none");
   });
 
@@ -225,6 +225,18 @@ describe("a change of its own", () => {
     for (const name of ["-x", "a..b", "a b", "x/", "x.lock", "../../up"]) assert.match(await refused(A, { name }), /Git cannot name a branch/, name);
   });
 
+  test("a clone that has not every file gets those of a worktree with the bot's sign-in", async (t) => {
+    const { work, shop, origin, folder, open, elsewhere } = workspace(t);
+    rmSync(shop, { recursive: true });
+    git(origin, "config", "uploadpack.allowFilter", "true");
+    git(work, "clone", "-q", "--filter=blob:none", `file://${origin}`, "shop");
+    git(shop, "remote", "set-url", "origin", SIGNED_IN);
+    commit(elsewhere(), "newer", { "page.txt": "newer\n" });
+    git(elsewhere(), "push", "-q", "origin", "main");
+    await open(A, { name: "red" });
+    assert.equal(readFileSync(join(folder("red"), "page.txt"), "utf8"), "newer\n");
+  });
+
   test("a folder inside the repository or inside one of its worktrees means the repository", async (t) => {
     const { open, shop, folder } = workspace(t);
     mkdirSync(join(shop, "node_modules", "x"), { recursive: true });
@@ -247,6 +259,26 @@ describe("the files git ignores", () => {
     assert.equal(readFileSync(join(folder("blue"), ".env"), "utf8"), "KEY=2");
   });
 
+  test("a key goes only where git ignores it, so that no commit takes it along", async (t) => {
+    const { shop, folder, open } = workspace(t);
+    commit(shop, "ignore no keys", { ".gitignore": "node_modules/\n" });
+    git(shop, "push", "-q", "origin", "main");
+    await open(A, { name: "red" });
+    commit(folder("red"), "ignore keys", { ".gitignore": ".env\n" });
+    put(folder("red"), { ".env": "KEY=1" });
+    assert.doesNotMatch(await open(B, { name: "blue" }), /\.env/);
+    assert.equal(git(folder("blue"), "status", "--porcelain"), "");
+    assert.match(await open(C, { name: "green", from: "red" }), /It has a copy of \.env/);
+  });
+
+  test("one that cannot be read, or that leads nowhere, is left out", async (t) => {
+    const { shop, folder, open } = workspace(t);
+    put(shop, { ".env": "KEY=1", ".env.root": "KEY=2" });
+    chmodSync(join(shop, ".env.root"), 0o000);
+    symlinkSync("/nowhere/at/all", join(shop, ".env.linked"));
+    assert.match(await open(A, { name: "red" }), /It has a copy of \.env, which git ignores/);
+  });
+
   test(".worktreeinclude names them instead, in the syntax of .gitignore", async (t) => {
     const { shop, folder, open } = workspace(t);
     commit(shop, "include", { ".gitignore": ".env*\ncerts/\nconfig/\n*.pem\n", ".worktreeinclude": "# local\n.env*\n!.env.prod\n/certs/\nconfig/local.json\n" });
@@ -255,6 +287,36 @@ describe("the files git ignores", () => {
     await open(A, { name: "red" });
     const came = [".env", ".env.prod", "apps/web/.env.local", "certs/a.crt", "config/local.json", "config/other.json", "x.pem"].filter((file) => existsSync(join(folder("red"), file)));
     assert.deepEqual(came, [".env", "apps/web/.env.local", "certs/a.crt", "config/local.json"]);
+  });
+});
+
+describe("a folder that .worktreeinclude names", () => {
+  test("comes with its links as they are, but without the worktrees that a harness keeps in it", async (t) => {
+    const { shop, folder, open } = workspace(t);
+    commit(shop, "include", { ".gitignore": "tools/\n.claude/\n", ".worktreeinclude": "tools/\n.claude/\n" });
+    git(shop, "push", "-q", "origin", "main");
+    put(shop, { "tools/lib/run.js": "1", ".claude/settings.local.json": "{}" });
+    symlinkSync("lib/run.js", join(shop, "tools/run"));
+    symlinkSync("gone", join(shop, "tools/nowhere"));
+    git(shop, "worktree", "add", "-q", "--detach", join(shop, ".claude/worktrees/own"));
+    await open(A, { name: "red" });
+    assert.deepEqual([readlinkSync(join(folder("red"), "tools/run")), readFileSync(join(folder("red"), "tools/run"), "utf8")], ["lib/run.js", "1"]);
+    assert.deepEqual([existsSync(join(folder("red"), ".claude/settings.local.json")), existsSync(join(folder("red"), ".claude/worktrees/own"))], [true, false]);
+  });
+
+  test("counts as changed once something in it is, unless it is as large as one of packages or of a build", async (t) => {
+    const w = workspace(t);
+    commit(w.shop, "include", { ".gitignore": "certs/\nnode_modules/\n", ".worktreeinclude": "certs/\nnode_modules/\n" });
+    git(w.shop, "push", "-q", "origin", "main");
+    put(w.shop, { "certs/a.crt": "1", "certs/deep/b.crt": "2" });
+    put(w.shop, Object.fromEntries(Array.from({ length: 1001 }, (_, i) => [`node_modules/${i}.js`, "1"])));
+    await w.open(A, { name: "red" });
+    put(w.folder("red"), { "node_modules/new.js": "1" });
+    await w.worktrees.settled(A);
+    assert.equal(w.last()[0]!.changes, 0);
+    put(w.folder("red"), { "certs/deep/b.crt": "changed" });
+    await w.worktrees.settled(A);
+    assert.equal(w.last()[0]!.changes, 1);
   });
 });
 
@@ -268,7 +330,7 @@ describe("going on with a change", () => {
     world.working.clear();
     const text = await open(B, { continue: "red" });
     assert.match(text, /on red, as another chat left it\./);
-    assert.match(text, /It has 1 file not committed\./);
+    assert.match(text, /It has 1 change not committed\./);
     assert.equal(last()[0]!.session, B);
     assert.equal(worktrees.note(B, false), null);
     assert.match(worktrees.note(A, false)!, /^Another chat went on with \S+\/red-\w+\. Before you change anything there again, call chat\.open_worktree with continue: "red"\.$/);
@@ -284,6 +346,25 @@ describe("going on with a change", () => {
     const { worktrees, folder, open } = workspace(t);
     await open(A, { name: "red" });
     assert.match(worktrees.note(A, true)!, new RegExp(`^This chat makes its change on red in ${folder("red")}\\. Ports \\d+ to \\d+`));
+  });
+
+  test("a branch comes in a folder that is on it, also when the one named after it moved on to another", async (t) => {
+    const { folder, open, last } = workspace(t);
+    await open(A, { name: "red" });
+    commit(folder("red"), "red", { "page.txt": "red\n" });
+    git(folder("red"), "switch", "-qc", "green");
+    assert.match(await open(A, { name: "red" }), /on green, as this chat left it/);
+    assert.match(await open(A, { continue: "red" }), /on red, a branch that existed already/);
+    assert.deepEqual(last().map(({ branch }) => branch).sort(), ["green", "red"]);
+  });
+
+  test("a branch whose folder was deleted by hand comes back in a new one", async (t) => {
+    const { folder, open } = workspace(t);
+    await open(A, { name: "red" });
+    commit(folder("red"), "red", { "page.txt": "red\n" });
+    rmSync(folder("red"), { recursive: true });
+    assert.match(await open(A, { continue: "red" }), /on red, a branch that existed already/);
+    assert.equal(readFileSync(join(folder("red"), "page.txt"), "utf8"), "red\n");
   });
 
   test("a branch checked out in the shared folder moves out when it is clean, and stays when it is not", async (t) => {
@@ -363,7 +444,7 @@ describe("going on with a change", () => {
     const { id } = last()[0]!;
     git(folder("red"), "branch", "-m", "crimson");
     assert.match(await open(B, { continue: "crimson" }), /on crimson, as another chat left it/);
-    assert.match(await open(B, { continue: "red" }), /on crimson, as this chat left it/);
+    assert.match(await open(B, { continue: "red" }), /on crimson, as this chat left it[^]*There is no branch red any more\. This is the folder that was made for it\./);
     assert.deepEqual([last()[0]!.id, last()[0]!.branch, last()[0]!.name], [id, "crimson", "red"]);
     assert.ok(first.includes(`Ports ${readRecord(linkedGitDir(folder("red"))!)!.port} `));
   });
@@ -389,16 +470,6 @@ describe("what the Desk hears", () => {
     assert.equal(world.reports.length, told);
     await start().tell(true);
     assert.deepEqual(last(), world.reports.at(-2));
-  });
-
-  test("a commit counts as only here until it is pushed", async (t) => {
-    const { worktrees, folder, open } = workspace(t);
-    await open(A, { name: "red" });
-    const commits = async () => (await worktrees.settled(A), readRecord(linkedGitDir(folder("red"))!)!.commits);
-    commit(folder("red"), "red", { "page.txt": "red\n" });
-    assert.equal(await commits(), 1);
-    git(folder("red"), "push", "-qu", "origin", "red");
-    assert.equal(await commits(), 0);
   });
 });
 
@@ -442,6 +513,9 @@ describe("removing", () => {
     };
     put(w.folder("red"), { "unsaved.txt": "x" });
     await stays("a new file");
+    git(w.shop, "config", "status.showUntrackedFiles", "no");
+    await stays("a new file that git is set to say nothing of");
+    git(w.shop, "config", "--unset", "status.showUntrackedFiles");
     w.world.statusFails = true;
     await stays("git could not say what is new in it");
     w.world.statusFails = false;
@@ -485,6 +559,97 @@ describe("removing", () => {
     assert.ok(!existsSync(join(w.work, ".worktrees", "shop")));
   });
 
+  test("the one a chat uses last stays while the chat goes on, though git sees nothing of that", async (t) => {
+    const w = workspace(t);
+    for (const name of ["old", "red"]) {
+      await w.open(A, { name });
+      w.world.now += 60_000;
+    }
+    for (let day = 0; day < 3; day++) {
+      w.world.now += 0.9 * DAY;
+      await w.worktrees.settled(A);
+    }
+    assert.deepEqual(w.last().map(({ name }) => name), ["red"]);
+    w.world.now += DAY;
+    await w.worktrees.settled(B);
+    assert.deepEqual(w.last(), []);
+  });
+
+  test("a branch goes only when the main branch or the remote has all of it", async (t) => {
+    const w = workspace(t);
+    await w.open(A, { name: "pushed" });
+    commit(w.folder("pushed"), "pushed", { "pushed.txt": "1" });
+    git(w.folder("pushed"), "push", "-q", "origin", "pushed");
+    await w.open(A, { name: "base" });
+    commit(w.folder("base"), "base", { "base.txt": "1" });
+    await w.open(B, { name: "on-top", from: "base" });
+    for (const { id } of w.last()) await w.worktrees.remove(id);
+    assert.equal(git(w.shop, "branch", "--format=%(refname:short)"), "base\nmain\non-top");
+  });
+
+  test("a key that is only in a worktree goes to the shared folder, and stays where that would list it as new", async (t) => {
+    const w = workspace(t);
+    commit(w.shop, "ignore no keys", { ".gitignore": "node_modules/\n" });
+    git(w.shop, "push", "-q", "origin", "main");
+    await w.open(A, { name: "red" });
+    commit(w.folder("red"), "ignore keys", { ".gitignore": ".env\n" });
+    put(w.folder("red"), { ".env": "KEY=1" });
+    w.world.now += 30 * DAY;
+    await w.worktrees.clean();
+    assert.deepEqual([w.last().map(({ changes }) => changes), git(w.shop, "status", "--porcelain")], [[1], ""]);
+    git(w.shop, "merge", "-q", "red");
+    await w.worktrees.clean();
+    assert.deepEqual([w.last(), readFileSync(join(w.shop, ".env"), "utf8")], [[], "KEY=1"]);
+  });
+
+  test("a repository inside a worktree keeps it while that has commits of its own", async (t) => {
+    const w = workspace(t);
+    git(w.root, "clone", "-q", "--bare", w.origin, join(w.root, "lib.git"));
+    const local = ["-c", "protocol.file.allow=always"];
+    git(w.shop, ...local, "submodule", "add", "-q", join(w.root, "lib.git"), "lib");
+    git(w.shop, "commit", "-qm", "with lib");
+    git(w.shop, "push", "-q", "origin", "main");
+    for (const name of ["as-it-came", "red", "blue", "by-accident"]) await w.open(A, { name });
+    for (const name of ["as-it-came", "red", "blue"]) git(w.folder(name), ...local, "submodule", "update", "-q", "--init");
+    for (const name of ["red", "blue"]) commit(join(w.folder(name), "lib"), "only here", { "lib.txt": "1" });
+    git(w.folder("red"), "commit", "-qam", "use the new lib");
+    const inner = join(w.folder("by-accident"), "inner");
+    mkdirSync(inner);
+    git(inner, "init", "-q");
+    commit(inner, "only here", { "a.txt": "1" });
+    git(w.folder("by-accident"), "add", "inner");
+    git(w.folder("by-accident"), "commit", "-qm", "with inner");
+    w.world.now += 30 * DAY;
+    await w.worktrees.clean();
+    assert.deepEqual(w.last().map(({ name, changes }) => [name, changes]).sort(), [["blue", 1], ["by-accident", 1], ["red", 1]]);
+    assert.deepEqual(w.world.log, ["ended programs in as-it-came"]);
+  });
+
+  test("a locked worktree stays until the owner deletes it", async (t) => {
+    const w = workspace(t);
+    await w.open(A, { name: "red" });
+    const folder = w.folder("red");
+    git(w.shop, "worktree", "lock", folder);
+    w.world.now += 30 * DAY;
+    await w.worktrees.clean();
+    assert.deepEqual([existsSync(folder), w.world.log], [true, []]);
+    await w.worktrees.remove(w.last()[0]!.id);
+    assert.ok(!existsSync(folder));
+  });
+
+  test("a key that cannot be read keeps its worktree, with its programs, until the owner deletes it", async (t) => {
+    const w = workspace(t);
+    await w.open(A, { name: "red" });
+    const folder = w.folder("red");
+    put(folder, { ".env.root": "KEY=1", ".env.staging": "KEY=2" });
+    chmodSync(join(folder, ".env.root"), 0o000);
+    w.world.now += 30 * DAY;
+    await w.worktrees.clean();
+    assert.deepEqual([existsSync(folder), w.world.log], [true, []]);
+    await w.worktrees.remove(w.last()[0]!.id);
+    assert.deepEqual([existsSync(folder), readFileSync(join(w.shop, ".env.staging"), "utf8")], [false, "KEY=2"]);
+  });
+
   test("commits that are on no branch get one before their worktree goes", async (t) => {
     const w = workspace(t);
     await w.open(A, { name: "red" });
@@ -510,7 +675,7 @@ describe("removing", () => {
     await w.open(A, { name: "red" });
     const first = w.folder("red");
     await w.worktrees.remove(w.last()[0]!.id);
-    assert.match(await w.open(B, { name: "red" }), /http:\/\/red\.localhost:\d+/);
+    await w.open(B, { name: "red" });
     assert.notEqual(w.folder("red"), first);
     assert.ok(!existsSync(first));
   });

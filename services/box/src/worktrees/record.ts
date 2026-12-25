@@ -14,11 +14,10 @@ export interface WorktreeRecord {
   files: Record<string, string>;
   /** When a chat last asked for it. */
   openedAt: number;
-  /** When git last changed something in it, or a chat asked for it. */
+  /** When git last changed something in it, a chat asked for it, or a turn of the chat that uses it ended. */
   usedAt: number;
-  /** The files that are only in it, and the commits that only its branch has, as last seen. */
+  /** How many things would be lost with it, as last seen: files, and repositories inside it with commits of their own. */
   changes: number;
-  commits: number;
 }
 
 const NAME = "bucky.json";

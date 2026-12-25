@@ -363,7 +363,7 @@ export interface WorktreeReport {
   /** The conversation that has it, which is the last that asked for it. */
   session: SessionId;
   usedAt: number;
-  /** The files that are only in it. */
+  /** How many things are only in it: files, and repositories inside it with commits of their own. */
   changes: number;
   /** The draft of it that anyone with the link can open, since when and until when. */
   preview: { url: string; at: number; until: number } | null;

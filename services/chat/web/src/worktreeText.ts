@@ -14,6 +14,6 @@ export function worktreeState({ changes, usedAt }: WorktreeView, working: boolea
 }
 
 export function deletionText({ changes }: WorktreeView): string {
-  const lost = changes === 0 ? "" : changes === 1 ? " and 1 file that was never committed" : ` and ${changes} files that were never committed`;
-  return `This deletes the worktree${lost}. What was committed is kept.`;
+  const lost = changes === 0 ? "" : ` and ${changes} unsaved ${changes === 1 ? "change" : "changes"}`;
+  return `This deletes the worktree${lost}. The commits on its branch are kept.`;
 }

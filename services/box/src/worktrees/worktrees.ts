@@ -8,9 +8,9 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { type BuckyAnswer, type SessionId, type WorktreeReport, WORKTREES_LIMIT } from "../../../chat/src/wire.ts";
 import type { Git } from "./git.ts";
-import { copyLocal, digestOf, localFiles } from "./localFiles.ts";
+import { copyLocal, digestOf, ignoredIn, localFiles } from "./localFiles.ts";
 import { linkedGitDir, readRecord, type WorktreeRecord, writeRecord } from "./record.ts";
-import { branchAt, count, Refusal, refuse, Repository, uncommitted } from "./repository.ts";
+import { branchAt, count, Refusal, refuse, repositoriesIn, Repository, uncommitted } from "./repository.ts";
 
 const FOLDER = ".worktrees";
 const PORTS = { first: 10_000, last: 19_999, each: 10 };
@@ -75,7 +75,8 @@ const folderOf = (branch: string) => branch.replaceAll("/", "-");
 /** Ends the name of a worktree's folder. No folder has the name of one that is gone, so what a chat remembers of its own,
  * and the link of a preview, never lead to the work of another. */
 const tagOf = (id: string) => `-${id.slice(0, 4)}`;
-const hostOf = (folder: string) => `${folder.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, LABEL_MAX).replace(/^-|-$/g, "")}.localhost`;
+/** Cookies go by the host alone, so every folder has one of its own. */
+const hostOf = (name: string, id: string) => `${(name.toLowerCase().slice(0, LABEL_MAX - tagOf(id).length) + tagOf(id)).replace(/[^a-z0-9]+/g, "-").replace(/^-/, "")}.localhost`;
 
 export class Worktrees {
   private readonly host: WorktreeHost;
@@ -143,6 +144,12 @@ export class Worktrees {
   settled(session: SessionId): Promise<void> {
     return this.tend(async () => {
       for (const w of this.of(session)) await this.careful(w, () => this.refresh(w));
+      const [current] = this.byUse(this.of(session).filter((w) => w.record.sessions.at(-1) === session));
+      if (current) {
+        await this.careful(current, async () => {
+          if (this.all.has(current.path)) this.record(current, { usedAt: Math.max(this.now(), current.record.usedAt) });
+        });
+      }
       await this.tell();
       if (this.now() - this.cleanedAt < CLEANED_EVERY_MS) return;
       this.cleanedAt = this.now();
@@ -187,7 +194,7 @@ export class Worktrees {
       await this.careful(w, async () => {
         if (this.taken(w)) return;
         await this.refresh(w);
-        if (!this.all.has(w.path) || w.record.changes > 0) return;
+        if (!this.all.has(w.path) || w.record.changes > 0 || existsSync(join(w.gitDir, "locked"))) return;
         const landed = await this.landed(w);
         if (!landed && this.now() - w.record.usedAt < (await this.keptFor(w))) return;
         if ((await this.host.services(w.path)).length || this.taken(w)) return;
@@ -222,6 +229,12 @@ export class Worktrees {
     }
   }
 
+  private record(w: Worktree, news: Partial<WorktreeRecord>): void {
+    const before = JSON.stringify(w.record);
+    Object.assign(w.record, news);
+    if (JSON.stringify(w.record) !== before) writeRecord(w.gitDir, w.record);
+  }
+
   private keep(path: string, gitDir: string, record: WorktreeRecord): Worktree {
     const common = resolve(gitDir, "../..");
     const w = { path, gitDir, main: basename(common) === ".git" ? dirname(common) : common, name: basename(path, tagOf(record.id)), record };
@@ -247,10 +260,13 @@ export class Worktrees {
     return [...this.all.values()].filter((w) => w.main === main && existsSync(w.path));
   }
 
+  private on(main: string, branch: string): Worktree | undefined {
+    return this.in(main).find((w) => branchAt(w.gitDir) === branch);
+  }
+
   /** The worktree whose branch, or else whose folder, has that name. */
   private named(main: string, name: string): Worktree | undefined {
-    const ours = this.in(main);
-    return ours.find((w) => branchAt(w.gitDir) === name) ?? ours.find((w) => w.name === folderOf(name));
+    return this.on(main, name) ?? this.in(main).find((w) => w.name === folderOf(name));
   }
 
   /** The shared folder of a repository as a path from the workspace. */
@@ -265,7 +281,7 @@ export class Worktrees {
 
   private usedAt(w: Worktree): number {
     const touched = ["index", "HEAD", "logs/HEAD"].map((file) => statSync(join(w.gitDir, file), { throwIfNoEntry: false })?.mtimeMs ?? 0);
-    return Math.round(Math.max(w.record.openedAt, ...touched));
+    return Math.round(Math.max(w.record.usedAt, ...touched));
   }
 
   /** Work on one repository, one piece after another. */
@@ -306,13 +322,13 @@ export class Worktrees {
     if (start === null) refuse(from ? `There is no branch, tag or commit ${from} to begin from.` : `${repo.main} has no commits yet. Make the first one there.`);
     const { short, at, subject } = await repo.describe(start);
     const w = await this.add(session, repo, name, start, ["--no-track", "-b", name]);
-    const [behind, source] = [!from && start !== base ? await repo.commitsPast(start, `refs/heads/${base}`) : 0, from ? this.named(repo.main, from) : undefined];
-    const left = source ? await uncommitted(this.git, source.path) : 0;
+    const [behind, source] = [!from && start !== base ? await repo.commitsPast(start, `refs/heads/${base}`) : 0, from ? this.on(repo.main, from) : undefined];
+    const left = source ? await uncommitted(this.git, source.path) : [];
     return this.answer(session, repo, w, `a new branch from ${start} at ${short} (${ago(this.now() - at)}: ${subject})`, [
       ...this.setup(repo, w),
       ...(!fetched && start === repo.tracked(base) ? [`${repo.remote} could not be reached, so it begins from what this machine had of ${base}.`] : []),
       ...(behind ? [`${base} in the shared folder has ${count(behind, "commit")} that ${start} lacks. They are not in here.`] : []),
-      ...(left ? [`${source!.path} has ${count(left, "file")} not committed. They are not in here.`] : []),
+      ...(left.length ? [`${source!.path} has ${count(left.length, "file")} not committed. They are not in here.`] : []),
       ...(await this.leftInShared(repo)),
     ]);
   }
@@ -324,7 +340,7 @@ export class Worktrees {
     const notes = copy ? [`The branch of #${number} is in a fork or gone, so this is a copy of its commits. Pushing it does not change the pull request.`] : [];
     const standard = await repo.standard();
     if (branch === standard) refuse(`${branch} is the main branch, which stays in the shared folder. Give your change a name instead.`);
-    const ours = this.named(repo.main, branch);
+    const ours = this.on(repo.main, branch);
     if (ours) return this.join(session, repo, ours, notes);
     const tree = repo.trees.find((one) => one.branch === branch);
     if (tree?.path === repo.main) {
@@ -333,7 +349,10 @@ export class Worktrees {
     } else if (tree) refuse(`${branch} is checked out in ${tree.path}, a worktree that open_worktree did not make. Go on there if no other chat uses it. Otherwise begin a change of your own with name and from: "${branch}".`);
     if (!number) await repo.fetch(branch);
     const local = await repo.hasLocal(branch);
-    if (!local && !(await repo.hasTracked(branch))) refuse(`There is no branch ${branch}.${this.others(session, repo.main)}`);
+    if (!local && !(await repo.hasTracked(branch))) {
+      const made = this.named(repo.main, branch) ?? refuse(`There is no branch ${branch}.${this.others(session, repo.main)}`);
+      return this.join(session, repo, made, [...notes, `There is no branch ${branch} any more. This is the folder that was made for it.`]);
+    }
     const w = await this.add(session, repo, branch, local ? branch : repo.tracked(branch), local ? [] : ["--track", "-b", branch]);
     return this.answer(session, repo, w, "a branch that existed already", [...this.setup(repo, w), ...(await this.catchUp(repo, w)), ...notes]);
   }
@@ -342,11 +361,11 @@ export class Worktrees {
     const own = w.record.sessions.at(-1) === session;
     if (!own && this.taken(w)) refuse(`Another chat is working in ${w.path} now, so leave it alone. Finish without it, or begin a change of your own with name and from: "${branchAt(w.gitDir) ?? w.name}".`);
     const news = await this.catchUp(repo, w);
-    w.record.sessions = [...w.record.sessions.filter((other) => other !== session), session].slice(-SESSIONS_KEPT);
-    w.record.openedAt = this.now();
+    const now = this.now();
+    this.record(w, { sessions: [...w.record.sessions.filter((other) => other !== session), session].slice(-SESSIONS_KEPT), openedAt: now, usedAt: now });
     await this.refresh(w);
     const { changes } = w.record;
-    return this.answer(session, repo, w, `as ${own ? "this" : "another"} chat left it`, [...(changes ? [`It has ${count(changes, "file")} not committed.`] : []), ...news, ...notes]);
+    return this.answer(session, repo, w, `as ${own ? "this" : "another"} chat left it`, [...(changes ? [`It has ${count(changes, "change")} not committed.`] : []), ...news, ...notes]);
   }
 
   private async catchUp(repo: Repository, w: Worktree): Promise<string[]> {
@@ -370,7 +389,7 @@ export class Worktrees {
       await repo.add(path, start, options);
       const files = await this.bringFiles(repo.main, path);
       const now = this.now();
-      const record = { id, sessions: [session], port, files, openedAt: now, usedAt: now, changes: 0, commits: 0 };
+      const record = { id, sessions: [session], port, files, openedAt: now, usedAt: now, changes: 0 };
       const gitDir = linkedGitDir(path)!;
       writeRecord(gitDir, record);
       return this.keep(path, gitDir, record);
@@ -393,13 +412,22 @@ export class Worktrees {
   private async bringFiles(main: string, path: string): Promise<Record<string, string>> {
     const files: Record<string, string> = {};
     for (const from of [main, ...this.byUse(this.in(main)).slice(0, 1).map((w) => w.path)]) {
-      for (const file of await localFiles(this.git, from)) {
+      for (const file of await ignoredIn(this.git, path, await localFiles(this.git, from))) {
         if (existsSync(join(path, file))) continue;
-        await copyLocal(from, path, file);
-        files[file] = (await digestOf(join(path, file))) ?? "";
+        await copyLocal(from, path, file).catch((error) => console.error(`box: ${join(from, file)} for a worktree:`, error));
+        const digest = await digestOf(join(path, file));
+        if (digest !== null) files[file] = digest;
       }
     }
     return files;
+  }
+
+  /** Copies to the shared folder what git ignores there and only the worktree has. */
+  private async returnFiles(w: Worktree): Promise<void> {
+    const files = await ignoredIn(this.git, w.main, await localFiles(this.git, w.path));
+    const copies = await Promise.allSettled(files.filter((file) => !existsSync(join(w.main, file))).map((file) => copyLocal(w.path, w.main, file)));
+    const failed = copies.find((copy) => copy.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   private setup(repo: Repository, w: Worktree): string[] {
@@ -415,7 +443,7 @@ export class Worktrees {
 
   private async leftInShared(repo: Repository): Promise<string[]> {
     const left = await repo.leftInShared();
-    return left ? [`The shared folder ${repo.main} has ${count(left, "file")} not committed. They are not in here.`] : [];
+    return left.length ? [`The shared folder ${repo.main} has ${count(left.length, "file")} not committed. They are not in here.`] : [];
   }
 
   private answer(session: SessionId, repo: Repository, w: Worktree, how: string, notes: string[]): string {
@@ -428,8 +456,8 @@ export class Worktrees {
     ].join("\n") + this.others(session, repo.main, w);
   }
 
-  private address({ name, record: { port } }: Worktree): string {
-    return `Ports ${port} to ${port + PORTS.each - 1} are its own. Open its app in Chrome at http://${hostOf(name)}:${port}, a host of its own that keeps its sign-ins apart. Programs and curl use localhost:${port}.`;
+  private address({ name, record: { id, port } }: Worktree): string {
+    return `Ports ${port} to ${port + PORTS.each - 1} are its own. Open its app in Chrome at http://${hostOf(name, id)}:${port}, a host of its own that keeps its sign-ins apart. Programs and curl use localhost:${port}.`;
   }
 
   private others(session: SessionId, main: string, besides?: Worktree): string {
@@ -448,24 +476,31 @@ export class Worktrees {
       this.all.delete(w.path);
       return this.stopPreviews(w);
     }
-    const branch = branchAt(w.gitDir);
-    const [left, changed, own] = await Promise.all([
-      uncommitted(this.git, w.path),
-      this.changedFiles(w),
-      this.git(w.path, ["rev-list", "--count", "HEAD", "--not", ...(branch ? [`--exclude=${branch}`] : []), "--branches", "--remotes", "--tags"]),
-    ]);
-    const before = JSON.stringify(w.record);
-    Object.assign(w.record, { usedAt: this.usedAt(w), changes: left + changed, commits: own.ok ? Number(own.out) : w.record.commits });
-    if (JSON.stringify(w.record) !== before) writeRecord(w.gitDir, w.record);
+    const lost = await Promise.all([uncommitted(this.git, w.path), this.changedFiles(w), this.aheadInside(w)]);
+    this.record(w, { usedAt: this.usedAt(w), changes: new Set(lost.flat()).size });
   }
 
-  /** The files git ignores that were changed in it and are different in the shared folder. */
-  private async changedFiles(w: Worktree): Promise<number> {
-    const changed = await Promise.all((await localFiles(this.git, w.path)).map(async (file) => {
+  /** The files git ignores that were changed in it and are different in the shared folder, or that would be new there. */
+  private async changedFiles(w: Worktree): Promise<string[]> {
+    const files = await localFiles(this.git, w.path);
+    const welcome = await ignoredIn(this.git, w.main, files);
+    const changed = await Promise.all(files.map(async (file) => {
+      if (!existsSync(join(w.main, file))) return !welcome.includes(file);
       const [here, shared] = await Promise.all([digestOf(join(w.path, file)), digestOf(join(w.main, file))]);
-      return here !== null && shared !== null && here !== shared && here !== w.record.files[file];
+      return here !== shared && here !== w.record.files[file];
     }));
-    return changed.filter(Boolean).length;
+    return files.filter((_, i) => changed[i]);
+  }
+
+  /** The repositories inside it with commits that are nowhere else. */
+  private async aheadInside(w: Worktree): Promise<string[]> {
+    const inside = (await repositoriesIn(this.git, w.path)).filter((path) => existsSync(join(w.path, path, ".git")));
+    const ahead = await Promise.all(inside.map(async (path) => {
+      const pinned = await this.git(w.main, ["rev-parse", "--verify", "--quiet", `:${path}`]);
+      const own = await this.git(join(w.path, path), ["rev-list", "--count", "--ignore-missing", "HEAD", "--branches", "--not", "--remotes", ...(pinned.ok ? [pinned.out.trim()] : [])]);
+      return !own.ok || Number(own.out) > 0;
+    }));
+    return inside.filter((_, i) => ahead[i]);
   }
 
   /** Whether the pull request of its branch closed since a chat last asked for it, with every commit of it. */
@@ -485,16 +520,17 @@ export class Worktrees {
   private async take(w: Worktree, { landed, force }: { landed: boolean; force: boolean }): Promise<void> {
     const branch = branchAt(w.gitDir);
     const repo = await this.repository(w.main);
+    await this.returnFiles(w).catch((error) => {
+      if (!force) throw error;
+      console.error(`box: worktree ${w.path}:`, error);
+    });
     await this.host.endPrograms(w.path);
     await this.stopPreviews(w);
-    if (existsSync(join(w.main, ".git"))) {
-      for (const file of await localFiles(this.git, w.path)) if (!existsSync(join(w.main, file))) await copyLocal(w.path, w.main, file);
-    }
-    if (!branch && w.record.commits > 0) await repo.keepHead(w.path, basename(w.path));
+    if (!branch) await repo.keepHead(w.path, basename(w.path));
     // Git takes no worktree with submodules away without it, however clean.
-    await repo.remove(w.path, force || existsSync(join(w.path, ".gitmodules")));
+    await repo.remove(w.path, force || (await repositoriesIn(this.git, w.path)).length > 0);
     this.all.delete(w.path);
-    if (branch && (landed || w.record.commits === 0)) await repo.deleteBranch(branch);
+    if (branch && (landed || (await repo.isKept(branch)))) await repo.deleteBranch(branch);
     await rmdir(dirname(w.path)).catch(() => {});
   }
 

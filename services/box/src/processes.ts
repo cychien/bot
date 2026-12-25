@@ -51,14 +51,27 @@ export const mayRestart = async (harnesses: readonly number[]) => (await sharedF
 
 const ENDS_WITHIN_MS = 3_000;
 
+export interface Place {
+  pid: number;
+  parent: number;
+  /** The folder it runs in, or "" for one that may not be read. */
+  cwd: string;
+}
+
+/** The programs that run in `folder`, but for one that runs another elsewhere too, such as a tmux server that serves every
+ * chat and only happened to start here. */
+export function programsIn(folder: string, all: readonly Place[]): number[] {
+  const within = (cwd: string) => `${cwd}/`.startsWith(`${folder}/`);
+  // Daemons and sandboxes move to the root folder, which tells nothing.
+  const elsewhere = ({ pid, cwd }: Place): boolean => (!within(cwd) && cwd !== "" && cwd !== "/") || all.some((child) => child.parent === pid && elsewhere(child));
+  return all.filter((program) => within(program.cwd) && !elsewhere(program)).map(({ pid }) => pid);
+}
+
 /** Ends the programs that run in `folder`, the hard way for one that does not end when asked. */
 export async function endProgramsIn(folder: string): Promise<void> {
   const inside = async () => {
-    const found = await Promise.all((await pids()).map(async (pid) => {
-      const cwd = await readlink(`/proc/${pid}/cwd`).catch(() => "");
-      return cwd === folder || cwd.startsWith(`${folder}/`) ? [Number(pid)] : [];
-    }));
-    return found.flat();
+    const places = await Promise.all((await running()).map(async ({ pid, parent }) => ({ pid, parent, cwd: await readlink(`/proc/${pid}/cwd`).catch(() => "") })));
+    return programsIn(folder, places);
   };
   const send = (signal: NodeJS.Signals, to: number[]) => to.forEach((pid) => {
     try {

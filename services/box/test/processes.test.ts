@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { endProgramsIn, type Program, programFiles, programOf, restartable } from "../src/processes.ts";
+import { endProgramsIn, type Program, programFiles, programOf, programsIn, restartable } from "../src/processes.ts";
 
 describe("a restart of the machine", () => {
   const system: Program[] = [{ pid: 1, parent: 0, user: 0, startedAt: 54 }, { pid: 29, parent: 1, user: 997, startedAt: 124 }];
@@ -43,6 +43,14 @@ test("a program is told from the kernel's threads and from one that has ended, w
 
 test("the files of the programs that run are told once each", { skip: !existsSync("/proc/self/exe") }, async () => {
   assert.equal((await programFiles()).filter((file) => file === process.execPath).length, 1);
+});
+
+test("a program belongs to a folder it runs in, unless it runs another elsewhere", () => {
+  const place = (pid: number, parent: number, cwd: string) => ({ pid, parent, cwd });
+  const shell = [place(10, 1, "/w/fix"), place(11, 10, "/w/fix/apps/web"), place(12, 11, "/")];
+  const tmux = [place(20, 1, "/w/fix"), place(21, 20, "/w/fix"), place(22, 20, "/w"), place(23, 22, "/w/fix-2")];
+  const sudo = [place(30, 1, "/w/fix"), place(31, 30, "")];
+  assert.deepEqual(programsIn("/w/fix", [...shell, ...tmux, ...sudo, place(40, 1, "/w/fix-2")]), [10, 11, 21, 30]);
 });
 
 test("the programs of a folder end, one that ignores the request too, and those of a folder named alike go on", { skip: !existsSync("/proc/self/cwd") }, async (t) => {

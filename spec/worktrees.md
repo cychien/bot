@@ -62,6 +62,7 @@ open_worktree({ repo: "brew-site", continue: "fix-login" | "#123" })       接�
 - 同一個對話用同一個 `name` 再叫一次，拿回同一個 worktree。一個對話要同時做幾件事，就用不同的 `name`。
 - `name` 已經是別人的 worktree 或既有的 branch 時會拒絕，並說明要改用 `continue` 還是換名字。這樣不會不小心接到舊的工作。
 - 新工作的起點是剛 fetch 的遠端預設 branch。fetch 失敗就用本機已有的版本，並在回答裡說明。
+- `continue` 找的是目前在那個 branch 上的資料夾，不是同名的資料夾，因為 agent 可能在裡面換過 branch。資料夾被手動刪掉時，會從 branch 重新建一個。
 - 要一個既有的 worktree 時，它的 branch 會更新到 GitHub 上最新的 commit，例如 Gateway 合進 PR 的 main。有自己的新 commit 或未存的修改擋著時不動它，回答會說差幾個 commit。
 - 工作資料夾仍是 `~/work`，agent 用回傳的路徑工作。resume、transcript 和跨 repo 的對話都不用改。
 - 沒有 remote 的 repo 也能用，起點是共用資料夾目前的 branch，回答附上做完後合併回去的指令。非 git 資料夾沒有 worktree，直接在裡面工作。
@@ -69,7 +70,7 @@ open_worktree({ repo: "brew-site", continue: "fix-login" | "#123" })       接�
 
 ### 紀錄
 
-每個 worktree 的紀錄是它自己 git 目錄裡的 `bucky.json`：id、要過它的對話、port、複製過去的檔案的 hash、最後使用時間，還有幾個檔案沒 commit。只有 Box 寫這個檔案。branch 改名後紀錄還在，worktree 移除後紀錄一起消失，所以不需要另外維護清單。
+每個 worktree 的紀錄是它自己 git 目錄裡的 `bucky.json`：id、要過它的對話、port、複製過去的檔案的 hash、最後使用時間，還有幾項只存在這裡的修改。只有 Box 寫這個檔案。branch 改名後紀錄還在，worktree 移除後紀錄一起消失，所以不需要另外維護清單。
 
 ### 平等的對話
 
@@ -82,10 +83,10 @@ Worktree 由最後一個要它的對話使用。其他對話可以用 `continue`
 
 ### 執行環境
 
-- **環境檔**　依 `.worktreeinclude` 複製。沒有這個檔案時，複製被 git 忽略的 `.env`、`.env.*` 和 `.dev.vars`，monorepo 子資料夾裡的也算，被整個忽略的資料夾（例如 `node_modules`）不看。共用資料夾沒有的檔案，從最近用過的 worktree 複製。
+- **環境檔**　依 `.worktreeinclude` 複製。沒有這個檔案時，複製被 git 忽略的 `.env`、`.env.*` 和 `.dev.vars`，monorepo 子資料夾裡的也算，被整個忽略的資料夾（例如 `node_modules`）不看。共用資料夾沒有的檔案，從最近用過的 worktree 複製。只複製新 worktree 也會忽略的檔案，這樣 `git add -A` 才不會把 key commit 進去。
 - **套件**　由 agent 照 repo 的方式安裝。在 Test 2 上，51 MB 的 Vite 專案有 npm 快取時 `npm ci` 花 1.1 秒，`git worktree add` 花 9 ms。
 - **Port**　每個 worktree 保留 10 個，範圍 10000 到 19999。Preview 繼續用 4100 到 4998。
-- **網址**　在瀏覽器用 `http://<name>.localhost:<port>`，cookie 才會分開。Vite 和 Next.js 預設都接受。這種網址只有 Chrome 和 curl 能解析，Node 和 Python 會 `ENOTFOUND`，所以回答裡同時寫明程式要用 `localhost:<port>`。
+- **網址**　在瀏覽器用 `http://<name>-<4 碼>.localhost:<port>`，每個 worktree 的 cookie 才會分開。Vite 和 Next.js 預設都接受。這種網址只有 Chrome 和 curl 能解析，Node 和 Python 會 `ENOTFOUND`，所以回答裡同時寫明程式要用 `localhost:<port>`。
 
 ### Preview
 
@@ -113,14 +114,15 @@ Box 在 turn 結束後檢查，最多每 10 分鐘一次，不會為了清理喚
 | PR 在對話要了 worktree 之後合併或關閉，而且目前的 commit 都在 PR 裡 | 移除 |
 | 沒有預設 branch 以外的 commit，1 天沒有使用 | 移除 |
 | 其他，14 天沒有使用 | 移除 |
-| 有未 commit 的檔案，或環境檔改過而且和共用資料夾的不同 | 保留，由 owner 在 Bot info 決定 |
-| 使用它的對話正在工作，或有 Sprite service 用到這個資料夾 | 保留 |
+| 有未 commit 的檔案、改過而且和共用資料夾不同的環境檔，或裡面的 submodule 有沒推出去的 commit | 保留，由 owner 在 Bot info 決定 |
+| 使用它的對話正在工作、有 Sprite service 用到這個資料夾，或被 `git worktree lock` 鎖住 | 保留 |
 
-- 移除時不會丟掉 commit。Branch 只在 PR、GitHub 或別的 branch 也有它的 commit 時才刪除。不在任何 branch 上的 commit 會先得到一個 branch。
-- 共用資料夾沒有的環境檔會搬過去，下一個 worktree 才有得複製。已有的不會被覆蓋。
-- 裡面殘留的 dev server 和它的 preview 會一起結束。Agent 常把 dev server 留著，保留它們會讓清理永遠不發生。
+- 「使用」包括對話要它、git 在裡面有動作，以及使用它的對話結束一個 turn。只在裡面跑 server 的 turn，git 是看不出來的。
+- 移除時不會丟掉 commit。Branch 只在預設 branch、GitHub 或已結束的 PR 有它全部的 commit 時才刪除。不在任何 branch 上的 commit 會先得到一個 branch。
+- 共用資料夾沒有的環境檔會搬過去，下一個 worktree 才有得複製。已有的不會被覆蓋。共用資料夾不忽略的檔案不能搬，worktree 就留著。
+- 裡面殘留的 dev server 和它的 preview 會一起結束。Agent 常把 dev server 留著，保留它們會讓清理永遠不發生。從這裡啟動但也在別處執行程式的 daemon 不會被結束，例如所有對話共用的 tmux server。
 
-Owner 也可以在 Bot info 刪除。這時未 commit 的檔案和用到資料夾的 service 也會一起刪除，確認視窗會寫明有幾個檔案，commit 一樣保留。使用它的對話正在工作時不能刪。機器沒在跑時，它會先從畫面消失，等機器下次醒來才真的刪除。只有 preview 還開著時會為此喚醒機器。
+Owner 也可以在 Bot info 刪除。這時未存的修改和用到資料夾的 service 也會一起刪除，確認視窗會寫明有幾項，branch 上的 commit 一樣保留。使用它的對話正在工作時不能刪。機器沒在跑時，它會先從畫面消失，等機器下次醒來才真的刪除。只有 preview 還開著時會為此喚醒機器。
 
 ### 介面
 

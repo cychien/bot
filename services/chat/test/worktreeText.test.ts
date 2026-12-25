@@ -24,9 +24,9 @@ describe("a worktree", () => {
 
   it("names what a delete takes with it", () => {
     expect([0, 1, 4].map((changes) => deletionText(worktree({ changes })))).toEqual([
-      "This deletes the worktree. What was committed is kept.",
-      "This deletes the worktree and 1 file that was never committed. What was committed is kept.",
-      "This deletes the worktree and 4 files that were never committed. What was committed is kept.",
+      "This deletes the worktree. The commits on its branch are kept.",
+      "This deletes the worktree and 1 unsaved change. The commits on its branch are kept.",
+      "This deletes the worktree and 4 unsaved changes. The commits on its branch are kept.",
     ]);
   });
 });
