@@ -1,0 +1,196 @@
+import {
+  ArrowLeft01Icon, ArrowRight01Icon, Cancel01Icon, Download01Icon, File02Icon, Image01Icon,
+  ArrowExpand01Icon, ArrowShrink01Icon, MusicNote01Icon, PlayCircleIcon, SourceCodeIcon, Table01Icon,
+} from "@hugeicons/core-free-icons";
+import { Component, createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { AttachmentRef } from "../../src/clientwire";
+import { extension } from "../../src/fileTypes";
+import { previewKind, type PreviewKind } from "./preview";
+import { attachmentUrl, fileSize, previewable } from "./uploads";
+import { Button, IconButton } from "./ui/button";
+import { Icon } from "./ui/icon";
+import { Spinner } from "./ui/spinner";
+
+class PreviewBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  render() {
+    return this.state.failed ? <p role="alert" className="m-auto p-5 text-14 text-ink-2">Couldn’t show this preview. Try reopening the file.</p> : this.props.children;
+  }
+}
+
+const Content = lazy(() => import("./PreviewContent"));
+type FileSource = AttachmentRef | { name: string; url: string };
+type Selection = { files: FileSource[]; index: number };
+const CurrentFile = createContext<string | null>(null);
+export const OpenPreview = createContext<((selection: Selection) => void) | null>(null);
+
+function fileIcon(kind?: PreviewKind) {
+  switch (kind) {
+    case "audio": return MusicNote01Icon;
+    case "video": return PlayCircleIcon;
+    case "image": case "svg": case "diagram": return Image01Icon;
+    case "code": case "html": case "react": return SourceCodeIcon;
+    case "table": return Table01Icon;
+    default: return File02Icon;
+  }
+}
+
+export function Attachments({ items }: { items?: AttachmentRef[] }) {
+  const open = useContext(OpenPreview);
+  const current = useContext(CurrentFile);
+  if (!items?.length) return null;
+  const files = items.filter(file => previewKind(file));
+  return (
+    <div className="attachments">
+      {items.map(file => {
+        const url = attachmentUrl(file.key);
+        const kind = previewKind(file);
+        const thumb = previewable(file.mime);
+        const content = thumb ? <img src={url} alt={file.name} loading="lazy" /> : (
+          <>
+            <Icon icon={fileIcon(kind)} size={20} className="text-ink-2" />
+            <span className="grid min-w-0 gap-0.5 text-left">
+              <span className="file-name font-medium">{file.name}</span>
+              <span className="file-size">{extension(file.name).toUpperCase() || "File"} · {fileSize(file.size)}</span>
+            </span>
+          </>
+        );
+        if (!kind || !open) return <a key={file.key} className="file" href={url} download={file.name} aria-label={`Download ${file.name}`}>{content}<Icon icon={Download01Icon} size={16} /></a>;
+        return (
+          <button key={file.key} type="button" className={thumb ? "thumb" : "file"} aria-label={`Preview ${file.name}`} title={file.name} aria-current={file.key === current || undefined}
+            onClick={() => open({ files, index: files.indexOf(file) })}>
+            {content}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function FilePreviews({ children }: { children: ReactNode }) {
+  const [selection, select] = useState<Selection | null>(null);
+  const file = selection?.files[selection.index];
+  return (
+    <>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <OpenPreview value={select}>
+          <CurrentFile value={file && "key" in file ? file.key : null}>{children}</CurrentFile>
+        </OpenPreview>
+      </div>
+      {selection && <PreviewPanel selection={selection} select={select} />}
+    </>
+  );
+}
+
+function PreviewPanel({ selection, select }: { selection: Selection; select: (value: Selection | null) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [expanded, expand] = useState(false);
+  const [compact, setCompact] = useState(false);
+  const { files, index } = selection;
+  const source = files[index]!;
+  const move = (by: number) => select({ files, index: index + by });
+
+  useLayoutEffect(() => {
+    const room = dialog.current!.parentElement!;
+    const measure = () => setCompact(room.clientWidth < 880);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(room);
+    return () => observer.disconnect();
+  }, []);
+  const fullscreen = expanded || compact;
+  useLayoutEffect(() => {
+    const el = dialog.current!;
+    if (fullscreen) el.showModal();
+    else el.show();
+    el.focus({ preventScroll: true });
+    return () => el.close();
+  }, [fullscreen]);
+
+  return (
+    <dialog ref={dialog} className="preview-panel" aria-label={`Preview ${source.name}`}
+      onCancel={event => { event.preventDefault(); select(null); }}
+      onKeyDown={event => {
+        if (event.defaultPrevented || document.fullscreenElement) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          select(null);
+        } else if (event.target === dialog.current) {
+          if (event.key === "ArrowLeft" && index > 0) move(-1);
+          if (event.key === "ArrowRight" && index + 1 < files.length) move(1);
+        }
+      }}>
+      <FileView key={"key" in source ? source.key : source.url} source={source} actions={
+        <>
+          {!compact && <IconButton icon={expanded ? ArrowShrink01Icon : ArrowExpand01Icon} label={expanded ? "Show chat" : "Expand preview"} onClick={() => expand(!expanded)} />}
+          <IconButton icon={Cancel01Icon} label="Close preview" onClick={() => select(null)} />
+        </>
+      } />
+      {files.length > 1 && (
+        <div className="flex shrink-0 items-center justify-center gap-3 border-0 border-t border-solid border-line py-2 text-13 text-ink-2">
+          <IconButton label="Previous file" icon={ArrowLeft01Icon} disabled={index === 0} onClick={() => move(-1)} />
+          {index + 1} / {files.length}
+          <IconButton label="Next file" icon={ArrowRight01Icon} disabled={index === files.length - 1} onClick={() => move(1)} />
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+function FileView({ source, actions }: { source: FileSource; actions: ReactNode }) {
+  const [file, setFile] = useState<AttachmentRef | null>("key" in source ? source : null);
+  const [error, fail] = useState("");
+  const [attempt, retry] = useState(0);
+
+  useEffect(() => {
+    if ("key" in source || file) return;
+    const controller = new AbortController();
+    async function resolve(url: string) {
+      const response = await fetch(url + "&ref", { signal: controller.signal });
+      const result: AttachmentRef | { error: string } = await response.json();
+      if (controller.signal.aborted) return;
+      if ("error" in result) fail(result.error);
+      else setFile(result);
+    }
+    void resolve(source.url).catch(() => {
+      if (!controller.signal.aborted) fail("Couldn’t reach the bot’s computer.");
+    });
+    return () => controller.abort();
+  }, [source, file, attempt]);
+
+  const kind = previewKind(file ?? source);
+  const loading = (
+    <div role="status" aria-label="Loading preview" className="m-auto flex items-center gap-3 text-14 text-ink-2">
+      <Spinner size={20} />
+      {!file && "Opening from the bot’s computer…"}
+    </div>
+  );
+  return (
+    <>
+      <div className="flex shrink-0 items-center gap-2 border-0 border-b border-solid border-line px-4 py-3">
+        <Icon icon={fileIcon(kind)} size={20} className="text-ink-2" />
+        <h2 className="m-0 mr-auto min-w-0 truncate text-14 font-semibold" title={source.name}>{source.name}</h2>
+        {file && (
+          <a href={attachmentUrl(file.key)} download={file.name} aria-label="Download original" title={`Download original (${fileSize(file.size)})`}
+            className="grid size-7 shrink-0 place-items-center rounded-sm text-ink-2 hover:bg-subtle pointer-coarse:size-9">
+            <Icon icon={Download01Icon} />
+          </a>
+        )}
+        {actions}
+      </div>
+      {error || !kind ? (
+        <div className="m-auto max-w-96 p-6 text-center">
+          <p role="alert" className="mt-0 text-14 text-ink-2">{error || "No preview available for this file."}</p>
+          {error && <Button onClick={() => { fail(""); retry(attempt + 1); }}>Try again</Button>}
+        </div>
+      ) : file ? (
+        <PreviewBoundary>
+          <Suspense fallback={loading}><Content file={file} kind={kind} fail={fail} /></Suspense>
+        </PreviewBoundary>
+      ) : loading}
+    </>
+  );
+}

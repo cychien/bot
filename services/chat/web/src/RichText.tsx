@@ -4,6 +4,8 @@ import { type AnchorHTMLAttributes, type ImgHTMLAttributes, useContext } from "r
 import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { bareLinks } from "./bareLinks";
+import { OpenPreview } from "./FilePreview";
+import { previewKind, workspaceName } from "./preview";
 import { workspaceFileUrl, workspacePath } from "./links";
 import { BotFiles } from "./MessageText";
 import { wordStarts } from "./textReveal";
@@ -22,10 +24,20 @@ function lineBreaks() {
 
 function Link({ href = "", children, node: _, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
   const bot = useContext(BotFiles);
+  const open = useContext(OpenPreview);
   const path = workspacePath(href);
   if (path !== null && bot === null) return <>{children}</>;
   if (href.startsWith("#") || href.startsWith(`${location.origin}/`)) return <a {...props} href={href}>{children}</a>;
-  return <a {...props} href={path === null || bot === null ? href : workspaceFileUrl(bot, path)} title={path ?? props.title} target="_blank" rel="noreferrer">{children}</a>;
+  if (path === null || bot === null) return <a {...props} href={href} target="_blank" rel="noreferrer">{children}</a>;
+  const url = workspaceFileUrl(bot, path);
+  const name = workspaceName(path);
+  return (
+    <a {...props} href={url} title={path} target="_blank" rel="noreferrer" onClick={event => {
+      if (!open || !previewKind({ name }) || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      event.preventDefault();
+      open({ files: [{ name, url }], index: 0 });
+    }}>{children}</a>
+  );
 }
 
 /** An image in the workspace is a link: showing it would wake the bot's machine each time the chat is read. */

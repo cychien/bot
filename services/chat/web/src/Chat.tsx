@@ -26,6 +26,7 @@ import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthoriz
 import { pastedFile, preview } from "./longText";
 import { part } from "./part";
 import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
+import { Attachments, FilePreviews } from "./FilePreview";
 import { ModelPicker } from "./ModelPicker";
 import type { useNotifications } from "./notifications";
 import { NotifyOffer } from "./NotifyOffer";
@@ -57,7 +58,7 @@ import { List, Row } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 import { TextAction } from "./ui/textAction";
 import { type Live, type Pending, conversationStarted, liveReply, visibleInChat } from "./store";
-import { type Upload, attachmentUrl, fileSize, newUpload, previewable, uploadFile } from "./uploads";
+import { type Upload, fileSize, newUpload, uploadFile } from "./uploads";
 
 interface SessionProps {
   bot: BotView;
@@ -151,8 +152,8 @@ function OpenSession(props: Props & HeaderProps) {
         {!narrow && <SessionTabs {...props} />}
         <SessionActions key={tab.id} {...props} />
       </ChatHeader>
-      <Tabs.Panel key={tab.id} value={tab.id} data-glide={tab.view === "terminal" ? undefined : "thread"} className="flex min-h-0 flex-1 flex-col">
-        <Conversation {...props} />
+      <Tabs.Panel key={tab.id} value={tab.id} data-glide={tab.view === "terminal" ? undefined : "thread"} className="flex min-h-0 flex-1">
+        <FilePreviews><Conversation {...props} /></FilePreviews>
       </Tabs.Panel>
     </Tabs.Root>
   );
@@ -916,27 +917,6 @@ function outcomeNote(outcome: Outcome | null): string | null {
     case "limited":
       return outcome.until === null ? "Usage limit reached." : `Usage limit reached; it resets at ${new Date(outcome.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
   }
-}
-
-function Attachments({ items }: { items: AttachmentRef[] | undefined }) {
-  if (!items?.length) return null;
-  return (
-    <div className="attachments">
-      {items.map((a) =>
-        previewable(a.mime) ? (
-          <a key={a.key} className="thumb" href={attachmentUrl(a.key)} target="_blank" rel="noreferrer">
-            <img src={attachmentUrl(a.key)} alt={a.name} loading="lazy" />
-          </a>
-        ) : (
-          <a key={a.key} className="file" href={attachmentUrl(a.key)} download={a.name}>
-            <FileIcon />
-            <span className="file-name">{a.name}</span>
-            <span className="file-size">{fileSize(a.size)}</span>
-          </a>
-        ),
-      )}
-    </div>
-  );
 }
 
 function FileIcon() {
