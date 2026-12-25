@@ -230,12 +230,12 @@ test("a PR of a session the owner left with /auto skips their review setting, bu
   const dir = join(home, "site");
   const remote = join(home, "remote.git");
   mkdirSync(dir);
-  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const commit = (file: string, text: string) => {
     mkdirSync(join(dir, file, ".."), { recursive: true });
     writeFileSync(join(dir, file), text);
     git("add", ".");
-    git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", text);
+    git("commit", "-qm", text);
     return git("rev-parse", "HEAD");
   };
   git("init", "-q", "--bare", remote);
