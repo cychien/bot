@@ -31,7 +31,7 @@ export async function attachFile(config: Desk, turn: TurnId, path: string, fetch
   const file = await readOutput(config.project.dir, path);
   if (typeof file === "string") return { ok: false, text: FOR_AGENT[file] };
   const sent = await upload(config, { turn }, turn, file, fetcher);
-  if ("name" in sent) return { ok: true, text: `Attached "${sent.name}" to this reply. The owner can download it from the chat.` };
+  if ("name" in sent) return { ok: true, text: `Attached "${sent.name}" to this reply. The owner can open it in chat if supported or download the original.` };
   if (sent.error === null) return { ok: false, text: "Could not attach the file because Bucky could not be reached. The file is still on the bot's machine." };
   return { ok: false, text: sent.error || `Could not attach the file (HTTP ${sent.status}).` };
 }
