@@ -934,6 +934,25 @@ describe("Coding auto-merge", () => {
     expect(notices).toEqual([expect.objectContaining({ type: "repair", head, reasons: [reason] })]);
   });
 
+  it.each([["an outdated branch", "behind", "success"], ["a failed check", "unstable", "failure"]])("asks nothing about %s when GitHub merged while it looked", async (_, state, ci) => {
+    const { publish } = await setup();
+    let looking = false;
+    let gone = false;
+    codingApi = (c) => {
+      if (c.url.endsWith("/pulls/12")) return Response.json({ ...live(), mergeable_state: state, ...(gone && { state: "closed", merged: true }) });
+      if (c.url.endsWith("/merges")) return Response.json({ message: "Base does not exist" }, { status: 404 });
+      if (!c.url.endsWith("/status")) return undefined;
+      gone = looking;
+      return Response.json({ state: ci });
+    };
+    await publish();
+    looking = true;
+    await run();
+    expect(notices).toEqual([]);
+    await run();
+    expect(notices.map((n) => n.type)).toEqual(["merged"]);
+  });
+
   it("leaves the branch alone while the bot works on it or its checks failed", async () => {
     const { publish } = await setup();
     const pr = outdated(merged);

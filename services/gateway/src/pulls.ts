@@ -299,7 +299,7 @@ export class CodingPulls {
   }
 
   /** Mends what it can, and asks the bot for the rest, again when a repair left it as it was. */
-  private async mend(row: Tracked, found: Trouble[], base: string, token: string, busy: boolean) {
+  private async mend(row: Tracked, found: Trouble[], base: string, token: string, busy: boolean, unchanged: () => Promise<boolean>) {
     const { repo, number, head } = row;
     const sent = row.sent.split(",");
     const again = row.asked + RECHECK;
@@ -314,6 +314,8 @@ export class CodingPulls {
       if (asked(left)) return this.lookAgain(row, again);
       reasons = [left];
     }
+    // The last check that ends brings this look and GitHub's own merge at the same moment.
+    if (!await unchanged()) return this.lookAgain(row, Date.now() + 5000);
     const limit = row.unattended ? REPAIRS.unattended : REPAIRS.attended;
     if (row.attempts >= limit) return this.tell(row, `${reasons.join(", ")} after ${limit} repairs`);
     if (row.idle >= REPAIRS.idle) return this.tell(row, `${reasons.join(", ")} after ${REPAIRS.idle} repairs that changed nothing`);
@@ -385,7 +387,7 @@ export class CodingPulls {
     if (conflict) found.push("merge conflict");
     else if (behind) found.push("outdated branch");
     if (ci.state === "failed") found.push("failed CI");
-    if (found.length) return this.mend(row, found, base, token, busy);
+    if (found.length) return this.mend(row, found, base, token, busy, async () => valid(await read()));
     if (waiting) return;
     if (pull.mergeable === null || pull.mergeable_state === "unknown") {
       this.lookAgain(row, Date.now() + 15_000);
