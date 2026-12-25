@@ -69,6 +69,9 @@ describe("withSkillCommand", () => {
     assert.equal(withSkillCommand("please /feature", home, "codex"), "please /feature");
     assert.equal(withSkillCommand("/reflect", home, "codex"), "/reflect");
     assert.equal(withSkillCommand("$feature edit", home, "codex"), `Follow the skill in ${path} for this: edit`);
+    assert.equal(withSkillCommand("/feature /feature edit", home, "claude"), `Follow the skill in ${path} for this: Follow the skill in ${path} for this: edit`);
+    assert.equal(withSkillCommand("/feature /verify the build", home, "codex"), `Follow the skill in ${path} for this: $verify the build`);
+    assert.equal(withSkillCommand("/feature /reflect", home, "claude"), `Follow the skill in ${path} for this: /reflect`);
     for (const text of ["$feature-more", "try $feature", "/feature?", "run /feature now", "feature"]) {
       assert.equal(withSkillCommand(text, home, "codex"), text);
     }

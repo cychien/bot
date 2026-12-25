@@ -5,6 +5,7 @@
 import type { Env } from "./env";
 import { gitAccess } from "./connectors/github";
 import { GitHubFailure, type ConnectionToken, connectionToken, installationToken, repoName, type RepoName, reportBoot, parseBootReport } from "./github";
+import type { Identity } from "./identity";
 import { codingPull, disableMerge, enableMerge } from "./merge";
 import { topicPush, pullEdit } from "./topic";
 import { vault } from "./vault";
@@ -86,6 +87,9 @@ function forwardHeaders(from: Headers, names: readonly string[]): Headers {
   return headers;
 }
 
+/** Actions keeps these outside GitHub's API, which answers with a signed address that takes no token. */
+const DOWNLOAD = /\/actions\/(?:jobs\/\d+\/logs|runs\/\d+\/(?:attempts\/\d+\/)?logs|artifacts\/\d+\/zip)$/;
+
 async function forward(url: string, request: Request, authorization: string, extra: Record<string, string> = {}): Promise<Response> {
   const headers = forwardHeaders(request.headers, PASSED_REQUEST);
   headers.set("authorization", authorization);
@@ -100,7 +104,14 @@ async function forward(url: string, request: Request, authorization: string, ext
   }
   if (response.status >= 300 && response.status < 400) {
     await response.body?.cancel();
-    return json({ message: "GitHub answered with a redirect, which is never followed." }, 502);
+    const signed = !hasBody && DOWNLOAD.test(new URL(url).pathname) ? response.headers.get("location") : null;
+    if (!signed?.startsWith("https://")) return json({ message: "GitHub answered with a redirect, which is never followed." }, 502);
+    const download = await fetch(signed, { method: request.method, redirect: "manual" }).catch(() => null);
+    if (!download?.ok) {
+      await download?.body?.cancel();
+      return json({ message: "GitHub did not hand out this download. Try again." }, 502);
+    }
+    response = download;
   }
   const passed = forwardHeaders(response.headers, PASSED_RESPONSE);
   passed.delete("location");
@@ -171,11 +182,28 @@ export async function githubApiProxy(request: Request, env: Env, ctx: ExecutionC
   return response;
 }
 
+/** The owner's message that asked for `/auto` in what this session works on. The Desk knows; the bot only names itself. */
+const askedIn = async (env: Env, { account, bot }: Identity, session: unknown) =>
+  (typeof session === "string" && session && await env.NOTICES?.unattended?.(account, bot, session)) || null;
+
+/** Whether what a session publishes goes on without the owner: they asked for `/auto` there, or for this pull request. */
+export async function publicationTerms(request: Request, env: Env, asked: URLSearchParams): Promise<Response> {
+  const caller = await gitCaller(request, env, Date.now());
+  if (!caller) return unauthorized();
+  const repo = repoName(asked.get("repo"));
+  if (!repo) return json({ message: "Give the repository." }, 400);
+  if (caller.kind !== "bot") return json({ unattended: false });
+  const { who } = caller;
+  const unattended = await askedIn(env, who, asked.get("session")) ||
+    await vault(env, who.account).unattendedPull(who.bot, `${repo.owner}/${repo.name}`, Number(asked.get("number")));
+  return json({ unattended: !!unattended });
+}
+
 export async function publishPull(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const started = Date.now();
   const caller = await gitCaller(request, env, started);
   if (!caller) return unauthorized();
-  const input = await request.json<{ repo: string; number: number; head: string; review: boolean; preview?: string; key?: string; parent?: number; action?: "revise" }>().catch(() => null);
+  const input = await request.json<{ repo: string; number: number; head: string; review: boolean; preview?: string; key?: string; parent?: number; action?: "revise"; session?: string; held?: string }>().catch(() => null);
   const repo = repoName(input?.repo);
   if (!input || !repo || !Number.isSafeInteger(input.number) || input.number < 1 || typeof input.head !== "string" ||
       !/^[a-f0-9]{40}$/.test(input.head) || typeof input.review !== "boolean" ||
@@ -212,9 +240,11 @@ export async function publishPull(request: Request, env: Env, ctx: ExecutionCont
     }
     if (caller.kind === "bot" && scope) {
       const { account, bot } = caller.who;
+      const unattended = await askedIn(env, caller.who, input.session);
       const error = await vault(env, account).trackPull({
         account, bot, installation: scope.installation, repo: scope.id, slug: input.repo, number, head,
         branch: pull.head.ref, base: pull.base.ref, parent: input.parent ?? null, mode: pull.mode,
+        unattended, held: unattended && review ? `waits for your approval${input.held ? `: ${String(input.held).slice(0, 300)}` : ""}` : null,
       }, revise, !review && (stacked || updating || !!managed));
       if (error) return result(409, { message: error });
       if (revise) {

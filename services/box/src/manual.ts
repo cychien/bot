@@ -61,18 +61,20 @@ function manualRoot(home: BotHome, name: string): string | null {
   }
 }
 
-export function withSkillCommand(content: string | UserBlock[], home: BotHome, harness: HarnessId): string | UserBlock[] {
-  const text = typeof content === "string" ? content : content[0]?.type === "text" ? content[0].text : null;
-  const match = text === null ? null : /^[/$]([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
-  if (!match) return content;
+/** `text` with the skill it starts with put in words, and the one that its input starts with in turn. */
+function expand(text: string, home: BotHome, harness: HarnessId): string {
+  const match = /^[/$]([a-z0-9][a-z0-9-]*)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return text;
   const name = match[1]!;
-  const input = match[2]?.trim();
-  let expanded: string;
+  const input = match[2] && expand(match[2].trim(), home, harness);
   const root = manualRoot(home, name);
-  if (root && userInvocable(root, name)) {
-    expanded = `Follow the skill in ${join(root, name, "SKILL.md")}${input ? ` for this: ${input}` : "."}`;
-  } else if (harness === "codex" && userInvocable(home.skills, name)) {
-    expanded = input ? `$${name} ${input}` : `$${name}`;
-  } else return content;
-  return typeof content === "string" ? expanded : [{ type: "text", text: expanded }, ...content.slice(1)];
+  if (root && userInvocable(root, name)) return `Follow the skill in ${join(root, name, "SKILL.md")}${input ? ` for this: ${input}` : "."}`;
+  if (harness === "codex" && userInvocable(home.skills, name)) return input ? `$${name} ${input}` : `$${name}`;
+  return text;
+}
+
+export function withSkillCommand(content: string | UserBlock[], home: BotHome, harness: HarnessId): string | UserBlock[] {
+  if (typeof content === "string") return expand(content, home, harness);
+  const [first, ...rest] = content;
+  return first?.type === "text" ? [{ type: "text", text: expand(first.text, home, harness) }, ...rest] : content;
 }

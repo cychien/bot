@@ -11,8 +11,30 @@ import unittest
 
 GH = pathlib.Path(__file__).resolve().parents[1] / "abilities" / "coding" / "gh.py"
 PULL = {"number": 7, "title": "Add search", "state": "open", "merged_at": None, "body": "Finds posts.", "draft": False,
-        "html_url": "https://github.com/acme/blog/pull/7", "user": {"login": "ada"}, "head": {"ref": "search"},
+        "html_url": "https://github.com/acme/blog/pull/7", "user": {"login": "ada"}, "head": {"ref": "search", "sha": "a" * 40},
         "base": {"ref": "main"}}
+
+
+SHA = "a" * 40
+RUN = "https://github.com/acme/blog/actions/runs/9/job/"
+STEPS = [
+    {"name": "Run npm ci", "conclusion": "success", "started_at": "2026-12-25T03:01:00Z", "completed_at": "2026-12-25T03:01:09Z"},
+    {"name": "Run npm test", "conclusion": "failure", "started_at": "2026-12-25T03:01:10Z", "completed_at": "2026-12-25T03:01:20Z"},
+    {"name": "Post Run checkout", "conclusion": "success", "started_at": "2026-12-25T03:01:20Z", "completed_at": "2026-12-25T03:01:20Z"},
+]
+JOBS = {
+    "11": {"id": 11, "name": "test", "status": "completed", "conclusion": "failure", "html_url": RUN + "11", "steps": STEPS},
+    "12": {"id": 12, "name": "lint", "status": "completed", "conclusion": "success", "html_url": RUN + "12", "steps": []},
+    "13": {"id": 13, "name": "deploy", "status": "completed", "conclusion": "failure", "html_url": RUN + "13", "steps": []},
+}
+LOG = "\ufeff" + "\n".join([
+    "2026-12-25T03:01:01.0000000Z added 200 packages",
+    *(f"2026-12-25T03:01:11.{i:07}Z passing test {i}" for i in range(3000)),
+    "2026-12-25T03:01:20.1000000Z \x1b[31mexpected 1, got 2\x1b[0m",
+    "    at price.test.ts:7",
+    "2026-12-25T03:01:20.2000000Z ##[error]Process completed with exit code 1.",
+    "2026-12-25T03:01:20.3000000Z Cleaning up orphan processes",
+])
 
 
 class Gateway(http.server.BaseHTTPRequestHandler):
@@ -36,6 +58,26 @@ class Gateway(http.server.BaseHTTPRequestHandler):
             self.reply(200, b'{"private":true,"archived":false}')
         elif self.path in ("/github/api/repos/acme/site/contents/.preview/app.json", "/github/api/repos/acme/site/contents/.github/land.json"):
             self.reply(404, b'{"message": "Not Found"}')
+        elif self.path == f"/github/api/repos/acme/blog/commits/{SHA}/check-runs?filter=latest&per_page=100&page=1":
+            self.reply(200, json.dumps({"check_runs": [
+                {"name": "lint", "status": "completed", "conclusion": "success", "details_url": RUN + "12", "output": {"title": None}},
+                {"name": "e2e", "status": "in_progress", "conclusion": None, "details_url": RUN + "14", "output": {"title": None}},
+                {"name": "test", "status": "completed", "conclusion": "failure", "details_url": RUN + "11", "output": {"title": None}},
+                {"name": "Vercel", "status": "completed", "conclusion": "action_required", "details_url": "https://vercel.com/x",
+                 "output": {"title": "Authorize this deployment"}},
+            ]}).encode())
+        elif self.path == f"/github/api/repos/acme/blog/commits/{SHA}/status?per_page=100":
+            self.reply(200, json.dumps({"statuses": [{"context": "size", "state": "error", "target_url": None, "description": "Too big"}]}).encode())
+        elif self.path == "/github/api/repos/acme/blog/actions/runs/9/jobs?filter=latest&per_page=100&page=1":
+            self.reply(200, json.dumps({"jobs": list(JOBS.values())}).encode())
+        elif self.path == "/github/api/repos/acme/blog/actions/jobs/11/logs":
+            self.reply(200, LOG.encode())
+        elif self.path == "/github/api/repos/acme/blog/actions/jobs/13/logs":
+            self.reply(404, b'{"message": "Not Found"}')
+        elif self.path == "/github/api/repos/acme/blog/check-runs/13/annotations":
+            self.reply(200, b'[{"message": "The job was not started because recent account payments have failed."}]')
+        elif self.path.startswith("/github/api/repos/acme/blog/actions/jobs/"):
+            self.reply(200, json.dumps(JOBS[self.path.rsplit("/", 1)[1]]).encode())
         elif self.path.startswith("/github/api/repos/acme/secret"):
             self.reply(403, b'{"message": "This bot was not given acme/secret."}')
         else:
@@ -119,6 +161,32 @@ class CodingGh(unittest.TestCase):
                          (1, "", "gh: --json labels is not available here; use any of number, title, state, body, url, author, "
                              "headRefName, baseRefName, isDraft, mergedAt\n"))
 
+    def test_pr_checks_puts_what_failed_first(self):
+        self.assertEqual(self.gh("pr", "checks", "7"), (0, "\n".join([
+            f"fail\ttest\t{RUN}11", "fail\tVercel\thttps://vercel.com/x\tAuthorize this deployment", "fail\tsize\t\tToo big",
+            f"pending\te2e\t{RUN}14", f"pass\tlint\t{RUN}12", ""]), ""))
+
+    def test_a_failed_jobs_log_ends_at_its_error_without_the_steps_around_it(self):
+        code, out, _ = self.gh("run", "view", "--job", "11", "--log-failed", "-R", "acme/blog")
+        lines = out.splitlines()
+        self.assertEqual((code, lines[:2]), (0, ["test · failure", RUN + "11"]))
+        self.assertEqual(lines[3], "--- Run npm test")
+        self.assertRegex(lines[4], r"^\[\d+ earlier lines: gh run view --job 11 --log\]$")
+        self.assertEqual(lines[-4:], ["passing test 2999", "expected 1, got 2", "    at price.test.ts:7",
+                                      "##[error]Process completed with exit code 1."])
+        self.assertLess(len(out), 25_000)
+        code, whole, _ = self.gh("run", "view", "--job", "11", "--log")
+        self.assertEqual((code, len(whole.splitlines())), (0, 3005))
+
+    def test_a_run_shows_each_failed_job_and_why_one_has_no_log(self):
+        code, out, _ = self.gh("run", "view", "9", "--log-failed")
+        self.assertEqual(code, 0)
+        self.assertNotIn("lint", out)
+        self.assertTrue(out.endswith(f"\n\ndeploy · failure\n{RUN}13\nThe job was not started because recent account payments have failed.\n"))
+        self.assertEqual(self.gh("run", "view", "--job", "12", "--log-failed"), (0, "no failed job\n", ""))
+        self.assertEqual(self.gh("run", "view", "9"), (0, "".join(f"{j['conclusion']}\t{j['name']}\t{j['html_url']}\n" for j in JOBS.values()), ""))
+        self.assertEqual(self.gh("run", "view", "--log-failed"), (1, "", "gh: gh run view needs the run's id, or --job with the job's\n"))
+
     def test_api_sends_fields_as_json_and_a_get_with_fields_as_its_query(self):
         self.assertEqual(self.gh("api", "repos/acme/blog/issues/7/comments", "-f", "body=Looks good", "-F", "draft=true")[0], 0)
         self.assertEqual(self.gh("api", "/repos/acme/blog/pulls", "-X", "get", "-F", "per_page=5")[0], 0)
@@ -131,7 +199,8 @@ class CodingGh(unittest.TestCase):
 
     def test_what_the_gateway_does_not_serve_is_refused_before_any_call_and_its_refusals_are_shown(self):
         refused = ("gh: gh on this bot reaches GitHub through Bucky's gateway, which serves only REST calls under "
-                   "repos/<owner>/<repo>/. Use `gh api repos/<owner>/<repo>/...`, `gh pr diff <number>`, or `gh pr view <number>`.\n")
+                   "repos/<owner>/<repo>/. Use `gh api repos/<owner>/<repo>/...`, `gh pr diff|view|checks <number>`, or "
+                   "`gh run view <run> --log-failed`.\n")
         self.assertEqual(self.gh("api", "user"), (1, "", refused))
         self.assertEqual(self.gh("pr", "create", "--fill"), (1, "", refused))
         self.assertEqual(self.gh("auth", "login"), (1, "", refused))

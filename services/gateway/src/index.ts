@@ -1,7 +1,7 @@
 import { runtimeRoute, runtimeTarget } from "./runtime";
 import { canUseLegacyGithub, identify, legacyCaller, machineCaller, machineSession, presentedToken, runtimeIdentity, runtimeLeases } from "./tokens";
 import { machineAuth, modelProxy, type ModelRoute } from "./modelproxy";
-import { gitProxy, githubApiProxy, parseGitPath, publishPull } from "./gitproxy";
+import { gitProxy, githubApiProxy, parseGitPath, publicationTerms, publishPull } from "./gitproxy";
 import { deploySecretsRoute, setupTokenRoute } from "./setup";
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import type { Env } from "./env";
@@ -339,6 +339,7 @@ export default {
       const git = parseGitPath(request.method, path, url.search);
       return git ? gitProxy(request, env, ctx, git) : json({ message: "Only git's smart-HTTP paths are proxied." }, 404);
     }
+    if (path === "/github/auto-merge" && request.method === "GET") return publicationTerms(request, env, url.searchParams);
     if (path === "/github/auto-merge" && request.method === "POST") return publishPull(request, env, ctx);
     if (path.startsWith("/github/api/")) return githubApiProxy(request, env, ctx, path, url.search);
     if (/^\/v1\/machine\/runtime(?:\/[0-9a-f]{64})?$/.test(path)) return runtimeRoute(request, env, path);

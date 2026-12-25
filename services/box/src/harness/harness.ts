@@ -20,7 +20,7 @@ import type { MachineAuth } from "../machineauth.ts";
 import type { OwnerChannel } from "../owner.ts";
 
 export function sessionEnv(env: NodeJS.ProcessEnv, session: SessionRef): NodeJS.ProcessEnv {
-  return session.timezone ? { ...env, TZ: session.timezone } : env;
+  return { ...env, BUCKY_SESSION: session.id, ...(session.timezone && { TZ: session.timezone }) };
 }
 
 export interface Catalog {

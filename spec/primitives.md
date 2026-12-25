@@ -365,6 +365,16 @@ owner 要求「做完通知我」時，Agent 在完成工作的那次執行呼�
 
 一般對話、Routine 和 Trigger 的其他成功結果都不推播。主動停止也不推播。需要 owner 決定或補資料時，Agent 要用 `chat.ask_user`。需要 owner 採取行動且 Agent 能繼續工作時用 `chat.notify_user`。既有的提問、核准和 review 不再另發通知。
 
+### 用 /auto 交辦的工作
+
+owner 的訊息裡有 `/auto` 時，Coding 的工作要到 PR 合併才算做完。只有 owner 自己的訊息能這樣交辦，bot 不能替自己加上。之後修 CI、解衝突和接著做的執行都沿用這個約定。
+
+- 開 PR 的那次執行和之後的修復都不推播，PR 合併或關閉時才推一次 Finished。沒有留下 PR 的工作照[做完的工作](#做完的工作)的條件通知。
+- `chat.ask_user` 不會送給 owner，Agent 要自己決定並寫進 PR 的 `## Decisions`。只有需要 owner 親自在螢幕上完成的步驟例外。Codex 自己提出的問題也一樣，同一次執行最多替它決定 3 次，之後才問 owner。
+- 執行因為用量上限、模型錯誤或電腦中斷而停下時，同一段對話會自己接著做。用量上限不限次數，其他原因連續超過 3 次才列入 Needs you。owner 按 Stop 就不再接著做。
+- 缺少只有 owner 能給的權限，或同一個 PR 修了 10 次仍沒通過時，會列入 Needs you 並寫明原因。沒有用 `/auto` 的 PR 上限是 3 次。
+- PR 改到合併規則本身時仍要 owner 核准。review card 會列入 Needs you，為什麼需要核准寫在對話裡，不另發通知。
+
 ### 條件提醒
 
 單次 Routine 開始執行後會移除排程，該次執行會保留提醒條件。
