@@ -268,7 +268,8 @@ describe("invites", () => {
     expect(await betaRuns(env as unknown as GatewayEnv)).toBe(true);
     await waits("s-6", "bea@example.com");
     await asOwner("/admin/waitlist", form({ subject: "s-6", do: "invite" }));
-    for (const body of [mails[0]!.text, mails[0]!.html]) expect(body).toContain("Plus is free for you during the beta. We’ll keep your place for 14 days.");
+    expect(mails[0]!.text).toContain("Plus is free for you during the beta. We’ll keep your place for 14 days.");
+    expect(mails[0]!.html).toContain("Plus is free for you during the beta.<br>We’ll keep your place for 14 days.");
   });
 
   it("lets someone in from the waitlist, and holds the rest once the free places are taken", async () => {
@@ -304,11 +305,11 @@ describe("invites", () => {
 
     const { code, status, button } = await rowOf("o&#39;neil+a&amp;b@example.com");
     expect([status, button]).toEqual(["Open until <time> | Emailed <time>", "Resend"]);
-    expect(mails).toEqual([{ from: { name: "Bucky", email: "no-reply@example.com" }, to: "o'neil+a&b@example.com", subject: "Your place in Bucky is ready", text: expect.any(String), html: expect.any(String) }]);
+    expect(mails).toEqual([{ from: { name: "Bucky", email: "no-reply@example.com" }, to: "o'neil+a&b@example.com", subject: "You’re invited to try Bucky", text: expect.any(String), html: expect.any(String) }]);
     expect(mails[0]!.text).toBe(
-      `Your place in Bucky is ready\n\nContinue with the Google account o'neil+a&b@example.com to make your first bot:\n\nhttps://app.example.com/?invite=${code}\n\nWe’ll keep your place for 14 days.\n\nYou’re getting this email because you joined the waitlist at app.example.com.\n`,
+      `You’re invited to try Bucky\n\nMake bots that each work on a computer of their own. Sign in with Google as o'neil+a&b@example.com to start.\n\nOpen Bucky on the web:\nhttps://app.example.com/?invite=${code}\n\nDownload for Mac:\nhttps://app.example.com/mac\n\nWe’ll keep your place for 14 days.\n\nYou’re getting this email because you joined the waitlist at app.example.com.\n`,
     );
-    expect(mails[0]!.html).toContain(`href="https://app.example.com/?invite=${code}"`);
+    for (const href of [`https://app.example.com/?invite=${code}`, "https://app.example.com/mac"]) expect(mails[0]!.html).toContain(`href="${href}"`);
     expect(mails[0]!.html).toContain("o&#39;neil+a&amp;b@example.com</strong>");
   });
 
