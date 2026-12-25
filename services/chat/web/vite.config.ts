@@ -1,11 +1,28 @@
 import { ezdesignSource } from "@cychien/ezdesign/vite";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { build } from "esbuild";
+import { defineConfig, type Plugin } from "vite";
+
+function previewReact(): Plugin {
+  const id = "virtual:preview-react";
+  return {
+    name: "preview-react",
+    resolveId: name => name === id ? "\0" + id : null,
+    async load(name) {
+      if (name !== "\0" + id) return;
+      const bundle = await build({
+        stdin: { contents: 'window.React = require("react"); window.ReactDOM = require("react-dom/client");', resolveDir: import.meta.dirname },
+        bundle: true, minify: true, write: false, legalComments: "inline",
+      });
+      return `export default ${JSON.stringify(bundle.outputFiles[0]!.text)};`;
+    },
+  };
+}
 
 export default defineConfig({
   root: import.meta.dirname,
-  plugins: [ezdesignSource(), react(), tailwindcss()],
+  plugins: [previewReact(), ezdesignSource(), react(), tailwindcss()],
   build: { outDir: "dist", emptyOutDir: true, license: { fileName: "licenses.md" } },
   server: {
     proxy: {

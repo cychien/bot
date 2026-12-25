@@ -63,7 +63,7 @@ export const TOOLS = [
   },
   {
     name: "attach_file",
-    description: "Deliver a downloadable file in Bucky. Call this for each finished file the owner asks for. The chat displays a download when this call succeeds.",
+    description: "Attach a finished file to this reply. The owner can preview supported files in chat or download the original. For interactive previews, use a self-contained HTML file with inline styles, scripts and embedded assets. External resources are blocked.",
     _meta: { "anthropic/alwaysLoad": true },
     inputSchema: {
       type: "object",

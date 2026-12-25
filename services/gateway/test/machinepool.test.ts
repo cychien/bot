@@ -1392,8 +1392,9 @@ describe("the machine pool against Sprites", () => {
     await withPool((instance) => (instance as unknown as { sql: SqlStorage }).sql.exec("UPDATE residents SET idle_since = idle_since - 60000 WHERE machine = 'bot-a'"));
     await reload();
     await runDurableObjectAlarm(pool());
+    // The report may have begun this already, and the alarm does not wait for work begun elsewhere.
+    await vi.waitFor(() => expect(fly.status.get("bot-c")).toBe("running"));
     expect(fly.status.get("bot-a")).toBe("suspended");
-    expect(fly.status.get("bot-c")).toBe("running");
     expect(confirms).toEqual(["a"]);
     expect(told).toEqual([{ account: "owner", bot: "c", state: { kind: "admitted", generation: 1 } }]);
   });

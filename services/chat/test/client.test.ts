@@ -1059,6 +1059,40 @@ describe("attachments", () => {
     expect((await get("att/brew-site/00000000-0000-4000-8000-000000000000/x.png")).status).toBe(404);
   });
 
+  it("streams old media attachments for playback and seeks without changing the download", async () => {
+    await Box.connect();
+    const { key } = await (await upload("brew-site", "clip.MP4", "0123456789", "application/octet-stream")).json<{ key: string }>();
+    const path = `/v1/client/attachments/${encodeURIComponent(key)}`;
+    const session = "cs_phone";
+    const read = (range: string) => call(path + "?preview", { session, headers: { range } });
+    expect((await call(path, { session })).headers.get("content-disposition")).toMatch(/^attachment/);
+    expect((await call(path + "?preview", { headers: { range: "bytes=0-1" } })).status).toBe(401);
+    const whole = await call(path + "?preview", { session });
+    expect([whole.status, whole.headers.get("content-type"), whole.headers.get("accept-ranges")]).toEqual([200, "video/mp4", "bytes"]);
+    for (const [range, content, bytes] of [["0-1", "01", "0-1"], ["6-", "6789", "6-9"], ["8-90", "89", "8-9"], ["-3", "789", "7-9"]] as const) {
+      const response = await read("bytes=" + range);
+      expect(response.status).toBe(206);
+      expect(response.headers.get("content-range")).toBe(`bytes ${bytes}/10`);
+      expect(response.headers.get("content-length")).toBe(String(content.length));
+      expect(new TextDecoder().decode(await response.arrayBuffer())).toBe(content);
+    }
+    const out = await read("bytes=10-");
+    expect([out.status, out.headers.get("content-range")]).toEqual([416, "bytes */10"]);
+    expect((await read("bytes=5-4")).status).toBe(416);
+    expect((await read("bytes=0-1,2-3")).status).toBe(200);
+  });
+
+  it("never serves active content as an app page, even for a preview request", async () => {
+    await Box.connect();
+    for (const [name, type] of [["page.html", "text/html"], ["vector.svg", "image/svg+xml"], ["fake.data", "video/anything"]] as const) {
+      const { key } = await (await upload("brew-site", name, "<script>bad()</script>", type)).json<{ key: string }>();
+      const response = await call(`/v1/client/attachments/${encodeURIComponent(key)}?preview`, { session: "cs_phone" });
+      expect(response.headers.get("content-type")).toBe("application/octet-stream");
+      expect(response.headers.get("content-security-policy")).toBe("sandbox; default-src 'none'");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    }
+  });
+
   it("serves a box only its own bot's attachments, under its bot token", async () => {
     await Box.connect();
     const ref = await (await upload("brew-site", "notes.txt", "milk", "text/plain")).json<{ key: string }>();
@@ -1187,6 +1221,26 @@ describe("a link to a file of the workspace", () => {
   const asks = (box: Box) => box.received.flatMap((f) => (f.t === "file" ? [f] : []));
   const put = (ask: string, name: string, body: string, { token = "bot-brew", type = "text/plain" } = {}) =>
     call(`/v1/box/artifacts?ask=${ask}&id=0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10&name=${encodeURIComponent(name)}`, { method: "PUT", body, headers: { authorization: `Bearer ${token}`, "content-type": type } });
+
+  it("resolves a workspace preview once so playback and download use the same snapshot", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["files"] });
+    const path = "/v1/client/bots/brew-site/file?path=sound.mp3&ref";
+    const session = "cs_phone";
+    expect((await call(path)).status).toBe(401);
+    const opened = call(path, { session });
+    await vi.waitFor(() => expect(asks(box)).toHaveLength(1));
+    const ref = await (await put(asks(box)[0]!.id, "sound.mp3", "data", { type: "application/octet-stream" })).json<{ key: string }>();
+    const result = await opened;
+    expect(result.headers.get("cache-control")).toBe("no-store");
+    expect(await result.json()).toEqual(ref);
+    const response = await call(`/v1/client/attachments/${encodeURIComponent(ref.key)}?preview`, { session });
+    expect(response.headers.get("content-type")).toBe("audio/mpeg");
+    expect(asks(box)).toHaveLength(1);
+    const missing = call(path, { session });
+    await vi.waitFor(() => expect(asks(box)).toHaveLength(2));
+    await box.send({ t: "file", id: asks(box)[1]!.id, error: "File is gone." });
+    expect(await (await missing).json()).toEqual({ error: "File is gone." });
+  });
 
   it("opens the file as the bot's machine has it now, text to read and anything else to download", async () => {
     const box = await Box.connect("bot-brew", { caps: ["files"] });

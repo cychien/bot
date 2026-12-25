@@ -46,18 +46,18 @@ async function loadLanguage(language: LanguageDescription) {
 
 type Props = {
   file: SkillFile;
-  files: SkillFile[];
-  readOnly: boolean;
-  onChange: (text: string) => void;
-  onLanguage: (name: string) => void;
-};
+  onLanguage?: (name: string) => void;
+} & (
+  | { files: SkillFile[]; readOnly: boolean; onChange: (text: string) => void }
+  | { files?: never; readOnly: true; onChange?: never }
+);
 
 export default function SkillFileEditor({ file, files, readOnly, onChange, onLanguage }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const sessions = useRef(new Map<string, { state: EditorState; scroll: ReturnType<EditorView["scrollSnapshot"]> }>());
   const { path, text } = file;
-  const change = useEffectEvent((value: string) => onChange(text.includes("\r\n") ? value.replaceAll("\n", "\r\n") : value));
+  const change = useEffectEvent((value: string) => onChange?.(text.includes("\r\n") ? value.replaceAll("\n", "\r\n") : value));
 
   useLayoutEffect(() => {
     const language = LanguageDescription.matchFilename(languages, path.split("/").at(-1)!);
@@ -83,12 +83,12 @@ export default function SkillFileEditor({ file, files, readOnly, onChange, onLan
     });
     const view = new EditorView({ parent: container.current!, state, scrollTo: cached?.scroll });
     editor.current = view;
-    onLanguage(language?.name ?? "Plain text");
+    onLanguage?.(language?.name ?? "Plain text");
     if (language) {
       loadLanguage(language).then(support => {
         if (editor.current === view) view.dispatch({ effects: syntax.reconfigure(support) });
       }).catch(() => {
-        if (editor.current === view) onLanguage("Plain text");
+        if (editor.current === view) onLanguage?.("Plain text");
       });
     }
     return () => {
@@ -108,6 +108,7 @@ export default function SkillFileEditor({ file, files, readOnly, onChange, onLan
   }, [path, text, readOnly]);
 
   useLayoutEffect(() => {
+    if (!files) return;
     for (const name of sessions.current.keys()) if (!files.some(f => f.path === name)) sessions.current.delete(name);
   }, [files]);
 

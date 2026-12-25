@@ -8,6 +8,7 @@ import type { ClientSite } from "../../gateway/src/contract";
 import { FOUNDER, type SignedIn } from "../../gateway/src/identity";
 import { escapeHtml } from "../../gateway/src/util";
 import { attachmentKey, attachmentName, isAccountAttachment } from "./attachments";
+import { mediaType } from "./fileTypes";
 import { deskOf } from "./desk";
 import type { Env } from "./env";
 import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
@@ -148,18 +149,39 @@ const INLINE = new Map([
   ["text/plain", "text/plain; charset=utf-8"],
 ]);
 
-/** An attachment for the owner's devices. Only a plain image or plain text shows inline; anything else downloads,
- * sandboxed, so a file never runs as the app's own page. */
-async function attachment(env: Env, key: string, session: SignedIn): Promise<Response> {
-  const object = isAccountAttachment(key, session.account) ? await env.FILES?.get(key) : null;
-  if (!object) return json({ error: "not_found" }, 404);
-  const type = INLINE.get(object.httpMetadata?.contentType ?? "");
+function byteRange(range: string, size: number) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(range);
+  if (!match || (!match[1] && !match[2])) return undefined;
+  const offset = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(size - 1, Number(match[2])) : size - 1;
+  return offset > end ? null : { offset, length: end - offset + 1 };
+}
+
+async function attachment(request: Request, env: Env, key: string, session: SignedIn): Promise<Response> {
+  const missing = () => json({ error: "not_found" }, 404);
+  if (!env.FILES || !isAccountAttachment(key, session.account)) return missing();
   const name = key.slice(key.lastIndexOf("/") + 1);
+  const preview = new URL(request.url).searchParams.has("preview");
+  const range = preview && request.headers.get("range");
+  let part: ReturnType<typeof byteRange> = undefined;
+  if (range) {
+    const info = await env.FILES.head(key);
+    if (!info) return missing();
+    part = byteRange(range, info.size);
+    if (part === null) return new Response(null, { status: 416, headers: { "content-range": `bytes */${info.size}` } });
+  }
+  const object = await env.FILES.get(key, part ? { range: part } : {});
+  if (!object) return missing();
+  const mime = object.httpMetadata?.contentType ?? "";
+  const type = (preview && mediaType(name, mime)) || INLINE.get(mime);
   return new Response(object.body, {
+    status: part ? 206 : 200,
     headers: {
       "content-type": type ?? "application/octet-stream",
       "content-disposition": `${type ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
-      "content-length": String(object.size),
+      "content-length": String(part?.length ?? object.size),
+      ...(preview && { "accept-ranges": "bytes" }),
+      ...(part && { "content-range": `bytes ${part.offset}-${part.offset + part.length - 1}/${object.size}` }),
       "cache-control": "private, max-age=31536000, immutable",
       "x-content-type-options": "nosniff",
       "content-security-policy": "sandbox; default-src 'none'",
@@ -167,9 +189,10 @@ async function attachment(env: Env, key: string, session: SignedIn): Promise<Res
   });
 }
 
-/** The file a link in a bot's words names, as it is in the bot's workspace now, opened in a tab of its own. */
-async function workspaceFile(env: Env, session: SignedIn, bot: string, path: string): Promise<Response> {
+async function workspaceFile(env: Env, session: SignedIn, bot: string, url: URL): Promise<Response> {
+  const path = url.searchParams.get("path") ?? "";
   const file = await deskOf(env, session.account).workspaceFile(bot, path);
+  if (url.searchParams.has("ref")) return json(file, "key" in file ? 200 : 404);
   if ("key" in file) return redirect(`/v1/client/attachments/${encodeURIComponent(file.key)}`, []);
   const name = escapeHtml(path.slice(path.lastIndexOf("/") + 1) || path);
   return new Response(
@@ -558,9 +581,9 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return json(await desk().notifications(session.session));
   }
   if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env, session);
-  if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(env, decodeURIComponent(path.slice("/v1/client/attachments/".length)), session);
+  if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(request, env, decodeURIComponent(path.slice("/v1/client/attachments/".length)), session);
   const file = /^\/v1\/client\/bots\/([^/]+)\/file$/.exec(path);
-  if (file && method === "GET") return workspaceFile(env, session, decodeURIComponent(file[1]!), new URL(request.url).searchParams.get("path") ?? "");
+  if (file && method === "GET") return workspaceFile(env, session, decodeURIComponent(file[1]!), new URL(request.url));
   const avatar = /^\/v1\/client\/bots\/([^/]+)\/avatar\/([0-9a-f]{24})$/.exec(path);
   if (avatar && method === "GET") return botAvatar(env, session, decodeURIComponent(avatar[1]!), avatar[2]!);
   const watched = /^\/v1\/client\/bots\/([^/]+)\/screen$/.exec(path);

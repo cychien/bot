@@ -118,6 +118,7 @@
   --shadow-button-hover: inset 0 0 0 1px var(--color-line-2), 0 1px 1px rgb(28 25 23 / 0.03);
   --shadow-google: inset 0 0 0 1px var(--color-line-2), 0 1px 2px rgb(28 25 23 / 0.05);
   --shadow-tile: inset 0 0 0 1px var(--color-line);
+  --shadow-sheet: 0 0 0 1px rgb(28 25 23 / 0.05), 0 1px 2px rgb(28 25 23 / 0.04), 0 6px 20px rgb(28 25 23 / 0.06);
   --shadow-pop: 0 0 0 1px var(--color-line), 0 12px 32px rgb(28 25 23 / 0.12);
   --shadow-dialog: 0 0 0 1px rgb(28 25 23 / 0.06), 0 24px 64px rgb(28 25 23 / 0.18);
 }
