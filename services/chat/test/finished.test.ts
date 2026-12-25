@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NotificationSettings } from "../src/clientwire";
-import { desk } from "../src/desk";
+import { desk, TOKEN_RECHECK_MS } from "../src/desk";
 import { Box, type Device, type World, bucky, call, device, fakeWorld, gateway, inbox, now, reset, rows, settle, socket, tick } from "./harness";
 import { subscriber } from "./push";
 
@@ -301,6 +301,18 @@ describe("what the owner saw", () => {
     await at(laptop, MAIN);
     expect(phone.events()).toHaveLength(events);
     expect((await device("cs_phone")).frames[0]!.tabs).toMatchObject([{ id: MAIN, seen: id }]);
+  });
+
+  it("is not forgotten when they say so while their sign-in is checked again", async () => {
+    const laptop = await device("cs_laptop");
+    await at(laptop, null, false);
+    const kept = await runInDurableObject(desk(env), async (d, state) => {
+      const [ws] = state.getWebSockets("client");
+      const checked = d["clientServed"](ws!, now() + TOKEN_RECHECK_MS);
+      ws!.serializeAttachment({ ...ws!.deserializeAttachment(), here: true });
+      return [await checked, ws!.deserializeAttachment().here];
+    });
+    expect(kept).toEqual([true, true]);
   });
 });
 

@@ -336,6 +336,8 @@ Sidebar 的 bot 順序由 owner 決定，拖曳即可調整，觸控裝置先長
 
 在 Global settings 的 Notifications 開啟推播。裝置訂閱成功後會顯示「On for this device」，訂閱失敗可在原處重試。iPhone 要先把 Bucky 加到主畫面。同一處有 Needs you 和 Finished work 兩個開關，整個帳號共用，預設都開啟。關閉後只停止推播，項目仍進 Inbox。條件提醒不受這兩個開關影響。
 
+還沒開啟推播的裝置，在交辦的工作超過 60 秒仍在執行時，輸入框上方會問要不要在做完時通知。按「Notify me」會在這台裝置開啟推播，並打開 Finished work。按「Not now」後這台裝置不再詢問。iPhone 還沒加到主畫面時改為說明如何加入。
+
 每筆新的 Needs you 都會送進 Inbox，並通知已訂閱的裝置和已連線的 Mac App，即使 owner 正在看該 session、警告在送達時就已讀，或 PR 從可自動合併改為需要 review。每筆通知都連到自己的訊息。點推播後開啟對話，將對應項目標為已讀。提問、核准與 review 仍需處理才會移出 Needs you。若不想回答或執行要求，點提問卡的「Dismiss」只會從 Inbox 和 Needs you 移除該題。卡片保留在對話並標示為 Dismissed，不會送出回覆或啟動新的 turn。
 
 ### 做完的工作

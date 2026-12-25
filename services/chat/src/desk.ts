@@ -48,7 +48,7 @@ import { inlineSkills, skillInput } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { arranged, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isWarning, type LibrarySync, type Need, needsOwner, NOTIFICATIONS, type NotificationKind, type NotificationSettings, REQUEST_KINDS, WARNING_KINDS, type SessionPage, type TabView, tabTitle, type MessageRun, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
+import { arranged, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isWarning, LONG_WORK_MS, type LibrarySync, type Need, needsOwner, NOTIFICATIONS, type NotificationKind, type NotificationSettings, REQUEST_KINDS, WARNING_KINDS, type SessionPage, type TabView, tabTitle, type MessageRun, type MessageView, type Process, type Role, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -84,7 +84,7 @@ import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSION, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
 import { companion, newCompanionTicket } from "./companion";
-import { Finished, LONG_WORK_MS, UNTOLD_TABLE } from "./finished";
+import { Finished, UNTOLD_TABLE } from "./finished";
 import { COMPUTERS_TABLE, type ComputerLink, Computers, isComputer, send as tellComputer } from "./computers";
 import { parseComputerFrame } from "./computerwire";
 import { newScreenTicket, screen } from "./screen";
@@ -2397,7 +2397,7 @@ export class Desk extends DurableObject<Env> {
       hangUp(ws, 1008, "signed out");
       return false;
     }
-    ws.serializeAttachment({ ...a, checkedAt: now } satisfies ClientAttachment);
+    ws.serializeAttachment({ ...(ws.deserializeAttachment() as ClientAttachment), checkedAt: now } satisfies ClientAttachment);
     return true;
   }
 

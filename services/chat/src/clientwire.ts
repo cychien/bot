@@ -165,6 +165,9 @@ export interface NotificationSettings {
   devices: { name: string; current: boolean }[];
 }
 
+/** Work done this long after the owner last asked for something is worth a push: they have likely turned to something else. */
+export const LONG_WORK_MS = 60_000;
+
 export const NOTIFICATIONS = ["needs", "finished"] as const;
 export type NotificationKind = (typeof NOTIFICATIONS)[number];
 

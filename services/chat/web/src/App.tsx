@@ -601,6 +601,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 targetMessage={place?.message}
                 onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
                 onView={(view) => showView(bot.id, tab.id, view)}
+                notifications={notifications}
                 notice={notice?.tab === tab.id ? notice.text : null}
                 onNotice={() => setNotice(null)}
                 onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, here: true, composing: true })}
