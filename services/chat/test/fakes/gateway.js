@@ -252,8 +252,16 @@ export class GatewayRpc extends WorkerEntrypoint {
     return id === "ml_1" ? { ok: true } : { error: "No such sign-in." };
   }
 
-  async plan(token) {
+  async meteredBotIds(account) {
+    if (pool?.historyUnavailable) throw new Error("history unavailable");
+    if (pool?.lateHistory) poolCalls.push({ op: "history", account });
+    while (pool?.lateHistory) await new Promise((later) => setTimeout(later, 5));
+    return pool?.meteredBotIds?.[account] ?? [];
+  }
+
+  async plan(token, botCreatedAt) {
     if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
+    poolCalls.push({ op: "plan", account: accountOf(token), botCreatedAt });
     return {
       plan: "free", name: "Free", periodEnd: 1, endsAt: null, paymentDue: false, beta: false, usedSeconds: 3600, includedSeconds: 54000, addOnSeconds: 0,
       running: 3, byBot: [], credited: [], offers: { plus: true, hours: false, manage: false },

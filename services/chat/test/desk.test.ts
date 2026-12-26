@@ -279,6 +279,7 @@ describe("boxes", () => {
         "projects",
         "push_subs",
         "recent_activity",
+        "retired_bot_ids",
         "sessions",
         "sessions_tab",
         "sessions_terminal",

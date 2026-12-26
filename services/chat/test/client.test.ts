@@ -958,6 +958,34 @@ describe("bots of their own", () => {
     expect(fresh.frames[0]).toMatchObject({ t: "snapshot", bots: [], messages: [] });
   });
 
+  it("allocates one id when a creation request is replayed while checking past ids", async () => {
+    const phone = await device();
+    const laptop = await device();
+    const pool = env.GATEWAY as unknown as { usePool(options: unknown): Promise<void> };
+    await pool.usePool({ lateHistory: true });
+    const make = { t: "make", clientId: "retry", name: "Garden", job: "" };
+    const pending = Promise.all([phone.send(make), laptop.send(make)]);
+    try {
+      await vi.waitFor(async () => expect((await gateway().poolSeen()).filter((c) => c.op === "history")).toHaveLength(2));
+    } finally {
+      await pool.usePool({});
+      await pending;
+    }
+    expect(await gateway().bots()).toEqual([["make", "garden"]]);
+    for (const client of [phone, laptop]) expect(client.frames.find((f) => f.t === "made")?.bot.id).toBe("garden");
+  });
+
+  it("never gives a new bot a deleted bot's id, even after the deletion event expires", async () => {
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "first", name: "Garden", job: "" });
+    await phone.send({ t: "delete", bot: "garden" });
+    await vi.waitFor(() => expect(phone.events().at(-1)).toMatchObject({ kind: "gone", id: "garden" }));
+    await rows("DELETE FROM events");
+    await phone.send({ t: "make", clientId: "second", name: "Garden 負責人", job: "" });
+    expect(phone.frames.filter((f) => f.t === "made").map((f) => f.bot.id)).toEqual(["garden", "garden-2"]);
+    expect(await rows("SELECT name, sprite FROM projects")).toEqual([{ name: "garden-2", sprite: "bot-garden-2" }]);
+  });
+
   it("keeps a bot whose delete failed", async () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });

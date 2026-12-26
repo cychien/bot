@@ -182,6 +182,58 @@ describe("a subscription's webhooks", () => {
 });
 
 describe("compute hours", () => {
+  it("upgrades an existing usage view without losing or duplicating historical rows", async () => {
+    await work("garden-2", BOUGHT - 2 * H, BOUGHT - H);
+    await work("garden-2", BOUGHT, BOUGHT + 10_000);
+    await book().observed("old", 1, BOUGHT - DAY, BOUGHT - DAY + 30_000);
+    await runInDurableObject(book(), (_, state) => {
+      state.storage.sql.exec(`DROP VIEW usage_intervals;
+        CREATE VIEW usage_intervals AS SELECT bot, from_ms, to_ms FROM awake WHERE legacy = 1
+        UNION ALL SELECT bot, from_ms, to_ms FROM work WHERE to_ms IS NOT NULL`);
+      new Ledger(state, env as unknown as Env);
+      new Ledger(state, env as unknown as Env);
+    });
+    at(BOUGHT + M);
+    expect(await rpc().meteredBotIds(DANA)).toEqual(["garden-2", "old"]);
+    const view = await rpc().plan(await session(), { "garden-2": BOUGHT });
+    expect(view).toMatchObject({ usedSeconds: 3610, byBot: [{ bot: null, seconds: 3600 }, { bot: "garden-2", seconds: 10 }] });
+    expect(await rpc().plan(await session(), {})).toMatchObject({ usedSeconds: 3610, byBot: [{ bot: null, seconds: 3610 }] });
+  });
+
+  it("keeps an earlier bot's time in the total when its id has already been reused", async () => {
+    const token = await session();
+    const created = { garden: BOUGHT };
+    await runInDurableObject(book(), (_, state) => {
+      state.storage.sql.exec("INSERT INTO awake (bot, generation, from_ms, to_ms) VALUES ('garden', 1, ?, ?)", BOUGHT - DAY, BOUGHT - DAY + 489_266);
+    });
+    expect(await rpc().plan(token, created)).toMatchObject({ usedSeconds: 489, byBot: [{ bot: null, seconds: 489 }] });
+    await work("garden", BOUGHT, BOUGHT + 17_788);
+    await book().permit(DANA, "garden", BOUGHT + 18_086);
+    await work("garden", BOUGHT + 18_086, null, 7);
+    at(BOUGHT + 37_894);
+    expect(await rpc().plan(token, created)).toMatchObject({
+      usedSeconds: 527, byBot: [{ bot: null, seconds: 489 }, { bot: "garden", seconds: 38 }],
+    });
+    await work("garden", BOUGHT + 18_086, BOUGHT + 39_012, 7);
+    await book().observed("garden", 2, BOUGHT + 18_086, BOUGHT + 39_012);
+    at(BOUGHT + H);
+    expect(await rpc().plan(token, created)).toMatchObject({
+      usedSeconds: 528, byBot: [{ bot: null, seconds: 489 }, { bot: "garden", seconds: 39 }],
+    });
+  });
+
+  it("separates past work and hourly program use but keeps programs run in the bot's first hour", async () => {
+    const token = await session();
+    const created = { garden: BOUGHT + M };
+    await work("garden", BOUGHT - H, BOUGHT - H + 2_000);
+    await book().program(DANA, "garden", "earlier", BOUGHT - H);
+    await book().program(DANA, "garden", "today", BOUGHT + 2 * M);
+    at(BOUGHT + 3 * M);
+    expect(await rpc().plan(token, created)).toMatchObject({
+      usedSeconds: 124, byBot: [{ bot: null, seconds: 63 }, { bot: "garden", seconds: 61 }],
+    });
+  });
+
   it("count a bot's overlapping work once and different bots' apart, to the second, beside what was metered before", async () => {
     await runInDurableObject(book(), (_, state) => void state.storage.sql.exec("INSERT INTO awake (bot, generation, from_ms, to_ms) VALUES ('earlier', 1, ?, ?)", BOUGHT - H, BOUGHT - H + 15_000));
     await work("garden", BOUGHT, null, 1);

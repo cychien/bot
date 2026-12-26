@@ -13,9 +13,12 @@ const TICKET_TTL_MS = 24 * 3600_000;
 const RESERVATION_TTL_MS = 15 * 60_000;
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const TELL_AGAIN_MS = 60_000;
+const HOURLY_PROGRAM_GENERATION = 0;
 /** How long the owner's `/land-setup` lets that bot set the repository up: room to write and try CI before setup runs. */
 export const SETUP_PERMIT_TTL_MS = 60 * 60_000;
 export const CLIENT_SESSION_IDLE_MS = 30 * 24 * 3600_000;
+
+type BotUsage = { bot: string | null; closed: number; live: number };
 
 export interface Begin {
   token: string;
@@ -173,9 +176,13 @@ export class Ledger extends DurableObject<Env> {
       this.sql.exec("ALTER TABLE awake ADD COLUMN legacy INTEGER NOT NULL DEFAULT 1");
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS awake_legacy ON awake (to_ms) WHERE legacy = 1");
-    this.sql.exec(`CREATE VIEW IF NOT EXISTS usage_intervals AS
-      SELECT bot, from_ms, to_ms FROM awake WHERE legacy = 1
-      UNION ALL SELECT bot, from_ms, to_ms FROM work WHERE to_ms IS NOT NULL`);
+    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('usage_intervals') WHERE name = 'latest_start_ms'").toArray().length) {
+      this.sql.exec(`DROP VIEW IF EXISTS usage_intervals;
+        CREATE VIEW usage_intervals AS
+          SELECT bot, from_ms, to_ms, from_ms AS latest_start_ms FROM awake WHERE legacy = 1
+          UNION ALL SELECT bot, from_ms, to_ms, CASE WHEN generation = ${HOURLY_PROGRAM_GENERATION} THEN from_ms + ${HOUR_MS} - 1 ELSE from_ms END
+          FROM work WHERE to_ms IS NOT NULL`);
+    }
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(passkeys)").toArray().some((c) => c.name === "rp_id")) {
       // Every passkey before RP IDs were kept was registered on the gateway's own pages.
       this.sql.exec("ALTER TABLE passkeys ADD COLUMN rp_id TEXT NOT NULL DEFAULT ''");
@@ -637,6 +644,10 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("UPDATE client_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", Date.now(), id);
   }
 
+  meteredBotIds(): string[] {
+    return this.sql.exec<{ bot: string }>("SELECT bot FROM awake UNION SELECT bot FROM work UNION SELECT bot FROM permits").toArray().map((row) => row.bot);
+  }
+
   /** Physical uptime is separate from usage: only rows predating work intervals count toward the plan. The bot's permit
    * ends with it. While the end of its use is still to come, a permit cut to the stretch bounds how long that took. */
   async observed(bot: string, generation: number, fromMs: number, toMs: number): Promise<void> {
@@ -685,25 +696,31 @@ export class Ledger extends DurableObject<Env> {
 
   /** What each bot used between two moments, in ms: the stretches that ended, and what running bots have used by `now`,
    * never past their permits. */
-  private workBetween(from: number, to: number, now: number): { bot: string; closed: number; live: number }[] {
-    return this.sql.exec<{ bot: string; closed: number; live: number }>(
-      `SELECT bot, SUM(closed) AS closed, SUM(live) AS live FROM (
-         SELECT bot, MIN(to_ms, ?2) - MAX(from_ms, ?1) AS closed, 0 AS live FROM usage_intervals WHERE to_ms > ?1 AND from_ms < ?2
+  private workBetween(from: number, to: number, now: number, starts: string | null = null): BotUsage[] {
+    return this.sql.exec<BotUsage>(
+      `WITH usage AS (
+         SELECT bot, latest_start_ms, MIN(to_ms, ?2) - MAX(from_ms, ?1) AS closed, 0 AS live
+         FROM usage_intervals WHERE to_ms > ?1 AND from_ms < ?2
          UNION ALL
-         SELECT w.bot, 0, MAX(0, MIN(?2, ?3, p.until_ms) - MAX(w.from_ms, ?1)) FROM work w JOIN permits p ON w.bot = p.bot WHERE w.to_ms IS NULL
-       ) GROUP BY bot`, from, to, now,
+         SELECT w.bot, w.from_ms, 0, MAX(0, MIN(?2, ?3, p.until_ms) - MAX(w.from_ms, ?1))
+         FROM work w JOIN permits p ON w.bot = p.bot WHERE w.to_ms IS NULL
+       )
+       SELECT CASE WHEN ?4 IS NULL OR latest_start_ms >= json_extract(?4, '$.' || bot) THEN bot END AS bot,
+              SUM(closed) AS closed, SUM(live) AS live
+       FROM usage GROUP BY 1`, from, to, now, starts,
     ).toArray();
   }
 
   /** What each bot used in a period, which counts in more than one span when another plan ran in between. */
-  private workIn(period: Period, now: number): { bot: string; closed: number; live: number }[] {
+  private workIn(period: Period, now: number, botCreatedAt?: Record<string, number>): BotUsage[] {
     const spans = this.sql.exec<{ from: number; to: number }>(
       `SELECT from_ms AS "from", MIN(?3, next_ms) AS "to"
        FROM (SELECT *, COALESCE(LEAD(from_ms) OVER (ORDER BY from_ms), ?3) AS next_ms FROM spans) WHERE plan = ?1 AND period_start = ?2`,
       period.plan, period.start, period.end,
     ).toArray();
-    const bots = new Map<string, { bot: string; closed: number; live: number }>();
-    for (const { bot, closed, live } of spans.flatMap(({ from, to }) => this.workBetween(from, to, now))) {
+    const starts = botCreatedAt ? JSON.stringify(botCreatedAt) : null;
+    const bots = new Map<string | null, BotUsage>();
+    for (const { bot, closed, live } of spans.flatMap(({ from, to }) => this.workBetween(from, to, now, starts))) {
       const sum = bots.get(bot);
       bots.set(bot, { bot, closed: (sum?.closed ?? 0) + closed, live: (sum?.live ?? 0) + live });
     }
@@ -724,9 +741,9 @@ export class Ledger extends DurableObject<Env> {
     return this.sql.exec<{ ms: number }>("SELECT COALESCE(SUM(drawn_ms), 0) AS ms FROM periods WHERE NOT (plan = ? AND start_ms = ?)", current.plan, current.start).one().ms;
   }
 
-  private meter(terms: PlanTerms | null, now: number): Meter & { bots: { bot: string; closed: number; live: number }[] } {
+  private meter(terms: PlanTerms | null, now: number, botCreatedAt?: Record<string, number>): Meter & { bots: BotUsage[] } {
     const period = this.periodNow(terms, now);
-    const bots = this.workIn(period, now);
+    const bots = this.workIn(period, now, botCreatedAt);
     const promisedMs = this.sql.exec<{ ms: number }>(
       "SELECT COALESCE(SUM(MAX(0, MIN(until_ms, ?2) - MAX(from_ms, ?1))), 0) AS ms FROM permits", now, period.end,
     ).one().ms;
@@ -739,8 +756,8 @@ export class Ledger extends DurableObject<Env> {
     };
   }
 
-  async meterState(account: AccountId, now: number): Promise<MeterState> {
-    const meter = this.meter(await accountPlan(this.env, account), now);
+  async meterState(account: AccountId, now: number, botCreatedAt?: Record<string, number>): Promise<MeterState> {
+    const meter = this.meter(await accountPlan(this.env, account), now, botCreatedAt);
     const { period, usedMs, runningMs, promisedMs } = meter;
     const seconds = (ms: number) => Math.round(ms / 1000);
     const usedSeconds = seconds(usedMs);
@@ -754,7 +771,7 @@ export class Ledger extends DurableObject<Env> {
       addOnSeconds: seconds(addOnLeftMs(meter)),
       recentSeconds: goesBack ? seconds(this.workBetween(recentFrom, now, now).reduce((sum, b) => sum + b.closed + b.live, 0)) : null,
       credited: this.sql.exec<{ checkout: string }>("SELECT checkout FROM orders WHERE checkout IS NOT NULL AND paid_ms > 0 ORDER BY at DESC LIMIT 5").toArray().map((o) => o.checkout),
-      byBot: meter.bots.map((b) => ({ bot: b.bot, seconds: seconds(b.closed + b.live) })).sort((a, b) => b.seconds - a.seconds || a.bot.localeCompare(b.bot)),
+      byBot: meter.bots.map((b) => ({ bot: b.bot, seconds: seconds(b.closed + b.live) })).sort((a, b) => b.seconds - a.seconds || (a.bot ?? "").localeCompare(b.bot ?? "")),
     };
   }
 
@@ -850,7 +867,7 @@ export class Ledger extends DurableObject<Env> {
     this.sql.exec("INSERT OR IGNORE INTO programs (id, day) VALUES (?, ?)", program, day);
     const hour = Math.floor(now / HOUR_MS);
     this.sql.exec(
-      `INSERT INTO work (bot, generation, seq, from_ms, to_ms) VALUES (?1, 0, ?2, ?3, ?3 + ?4)
+      `INSERT INTO work (bot, generation, seq, from_ms, to_ms) VALUES (?1, ${HOURLY_PROGRAM_GENERATION}, ?2, ?3, ?3 + ?4)
        ON CONFLICT (bot, generation, seq) DO UPDATE SET to_ms = to_ms + ?4`,
       bot, hour, hour * HOUR_MS, ms,
     );

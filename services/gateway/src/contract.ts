@@ -291,6 +291,7 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   placeMachine(account: AccountId, bot: BotId, preferred: string, provider: ProviderId, session: string): Promise<Placed>;
   /** The providers a new bot of the account can go to, and which are out of stock. */
   machineOptions(account: AccountId): Promise<MachineOption[]>;
+  meteredBotIds(account: AccountId): Promise<string[]>;
   /** The placed machine's first start: its slot, its bot token, and its box. */
   makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec, session: string | null): Promise<MadeMachine>;
   deleteBot(sprite: string, account: AccountId, bot: BotId, session: string): Promise<BotAnswer>;
@@ -307,7 +308,7 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   /** `machineOptions` for a device whose live session `token` is, for the Create form. */
   clientMachineOptions(token: string): Promise<MachineOption[] | ClientRefusal>;
   /** The account's plan and compute hours, for its Billing page. */
-  plan(token: string): Promise<PlanView | ClientRefusal>;
+  plan(token: string, botCreatedAt?: Record<string, number>): Promise<PlanView | ClientRefusal>;
   /** Polar's checkout for Plus or for add-on hours, coming back to `returnUrl`, or its portal, where the account manages
    * what it bought. */
   billingLink(token: string, returnUrl: string, what?: PolarPage): Promise<{ url: string } | ClientRefusal>;

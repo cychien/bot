@@ -345,11 +345,15 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return { ok: true };
   }
 
-  async plan(token: string): Promise<PlanView | ClientRefusal> {
+  async meteredBotIds(account: AccountId): Promise<string[]> {
+    return ledger(this.env, account).meteredBotIds();
+  }
+
+  async plan(token: string, botCreatedAt?: Record<string, number>): Promise<PlanView | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     const now = Date.now();
-    const [account, state] = await Promise.all([accountPlan(this.env, who.account), ledger(this.env, who.account).meterState(who.account, now)]);
+    const [account, state] = await Promise.all([accountPlan(this.env, who.account), ledger(this.env, who.account).meterState(who.account, now, botCreatedAt)]);
     return planView(state, account ?? { endsAt: null, paymentDue: false, beta: false }, offersTo(this.env, account, now), now);
   }
 
