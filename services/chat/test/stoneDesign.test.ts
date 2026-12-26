@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { newStoneSeed, stoneDesign } from "../web/src/stoneDesign";
+import { newStoneSeed, stoneDesign, stoneTint } from "../web/src/stoneDesign";
 
 describe("river stone avatars", () => {
   it("varies the body color, outline and markings independently of specks and eye position", () => {
@@ -36,5 +36,12 @@ describe("river stone avatars", () => {
     expect(stones.some((s) => s.height > s.width * 1.15)).toBe(true);
     expect(new Set(stones.map((s) => s.body)).size).toBe(stones.length);
     expect(new Set(stones.map((s) => s.path)).size).toBe(stones.length);
+  });
+
+  it("gives each stone a pale ground in its own hue, and never a red one", () => {
+    const hues = Array.from({ length: 400 }, (_, i) => Number(/^oklch\(96\.4% [\d.]+% (\d+)\)$/.exec(stoneTint(`stone-${i}`))![1]));
+    expect(new Set(hues).size).toBeGreaterThan(100);
+    expect(hues.filter((hue) => hue > 10 && hue < 52)).toEqual([]);
+    expect(stoneTint("stone-1")).toBe(stoneTint("stone-1"));
   });
 });

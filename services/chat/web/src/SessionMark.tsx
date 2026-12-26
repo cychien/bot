@@ -30,7 +30,7 @@ export function SessionIcon({ mark, size = 16 }: Pick<Session, "mark"> & { size?
           role="img"
           aria-label={status.label}
           title={status.label}
-          className={cx("absolute -right-0.5 -bottom-px size-1.75 rounded-full shadow-[0_0_0_1.5px_white]", status.color)}
+          className={cx("absolute -right-0.5 -bottom-px size-1.75 rounded-full shadow-[0_0_0_1.5px_var(--under,white)]", status.color)}
         />
       )}
     </span>

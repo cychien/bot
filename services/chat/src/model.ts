@@ -2,8 +2,8 @@
 // boxes, and the rules that move them. Every rule is a pure function here, so routing and delivery are tested without a
 // Durable Object; desk.ts only loads rows, calls these, and stores what they return.
 import type { DispatchTiming } from "./latency";
-import { PROCESS_SHOWN, type Process, fold } from "./clientwire";
-import { type HarnessId, type Outcome, type Stall, type TurnFrame, type SessionId, type Step, type TurnId, type TurnUsage, showsStep } from "./wire";
+import { PROCESS_SHOWN, type Process, type ProcessStep, type TurnStep, addWords, fold, isMark } from "./clientwire";
+import { type HarnessId, type Outcome, type Stall, type TurnFrame, type SessionId, type TurnId, type TurnUsage, passageIn } from "./wire";
 
 /** One bot: one chat in the client, and one Sprite that holds its repositories and runs its Claude Code sessions. A
  * bot made in the client is a row from the start; a Sprite services/sprites provisioned becomes one on its box's first
@@ -114,7 +114,7 @@ export interface Turn {
   startedAt: number | null;
   finishedAt: number | null;
   /** The last few steps, newest last, shown while the turn runs. */
-  steps: readonly Step[];
+  steps: readonly TurnStep[];
   stalled?: Stall;
   stopping?: true;
   /** The running turn it was last offered to. */
@@ -312,18 +312,34 @@ export function* messageParts(text: string) {
 /** The steps a turn's transcript keeps: the newest STEPS_KEPT of what it had and what arrived. */
 export const STEPS_KEPT = 300;
 
-export function keepSteps(had: readonly Step[], arrived: readonly Step[]): Step[] {
-  return [...had, ...arrived].slice(-STEPS_KEPT);
+export function keepSteps(had: readonly TurnStep[], arrived: readonly TurnStep[]): TurnStep[] {
+  const all = [...had];
+  for (const step of arrived) {
+    if (step.kind === "text") addWords(all, step);
+    else all.push(step);
+  }
+  return all.slice(-STEPS_KEPT);
 }
 
-/** How a finished turn got to `reply`: its process without the words the reply already shows, its last PROCESS_SHOWN
- * steps; null when the turn took no step but the reply. `omitted` counts the transcript's steps before those. */
-export function processOf(steps: readonly Step[], reply: string): Process | null {
-  const all = fold([], steps);
-  const shown = [...all.entries()].filter(([, step]) => step.kind !== "text" || !showsStep(reply, step.text));
-  if (shown.length === 0) return null;
-  const last = shown.slice(-PROCESS_SHOWN);
-  const omitted = shown.length > PROCESS_SHOWN ? last[0]![0] : 0;
-  const omittedFailures = all.slice(0, omitted).filter((s) => s.kind === "tool" && s.failed).length;
-  return { steps: last.map(([, step]) => step), omitted, ...(omittedFailures && { omittedFailures }) };
+/** How a finished turn got to `reply`: its last PROCESS_SHOWN steps, with the words the reply already holds only pointed
+ * at; null when the turn took no step but the reply. `omitted` counts the transcript's steps before those. */
+export function processOf(steps: readonly TurnStep[], reply: string): Process | null {
+  const all = inReply(fold([], steps), reply);
+  if (all.every((step) => step.kind === "said") && all.length < 2) return null;
+  const last = all.slice(-PROCESS_SHOWN);
+  const before = all.slice(0, -PROCESS_SHOWN).filter((step) => !isMark(step));
+  const omittedFailures = before.filter((s) => s.kind === "tool" && s.failed).length;
+  return { steps: last, omitted: before.length, ...(omittedFailures && { omittedFailures }) };
+}
+
+/** `steps` with each text that `reply` holds turned into where it holds it. From the end, since the last words are the
+ * reply's own and may repeat an earlier step's. */
+function inReply(steps: readonly ProcessStep[], reply: string): ProcessStep[] {
+  let rest = reply;
+  return steps.toReversed().map((step) => {
+    const passage = step.kind === "text" ? passageIn(rest, step.text) : null;
+    if (!passage) return step;
+    rest = reply.slice(0, passage.from);
+    return { kind: "said" as const, ...passage };
+  }).reverse();
 }

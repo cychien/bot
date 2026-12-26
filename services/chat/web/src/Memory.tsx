@@ -8,7 +8,7 @@ import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { Field, Input, Textarea } from "./ui/field";
 import { Menu, MenuItem } from "./ui/menu";
-import { Group, List, Problem, ROW_PADDING } from "./ui/panel";
+import { Example, Group, List, Problem, ROW_PADDING } from "./ui/panel";
 
 type Entry = Extract<Item, { kind: "memory" }>;
 type Props = {
@@ -16,9 +16,10 @@ type Props = {
   offline: boolean;
   busy: boolean;
   apply: Apply;
+  onSay: ((words: string) => void) | undefined;
 };
 
-export function Memory({ info, offline, busy, apply }: Props) {
+export function Memory({ info, offline, busy, apply, onSay }: Props) {
   const id = useId();
   const [selected, setSelected] = useState<Entry | null>(null);
   const [draft, setDraft] = useState({ title: "", text: "", deleting: false });
@@ -54,7 +55,7 @@ export function Memory({ info, offline, busy, apply }: Props) {
   return (
     <Group title="Saved memories" compact>
       {entries.length === 0 ? (
-        <p className="m-0 text-13 leading-5 text-ink-2">Ask this bot to remember a preference. It’ll be available in new chats, even if you switch agents.</p>
+        <Example say="Remember that I like short answers." onSay={onSay} />
       ) : (
         <List>
           {entries.map((entry) => (

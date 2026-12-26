@@ -19,11 +19,11 @@ import {
   reach,
   resendOnHello,
 } from "../src/model";
-import { attachmentProblem, parseClientFrame, tabTitle, transcript } from "../src/clientwire";
+import { type Process, addWords, attachmentProblem, parseClientFrame, tabTitle, transcript, type TurnStep } from "../src/clientwire";
 import { TEXT_LIMIT, type Step, WORKTREES_LIMIT, cut, parseBoxFrame, parseDeskFrame } from "../src/wire";
 import { boxInput, commandTokens, handover, inlineSkills, skillInput, unattendedSkills } from "../src/skillCommands";
 import { commandHighlights, commandSummary, composerCommands, groupedSuggestions, suggest } from "../web/src/commands";
-import { activeLabel, activitySteps, activitySummary, parts, phrase, running } from "../web/src/toolGroups";
+import { activeLabel, activitySteps, activitySummary, parts, phrase, running, workSteps } from "../web/src/toolGroups";
 
 const TPE = "Asia/Taipei";
 const T0 = Date.UTC(2026, 11, 7, 1, 0);
@@ -206,21 +206,28 @@ describe("routing and delivery", () => {
     expect(processOf([step], "Other " + reply)?.steps).toEqual([step]);
   });
 
-  it("leaves out every answer the reply shows, and counts what it omits in the transcript", () => {
+  it("points at every answer the reply shows, and counts what it omits in the transcript", () => {
     const answer = "The checkout prices the cart, reserves stock and charges the card. ".repeat(12).trim();
     const long = "長".repeat(TEXT_LIMIT + 50);
     const reads = Array.from({ length: 101 }, (_, i) => ({ kind: "tool" as const, name: "Read", summary: `${i}.ts` }));
     const steps: Step[] = [{ kind: "text", text: "Reading." }, { kind: "text", text: answer }, { kind: "text", text: cut(long, TEXT_LIMIT) }, reads[0]!, { kind: "text", text: "Saved." }];
     const reply = `${answer}\n\n${long}\n\nSaved.`;
-    expect(processOf(steps, reply)!.steps.map((s) => (s.kind === "text" ? s.text : s.name))).toEqual(["Reading.", "Read"]);
-    expect(processOf(steps, "Reading.")!.steps).toHaveLength(4);
+    const from = answer.length + 2;
+    expect(processOf(steps, reply)!.steps).toEqual([
+      { kind: "text", text: "Reading." },
+      { kind: "said", from: 0, to: answer.length },
+      { kind: "said", from, to: from + long.length },
+      { kind: "tool", id: null, name: "Read", summary: "0.ts", failed: null },
+      { kind: "said", from: reply.length - "Saved.".length, to: reply.length },
+    ]);
+    expect(processOf(steps, "Reading.")!.steps[0]).toEqual({ kind: "said", from: 0, to: 8 });
     const many = [...steps.slice(0, 3), ...reads, { kind: "text" as const, text: "Saved." }];
     const process = processOf(many, reply)!;
-    expect([process.omitted, process.steps.length]).toEqual([4, 100]);
-    expect(activitySteps(process, transcript(many)).filter((s) => s.kind === "tool")).toHaveLength(101);
+    expect([process.omitted, process.steps.length]).toEqual([5, 100]);
+    expect(activitySteps(work(process, reply), transcript(many)).filter((s) => s.kind === "tool")).toHaveLength(101);
   });
 
-  it("folds each result into its tool call, and drops the closing words the reply shows", () => {
+  it("folds each result into its tool call, and points at the closing words the reply shows", () => {
     const steps: Step[] = [
       { kind: "text", text: "Checking the build." },
       { kind: "tool", id: "t1", name: "Bash", summary: "npm test", detail: "npm test" },
@@ -234,6 +241,7 @@ describe("routing and delivery", () => {
         { kind: "text", text: "Checking the build." },
         { kind: "tool", id: "t1", name: "Bash", summary: "npm test", failed: true },
         { kind: "tool", id: "t2", name: "Read", summary: "a.ts", failed: false },
+        { kind: "said", from: 0, to: 9 },
       ],
       omitted: 0,
     });
@@ -241,6 +249,30 @@ describe("routing and delivery", () => {
     expect(processOf([{ kind: "text", text: "ok" }], "ok")).toBeNull();
     const many = processOf(Array.from({ length: 130 }, (_, i) => ({ kind: "tool" as const, name: `T${i}`, summary: "" })), "done");
     expect([many!.omitted, many!.steps.length, many!.steps[0]]).toEqual([30, 100, { kind: "tool", id: null, name: "T30", summary: "", failed: null }]);
+  });
+});
+
+const work = (process: Process, reply: string) => ({ ...process, steps: workSteps(process.steps, reply) });
+
+describe("what came into the chat during a turn", () => {
+  const card = (id: number) => ({ kind: "message" as const, id, during: true as const });
+  const words = (text: string) => ({ kind: "text" as const, text });
+
+  it("comes after the words that were being written then, and before the next ones", () => {
+    const steps: TurnStep[] = [words("Before."), card(1), card(2)];
+    addWords(steps, words("Here it is:"));
+    expect(steps).toEqual([words("Before."), words("Here it is:"), { kind: "message", id: 1 }, { kind: "message", id: 2 }]);
+    addWords(steps, words("Done."));
+    expect(steps.at(-1)).toEqual(words("Done."));
+  });
+
+  it("stays in the process, and counts as no step", () => {
+    const file = { key: "files/a/r.html", name: "r.html", mime: "text/html", size: 9 };
+    const steps: TurnStep[] = [words("Here is the report."), { kind: "file", file }, { kind: "message", id: 7 }, words("Anything else?")];
+    expect(processOf(steps, "Anything else?")!.steps).toEqual([words("Here is the report."), { kind: "file", file }, { kind: "message", id: 7 }, { kind: "said", from: 0, to: 14 }]);
+    expect(workSteps(processOf(steps, "Anything else?")!.steps, "Anything else?")).toEqual([]);
+    const reads = Array.from({ length: 100 }, () => ({ kind: "tool" as const, name: "Read", summary: "a.ts" }));
+    expect(processOf([...steps, ...reads], "")!.omitted).toBe(2);
   });
 });
 
@@ -264,7 +296,7 @@ describe("a process as the client reads it", () => {
       ...Array.from({ length: 100 }, () => ({ kind: "tool" as const, name: "Read", summary: "source.ts" })),
       { kind: "text", text: "Finished." },
     ];
-    const process = processOf(steps, "Finished.")!;
+    const process = work(processOf(steps, "Finished.")!, "Finished.");
     expect(activitySummary(process)).toEqual({ label: "101 steps", failed: 1 });
     const all = activitySteps(process, transcript(steps));
     expect(all).toHaveLength(101);

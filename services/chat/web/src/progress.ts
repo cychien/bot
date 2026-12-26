@@ -1,9 +1,12 @@
 import type { BotView } from "../../src/clientwire";
 import { RUNNING_TABS } from "../../src/model";
 import { type Live, taken } from "./store";
+import { doing } from "./toolGroups";
 
 export interface Progress {
   status: string;
+  /** The status only says what three dots do, so it is for those who cannot see them. */
+  quiet?: true;
   /** Why nothing goes on, so nothing on screen moves either. */
   halted?: "paused" | "unreachable" | "reconnecting" | "busy" | "offline";
 }
@@ -28,10 +31,11 @@ export function progressOf(bot: BotView, { turn, steps }: Pick<Live, "turn" | "s
     if (lost || turn.stalled === "unreachable") return { status: "Reconnecting", halted: "reconnecting" };
     if (turn.stalled === "busy") return { status: "The model is busy, trying again", halted: "busy" };
   }
-  if (writing) return { status: "Writing" };
-  if (steps.length) return { status: "Working" };
+  if (writing) return { status: "Writing", quiet: true };
+  const activity = doing(steps);
+  if (activity) return { status: activity };
   if (turn.state === "queued" && running >= RUNNING_TABS) return { status: `Waiting for ${running} running sessions` };
-  return { status: "Thinking" };
+  return { status: "Thinking", quiet: true };
 }
 
 /** What keeps an offline bot from its work, or null. */

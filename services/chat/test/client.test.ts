@@ -302,6 +302,7 @@ describe("chatting with a bot", () => {
         { kind: "text", text: "Running the tests." },
         { kind: "tool", id: "tu1", name: "Bash", summary: "npm test", failed: true },
         { kind: "tool", id: "tu2", name: "Edit", summary: "hero.css", failed: false },
+        { kind: "said", from: 0, to: 24 },
       ],
       omitted: 0,
     });
@@ -1295,25 +1296,23 @@ describe("cards that need the owner's OK", () => {
   const TICKET = { kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dataforseo.search-volume", priceUsd: 0.09, detail: "2 keywords (a, b)", approveUrl: "https://gw/approve/t_1" } as const;
   const cards = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card);
 
-  const ASKED = "Needs your OK: dataforseo.search-volume · $0.09\n2 keywords (a, b)\nfrom brew-site. Decide it at https://gw/approve/t_1";
-  const notes = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "note").map((f) => f.message.text as string);
-
-  it("says a paid call waits in the asking bot's chat, with where to decide it and no card, and says how it was decided on every device", async () => {
+  it("shows a paid call that waits as a card in the asking bot's chat, with where to decide it, and says how it was decided on every device", async () => {
     await Box.connect();
     const phone = await device();
     const laptop = await signedInDevice("Mac Chrome");
     await desk(env).notice(TICKET);
-    await vi.waitFor(() => expect(notes(laptop.frames)).toContain(ASKED));
-    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "approval", summary: ASKED.split("\n")[0] }]);
-    expect(cards(laptop.frames)).toEqual([]);
+    const card = { id: "p:t_1", ability: "bucky", card: "approval", data: { title: "dataforseo.search-volume · $0.09", detail: "2 keywords (a, b)", machine: "brew-site", url: "https://gw/approve/t_1" }, state: "open", outcome: null };
+    await vi.waitFor(() => expect(cards(laptop.frames)).toEqual([card]));
+    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "approval" }]);
     expect((await call("/v1/client/cards/t_1/decide", { method: "POST", session: "cs_phone", body: JSON.stringify({ decision: "approve" }) })).status).toBe(404);
 
     await desk(env).notice({ kind: "decided", id: "t_1", status: "approved", session: null });
     expect((await inbox()).items).toEqual([]);
-    for (const d of [phone, laptop]) await vi.waitFor(() => expect(notes(d.frames).at(-1)).toBe(`${ASKED}\nApproved`));
+    const decided = { ...card, state: "closed", outcome: "Approved" };
+    for (const d of [phone, laptop]) await vi.waitFor(() => expect(cards(d.frames).at(-1)).toEqual(decided));
     await desk(env).notice(TICKET);
-    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { role: string; text: string }[] }>();
-    expect(history.messages.filter((m) => m.text.startsWith("Needs your OK")).map((m) => m.text)).toEqual([`${ASKED}\nApproved`]);
+    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { card: unknown }[] }>();
+    expect(history.messages.filter((m) => m.card).map((m) => m.card)).toEqual([decided]);
   });
 
   it("shows a held pull request as Coding's change-ready card in the bot whose box holds the repository, with its preview, and closes it when it merges", async () => {
@@ -1448,12 +1447,12 @@ describe("push", () => {
     await laptop.send({ t: "send", bot: "brew-site", clientId: "m1", text: "how much was it?" });
     await finishTurn(box, 1);
     await desk(env).notice(ticket);
-    const asked = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && String(f.message.text).startsWith("Needs your OK"));
+    const asked = (frames: Record<string, any>[]) => frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.card?.id === "p:t_1");
     await vi.waitFor(() => expect(asked(laptop.frames)).toHaveLength(2));
     await vi.waitFor(() => expect(world.pushes.filter((p) => p.endpoint === sub.endpoint)).toHaveLength(2));
-    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { id: number; role: string; text: string }[] }>();
-    expect(history.messages.filter((m) => m.text.startsWith("Needs your OK"))).toHaveLength(1);
-    expect(history.messages.at(-1)).toMatchObject({ role: "note", text: expect.stringContaining("Decide it at https://gw/approve/t_1") });
+    const history = await (await call("/v1/client/bots/brew-site/messages", { session: "cs_phone" })).json<{ messages: { id: number; role: string; card: { id: string } | null }[] }>();
+    expect(history.messages.filter((m) => m.card)).toHaveLength(1);
+    expect(history.messages.at(-1)).toMatchObject({ role: "card", card: { id: "p:t_1", state: "open" } });
   });
 
   it("pushes a card that needs the owner's OK and a parked pull request, but not one that merged", async () => {
@@ -1587,7 +1586,7 @@ describe("push", () => {
     const t = box.turns()[0]!;
     await box.durable({ t: "accepted", turn: t.turn });
     await box.durable({ t: "started", turn: t.turn, session: t.session.id, at: now() });
-    const ask = { t: "ask" as const, turn: t.turn, question: "Which market should I research?\nThe site sells in both.", context: "Taiwan has **3x** the searches.", options: ["Taiwan", "Japan"], multi: false };
+    const ask = { t: "ask" as const, turn: t.turn, question: "Which **market** should I research?\nThe site sells in both.", context: "Taiwan has **3x** the searches.", options: ["`Taiwan`", "Japan"], multi: false };
     const seq = await box.durable(ask);
     await box.send({ ...ask, seq });
     await box.durable({ t: "notify", turn: t.turn, text: "PR #12 is ready for your review." });
@@ -1602,7 +1601,7 @@ describe("push", () => {
     ]);
     const cards = () => phone.frames.filter((f) => f.t === "event" && f.kind === "message" && f.message.role === "card").map((f) => f.message.card);
     expect(cards()).toEqual([
-      { id: `q:${t.turn}:${seq}`, ability: "bucky", card: "question", data: { question: "Which market should I research?\nThe site sells in both.", context: "Taiwan has **3x** the searches.", options: ["Taiwan", "Japan"], multi: false }, state: "open", outcome: null },
+      { id: `q:${t.turn}:${seq}`, ability: "bucky", card: "question", data: { question: "Which **market** should I research?\nThe site sells in both.", context: "Taiwan has **3x** the searches.", options: ["Taiwan", "Japan"], multi: false }, state: "open", outcome: null },
     ]);
     expect(phone.frames.some((f) => f.t === "event" && f.kind === "message" && f.message.role === "note" && f.message.text === "PR #12 is ready for your review.")).toBe(true);
 

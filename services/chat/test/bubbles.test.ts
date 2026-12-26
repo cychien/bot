@@ -1,0 +1,97 @@
+// How the bot's words become messages, and what a turn looks like in the chat, each expected list written out by hand.
+import { describe, expect, it } from "vitest";
+import type { ProcessStep } from "../src/clientwire";
+import { messagesIn, messagesSoFar, settled } from "../web/src/bubbles";
+import { foldedBefore, isFolded, timeline } from "../web/src/timeline";
+
+const LONG = "The checkout prices the cart, reserves stock and charges the card. ".repeat(12).trim();
+
+describe("messages in a text", () => {
+  it("sends each short paragraph on its own, and no more than four", () => {
+    expect(messagesIn("")).toEqual([]);
+    expect(messagesIn("Done.")).toEqual(["Done."]);
+    expect(messagesIn("找到了。\n\n\n最便宜的是週三的班機。\n要我訂嗎？")).toEqual(["找到了。", "最便宜的是週三的班機。\n要我訂嗎？"]);
+    expect(messagesIn("a\n\nb\n\nc\n\nd\n\ne\n\nf")).toEqual(["a", "b", "c", "d\n\ne\n\nf"]);
+  });
+
+  it("keeps a list, a quote, a table and code with the words that introduce them", () => {
+    expect(messagesIn("Three left.\n\n- one\n- two\n\nWant them?")).toEqual(["Three left.\n\n- one\n- two", "Want them?"]);
+    expect(messagesIn("See it.\n\n1. one\n\n2. two\n\nOk?")).toEqual(["See it.\n\n1. one\n\n2. two", "Ok?"]);
+    expect(messagesIn("Run this.\n\n```sh\na\n\nb\n```\n\nThen tell me.")).toEqual(["Run this.\n\n```sh\na\n\nb\n```", "Then tell me."]);
+    expect(messagesIn("Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted\n\nOk?")).toEqual(["Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted", "Ok?"]);
+  });
+
+  it("keeps what is one piece whole: a draft after a colon, a text with headings, a long paragraph", () => {
+    expect(messagesIn("Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBest")).toEqual(["Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBest"]);
+    expect(messagesIn("I compared them.\n\n## Price\n\nA is cheaper.\n\n## Quality\n\nB is better.")).toEqual(["I compared them.", "## Price\n\nA is cheaper.\n\n## Quality\n\nB is better."]);
+    expect(messagesIn(`Short.\n\n${LONG}\n\nShort again.`)).toEqual(["Short.", `${LONG}\n\nShort again.`]);
+  });
+
+  it("only ever adds to the last message it showed, however the text grows", () => {
+    const text = `Found it.\n\nTwo ways:\n\n- fix the cart\n- drop it\n\n---\n\n\`\`\`ts\nconst a = 1;\n\nconst b = 2;\n\`\`\`\n\n1. or\n\nWhich one?\n\n## Why\n\n${LONG}\n\nOk?`;
+    for (const whole of [text, text.slice(text.indexOf("- fix")), text.replace("ways:", "ways.").replace("---\n\n", "")]) {
+      let shown: string[] = [];
+      for (let end = 1; end <= whole.length; end++) {
+        const now = messagesSoFar(whole.slice(0, end));
+        shown.forEach((message, i) => (i === shown.length - 1 ? expect(now[i]?.startsWith(message)).toBe(true) : expect(now[i]).toBe(message)));
+        shown = now;
+      }
+      messagesIn(whole).slice(0, shown.length).forEach((message, i) => expect(message.startsWith(shown[i]!)).toBe(true));
+    }
+  });
+
+  it("shows a message as it is written, and waits with a mark that may still belong to the one before", () => {
+    expect(messagesSoFar("Found")).toEqual(["Found"]);
+    expect(messagesSoFar("Found it.\n\nTwo")).toEqual(["Found it.", "Two"]);
+    expect(messagesSoFar("Found it.\n\n-")).toEqual(["Found it."]);
+    expect(messagesSoFar("Found it.\n\n1.")).toEqual(["Found it."]);
+    expect(messagesSoFar("Found it.\n\n- one")).toEqual(["Found it.\n\n- one"]);
+  });
+
+  it("draws bold, code and a link that are only begun as if they were finished", () => {
+    expect(settled("It grew **a lot")).toBe("It grew **a lot**");
+    expect(settled("It grew **a lot*")).toBe("It grew **a lot**");
+    expect(settled("It grew **")).toBe("It grew ");
+    expect(settled("Run `npm te")).toBe("Run `npm te`");
+    expect(settled("Run `")).toBe("Run ");
+    expect(settled("See [the pull")).toBe("See the pull");
+    expect(settled("See [the pull](https://exa")).toBe("See the pull");
+    expect(settled("**Done** with `a`, see [b](https://c.d).")).toBe("**Done** with `a`, see [b](https://c.d).");
+    expect(settled("```md\n**not bold")).toBe("```md\n**not bold");
+  });
+});
+
+describe("a turn in the chat", () => {
+  const tool: ProcessStep = { kind: "tool", id: "t", name: "Read", summary: "a.ts", failed: false };
+  const text = (words: string): ProcessStep => ({ kind: "text", text: words });
+  const file = { key: "files/a/r.html", name: "r.html", mime: "text/html", size: 9 };
+  const seen = (items: ReturnType<typeof timeline>) => items.map((item) => (item.kind === "words" ? item.text : item.kind === "file" ? item.file.name : item.id));
+
+  it("starts a new message at each tool call, with files and cards where they came", () => {
+    const steps = [text("Checking."), tool, text("Here is the report."), { kind: "file" as const, file }, { kind: "message" as const, id: 7 }, tool];
+    expect(seen(timeline(steps, { draft: "One more thing.\n\nIt" }))).toEqual(["Checking.", "Here is the report.", "r.html", 7, "One more thing.", "It"]);
+  });
+
+  it("keeps each message's key when the turn ends, so none is drawn anew", () => {
+    const reply = "Fixed.\n\nWant me to ship it?";
+    const live = timeline([text("Checking."), tool, text(reply)], {});
+    const saved = timeline([text("Checking."), tool, { kind: "said", from: 0, to: reply.length }], { reply });
+    expect(saved.map((item) => item.key)).toEqual(live.map((item) => item.key));
+    expect(seen(saved)).toEqual(["Checking.", "Fixed.", "Want me to ship it?"]);
+  });
+
+  it("shows every word of the reply, and a file no step mentions, for a turn saved before steps kept them", () => {
+    expect(seen(timeline([tool], { reply: "Done.", files: [file] }))).toEqual(["Done.", "r.html"]);
+    expect(seen(timeline([{ kind: "said", from: 6, to: 9 }], { reply: "One.\n\nTwo\n\nThree" }))).toEqual(["One.", "Two", "Three"]);
+    expect(seen(timeline([{ kind: "file", file }], { reply: "Here.", files: [file] }))).toEqual(["r.html", "Here."]);
+  });
+
+  it("folds away the early passing words of a long turn, and never an answer", () => {
+    const steps = [LONG, "one", "two", "three", "four", "five", "six", "seven"].flatMap((words) => [text(words), tool]);
+    const items = timeline(steps, {});
+    const { before, messages } = foldedBefore(items);
+    expect(messages).toBe(2);
+    expect(seen(items.filter((item) => !isFolded(item, before)))).toEqual([LONG, "three", "four", "five", "six", "seven"]);
+    expect(foldedBefore(timeline(steps.slice(2, 14), {}))).toEqual({ before: 0, messages: 0 });
+  });
+});

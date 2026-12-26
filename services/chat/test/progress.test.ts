@@ -6,6 +6,8 @@ import { progressOf } from "../web/src/progress";
 const bot = { id: "brew", name: "Brew", state: "ready", online: false, paused: false } as BotView;
 const step = { kind: "tool", id: "s1", name: "Read" } as unknown as TurnView["steps"][number];
 
+const THINKING = { status: "Thinking", quiet: true };
+
 function says(over: Partial<BotView>, state: TurnView["state"] = "queued", { running = 0, steps = false, writing = false, offline = false, lost = false, ...more }: { running?: number; steps?: boolean; writing?: boolean; offline?: boolean; lost?: boolean } & Pick<Partial<TurnView>, "stalled" | "stopping"> = {}) {
   const turn = { id: "c:1", bot: "brew", tab: "t", state, ...more, steps: [] } as TurnView;
   return progressOf({ ...bot, ...over }, { turn, steps: steps ? [step] : [] }, running, writing, { offline, lost });
@@ -13,10 +15,10 @@ function says(over: Partial<BotView>, state: TurnView["state"] = "queued", { run
 
 describe("an unfinished turn's row", () => {
   it("says what the bot does once it has the message, and only Thinking while it wakes", () => {
-    expect(says({})).toEqual({ status: "Thinking" });
-    expect(says({ online: true }, "started")).toEqual({ status: "Thinking" });
-    expect(says({ online: true }, "started", { steps: true })).toEqual({ status: "Working" });
-    expect(says({ online: true }, "started", { steps: true, writing: true })).toEqual({ status: "Writing" });
+    expect(says({})).toEqual(THINKING);
+    expect(says({ online: true }, "started")).toEqual(THINKING);
+    expect(says({ online: true }, "started", { steps: true })).toEqual({ status: "Looking through files" });
+    expect(says({ online: true }, "started", { steps: true, writing: true })).toEqual({ status: "Writing", quiet: true });
   });
 
   it("waits for a bot that cannot be reached, whatever it did last, until it is back", () => {
@@ -24,7 +26,7 @@ describe("an unfinished turn's row", () => {
     expect(says({ unreachable: true })).toEqual(halted);
     expect(says({ unreachable: true }, "queued", { running: 4 })).toEqual(halted);
     expect(says({ unreachable: true }, "started", { steps: true, writing: true })).toEqual(halted);
-    expect(says({ unreachable: true, online: true })).toEqual({ status: "Thinking" });
+    expect(says({ unreachable: true, online: true })).toEqual(THINKING);
   });
 
   it("says it reconnects while the bot has the turn and no way to its model or to here, whatever it did last", () => {
@@ -35,8 +37,8 @@ describe("an unfinished turn's row", () => {
     }
     expect(says({ online: true }, "started", { stalled: "busy", steps: true })).toEqual({ status: "The model is busy, trying again", halted: "busy" });
     expect(says({ unreachable: true }, "started", { lost: true, stalled: "unreachable" })).toEqual({ status: "Waiting for Brew", halted: "unreachable" });
-    expect(says({}, "queued", { lost: true })).toEqual({ status: "Thinking" });
-    expect(says({}, "sent", { lost: true })).toEqual({ status: "Thinking" });
+    expect(says({}, "queued", { lost: true })).toEqual(THINKING);
+    expect(says({}, "sent", { lost: true })).toEqual(THINKING);
   });
 
   it("tells a device without a network that the work goes on without it, if any does", () => {
@@ -54,7 +56,7 @@ describe("an unfinished turn's row", () => {
     const paused = { status: "Out of compute hours", halted: "paused" };
     expect(says({ paused: true })).toEqual(paused);
     expect(says({ paused: true, unreachable: true }, "started", { steps: true, writing: true })).toEqual(paused);
-    expect(says({ paused: true, online: true }, "started", { steps: true })).toEqual({ status: "Working" });
+    expect(says({ paused: true, online: true }, "started", { steps: true })).toEqual({ status: "Looking through files" });
     expect(says({ queued: true })).toEqual({ status: "Waiting for a free computer" });
     expect(says({ waiting: 3 }, "started", { steps: true })).toEqual({ status: "Waiting for 3 other bots" });
     expect(says({ online: true }, "queued", { running: 4 })).toEqual({ status: "Waiting for 4 running sessions" });

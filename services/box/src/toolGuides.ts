@@ -70,7 +70,7 @@ const definitions: readonly { name: BuckyTool; description: string; inputSchema:
   {
     name: "list_settings",
     description:
-      "List this bot's profile, memories, skills, connectors (including unconnected apps, status, Bucky setupUrl, usage and operations), triggers and routines (kind automation, with next run), and installed abilities. Check all kinds before changing a task. Pass focus alone for details of one kind and summaries of the rest. Use summary:true for a directory only. Use the item's version as ifVersion when editing or removing it. dependsOn lists prerequisites and dependents lists direct consumers, including paused items. Follow each by kind and key to trace the workflow. Pass kind to list one kind, and key for skill files or the active ability's card schemas and connector requirements.",
+      "List this bot's profile, memories, skills, connectors (including unconnected apps, status, usage and operations), triggers and routines (kind automation, with next run), and installed abilities. Check all kinds before changing a task. Pass focus alone for details of one kind and summaries of the rest. Use summary:true for a directory only. Use the item's version as ifVersion when editing or removing it. dependsOn lists prerequisites and dependents lists direct consumers, including paused items. Follow each by kind and key to trace the workflow. Pass kind to list one kind, and key for skill files or the active ability's card schemas and connector requirements.",
     inputSchema: {
       type: "object",
       properties: {
@@ -107,9 +107,9 @@ const definitions: readonly { name: BuckyTool; description: string; inputSchema:
   },
   {
     name: "request_connector",
-    description: `Use only for missing private access. Check list_settings kind connector first. Prefer built-ins. For slack, github or google use the provider as id and share setupUrl. Meta Ads operations: accounts, campaigns, insights. Stripe: balance.
+    description: `Use only for missing private access. Check list_settings kind connector first. Prefer built-ins. For slack, github or google use the provider as id. Meta Ads operations: accounts, campaigns, insights. Stripe: balance.
 For other HTTPS JSON APIs check official docs. For a new connection give provider api, id, reason and definition {host:"api.example.com",auth:"bearer"}. Omit operations. Auth can be bearer, x-api-key, basic (username and password), or headers with fields [{key:"api-key",header:"X-API-Key"},{key:"api-secret",header:"X-API-Secret"}]. Use Authorization for Bearer, Basic for a username/password pair, or credential headers ending in -Key, -Secret, -Token or -Id. Never include values.
-Reuse existing access for new paths. For additional credentials on the same account and host, keep id and request only the missing named fields using auth headers. Never repurpose a saved key name for another header. A different host needs a new id. For distinct accounts or environments on the same host use a new id and separate:true. Ask if ambiguous. When a service refuses the saved key, use the same id and replace:true to ask for a new one. Share the returned private setup URL and end your turn. You carry on by yourself once the owner connects an API. Never ask for credentials in chat.`,
+Reuse existing access for new paths. For additional credentials on the same account and host, keep id and request only the missing named fields using auth headers. Never repurpose a saved key name for another header. A different host needs a new id. For distinct accounts or environments on the same host use a new id and separate:true. Ask if ambiguous. When a service refuses the saved key, use the same id and replace:true to ask for a new one. The owner gets a card in this chat with your reason, so make it say what you will do with the access. End your turn after it. You carry on by yourself once they connect. Never ask for credentials in chat.`,
     inputSchema: {
       type: "object", additionalProperties: false, required: ["id", "provider", "reason"],
       properties: {

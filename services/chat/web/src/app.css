@@ -21,7 +21,7 @@
   background-color: rgb(255 255 255 / 0.78);
   -webkit-backdrop-filter: blur(20px) saturate(1.8);
   backdrop-filter: blur(20px) saturate(1.8);
-  box-shadow: 0 0 0 0.5px rgb(28 25 23 / 0.08), 0 4px 16px rgb(28 25 23 / 0.08);
+  box-shadow: 0 0 0 0.5px rgb(28 28 28 / 0.08), 0 4px 16px rgb(28 28 28 / 0.08);
 }
 
 @property --drawer-swipe-progress { syntax: "<number>"; inherits: false; initial-value: 0; }
@@ -31,6 +31,8 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.65, 0.05, 0.36, 1);
   --ease-sheet: cubic-bezier(0.32, 0.72, 0, 1);
+  /* How Telegram moves a conversation when a message comes. */
+  --ease-message: cubic-bezier(0.2, 0.01, 0.28, 0.91);
   /* The spring that an iPhone's keyboard moves on, over 400 ms. */
   --ease-keyboard: linear(0, 0.09 5%, 0.264 10%, 0.442 15%, 0.594 20%, 0.713 25%, 0.801 30%, 0.908 40%, 0.96 50%, 0.983 60%, 0.997 80%, 1);
   --default-transition-timing-function: var(--ease-out);
@@ -47,14 +49,18 @@
   --color-white: #ffffff;
   --color-black: #000000;
 
-  --color-ink: #1d1d1f;
-  --color-ink-2: #58585c;
-  --color-ink-3: #737377;
-  --color-line: #ececef;
-  --color-line-2: #dedee1;
-  --color-subtle: #f5f5f6;
-  --color-canvas: #f8f8f9;
-  --color-surface: #fbfbfb;
+  --color-ink: #1c1c1c;
+  --color-ink-2: #525252;
+  --color-ink-3: #6d6d6d;
+  --color-line: #e8e8e8;
+  --color-line-2: #dbdbdb;
+  --color-subtle: #f3f3f3;
+  --color-canvas: #f9f9f9;
+  --color-surface: #f4f4f4;
+  --color-edge: #e4e4e4;
+  /* These two go over any ground. */
+  --color-hover: rgb(28 28 28 / 0.05);
+  --color-chosen: rgb(28 28 28 / 0.075);
 
   --color-attn: #d10f4f;
   --color-hat: #f4c539;
@@ -62,16 +68,28 @@
   --color-wash: #fdf6e3;
   --color-wash-ink: #5c3d00;
 
+  /* What a bot says, and the tile behind a card's icon. */
+  --color-bubble: #f1f1f1;
+
+  --color-file-blue: #1d5fd1;
+  --color-file-blue-soft: #e5eefd;
+  --color-file-green: #157347;
+  --color-file-green-soft: #e0f3e8;
+  --color-file-red: #c4313a;
+  --color-file-red-soft: #fde8e9;
+  --color-file-orange: #b4540c;
+  --color-file-orange-soft: #fdecdf;
+  --color-file-purple: #6536c9;
+  --color-file-purple-soft: #eee7fd;
+
   --color-command-ink: #166bd1;
   --color-ability-soft: #f0e8ff;
   --color-ability-ink: #783bcc;
 
   --color-ok: #16a34a;
-  --color-ok-soft: #dcfce7;
   --color-ok-ink: #15803d;
-  --color-ok-strong: #195443;
-  --color-connected-soft: #e9f0eb;
-  --color-connected-ink: #365d49;
+  --color-good-soft: #e9f0eb;
+  --color-good-ink: #365d49;
   --color-bad: #dc2626;
   --color-bad-hover: #b91c1c;
   --color-bad-soft: #fef2f2;
@@ -113,14 +131,18 @@
   --radius-dialog: 18px;
 
   --shadow-field: inset 0 0 0 1px var(--color-line);
-  --shadow-focus: inset 0 0 0 1px var(--color-ink), 0 0 0 3px rgb(28 25 23 / 0.06);
-  --shadow-button: inset 0 0 0 1px var(--color-line), 0 1px 1px rgb(28 25 23 / 0.03);
-  --shadow-button-hover: inset 0 0 0 1px var(--color-line-2), 0 1px 1px rgb(28 25 23 / 0.03);
-  --shadow-google: inset 0 0 0 1px var(--color-line-2), 0 1px 2px rgb(28 25 23 / 0.05);
+  --shadow-focus: inset 0 0 0 1px rgb(28 28 28 / 0.6), 0 0 0 3px rgb(28 28 28 / 0.08);
+  --shadow-button: inset 0 0 0 1px rgb(28 28 28 / 0.1), 0 1px 2px rgb(28 28 28 / 0.05);
+  --shadow-ink: inset 0 1px 0 rgb(255 255 255 / 0.12), 0 1px 2px rgb(28 28 28 / 0.2);
+  --shadow-google: inset 0 0 0 1px var(--color-line-2), 0 1px 2px rgb(28 28 28 / 0.05);
   --shadow-tile: inset 0 0 0 1px var(--color-line);
-  --shadow-sheet: 0 0 0 1px rgb(28 25 23 / 0.05), 0 1px 2px rgb(28 25 23 / 0.04), 0 6px 20px rgb(28 25 23 / 0.06);
-  --shadow-pop: 0 0 0 1px var(--color-line), 0 12px 32px rgb(28 25 23 / 0.12);
-  --shadow-dialog: 0 0 0 1px rgb(28 25 23 / 0.06), 0 24px 64px rgb(28 25 23 / 0.18);
+  --shadow-chosen: 0 0 0 1px rgb(28 28 28 / 0.06), 0 1px 2px rgb(28 28 28 / 0.06);
+  --shadow-hairline: inset 0 0 0 1px rgb(28 28 28 / 0.09);
+  --shadow-card: 0 0 0 1px rgb(28 28 28 / 0.09);
+  --shadow-composer: inset 0 0 0 1px rgb(28 28 28 / 0.11), 0 1px 2px rgb(28 28 28 / 0.04), 0 6px 18px -6px rgb(28 28 28 / 0.1);
+  --shadow-composer-focus: inset 0 0 0 1px rgb(28 28 28 / 0.2), 0 1px 2px rgb(28 28 28 / 0.04), 0 6px 18px -6px rgb(28 28 28 / 0.1);
+  --shadow-pop: 0 0 0 1px var(--color-line), 0 12px 32px rgb(28 28 28 / 0.12);
+  --shadow-dialog: 0 0 0 1px rgb(28 28 28 / 0.06), 0 24px 64px rgb(28 28 28 / 0.18);
 }
 
 @layer base {
@@ -179,7 +201,8 @@
   }
 
   /* What scrolls under the top bar fades out before it reaches the clock. */
-  .page-bar::before { content: ""; position: absolute; inset: 0 0 -14px; z-index: -1; pointer-events: none; background: linear-gradient(white 58%, rgb(255 255 255 / 0)); }
+  .page-bar::before { content: ""; position: absolute; inset: 0 0 -14px; z-index: -1; pointer-events: none; background: linear-gradient(white 58%, rgb(255 255 255 / 0)); opacity: 0; transition: opacity 200ms; }
+  .page-bar[data-small]::before { opacity: 1; }
   /* The tab bar goes under the keyboard, wherever that leaves the foot of the page. */
   .tab-bar { transition: translate 400ms var(--ease-keyboard); }
   [data-keyboard] .tab-bar { translate: 0 calc(300% + var(--keyboard)); }
@@ -192,13 +215,13 @@
   .sheet[data-ending-style] { transition-duration: calc(var(--drawer-swipe-strength, 1) * 320ms); }
   .sheet::after { content: ""; position: absolute; inset: 100% 0 auto; height: 50vh; background: white; }
   /* One under another sheet is dimmed, a little less than the page beneath both. */
-  .sheet::before { content: ""; position: absolute; inset: 0; z-index: 1000; border-radius: inherit; pointer-events: none; background: rgb(28 25 23 / 0.16); opacity: 0; transition: opacity 420ms var(--ease-sheet); }
+  .sheet::before { content: ""; position: absolute; inset: 0; z-index: 1000; border-radius: inherit; pointer-events: none; background: rgb(28 28 28 / 0.16); opacity: 0; transition: opacity 420ms var(--ease-sheet); }
   .sheet[data-nested-drawer-open]::before { opacity: 1; }
-  .sheet-backdrop { background: rgb(28 25 23 / 0.3); opacity: calc(1 - var(--drawer-swipe-progress)); transition: opacity 420ms var(--ease-sheet); }
+  .sheet-backdrop { background: rgb(28 28 28 / 0.3); opacity: calc(1 - var(--drawer-swipe-progress)); transition: opacity 420ms var(--ease-sheet); }
   .sheet-backdrop:is([data-starting-style], [data-ending-style]) { opacity: 0; }
   /* Safari paints the area behind the clock in the body's colour, so that dims along with the page. It would take a fixed backdrop's instead. */
   body { transition: background-color 420ms var(--ease-sheet); }
-  body:has(.sheet-backdrop:not([data-starting-style], [data-ending-style])) { background-color: color-mix(in srgb, rgb(28 25 23) calc(30% * (1 - var(--drawer-swipe-progress))), white); }
+  body:has(.sheet-backdrop:not([data-starting-style], [data-ending-style])) { background-color: color-mix(in srgb, rgb(28 28 28) calc(30% * (1 - var(--drawer-swipe-progress))), white); }
   :is(.sheet, .sheet-backdrop)[data-swiping], body:has(.sheet-backdrop[data-swiping]) { transition-duration: 0ms; }
 }
 

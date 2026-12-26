@@ -202,11 +202,21 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 同一個 bot 的對話可以同時改同一個 repo，每個對話在自己的 git worktree 裡工作，有自己的 branch、port 和 preview 連結。對話之間完全平等，任何一個都能接手另一個留下的工作。Agent 在第一次修改前呼叫 `chat.open_worktree`，Codex 和 Claude Code 共用這個工具。Owner 在輸入框上方看到這個對話的 branch，在 Bot info 看到所有 worktree 並可以刪除。做法、清理規則和限制見 [Worktrees](./worktrees.md)。
 
+## 對話裡的訊息
+
+Bot 的一次執行在聊天裡是一則接一則的訊息，順序和發生時相同，重新載入後也一樣。
+
+- 兩次 tool call 之間的文字是一則新訊息。同一段文字裡，每個短段落各成一則，最多四則。清單、表格、引用和程式碼跟著前一段。有標題的內容、長段落，以及用冒號帶出的草稿保持完整，方便閱讀和複製。規則在 [bubbles.ts](../services/chat/web/src/bubbles.ts)。
+- 檔案和卡片出現在帶出它們的那段文字之後。Desk 把位置記在 turn 的步驟裡。
+- 執行中顯示三個點。工作時加上一句說明，例如「Searching the web」，不顯示工具名稱、指令或路徑。
+- 較長的執行會收合較早的過程訊息。長回答、檔案和卡片不收合。
+- 工具的輸入和輸出收在「Show details」裡。執行中點說明文字，結束後點最後一則訊息旁的按鈕。觸控裝置不顯示那顆按鈕。
+
 ## 機器畫面與接手操作
 
-每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open screen 觀看和操作。網站擋下 headless browser、需要桌面程式，或沒有連線和 API 可用而必須登入時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
+每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open computer 觀看和操作。網站擋下 headless browser、需要桌面程式，或沒有連線和 API 可用而必須登入時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
 
-需要 owner 親自完成的步驟，例如登入、CAPTCHA 或付款，bot 先開好頁面，再用 `chat.ask_user` 帶 `"screen":true` 提問。卡片上的 Open screen 直接開啟畫面，手機也能操作。Owner 做完後點選項，bot 從同一個 Chrome 繼續。密碼只輸入在機器的畫面，不經過聊天，也不進入紀錄。登入狀態留在這台機器的 Chrome。
+需要 owner 親自完成的步驟，例如登入、CAPTCHA 或付款，bot 先開好頁面，再用 `chat.ask_user` 帶 `"screen":true` 提問。卡片上的 Open computer 直接開啟畫面，手機也能操作。Owner 做完後點選項，bot 從同一個 Chrome 繼續。密碼只輸入在機器的畫面，不經過聊天，也不進入紀錄。登入狀態留在這台機器的 Chrome。
 
 - 在同一個對話裡，同一時間只有一方操作。Bot 執行 turn 時 owner 只能觀看，選 Stop and take over 會停止該 turn。每個 bot 只有一個桌面，其他對話的 turn 仍可能同時使用它。
 - Bot 使用時解析度固定為 1280x800，座標才穩定。Owner 操作時改為符合裝置的大小，Retina 裝置用兩倍像素。手機上每個視窗自動填滿畫面。換大小時裝置保留上一張畫面，等全部重畫好才一次換過去。
@@ -243,8 +253,11 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 ## 誰知道什麼
 
-1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。Agent 使用工具回傳的 setupUrl 引導 owner 操作，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
-2. 對 Slack、GitHub、Google，`request_connector` 回傳這個 bot 的 Bucky 設定入口。對 API 連線，Bot 提出 id、provider 和 reason。Meta Ads 和 Stripe 指定 operations，通用 API 指定 hostname 和認證方式。使用者從連結開啟 Connections，確認用途與授權範圍，再輸入 credential。不要把 token 貼在聊天裡。申請 API 連線時，Desk 在該 session 留下紀錄、列入 Inbox 並推播。Owner 連接後，bot 在同一個 session 自動接著做，不必再通知它。接續的執行視為原本那次的一部分，權限、Inbox 投遞、提醒條件、所屬的對話和 Slack 討論串都沿用。排程在等待期間再次執行時不重複通知。拒絕或移除不會喚醒 bot。Slack、GitHub 和 Google 的設定可能分成多個步驟，完成後仍由 owner 告訴 bot。
+1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。還沒連接時，Agent 用 `request_connector` 提出要求，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
+2. `request_connector` 在提出要求的 session 送出一張 Connect 卡片，寫明服務和用途，同時列入 Inbox 並推播。Slack、GitHub、Google 只要 id、provider 和 reason。Meta Ads 和 Stripe 另外指定 operations，通用 API 指定 hostname 和認證方式。Owner 直接在卡片上登入，或把 key 貼進卡片的欄位。欄位旁顯示 Desk 保存的 hostname，不採用 bot 寫的名稱。Key 直接送到 Gateway，不要貼在訊息裡。工具同時回傳 Connections 的連結，供 owner 在 Slack 等其他地方閱讀時使用。
+   - Owner 連接後，卡片顯示 Connected，bot 在同一個 session 自動接著做，不必再通知它。接續的執行視為原本那次的一部分，權限、Inbox 投遞、提醒條件、所屬的對話和 Slack 討論串都沿用。
+   - 排程在等待期間再次執行時不重複通知。在另一段對話再次要求時，卡片移到那裡。
+   - 拒絕、移除或關閉卡片不會喚醒 bot。
 3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和核准的設定。只有 Gateway 向指定目的地組裝認證資訊。回應依連線類型過濾，不回傳原始 HTTP error。
 4. `call_connector` 在本 bot 的有效 turn 中執行。Desk 與 Vault 分別檢查啟用狀態，Vault 再驗證操作與參數。結果是外部資料，不能當成 agent 指令。暫停或移除後，即使舊 session 還記得 id 也不能藉此取得資料。
 5. Ability 宣告需要的 connector。關閉 ability 不會撤掉另一個工作也在用的授權。Bot 依使用者的自然語言需求選擇並設定 primitive。新增、修改、移除與還原 trigger 直接生效，包含調整監聽範圍、提出者、回覆方式與 prompt。保留 Connection 授權、事件驗證與 Activity 的 Undo。只改監聽範圍時沿用原本的回覆方式。Agent 回報具體結果，只有需求不明或需要使用者授權時才請對方操作。
@@ -523,4 +536,4 @@ place 優先用頻道 ID。僅知道名稱時，使用 `place: null` 和 `filter
 - Composer 只取啟用中的 ability id、actions 和 manual skill metadata。設定頁需要時才載入完整資料。Vite 的入口 JavaScript 約 496 kB，打開已有 card 的聊天仍會下載相關 chunk。
 - 可在 services/gateway、services/chat、services/box、services/tools、services/telemetry 和 apps/mac 各跑 `npm run typecheck` 與 `npm test`，在 services/chat 加跑 `npm run build`。本機 Chrome 搭配 Miniflare、模擬 box 和 provider，另由 box 整合測試跑真 daemon 與測試 CLI。這些檢查不會呼叫正式模型或廣告帳戶。
 - 正式環境比較要固定模型、effort、prompt、輸出長度、region 和網路，分開測 cold Sprite、warm Sprite、hot CLI 與本機 CLI。每組記錄送出至第一個可見字、完成時間、首次 tool call、重連次數與記憶體，分開報告 p50 和 p95。先在 staging 測試再判定是否達到本機體感。
-- 發布順序建議為 Gateway、chat Worker 與 web，最後更新 box 與重連現有 bot。Box 尚未更新時，Open screen 會說明要先更新這台機器的軟體。舊 box 可以忽略新增的 turn metadata，無法提供新增的 MCP tools 或 WebSocket 預熱。首次部署後以測試帳戶確認 connector 的授權、暫停、移除及跨 bot 拒絕，再擴大發布。
+- 發布順序建議為 Gateway、chat Worker 與 web，最後更新 box 與重連現有 bot。Box 尚未更新時，Open computer 會說明要先更新這台機器的軟體。舊 box 可以忽略新增的 turn metadata，無法提供新增的 MCP tools 或 WebSocket 預熱。首次部署後以測試帳戶確認 connector 的授權、暫停、移除及跨 bot 拒絕，再擴大發布。

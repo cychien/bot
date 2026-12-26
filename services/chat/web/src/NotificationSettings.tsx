@@ -42,7 +42,7 @@ export function Notifications({ device, offline }: { device: ReturnType<typeof u
 
   const names = [...new Set(settings?.devices.map(({ name }) => name))];
   return (
-    <Group title="Notifications" action={status === "on" && <Pill tone="connected">On for this device</Pill>}>
+    <Group title="Notifications" action={status === "on" && <Pill tone="good">On for this device</Pill>}>
       {(problem ?? device.problem) && <Problem>{problem ?? device.problem}</Problem>}
       <List>
         {KINDS.map(({ kind, title, detail }) => (

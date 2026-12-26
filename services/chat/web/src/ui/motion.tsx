@@ -3,9 +3,8 @@ import { cx } from "./cx";
 
 export const CLOSE_MS = 150;
 const SWAP_MS = 200;
-const ENTER_MS = 240;
 
-type Curve = "out" | "in-out" | "sheet";
+type Curve = "out" | "in-out" | "sheet" | "message";
 
 /** Plays `frames` on one of app.css's curves; nothing moves for a person who asked for less motion. */
 export function move(el: Element, frames: Keyframe[], duration: number, { curve = "out", ...options }: KeyframeAnimationOptions & { curve?: Curve } = {}): Animation | undefined {
@@ -147,15 +146,54 @@ export function Swap({ text, children = text, roll = false, className, textClass
   );
 }
 
-/** Opens room for a row that has just joined a conversation; a sent message also rises from the composer. */
-export function useEntrance<T extends HTMLElement>(entering: boolean, rise = false) {
+const LONGEST_STEP_MS = 34;
+
+/** Plays `motion` by the frames that are drawn: a page that is busy for a moment makes it longer, not jump. */
+function playDrawnFrames(motion: Animation, duration: number): void {
+  motion.pause();
+  let last: number | undefined;
+  const step = (now: number) => {
+    if (motion.playState !== "paused") return;
+    const at = Number(motion.currentTime) + (last === undefined ? 0 : Math.min(now - last, LONGEST_STEP_MS));
+    last = now;
+    if (at >= duration) return motion.finish();
+    motion.currentTime = at;
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+const JOIN_MS = 250;
+const RISE_PX = 14;
+
+/** Lets a row join a conversation: what is before it glides up to make room while it rises into its place. With
+ * `corner`, it also grows a little out of that corner, as a message does. */
+export function join(el: HTMLElement, corner?: string): Animation | undefined {
+  const room = el.offsetHeight + (parseFloat(getComputedStyle(el.parentElement!).rowGap) || 0) + parseFloat(getComputedStyle(el).marginBottom);
+  const [from, to] = corner ? [{ scale: 0.96, transformOrigin: corner }, { scale: 1, transformOrigin: corner }] : [{}, {}];
+  const motion = move(el, [{ marginTop: `${-room}px`, translate: `0 ${el.offsetHeight + RISE_PX}px`, opacity: 0, ...from }, { translate: "0 0", opacity: 1, ...to }], JOIN_MS, { curve: "message" });
+  if (motion) playDrawnFrames(motion, JOIN_MS);
+  return motion;
+}
+
+/** Shrinks a box that was `before` high as smoothly as a row joins, since sending a message does both at once. */
+export function shrink(el: HTMLElement, before: number): Animation | undefined {
+  const motion = move(el, [{ height: `${before}px` }, { height: `${el.offsetHeight}px` }], JOIN_MS, { curve: "message" });
+  if (motion) playDrawnFrames(motion, JOIN_MS);
+  return motion;
+}
+
+export function useJoining<T extends HTMLElement>(joining: boolean, corner?: string) {
   const row = useRef<T>(null);
   useLayoutEffect(() => {
-    const el = row.current;
-    if (!entering || !el) return;
-    const gap = parseFloat(getComputedStyle(el.parentElement!).rowGap) || 0;
-    const [from, to] = rise ? [{ translate: "0 28px", scale: 0.97, transformOrigin: "100% 100%" }, { translate: "0 0", scale: 1, transformOrigin: "100% 100%" }] : [{}, {}];
-    move(el, [{ height: "0px", marginTop: `${-gap}px`, opacity: 0, ...from }, { height: `${el.offsetHeight}px`, opacity: 1, ...to }], ENTER_MS);
+    if (!joining || !row.current) return;
+    const motion = join(row.current, corner);
+    return () => motion?.cancel();
   }, []);
   return row;
+}
+
+/** A row of a conversation that glides in when it comes while the conversation is on screen. */
+export function Joining({ joining, className, children }: { readonly joining: boolean; readonly className?: string; readonly children: ReactNode }) {
+  return <div ref={useJoining<HTMLDivElement>(joining)} className={className}>{children}</div>;
 }

@@ -160,9 +160,9 @@ describe("the bot's own settings", () => {
     expect(JSON.parse(reply.text)[0]).toMatchObject({ key: "slack", body: { enabled: true, events: ["slack.mention", "slack.message"] } });
     const other = await bucky({ id: "other", tool: "list_settings", args: { kind: "connector" } }, "bot-seo");
     expect(other.text).not.toContain("Slack Work");
-    expect(JSON.parse(other.text).slice(0, 3)).toMatchObject(["slack", "github", "google"].map((key) => ({
-      key, body: { enabled: false, status: "not_connected", setupUrl: "https://app.example.com/bots/seo/info?section=connections&" + key },
-    })));
+    const apps = JSON.parse(other.text).slice(0, 3);
+    expect(apps).toMatchObject(["slack", "github", "google"].map((key) => ({ key, body: { enabled: false, status: "not_connected", use: "request_connector" } })));
+    expect(apps.some((app: { body: object }) => "setupUrl" in app.body)).toBe(false);
   });
 
   it("reports the current bot's GitHub grants on demand and sees a saved access change in the same turn", async () => {
@@ -433,6 +433,7 @@ describe("a connection the bot asked for", () => {
     await box.durable({ t: "started", turn, session: session.id, at: now() });
     return turn;
   };
+  const requests = async (tab: string) => (await rows("SELECT card FROM chat_messages WHERE tab = ? AND role = 'card' ORDER BY id", tab)).map((r) => JSON.parse(String(r.card)));
   const notes = async (tab: string) => (await rows("SELECT text FROM chat_messages WHERE tab = ? AND role = 'note' ORDER BY id", tab)).map((r) => String(r.text));
 
   it("reaches the phone once, and the bot carries on by itself when the owner connects it", async () => {
@@ -445,10 +446,11 @@ describe("a connection the bot asked for", () => {
     expect(answer.text).toContain("https://app.example.com/bots/brew-site/info?section=connections&review=todoist");
     expect(answer.text).toContain("carry on by yourself");
     expect(await request()).toEqual(answer);
-    expect(await notes(tab)).toEqual([expect.stringContaining(`Review ${HOST}`)]);
+    const card = { id: expect.stringMatching(/^c:/), ability: "bucky", card: "connect", data: { id: "todoist", title: `Connect ${HOST}`, reason: "Read your tasks." } };
+    expect(await requests(tab)).toEqual([{ ...card, state: "open", outcome: null }]);
     await finish(box);
     await vi.waitFor(() => expect(world.pushes.length).toBeGreaterThan(0));
-    expect(await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body))).toEqual([expect.stringContaining(`Review ${HOST}`)]);
+    expect(await Promise.all(world.pushes.map(async (p) => JSON.parse(await read(p.body)).body))).toEqual([expect.stringContaining(`Connect ${HOST}`)]);
 
     await connect();
     expect(box.turns()).toHaveLength(2);
@@ -456,11 +458,40 @@ describe("a connection the bot asked for", () => {
     expect(next.session.id).toBe(session);
     expect(next.text).toContain(`The owner connected ${HOST}`);
     expect(next.text).toContain('"todoist"');
-    expect((await notes(tab)).at(-1)).toBe(`Connected to ${HOST}.`);
+    expect(await requests(tab)).toEqual([{ ...card, state: "closed", outcome: "Connected" }]);
+    expect(await notes(tab)).toEqual([]);
     expect((await inbox()).items).toEqual([]);
 
     await connect("todoist-key-2");
     expect(box.turns()).toHaveLength(2);
+  });
+
+  it("carries on by itself once the owner connected a built-in app, without a note beside the card", async () => {
+    const { box, tab } = await asked("Watch the feedback channel.");
+    expect((await bucky({ id: "ask", tool: "request_connector", args: { id: "slack", provider: "slack", reason: "Read #feedback." } })).ok).toBe(true);
+    expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "connection", summary: "Connect Slack" }]);
+    await finish(box);
+    await desk(env).connectionChanged("brew-site", { id: "slack", provider: "slack", label: "Garden Co" }, "slack");
+    await tick(0);
+    expect(await requests(tab)).toMatchObject([{ data: { id: "slack" }, state: "closed", outcome: "Connected" }]);
+    expect(await notes(tab)).toEqual([]);
+    expect(box.turns().at(-1)!.text).toContain("The owner connected Garden Co");
+    expect((await inbox("?filter=actions")).items).toEqual([]);
+  });
+
+  it("leaves the request behind once the owner closes its card, and wakes nothing", async () => {
+    const { box, tab } = await asked("Watch the feedback channel.");
+    await bucky({ id: "ask", tool: "request_connector", args: { id: "slack", provider: "slack", reason: "Read #feedback." } });
+    await finish(box);
+    const [card] = await requests(tab);
+    const closed = await call(`/v1/client/cards/${encodeURIComponent(card.id)}`, { session: "cs_phone", method: "POST", body: JSON.stringify({ action: "bucky.resolve", params: { resolve: "dismissed" } }) });
+    expect(closed.status).toBe(200);
+    expect(await requests(tab)).toMatchObject([{ state: "closed", outcome: "Dismissed" }]);
+    expect((await inbox("?filter=actions")).items).toEqual([]);
+    await desk(env).connectionChanged("brew-site", { id: "slack", provider: "slack", label: "Garden Co" }, "slack");
+    await tick(0);
+    expect(box.turns()).toHaveLength(1);
+    expect((await notes(tab)).at(-1)).toMatch(/^Connected to Garden Co\./);
   });
 
   it("waits for the turn that asked to end before the bot carries on", async () => {
@@ -474,9 +505,10 @@ describe("a connection the bot asked for", () => {
   });
 
   it("does not carry on when the owner declines", async () => {
-    const { box, phone } = await asked("What is on my Todoist?");
+    const { box, phone, tab } = await asked("What is on my Todoist?");
     await request();
     await edit({ op: "remove" });
+    expect(await requests(tab)).toMatchObject([{ state: "closed", outcome: "Declined" }]);
     await watched(phone, () => finish(box));
     expect((await inbox()).items).toEqual([]);
     expect(box.turns()).toHaveLength(1);
@@ -1063,12 +1095,16 @@ describe("a rule the bot makes that others set off", () => {
 });
 
 describe("portable bot primitives", () => {
-  it("returns a bot-specific setup link without rewriting streamed or final replies", async () => {
-    const { box, phone } = await asked("Connect Slack");
-    const setupUrl = "https://app.example.com/bots/brew-site/info?section=connections&slack";
+  it("asks for a built-in connection with a card, without rewriting streamed or final replies", async () => {
+    const { box, phone, tab } = await asked("Connect Slack");
     const args = { id: "slack", provider: "slack", reason: "Watch feedback" };
+    expect((await bucky({ id: "none", tool: "request_connector", args: { ...args, reason: "" } })).ok).toBe(false);
     const setup = await bucky({ id: "slack", tool: "request_connector", args });
-    expect(JSON.parse(setup.text).body).toMatchObject({ setupUrl, enabled: false, status: "not_connected" });
+    expect(setup.text).toContain("https://app.example.com/bots/brew-site/info?section=connections&slack");
+    expect(setup.text).not.toMatch(/key|token/i);
+    expect((await rows("SELECT card FROM chat_messages WHERE tab = ? AND role = 'card'", tab)).map((r) => JSON.parse(String(r.card)))).toMatchObject([
+      { card: "connect", data: { id: "slack", title: "Connect Slack", reason: "Watch feedback" }, state: "open" },
+    ]);
     expect((await info("brew-site")).connections).toEqual([]);
     const reply = "原生回覆\n".repeat(14000) + "[Connect](https://fly.io/dashboard/test/sprites/connectors/new?type=slack_bot&sprite=test)";
     await box.send({ t: "delta", turn: "c:c1", text: reply });
@@ -1098,7 +1134,7 @@ describe("portable bot primitives", () => {
     const edit = (body: unknown) => call("/v1/client/bots/brew-site/connectors/orders", { session: "cs_phone", method: "POST", body: JSON.stringify(body) });
     const read = { method: "GET", path: "/orders" };
     expect((await ask("orders")).text).toContain("section=connections&review=orders");
-    expect((await ask("new-order")).text).toContain('Connection "orders" waits');
+    expect((await ask("new-order")).text).toContain('a card in this chat to connect "orders"');
     expect((await inbox("?filter=actions")).items).toMatchObject([{ kind: "connection" }]);
     expect((await use(read)).ok).toBe(false);
     const grant = { op: "connect", provider: "api", definition, operations: ["request"], secret: "test-private-order-key" };

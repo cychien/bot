@@ -2,7 +2,7 @@ import { renderAsync } from "docx-preview";
 import { unzipSync } from "fflate";
 import { useLayoutEffect, useRef } from "react";
 import { Loading, type PreviewProps, useFile } from "./previewFile";
-import { Stage } from "./Stage";
+import { READING_WIDTH, Stage } from "./Stage";
 
 const MAX_UNPACKED = 200 * 1024 * 1024;
 
@@ -45,7 +45,7 @@ async function render(bytes: Uint8Array<ArrayBuffer>): Promise<HTMLElement> {
 const PAGE = `
   :host { display: block; }
   .docx-wrapper { display: block; padding: 0; background: none; }
-  .docx-wrapper > section.docx { box-sizing: border-box; margin: 0 auto 20px; background: white; color: black; font-family: var(--docx-minorHAnsi-font, inherit); hyphens: manual; overflow-wrap: anywhere; box-shadow: var(--shadow-sheet); }
+  .docx-wrapper > section.docx { box-sizing: border-box; margin: 0 auto 20px; background: white; color: black; font-family: var(--docx-minorHAnsi-font, inherit); hyphens: manual; overflow-wrap: anywhere; box-shadow: var(--shadow-card); }
   .docx-wrapper > section.docx:last-of-type { margin-bottom: 0; }
   :host([data-reflow]) section.docx { width: auto !important; min-height: 0 !important; padding: 28px 20px !important; }
   img, svg { max-width: 100%; }
@@ -54,7 +54,7 @@ const PAGE = `
 
 export default function DocumentPreview({ file, fail }: PreviewProps) {
   const body = useFile(file, render, () => fail("Couldn’t open this document. It may be damaged or password protected."));
-  return body ? <Stage>{({ width, zoom }) => <Paper body={body} width={width} zoom={zoom} />}</Stage> : <Loading />;
+  return body ? <Stage pages={1}>{({ width, zoom }) => <Paper body={body} width={width} zoom={zoom} />}</Stage> : <Loading />;
 }
 
 const PHONE = 520;
@@ -70,7 +70,7 @@ function Paper({ body, width, zoom }: { body: HTMLElement; width: number; zoom: 
   }, [body]);
   const reflow = width < PHONE;
   const page = pageWidth(body);
-  return <div ref={host} data-reflow={reflow || undefined} className="select-text" style={reflow ? { width: width / zoom, zoom } : { width: page, zoom: Math.min(1.25, width / page) * zoom }} />;
+  return <div ref={host} data-page data-reflow={reflow || undefined} className="select-text" style={reflow ? { width: width / zoom, zoom } : { width: page, zoom: Math.min(READING_WIDTH, width) / page * zoom }} />;
 }
 
 function pageWidth(body: HTMLElement): number {

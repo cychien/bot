@@ -21,30 +21,54 @@
       },
       "outcomes": ["answered", "dismissed"],
       "view": {
-        "root": "card",
+        "root": "question",
         "elements": {
-          "card": { "type": "Stack", "props": { "gap": "m" }, "children": ["context", "divider", "question", "screen-row", "chrome-row", "chrome-elsewhere", "choices", "hint"] },
-          "context": { "type": "Markdown", "props": { "text": { "$state": "/data/context" } }, "visible": { "$state": "/data/context" } },
-          "divider": { "type": "Divider", "props": {}, "visible": { "$state": "/data/context" } },
-          "question": { "type": "Markdown", "props": { "text": { "$state": "/data/question" } } },
-          "screen-row": { "type": "Row", "props": {}, "children": ["screen"], "visible": [{ "$state": "/data/screen" }, { "$state": "/card/open" }, { "$state": "/card/screenClosed" }] },
-          "screen": { "type": "Button", "props": { "label": "Open screen", "tone": "primary" }, "on": { "press": { "action": "bucky.screen" } } },
-          "chrome-row": { "type": "Row", "props": {}, "children": ["chrome"], "visible": [{ "$state": "/data/chrome" }, { "$state": "/card/open" }, { "$state": "/card/chromeHere" }] },
-          "chrome": { "type": "Button", "props": { "label": "Open Chrome", "tone": "primary" }, "on": { "press": { "action": "bucky.chrome" } } },
-          "chrome-elsewhere": {
-            "type": "Text",
-            "props": { "text": "This waits in Chrome on your Mac. Open this chat in the Bucky app there.", "tone": "muted" },
-            "visible": [{ "$state": "/data/chrome" }, { "$state": "/card/open" }, { "$state": "/card/chromeHere", "eq": false }]
-          },
-          "choices": {
-            "type": "Choices",
-            "props": { "options": { "$state": "/data/options" }, "multi": { "$state": "/data/multi" }, "value": { "$bindState": "/ui/answer" } },
-            "visible": [{ "$state": "/data/options" }, { "$state": "/card/outcome", "neq": "Dismissed" }],
-            "on": { "choose": { "action": "bucky.send", "params": { "send": { "$state": "/ui/answer" } } } }
-          },
-          "hint": { "type": "Row", "props": { "align": "between" }, "children": ["reply-hint", "dismiss"], "visible": { "$state": "/card/open" } },
-          "reply-hint": { "type": "Text", "props": { "text": "Type a reply below.", "tone": "muted" } },
-          "dismiss": { "type": "Button", "props": { "label": "Dismiss" }, "on": { "press": { "action": "bucky.resolve", "params": { "resolve": "dismissed" } } } }
+          "question": {
+            "type": "Question",
+            "props": {
+              "question": { "$state": "/data/question" },
+              "context": { "$state": "/data/context" },
+              "options": { "$state": "/data/options" },
+              "multi": { "$state": "/data/multi" },
+              "screen": { "$state": "/data/screen" },
+              "chrome": { "$state": "/data/chrome" },
+              "value": { "$bindState": "/ui/answer" }
+            },
+            "on": {
+              "choose": { "action": "bucky.send", "params": { "send": { "$state": "/ui/answer" } } },
+              "dismiss": { "action": "bucky.resolve", "params": { "resolve": "dismissed" } },
+              "screen": { "action": "bucky.screen" },
+              "chrome": { "action": "bucky.chrome" }
+            }
+          }
+        }
+      }
+    },
+    "connect": {
+      "title": "Connection",
+      "data": { "id": { "type": "text" }, "title": { "type": "text" }, "reason": { "type": "longtext" } },
+      "outcomes": ["dismissed"],
+      "view": {
+        "root": "connect",
+        "elements": {
+          "connect": {
+            "type": "Connect",
+            "props": { "id": { "$state": "/data/id" }, "title": { "$state": "/data/title" }, "reason": { "$state": "/data/reason" } },
+            "on": { "dismiss": { "action": "bucky.resolve", "params": { "resolve": "dismissed" } } }
+          }
+        }
+      }
+    },
+    "approval": {
+      "title": "Approval",
+      "data": { "title": { "type": "text" }, "detail": { "type": "longtext", "required": false }, "machine": { "type": "text" }, "url": { "type": "text" } },
+      "view": {
+        "root": "approval",
+        "elements": {
+          "approval": {
+            "type": "Approval",
+            "props": { "title": { "$state": "/data/title" }, "detail": { "$state": "/data/detail" }, "machine": { "$state": "/data/machine" }, "url": { "$state": "/data/url" } }
+          }
         }
       }
     },

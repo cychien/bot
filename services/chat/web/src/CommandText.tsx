@@ -1,6 +1,7 @@
 import { type ComponentPropsWithoutRef, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { type ComposerCommand, commandHighlights } from "./commands";
 import { cx } from "./ui/cx";
+import { shrink } from "./ui/motion";
 
 function coloredText(text: string, commands: ReturnType<typeof commandHighlights>) {
   const parts: ReactNode[] = [];
@@ -34,13 +35,17 @@ type InputProps = ComponentPropsWithoutRef<"textarea"> & {
 export function MessageInput({ area, available, skills, value, ...props }: InputProps) {
   const commands = useMemo(() => commandHighlights(value, skills, available), [value, skills, available]);
   const mirror = useRef<HTMLDivElement>(null);
+  const shrinking = useRef<Animation>(undefined);
   const mirrored = !nativeHighlights && commands.length > 0;
 
   useLayoutEffect(() => {
     const el = area.current;
     if (!el) return;
+    const before = el.offsetHeight;
+    shrinking.current?.cancel();
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    if (!value && el.offsetHeight < before) shrinking.current = shrink(el, before);
     if (!commands.length) return;
     if (mirror.current) {
       mirror.current.style.right = `${el.offsetWidth - el.clientWidth}px`;

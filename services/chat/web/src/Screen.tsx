@@ -181,8 +181,8 @@ export function Screen({ bot, working, offline, question, lender, beside, full, 
   const lift = Math.min(covered, Math.max(0, typingAt.y - shown / 2));
 
   return (
-    <section aria-label={`${bot.name}'s screen`} className="flex h-full min-h-0 flex-col bg-white font-sans text-14 text-ink antialiased">
-      <header className="flex shrink-0 items-center gap-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] max-md:gap-2 max-md:px-4 max-md:pb-1.5 max-md:shadow-none">
+    <section aria-label={`${bot.name}'s screen`} className="flex h-full min-h-0 flex-col font-sans text-14 text-ink antialiased max-md:bg-white">
+      <header className="flex shrink-0 items-center gap-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] max-md:gap-2 max-md:px-4 max-md:pb-1.5">
         {!beside && <BarButton icon={ArrowLeft01Icon} label="Back to chat" onClick={onClose} />}
         <div className={cx("flex h-10 min-w-0 flex-1 items-center gap-2 max-md:h-14 max-md:flex-col max-md:items-start max-md:justify-center max-md:gap-0", beside && "pl-1.5")}>
           <h2 className="m-0 text-14 font-medium max-md:text-16 max-md:leading-5 max-md:font-semibold">Screen</h2>
@@ -206,13 +206,13 @@ export function Screen({ bot, working, offline, question, lender, beside, full, 
         {beside && (
           <>
             <IconButton icon={full ? ArrowShrink01Icon : ArrowExpand01Icon} label={full ? "Show chat" : "Hide chat"} onClick={onFull} />
-            <IconButton icon={Cancel01Icon} label="Close screen" onClick={onClose} />
+            <IconButton icon={Cancel01Icon} label="Close computer" onClick={onClose} />
           </>
         )}
       </header>
       {live && waits && <Waits site={waits} lender={lender} onDismiss={() => setWaits(null)} />}
       {question && <Question card={question} onAnswer={onAnswer} onChat={beside ? onFull : onClose} />}
-      <div ref={frame} className={cx("relative min-h-0 flex-1 touch-none overflow-hidden bg-[#ecece8] select-none [-webkit-touch-callout:none]", live && !control && "cursor-default")}>
+      <div ref={frame} className={cx("relative min-h-0 flex-1 touch-none overflow-hidden bg-line select-none [-webkit-touch-callout:none]", live && !control && "cursor-default")}>
         <div ref={lifted} className={cx("absolute inset-x-0 top-0 transition-[translate] duration-200", !live && "opacity-0")} style={{ height: box?.height ?? "100%", translate: `0 ${-lift}px` }}>
           <div ref={host} className="h-full origin-top-left" />
         </div>

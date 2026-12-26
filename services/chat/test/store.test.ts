@@ -7,7 +7,7 @@ import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../src/sessionLimits";
 import { TEXT_LIMIT, cut } from "../src/wire";
 import { abilityUses } from "../web/src/abilityUses";
 import { activitySummary, change, describe as describe_, latestVersions } from "../web/src/history";
-import { EMPTY, cacheChanges, type SavedState, type State, conversationOf, conversationStarted, landing, liveReply, liveTurn, markOf, markElsewhere, newestUnread, openTabs, recentSessions, reduce, runningCount, saved as stored, tabLayout, unreadBy } from "../web/src/store";
+import { EMPTY, cacheChanges, type SavedState, type State, conversationOf, conversationStarted, landing, liveTurn, markOf, markElsewhere, newestUnread, openTabs, recentSessions, reduce, runningCount, saved as stored, tabLayout, unreadBy } from "../web/src/store";
 import { botStatus } from "../web/src/botStatus";
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
@@ -460,32 +460,32 @@ describe("streamed replies", () => {
   const send = (state: State, frame: ServerFrame) => reduce(state, { kind: "frame", frame });
   const initial = send(EMPTY, { t: "event", seq: 1, kind: "turn", turn: started });
   const reply = (state: State) => {
-    const { steps, text } = liveReply(state.live[route.turn]!);
-    return { steps, text };
+    const { steps, draft } = state.live[route.turn]!;
+    return { steps, draft };
   };
 
   it("refreshes missed progress on reconnect without replaying tools or discarding loaded messages", () => {
     const before = send(initial, { t: "step", ...route, steps: [tool] });
     const steps = [{ ...tool, failed: false }, { ...tool, id: "second", failed: null }];
     const after = send(before, { t: "ready", seq: 1, turns: [{ ...started, startedAt: 1234, steps }] });
-    expect(reply(after)).toEqual({ steps, text: "" });
+    expect(reply(after)).toEqual({ steps, draft: "" });
     expect(after.live.t1!.turn.startedAt).toBe(1234);
     expect(after.messages).toBe(before.messages);
   });
 
   it("moves narration into the process once, including when a buffered delta lands after the tool", () => {
     const writing = send(initial, { t: "delta", ...route, text: "I’ll" });
-    expect(reply(writing)).toEqual({ steps: [], text: "I’ll" });
+    expect(reply(writing)).toEqual({ steps: [], draft: "I’ll" });
     const running = send(writing, { t: "step", ...route, steps: [text, tool] });
     const steps = [text, { ...tool, failed: null }];
-    expect(reply(running)).toEqual({ steps, text: "" });
+    expect(reply(running)).toEqual({ steps, draft: "" });
     const late = send(running, { t: "delta", ...route, text: text.text });
-    expect(reply(late)).toEqual({ steps, text: "" });
+    expect(reply(late)).toEqual({ steps, draft: "" });
     const done = send(late, { t: "step", ...route, steps: [{ kind: "result", id: tool.id, failed: false, text: "" }] });
     const answer = send(done, { t: "delta", ...route, text: "查完了" });
-    expect(reply(answer)).toEqual({ steps: [text, { ...tool, failed: false }], text: "查完了" });
+    expect(reply(answer)).toEqual({ steps: [text, { ...tool, failed: false }], draft: "查完了" });
     const settled = send(answer, { t: "step", ...route, steps: [{ kind: "text", text: "查完了。" }] });
-    expect(reply(settled)).toEqual({ steps: reply(answer).steps, text: "查完了。" });
+    expect(reply(settled)).toEqual({ steps: [...reply(answer).steps, { kind: "text", text: "查完了。" }], draft: "" });
   });
 
   it("keeps every word of an answer whose step was clipped, however late its draft arrives", () => {
@@ -495,27 +495,17 @@ describe("streamed replies", () => {
     for (const drafted of [answer.slice(0, 50), answer.slice(0, TEXT_LIMIT + 20), answer]) {
       const writing = send(initial, { t: "delta", ...route, text: drafted });
       const settled = send(writing, { t: "step", ...route, steps: [clipped] });
-      expect(reply(send(settled, { t: "delta", ...route, text: answer }))).toEqual({ steps: [], text: answer });
+      expect(reply(send(settled, { t: "delta", ...route, text: answer }))).toEqual({ steps: [{ ...text, text: answer }], draft: "" });
       const worked = send(settled, { t: "step", ...route, steps: [tool] });
-      expect(reply(send(worked, { t: "delta", ...route, text: answer }))).toEqual({ steps: [running], text: answer });
+      expect(reply(send(worked, { t: "delta", ...route, text: answer }))).toEqual({ steps: [{ ...text, text: answer }, running], draft: "" });
     }
-  });
-
-  it("leaves an answer on screen while the turn works on, and says it is working", () => {
-    const answer = "The checkout prices the cart, reserves stock and charges the card. ".repeat(12);
-    const answered = send(send(initial, { t: "step", ...route, steps: [text, tool] }), { t: "step", ...route, steps: [{ kind: "text", text: answer }] });
-    expect(liveReply(answered.live.t1!)).toMatchObject({ text: answer, writing: true });
-    const working = send(answered, { t: "step", ...route, steps: [{ ...tool, id: "write", name: "Write" }] });
-    expect(liveReply(working.live.t1!)).toEqual({ steps: [text, { ...tool, failed: null }, { ...tool, id: "write", name: "Write", failed: null }], text: answer, writing: false });
-    const closing = send(working, { t: "delta", ...route, text: "Saved." });
-    expect(liveReply(closing.live.t1!)).toMatchObject({ text: `${answer}\n\nSaved.`, writing: true });
   });
 
   it("preserves consecutive text blocks, replaces a partial draft, and clears it on stop", () => {
     const first = send(initial, { t: "step", ...route, steps: [text] });
     const partial = send(first, { t: "delta", ...route, text: "Draft" });
     const replacement = send(partial, { t: "delta", ...route, text: "Answer" });
-    expect(reply(replacement)).toEqual({ steps: [text], text: "Answer" });
+    expect(reply(replacement)).toEqual({ steps: [text], draft: "Answer" });
     const stopped = send(replacement, { t: "event", seq: 2, kind: "turn", turn: { ...started, state: "finished" } });
     expect(stopped.live).toEqual({});
   });

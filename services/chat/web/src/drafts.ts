@@ -6,11 +6,11 @@ import { type Upload, uploaded } from "./uploads";
 export interface Draft {
   text: string;
   uploads: Upload[];
-  /** How many messages a Stop put back into it. */
-  returned: number;
+  /** How many times something was put into it for the owner to go on from. */
+  placed: number;
 }
 
-const BLANK: Draft = { text: "", uploads: [], returned: 0 };
+const BLANK: Draft = { text: "", uploads: [], placed: 0 };
 
 /** By tab, kept while the page is open. */
 const drafts = new Map<string, Draft>();
@@ -37,8 +37,12 @@ export function putBack({ tab, text, attachments }: Pick<MessageView, "tab" | "t
   editDraft(tab, (draft) => ({
     text: [text, draft.text].filter(Boolean).join("\n"),
     uploads: [...attachments.map(uploaded), ...draft.uploads],
-    returned: draft.returned + 1,
+    placed: draft.placed + 1,
   }));
+}
+
+export function suggest(tab: string, words: string): void {
+  editDraft(tab, (draft) => ({ text: [draft.text, words].filter(Boolean).join("\n"), placed: draft.placed + 1 }));
 }
 
 export function isWritten({ text, uploads }: Draft): boolean {

@@ -5,14 +5,20 @@ import { defineCatalog } from "@json-render/core";
 import { JSONUIProvider, Renderer, type Spec, defineRegistry, useBoundProp, useStateValue } from "@json-render/react";
 import { schema } from "@json-render/react/schema";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { ApprovalCard } from "./ApprovalCard";
+import { CardHead } from "./cardParts";
+import { ConnectCard } from "./ConnectCard";
+import { QuestionCard } from "./QuestionCard";
 import RichText from "./RichText";
 import { z } from "zod";
+import { BUILT_IN } from "../../src/abilityFormat";
 import { cardView } from "../../src/catalog";
 import type { CardView } from "../../src/clientwire";
 import { cardAction, explain } from "./api";
 import { pickedOptions } from "./cardAnswer";
 import { CheckIcon, GitMergeIcon, GitPullRequestIcon } from "@hugeicons/core-free-icons";
 import { Button, ButtonAnchor } from "./ui/button";
+import { Pill } from "./ui/panel";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
 import { Checkbox } from "./ui/field";
@@ -27,6 +33,9 @@ const catalog = defineCatalog(schema, {
     Stack: { props: z.object({ gap }), slots: ["default"], description: "Children top to bottom" },
     Row: { props: z.object({ gap, align: z.enum(["start", "end", "between"]).nullish() }), slots: ["default"], description: "Children side by side" },
     PullRequest: { props: z.object({ title: text, repo: text, number: z.number(), additions: z.number().nullish(), deletions: z.number().nullish(), preview: text, open: z.boolean() }), description: "GitHub pull request and optional preview" },
+    Question: { props: z.object({ question: text, context: text, options: z.array(z.string()).nullish(), multi: z.boolean().nullish(), screen: z.boolean().nullish(), chrome: z.boolean().nullish(), value: z.unknown() }), description: "Bucky's question; emits choose, dismiss, screen and chrome" },
+    Connect: { props: z.object({ id: text, title: text, reason: text }), description: "Bucky's request for a connection; emits dismiss" },
+    Approval: { props: z.object({ title: text, detail: text, machine: text, url: text }), description: "Bucky's request for the owner's approval" },
     Heading: { props: z.object({ text }), description: "A heading" },
     Text: { props: z.object({ text, tone }), description: "A line of text" },
     Markdown: { props: z.object({ text }), description: "Markdown, without raw HTML or images" },
@@ -48,7 +57,9 @@ const catalog = defineCatalog(schema, {
 });
 
 /** The options the owner picked in a question, once they answered with them. */
-const Picked = createContext<{ options: string[]; justNow: boolean } | null>(null);
+const Picked = createContext<string[] | null>(null);
+const Said = createContext<string | null>(null);
+type CardState = { id: string; open: boolean; outcome: string | null; screenClosed: boolean; chromeHere: boolean | null; offline: boolean };
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
 
 /** How long a picked option shows its tick before its card folds. */
@@ -66,21 +77,52 @@ const { registry } = defineRegistry(catalog, {
       const merged = useStateValue<string>("/card/outcome") === "Merged";
       const url = repo && /^[\w.-]+\/[\w.-]+$/.test(repo) && !repo.split("/").some(part => part === "." || part === "..") && Number.isSafeInteger(number) && number > 0
         ? `https://github.com/${repo}/pull/${number}` : null;
-      return <div className="flex min-w-0 flex-col items-start gap-1">
-        <h3>{title}</h3>
-        <div className="flex w-full items-start gap-1.5 text-14 text-ink-2">
-          {merged
-            ? <Icon icon={GitMergeIcon} size={16} className="mt-0.5 text-ability-ink" label="Merged" />
-            : <Icon icon={GitPullRequestIcon} size={16} className="mt-0.5 text-ok" />}
-          <span className="min-w-0 [overflow-wrap:anywhere]">{repo} #{number}
-            {additions != null && deletions != null && <> · <span className="whitespace-nowrap"><span className="text-ok">+{additions}</span> <span className="text-bad-ink">-{deletions}</span></span></>}
-          </span>
-        </div>
-        <div className="mt-2 flex flex-wrap gap-2">
-          {url && <ButtonAnchor variant="primary" size="sm" href={url} target="_blank" rel="noreferrer">View PR</ButtonAnchor>}
-          {open && https(preview) && <ButtonAnchor size="sm" href={preview!} target="_blank" rel="noreferrer">Preview</ButtonAnchor>}
-        </div>
-      </div>;
+      return (
+        <>
+          <CardHead
+            mark={<Icon icon={merged ? GitMergeIcon : GitPullRequestIcon} size={20} />}
+            tile={merged ? "merged" : open ? "open" : "bot"}
+            title={title}
+            detail={<>{repo} #{number}
+              {additions != null && deletions != null && <> · <span className="whitespace-nowrap"><span className="text-ok-ink">+{additions}</span> <span className="text-bad-ink">-{deletions}</span></span></>}
+            </>}
+            trail={merged && <Pill tone="merged">Merged</Pill>}
+          />
+          <div className="flex flex-wrap gap-2">
+            {url && <ButtonAnchor variant={merged ? "secondary" : "primary"} size="sm" href={url} target="_blank" rel="noreferrer">View PR</ButtonAnchor>}
+            {open && https(preview) && <ButtonAnchor size="sm" href={preview!} target="_blank" rel="noreferrer">Preview</ButtonAnchor>}
+          </div>
+        </>
+      );
+    },
+    Question: ({ props, bindings, emit }) => {
+      const [, setAnswer] = useBoundProp<string[]>(props.value as string[] | undefined, bindings?.value);
+      const picked = useContext(Picked);
+      const said = useContext(Said);
+      const { open, outcome, screenClosed, chromeHere } = useStateValue<CardState>("/card")!;
+      const place = props.screen ? "screen" : props.chrome ? "chrome" : null;
+      const reachable = place === "screen" ? screenClosed : chromeHere === true;
+      return (
+        <QuestionCard
+          question={shown(props.question)} context={shown(props.context)} options={props.options ?? []} multi={props.multi === true}
+          open={open} outcome={outcome} picked={picked} answer={picked?.join(", ") ?? (outcome === "Answered" ? said : null)} place={place}
+          onOpen={place && reachable ? () => emit(place) : null}
+          elsewhere={place === "chrome" && chromeHere === false}
+          onAnswer={(answer) => {
+            setAnswer(answer);
+            queueMicrotask(() => emit("choose"));
+          }}
+          onDismiss={() => emit("dismiss")}
+        />
+      );
+    },
+    Connect: ({ props, emit }) => {
+      const { open, outcome, offline } = useStateValue<CardState>("/card")!;
+      return <ConnectCard id={shown(props.id)} title={shown(props.title)} reason={shown(props.reason)} open={open} outcome={outcome} offline={offline} onDismiss={() => emit("dismiss")} />;
+    },
+    Approval: ({ props }) => {
+      const { open, outcome } = useStateValue<CardState>("/card")!;
+      return <ApprovalCard title={shown(props.title)} detail={shown(props.detail)} machine={shown(props.machine)} url={/^https?:/.test(shown(props.url)) ? props.url! : null} open={open} outcome={outcome} />;
     },
     Heading: ({ props }) => <h3>{shown(props.text)}</h3>,
     Text: ({ props }) => <p className={`card-detail jr-tone-${props.tone ?? "normal"}`}>{shown(props.text)}</p>,
@@ -178,15 +220,15 @@ const { registry } = defineRegistry(catalog, {
     Choices: ({ props, bindings, emit }) => {
       const [value, setValue] = useBoundProp<string | string[]>(props.value as string | string[] | undefined, bindings?.value);
       const answer = useContext(Picked);
-      const picked = answer?.options ?? (Array.isArray(value) ? value : []);
+      const picked = answer ?? (Array.isArray(value) ? value : []);
       const options = props.options ?? [];
       const open = useStateValue<boolean>("/card/open");
       if (!options.length) return null;
       if (!open && answer) {
         return (
-          <p className={cx("card-answer", answer.justNow && "animate-fade-in")}>
+          <p className="card-answer animate-fade-in">
             <Icon icon={CheckIcon} size={16} />
-            {answer.options.join(", ")}
+            {answer.join(", ")}
           </p>
         );
       }
@@ -286,17 +328,20 @@ export function AbilityCard({ card: latest, said, host }: CardProps) {
     answering.current = picked !== null;
   }, [picked]);
   const card = useMemo<CardView>(
-    () => (phase === "ticking" ? { ...latest, state: "open", outcome: null } : picked ? { ...latest, state: "closed", outcome: null } : latest),
-    [latest, phase, picked],
+    () => (phase === "ticking" ? { ...latest, state: "open", outcome: null }
+      : picked ? { ...latest, state: "closed", outcome: null }
+      : latest.card === "question" && latest.state === "open" && said !== null ? { ...latest, state: "closed", outcome: "Answered" }
+      : latest),
+    [latest, phase, picked, said],
   );
-  const answer = useMemo(() => picked && { options: picked, justNow: phase !== "still" }, [picked, phase]);
   const [resolving, setResolving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const found = cardView(card.ability, card.card);
   const pullRequest = card.ability === "coding" && card.card === "change-ready";
+  const showsOutcome = (card.ability === BUILT_IN && card.card !== "change") || (pullRequest && card.outcome === "Merged");
   const open = host.active && card.state === "open";
   const chromeHere = host.openChrome === undefined ? null : host.openChrome !== null;
-  const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, open, outcome: card.outcome, screenClosed: host.openScreen !== null, chromeHere }, result: {}, ui: {} }), [card, open, host.openScreen, chromeHere]);
+  const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, open, outcome: card.outcome, screenClosed: host.openScreen !== null, chromeHere, offline: host.offline } satisfies CardState, result: {}, ui: {} }), [card, open, host.openScreen, host.offline, chromeHere]);
   const handlers = useMemo(() => {
     const remote = (action: string) => async (params: Record<string, unknown>) => {
       setProblem(null);
@@ -332,17 +377,17 @@ export function AbilityCard({ card: latest, said, host }: CardProps) {
 
   if (!found) return <p className="note">{card.data.title ? shown(card.data.title) : "This card is no longer available."}</p>;
   return (
-    <article className={cx("card ability-card", pullRequest && "w-112", !open && "settled")} aria-label={found.title} inert={!host.active || (host.offline && open) || resolving || phase === "ticking" ? true : undefined}>
+    <article className="card" aria-label={found.title} inert={!host.active || (host.offline && open) || resolving || phase === "ticking" ? true : undefined}>
       <SmoothHeight duration={FOLD_MS}>
-        <div className="flex flex-col gap-2">
-          <Picked value={answer}>
-            <JSONUIProvider key={JSON.stringify([card, host.openScreen !== null, chromeHere])} registry={registry} initialState={state} handlers={handlers}>
+        <div className="flex flex-col gap-3">
+          <Said value={said}><Picked value={picked}>
+            <JSONUIProvider key={JSON.stringify([card, host.openScreen !== null, host.offline, chromeHere])} registry={registry} initialState={state} handlers={handlers}>
               <Renderer spec={found.view as unknown as Spec} registry={registry} />
             </JSONUIProvider>
-          </Picked>
+          </Picked></Said>
           {!host.active && card.state === "open" && <p className="card-outcome">This ability is off.</p>}
           {open && problem && <p className="card-problem">{problem}</p>}
-          {card.outcome && !(pullRequest && card.outcome === "Merged") && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
+          {card.outcome && !showsOutcome && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
         </div>
       </SmoothHeight>
     </article>

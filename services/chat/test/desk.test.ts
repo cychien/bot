@@ -1358,7 +1358,7 @@ describe("a bot that cannot be reached", () => {
 });
 
 describe("approvals", () => {
-  it("a line in the asking session's chat, once; the decision is added to it and wakes the idle session", async () => {
+  it("a card in the asking session's chat, once; the decision closes it and wakes the idle session", async () => {
     const box = await project();
     const t = await ask(box, "buy keywords");
     await box.durable({ t: "accepted", turn: t.turn });
@@ -1366,12 +1366,11 @@ describe("approvals", () => {
     const notice = { kind: "ticket", ticket: "t_1", machine: "brew-site", session: t.session, operation: "dataforseo.keywords", priceUsd: 0.05, detail: "50 keywords", approveUrl: "https://gw/approve/t_1" } as const;
     await desk(env).notice(notice);
     await desk(env).notice(notice);
-    const ASKED = "Needs your OK: dataforseo.keywords · $0.05\n50 keywords\nfrom brew-site. Decide it at https://gw/approve/t_1";
-    const asked = () => rows("SELECT bot, session, role, text FROM chat_messages WHERE text LIKE 'Needs your OK%'");
-    expect(await asked()).toEqual([{ bot: "brew-site", session: t.session, role: "note", text: ASKED }]);
-    expect(await rows("SELECT COUNT(*) AS n FROM chat_messages WHERE role = 'card'")).toEqual([{ n: 0 }]);
+    const asked = async () => (await rows("SELECT bot, session, card FROM chat_messages WHERE role = 'card'")).map((r) => ({ ...r, card: JSON.parse(String(r.card)) }));
+    const card = { id: "p:t_1", ability: "bucky", card: "approval", data: { title: "dataforseo.keywords · $0.05", detail: "50 keywords", machine: "brew-site", url: "https://gw/approve/t_1" } };
+    expect(await asked()).toEqual([{ bot: "brew-site", session: t.session, card: { ...card, state: "open", outcome: null } }]);
     await desk(env).notice({ kind: "decided", id: "t_1", status: "approved", session: t.session });
-    expect((await asked()).map((r) => r.text)).toEqual([`${ASKED}\nApproved`]);
+    expect((await asked()).map((r) => r.card)).toEqual([{ ...card, state: "closed", outcome: "Approved" }]);
     expect(box.turns().at(-1)).toEqual({
       t: "turn",
       turn: "notice:t_1",
@@ -1389,7 +1388,7 @@ describe("approvals", () => {
     await desk(env).notice({ kind: "decided", id: "g_1", status: "active", session: null });
     await desk(env).notice({ kind: "ticket", ticket: "t_2", machine: "brew-site", session: t.session, operation: "op", priceUsd: 1, detail: "", approveUrl: "https://gw/t_2" });
     await desk(env).notice({ kind: "decided", id: "t_2", status: "denied", session: t.session });
-    expect(await rows("SELECT text FROM chat_messages WHERE text LIKE 'Needs your OK%'")).toEqual([{ text: "Needs your OK: op · $1.00\nfrom brew-site. Decide it at https://gw/t_2\nDenied" }]);
+    expect((await rows("SELECT card FROM chat_messages WHERE role = 'card'")).map((r) => JSON.parse(String(r.card)))).toMatchObject([{ id: "p:t_2", state: "closed", outcome: "Denied" }]);
     expect(box.turns().map((x) => x.turn)).toEqual([t.turn]);
   });
 });

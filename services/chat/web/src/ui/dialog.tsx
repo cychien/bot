@@ -3,7 +3,7 @@ import { Drawer } from "@base-ui/react/drawer";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { memo, type ReactNode, type RefObject, useRef } from "react";
 import { IconButton } from "./button";
-import { useNarrow } from "./media";
+import { isTouch, useNarrow } from "./media";
 
 interface DialogProps {
   readonly open: boolean;
@@ -12,7 +12,7 @@ interface DialogProps {
   readonly description?: ReactNode;
   readonly tile?: ReactNode;
   readonly width?: number;
-  /** What has the focus at first, where that is not to be the first thing that can. */
+  /** What has the focus at first, where that is not to be the first field. */
   readonly initialFocus?: RefObject<HTMLElement | null>;
   readonly children?: ReactNode;
   readonly footer?: ReactNode;
@@ -100,10 +100,15 @@ const SheetPopup = memo(function SheetPopup({ initialFocus, children }: { open: 
   );
 }, (_, next) => !next.open);
 
+const FIELDS = ":is(input:not([type=file], [type=checkbox], [type=radio]), textarea):enabled";
+
 const Popup = memo(function Popup({ width, initialFocus, children }: { open: boolean; width: number; initialFocus: RefObject<HTMLElement | null> | undefined; children: ReactNode }) {
+  const popup = useRef<HTMLDivElement>(null);
+  const firstField = () => (isTouch() ? null : popup.current!.querySelector<HTMLElement>(FIELDS));
   return (
     <BaseDialog.Popup
-      initialFocus={initialFocus ?? true}
+      ref={popup}
+      initialFocus={initialFocus ?? firstField}
       style={{ maxWidth: width }}
       className="relative w-full rounded-dialog bg-white p-6 pb-5 font-sans text-15 text-ink shadow-dialog outline-none [color-scheme:light] transition-[opacity,scale] duration-150 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-starting-style:scale-[0.98] data-starting-style:opacity-0"
     >

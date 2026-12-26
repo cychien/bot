@@ -3,11 +3,11 @@
     <path d="M16 2.5C23 2.2 29.5 7.4 29.6 15.4 29.7 23.6 23.7 29.3 15.8 29.4 8 29.5 2.4 24 2.5 16.2 2.6 8.3 8.4 2.8 16 2.5Z"/>
   </clipPath>
   <g clip-path="url(#pebble)">
-    <path fill="#d9d8d4" d="M0 0h32v32H0z"/>
-    <path fill="#e9e8e5" transform="translate(0 -1.7)" d="M16 2.5C23 2.2 29.5 7.4 29.6 15.4 29.7 23.6 23.7 29.3 15.8 29.4 8 29.5 2.4 24 2.5 16.2 2.6 8.3 8.4 2.8 16 2.5Z"/>
+    <path fill="#d8d8d8" d="M0 0h32v32H0z"/>
+    <path fill="#e8e8e8" transform="translate(0 -1.7)" d="M16 2.5C23 2.2 29.5 7.4 29.6 15.4 29.7 23.6 23.7 29.3 15.8 29.4 8 29.5 2.4 24 2.5 16.2 2.6 8.3 8.4 2.8 16 2.5Z"/>
   </g>
   <g stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-    <path fill="none" stroke="#fbfbfa" transform="translate(0 .75)" d="M20.6 11.6A6.4 6.4 0 1 0 22.3 16M16 12.4V16l2.5 1.6"/>
-    <path fill="none" stroke="#66655f" d="M20.6 11.6A6.4 6.4 0 1 0 22.3 16M16 12.4V16l2.5 1.6"/>
+    <path fill="none" stroke="#fbfbfb" transform="translate(0 .75)" d="M20.6 11.6A6.4 6.4 0 1 0 22.3 16M16 12.4V16l2.5 1.6"/>
+    <path fill="none" stroke="#656565" d="M20.6 11.6A6.4 6.4 0 1 0 22.3 16M16 12.4V16l2.5 1.6"/>
   </g>
 </svg>

@@ -1,5 +1,6 @@
 import { cardLine } from "./catalog";
 import { cardInbox, type InboxItem, type InboxPage, type Need, NEEDS_OWNER, storedCard } from "./clientwire";
+import { plainLines } from "./plainLine";
 import { cut, NATIVE_CONTINUATION, type Outcome } from "./wire";
 
 type Kind = InboxItem["kind"];
@@ -51,10 +52,7 @@ function summary(row: Entry): string {
   const outcome = row.outcome ? JSON.parse(row.outcome) as Outcome : null;
   if (outcome?.kind === "native-required") return NATIVE_CONTINUATION;
   const text = outcome?.kind === "error" ? outcome.message.trim() || row.text : row.text;
-  const lines = text.slice(0, 1200).split("\n").map(line => line.trim()
-    .replace(/!?\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, "$1")
-    .replace(/^(?:#{1,6}|>)\s+/, "").replace(/^[-*+]\s+/, "• ")
-    .replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim()).filter(Boolean);
+  const lines = plainLines(text);
   if (lines.length) return cut(lines.slice(0, 4).join("\n") + (lines.length > 4 ? "…" : ""), 320);
   if (row.kind !== "error") return row.title || "View result";
   if (outcome?.kind === "limited") return "The usage limit was reached.";

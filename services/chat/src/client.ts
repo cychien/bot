@@ -202,8 +202,8 @@ async function workspaceFile(env: Env, session: SignedIn, bot: string, url: URL)
   const name = escapeHtml(path.slice(path.lastIndexOf("/") + 1) || path);
   return new Response(
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${name}</title><style>
-body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#fff;color:#1d1d1f;font:15px/1.5 system-ui,sans-serif;-webkit-font-smoothing:antialiased}
-main{max-width:380px;padding:24px;text-align:center;overflow-wrap:anywhere}h1{margin:0;font-size:18px;font-weight:600}p{margin:6px 0 0;color:#58585c}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#fff;color:#1c1c1c;font:15px/1.5 system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{max-width:380px;padding:24px;text-align:center;overflow-wrap:anywhere}h1{margin:0;font-size:18px;font-weight:600}p{margin:6px 0 0;color:#525252}
 </style></head><body><main><h1>Could not open ${name}</h1><p>${escapeHtml(file.error)}</p></main></body></html>`,
     {
       status: 404,
