@@ -52,6 +52,28 @@ describe("what a turn told its owner", () => {
     assert.equal(reply.whole("Attached.", false), "No aisle seats.\n\nTwo by the window.\n\nAttached.");
   });
 
+  it("distinguishes a separate answer from a fragment of another number or word", () => {
+    for (const [answer, closing] of [["12", "已匯出 312 筆。"], ["12", "12.5"], ["E1", "E10"], ["no", "none"]] as const) {
+      assert.equal(told([{ answer }]).whole(closing, false), `${answer}\n\n${closing}`);
+    }
+    for (const [answer, closing] of [["12", "312 total, 12 pending."], ["E1", "請選 E1。"], ["Sold out.", "Sold out. Try tomorrow."]] as const) {
+      assert.equal(told([{ answer }]).whole(closing, false), closing);
+    }
+  });
+
+  it("leaves JSON intact after unclassified progress without guessing from brackets alone", () => {
+    const turn = new TurnReply();
+    turn.hear({ t: "progress", turn: "t", steps: [{ kind: "text", text: "Checking." }] });
+    turn.hear({ t: "progress", turn: "t", steps: [{ kind: "tool", name: "Read", summary: "order" }] });
+    for (const result of ['  {"ok":true}\n', '[{"a":1}]', "[]"]) {
+      assert.equal(turn.whole(result, false), result);
+      assert.equal(told([{ answer: "Totals" }]).whole(result, false), "Totals\n\n" + result);
+    }
+    for (const result of ["[report](file)", "{draft}", "[] followed by text"]) {
+      assert.equal(turn.whole(result, false), "Checking.\n\n" + result);
+    }
+  });
+
   it("returns an exact closing message untouched", () => {
     assert.equal(told([]).whole('  {"a": 1}\n', false), '  {"a": 1}\n');
   });

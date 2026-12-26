@@ -37,7 +37,7 @@ describe("applyBundle", () => {
     assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
     assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 26, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 27, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(skills, "draft")), false);
@@ -64,7 +64,10 @@ describe("applyBundle", () => {
       assert.ok(!claude.includes("\n## Rules"));
       assert.ok(claude.includes("Write weekly reports."));
       assert.equal(claude.split(MEMORY_RULES).length, 2);
-      assert.equal(claude.split("Assume the owner reads only your final reply").length, 2);
+      assert.equal(claude.split(BUCKY_RULES).length, 2);
+      assert.equal(claude.match(/exact (?:output|response)/gi)?.length, 1);
+      assert.equal(claude.match(/keep simple (?:answers|replies) short/gi)?.length, 1);
+      assert.doesNotMatch(claude, /what would change your pick|Anticipate the next detail/);
     }
   });
 
@@ -155,8 +158,8 @@ describe("ConfigSync", () => {
   test("refreshes reply, connection and memory guidance on a box upgrade even at the same revision", async () => {
     const { paths } = machine();
     mkdirSync(join(paths.home.root, "box"), { recursive: true });
-    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 25, rev: 5, skills: [] }));
-    writeFileSync(paths.home.agents, "Bucky Connections is the only way to access external services.");
+    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 26, rev: 5, skills: [] }));
+    writeFileSync(paths.home.agents, "Bucky Connections is the only way to access external services. Preserve exact output.");
     const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, () => {}, () => {}, (async () => Response.json(bundle(5, []))) as typeof fetch);
     sync.need(5);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
@@ -165,7 +168,8 @@ describe("ConfigSync", () => {
     assert.ok(instructions.includes(BUCKY_RULES));
     assert.match(instructions, /search_context before answering even when no source was mentioned/);
     assert.match(instructions, /recall: "search"/);
-    assert.doesNotMatch(instructions, /only way to access external services/);
+    assert.doesNotMatch(instructions, /only way to access external services|Preserve exact output/);
+    assert.equal(JSON.parse(readFileSync(paths.manifest, "utf8")).homeVersion, 27);
   });
 
   test("pulls the newest revision once, reports it, and answers a revision it holds at once", async () => {

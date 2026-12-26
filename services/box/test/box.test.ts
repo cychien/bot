@@ -212,6 +212,14 @@ describe("box against a fake Desk", () => {
   });
 
   for (const harness of ["claude", "codex"] as const) {
+    test("unclassified progress does not break the final JSON from " + harness, async () => {
+      await boot();
+      await desk.until("hello", () => desk.connected);
+      desk.send({ t: "turn", turn: "c:order", session: { id: S1, fresh: true, harness }, text: "order json" });
+      await desk.until("answered", () => !!desk.finished("c:order"));
+      assert.equal(reply("c:order"), '{"status":"ok"}');
+    });
+
     test(`a short ${harness} answer before a file reaches the owner without the running commentary`, async () => {
       const finding = "D06 和 D07 中間有走道，四個人無法連坐。";
       const update = "I will check the seat maps before making a file. ".repeat(20);

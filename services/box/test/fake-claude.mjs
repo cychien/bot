@@ -285,6 +285,14 @@ async function work(message) {
     if (other) await pass(ms).then(other);
     text = readMidTurn() || text;
   }
+  if (text === "order json") {
+    const payload = '{"status":"ok"}';
+    say("Checking.");
+    use("check", "Read", { file_path: "order.json" })();
+    say(payload);
+    result(payload);
+    return;
+  }
   if (text === "seat map") {
     out({ type: "assistant", message: { id: "lookup", content: [{ type: "text", text: process.env.FAKE_UPDATE }] } });
     out({ type: "assistant", message: { id: "lookup", content: [{ type: "tool_use", id: "r", name: "Read", input: { file_path: "seats.json" } }] } });

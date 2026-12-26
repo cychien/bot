@@ -111,6 +111,13 @@ async function run(turnId, content, clientId, model, effort) {
     notify("error", { threadId: thread, turnId, willRetry: true, error: { message: "unexpected status 403 Forbidden: <html><head><title>Unable to load site</title></head></html>", codexErrorInfo: null, additionalDetails: null } });
     return;
   }
+  if (text === "order json") {
+    const payload = '{"status":"ok"}';
+    item(thread, { type: "agentMessage", id: randomUUID(), text: "Checking." });
+    item(thread, { type: "fileChange", id: "check", changes: [{ path: "order.json" }], status: "completed" });
+    item(thread, { type: "agentMessage", id: randomUUID(), text: payload, phase: "final_answer" });
+    return done("completed");
+  }
   if (text === "seat map") {
     item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_UPDATE, phase: "commentary" });
     item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_ANSWER, phase: "partial_answer" });

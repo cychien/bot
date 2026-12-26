@@ -1,7 +1,33 @@
 import type { HarnessEvent } from "./harness/harness.ts";
 
+const words = new Intl.Segmenter("und", { granularity: "word" });
+
+function repeats(text: string, answer: string): boolean {
+  if (text === answer) return true;
+  let start = text.indexOf(answer);
+  if (start < 0) return false;
+  const segments = words.segment(text);
+  while (start >= 0) {
+    const word = segments.containing(start)!;
+    const end = start + answer.length;
+    if (word.index === start && (end === text.length || segments.containing(end)?.index === end)) return true;
+    start = text.indexOf(answer, word.index + word.segment.length);
+  }
+  return false;
+}
+
+function jsonDocument(text: string): boolean {
+  if (!/^\s*[\[{]/.test(text)) return false;
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class TurnReply {
-  private readonly answers = new Set<string>();
+  private readonly answers = new Map<string, boolean>();
   private latest = "";
   private readonly pending: { text: string; messageId?: string; answer?: boolean }[] = [];
 
@@ -13,7 +39,8 @@ export class TurnReply {
       if (step.kind === "tool") {
         // Claude may split text and a tool call from one assistant message over two frames.
         for (const part of this.pending) {
-          if (part.answer || !event.messageId || part.messageId !== event.messageId) this.answers.add(part.text);
+          if (!part.answer && event.messageId && part.messageId === event.messageId) continue;
+          if (part.answer || !this.answers.has(part.text)) this.answers.set(part.text, !!part.answer);
         }
         this.pending.length = 0;
         this.latest = "";
@@ -28,9 +55,11 @@ export class TurnReply {
 
   whole(closing: string, cut: boolean): string {
     const last = cut && !closing.trim() ? this.latest : closing;
-    const answers = new Set(this.answers);
+    const structured = this.answers.size > 0 && !cut && jsonDocument(last);
+    const answers = new Set<string>();
+    for (const [text, explicit] of this.answers) if (explicit || !structured) answers.add(text);
     for (const part of this.pending) if (part.answer) answers.add(part.text);
-    const earlier = [...answers].filter((answer) => !last.includes(answer));
+    const earlier = [...answers].filter((answer) => !repeats(last, answer));
     return earlier.length ? [...earlier, last].filter(Boolean).join("\n\n") : last;
   }
 }

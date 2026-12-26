@@ -1,6 +1,7 @@
 // How the bot's words become messages, and what a turn looks like in the chat, each expected list written out by hand.
 import { describe, expect, it } from "vitest";
 import type { ProcessStep } from "../src/clientwire";
+import { processOf } from "../src/model";
 import { messagesIn, messagesSoFar, settled } from "../web/src/bubbles";
 import { foldedBefore, isFolded, timeline } from "../web/src/timeline";
 
@@ -88,6 +89,33 @@ describe("a turn in the chat", () => {
       { kind: "file", file }, { kind: "said", from: 0, to: reply.length },
     ];
     expect(seen(timeline(steps, { reply }))).toEqual(["r.html", finding, "座位圖已附上。"]);
+  });
+
+  it.each([undefined, false, true])("keeps the complete reply when its first words repeat a step (answer %s)", (answer) => {
+    for (const finding of ["D06 和 D07 有走道。", "Sold out.", "$1,445", "✅ 12/12", "**Done**", "17:05", "Beta 版僅限 macOS。", "1,099 円"]) {
+      for (const reply of [finding, finding + "\n\n座位圖已附上。"]) {
+        const process = processOf([
+          { kind: "text", text: finding, answer },
+          { kind: "tool", name: "Write", summary: "map" },
+          { kind: "text", text: reply },
+        ], reply)!;
+        const items = timeline(process.steps, { reply });
+        expect(seen(items)).toEqual(messagesIn(reply));
+        expect(items[0]).toMatchObject({ passing: false });
+      }
+    }
+  });
+
+  it("keeps intentional repetition, replies to a new message and live drafts", () => {
+    const words = "Still open.";
+    const steps = [text(words), tool];
+    const confirmed: ProcessStep = { kind: "text", text: words, answer: true };
+    expect(seen(timeline([confirmed, tool, { kind: "message", id: 8 }], { reply: words }))).toEqual([words, 8, words]);
+    expect(seen(timeline(steps, { draft: words }))).toEqual([words, words]);
+    expect(seen(timeline([...steps, { kind: "message", id: 7 }], { reply: words }))).toEqual([words, 7, words]);
+    expect(seen(timeline([...steps, { kind: "file", file }], { reply: words }))).toEqual([words, file.name, words]);
+    expect(seen(timeline([], { reply: words + "\n\n" + words }))).toEqual([words, words]);
+    expect(seen(timeline(steps, { reply: "Still open?" }))).toEqual([words, "Still open?"]);
   });
 
   it("shows every word of the reply, and a file no step mentions, for a turn saved before steps kept them", () => {
