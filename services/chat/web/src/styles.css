@@ -102,6 +102,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .turn > .note { margin-block: 0; }
 .turn > :is(.owner + :not(.owner), :not(.owner) + .owner, .note + *, * + .note) { margin-top: calc(var(--aside) - var(--between)); }
 :is(
+  .thread > .task-line + .task-line,
   .thread > .owner + .owner,
   .thread > .owner + .turn:has(> .owner:first-child),
   .thread > .turn:has(> .owner:last-child) + :is(.owner, .turn:has(> .owner:first-child)),

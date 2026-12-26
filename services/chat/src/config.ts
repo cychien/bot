@@ -1,4 +1,4 @@
-import { BOT_NAME_LIMIT, BOT_ROLE_LIMIT, MEMORY_TEXT_LIMIT, MEMORY_TITLE_LIMIT } from "./wire.ts";
+import { BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT, MEMORY_TEXT_LIMIT, MEMORY_TITLE_LIMIT } from "./wire.ts";
 import { BUILT_IN } from "./abilityFormat.ts";
 import { type AbilityInstall, type AbilityView, type Installed, activeManifest, catalog, installOf, parseConfig } from "./abilities.ts";
 import { type AutomationBody, type AutomationRun, type Clock, parseAutomation } from "./automations.ts";
@@ -6,7 +6,7 @@ import { type Dependency, parseDependencies, tracksDependencies } from "./depend
 import { type Skill, SKILL_NAME, parseSkill } from "./skill.ts";
 
 export { type Skill, type SkillFile, safePath } from "./skill.ts";
-export type Profile = { name: string; job: string };
+export type Profile = { name: string; job: string; specialty?: string };
 export type Memory = { title: string; text: string; recall?: "search" | "always" };
 export type AbilityBody = Installed;
 export type Item = (
@@ -145,7 +145,9 @@ function parseSetting(scope: string, input: unknown, clock?: Clock): Change | st
   if (kind === "profile") {
     if (!text(body.name, BOT_NAME_LIMIT) || !body.name.trim()) return `Enter a name of up to ${BOT_NAME_LIMIT} characters.`;
     if (!text(body.job, BOT_ROLE_LIMIT)) return `Enter a role of up to ${BOT_ROLE_LIMIT.toLocaleString("en-US")} characters.`;
-    return { op: "put", item: { kind, key, body: { name: body.name.trim(), job: body.job.trim() } } };
+    if (body.specialty !== undefined && !text(body.specialty, SPECIALTY_LIMIT)) return `Use up to ${SPECIALTY_LIMIT} characters for the specialty.`;
+    const specialty = typeof body.specialty === "string" ? { specialty: body.specialty.trim() } : {};
+    return { op: "put", item: { kind, key, body: { name: body.name.trim(), job: body.job.trim(), ...specialty } } };
   }
   if (scope === "*" && kind === "role") {
     if (!text(body.text, 64_000)) return "Use up to 64,000 characters.";

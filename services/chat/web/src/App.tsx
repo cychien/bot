@@ -1,5 +1,5 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
-import { type AttachmentRef, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
+import { type AttachmentRef, type BotMention, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { Front } from "./front";
 import { useHere } from "./here";
@@ -301,7 +301,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     dispatch({ kind: "tab", tab: { ...tab, model, effort, harness } });
   }
 
-  const make: Make = ({ clientId, name, job, provider, harness, avatar }) => {
+  const make: Make = ({ clientId, name, job, specialty, provider, harness, avatar }) => {
     return new Promise((resolve) => {
       waiting.current.set(clientId, (frame) => {
         waiting.current.delete(clientId);
@@ -312,16 +312,16 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           resolve(null);
         } else if (frame.t === "refused") resolve(frame.reason);
       });
-      if (!linkRef.current?.send({ t: "make", clientId, name, job, harness, ...(provider === null ? {} : { provider }), ...(avatar === null ? {} : { avatar }) })) {
+      if (!linkRef.current?.send({ t: "make", clientId, name, job, specialty, harness, ...(provider === null ? {} : { provider }), ...(avatar === null ? {} : { avatar }) })) {
         waiting.current.delete(clientId);
         resolve("Offline: the bot was not created.");
       }
     });
   };
 
-  const send = useCallback((bot: string, tab: string, text: string, attachments: AttachmentRef[], clientId: string = crypto.randomUUID()) => {
-    dispatch({ kind: "pending", pending: { clientId, bot, tab, text, attachments, at: Date.now(), failed: null } });
-    if (linkRef.current?.send({ t: "send", bot, tab, clientId, text, attachments }) && !document.hidden) timings.start(clientId);
+  const send = useCallback((bot: string, tab: string, text: string, attachments: AttachmentRef[], mentions?: BotMention[], clientId: string = crypto.randomUUID()) => {
+    dispatch({ kind: "pending", pending: { clientId, bot, tab, text, attachments, mentions, at: Date.now(), failed: null } });
+    if (linkRef.current?.send({ t: "send", bot, tab, clientId, text, attachments, mentions }) && !document.hidden) timings.start(clientId);
   }, [timings]);
 
   // Any of these may have arrived already: the Desk takes each client id once.
@@ -358,8 +358,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const sessionOf = (tab: TabView) => ({ tab, mark: markOf(state, tab) });
   const shown = layout ? layout.open.map(tabOf).filter((t) => t !== undefined) : [];
   if (tab && !shown.includes(tab)) shown.push(tab);
-  const sendHere = useCallback((text: string, attachments: AttachmentRef[]) => {
-    if (selected && tabId) send(selected, tabId, text, attachments);
+  const sendHere = useCallback((text: string, attachments: AttachmentRef[], mentions?: BotMention[]) => {
+    if (selected && tabId) send(selected, tabId, text, attachments, mentions);
   }, [send, selected, tabId]);
 
   function stopHere() {
@@ -590,6 +590,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 key={bot.id}
                 {...chat}
                 tab={tab}
+                bots={state.bots}
+                needs={state.needs}
+                onOpenTask={(bot, tab) => open(bot, false, tab)}
                 running={runningCount(state, bot.id)}
                 commands={state.commands[bot.id] ?? []}
                 infoSeq={state.infoSeq[bot.id]}
@@ -607,7 +610,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 onNotice={() => setNotice(null)}
                 onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, here: true, composing: true })}
                 onSend={sendHere}
-                onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.clientId)}
+                onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.mentions, p.clientId)}
                 onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}
                 onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
                 onStop={stopHere}

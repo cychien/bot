@@ -5,7 +5,7 @@ import { BOT_NAME_LIMIT } from "../../src/clientwire";
 import type { HarnessId } from "../../src/wire";
 import { machineOptions } from "./api";
 import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
-import { RoleField } from "./RoleField";
+import { RoleField, SpecialtyField } from "./RoleField";
 import { NEW_FACE } from "./newBotFlight";
 import { NewBotStone } from "./newBotStone";
 import { newStoneSeed } from "./stoneDesign";
@@ -17,7 +17,7 @@ import { Field, Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { Select } from "./ui/select";
 
-export type Make = (bot: { clientId: string; name: string; job: string; provider: string | null; harness: HarnessId; avatar: string | null }) => Promise<string | null>;
+export type Make = (bot: { clientId: string; name: string; job: string; specialty?: string; provider: string | null; harness: HarnessId; avatar: string | null }) => Promise<string | null>;
 
 interface Props {
   open: boolean;
@@ -48,6 +48,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
   const [clientId] = useState(() => newStoneSeed(avatarSeeds));
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
+  const [specialty, setSpecialty] = useState("");
   const [avatar, setAvatar] = useState<string | null>(null);
   const agent = useDefaultAgent(open);
   const [computers, setComputers] = useState<Computers>({ kind: "loading" });
@@ -89,7 +90,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
     if (!name.trim() || busy || blocked || !agent.value) return;
     setBusy(true);
     setError(null);
-    const refused = await onMake({ clientId, name: name.trim(), job: role.trim(), provider: computer, harness: agent.value, avatar });
+    const refused = await onMake({ clientId, name: name.trim(), job: role.trim(), specialty: specialty.trim(), provider: computer, harness: agent.value, avatar });
     if (refused) {
       setError(refused);
       setBusy(false);
@@ -138,6 +139,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
             <Input id={`${id}-name`} required value={name} maxLength={BOT_NAME_LIMIT} autoFocus placeholder="Inbox assistant" autoComplete="off" onChange={(e) => setName(e.target.value)} />
           </Field>
         </div>
+        <SpecialtyField value={specialty} onChange={setSpecialty} />
         <RoleField value={role} onChange={setRole} />
         <DefaultAgentField agent={agent} disabled={busy || offline} />
         <Field

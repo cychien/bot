@@ -1,20 +1,53 @@
-import { type ComponentPropsWithoutRef, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import { type ComponentPropsWithoutRef, type ReactNode, type RefObject, createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import type { BotMention, BotView } from "../../src/clientwire";
 import { type ComposerCommand, commandHighlights } from "./commands";
+import { BotFace } from "./ui/avatar";
 import { cx } from "./ui/cx";
 import { shrink } from "./ui/motion";
 
-function coloredText(text: string, commands: ReturnType<typeof commandHighlights>) {
+export const MentionBots = createContext<readonly BotView[]>([]);
+
+function Mention({ tag, editing }: { tag: BotMention; editing: boolean }) {
+  const bot = useContext(MentionBots).find(b => b.id === tag.bot && b.avatarSeed === tag.seed);
+  const face = <BotFace seed={tag.seed} image={bot?.avatar ?? null} />;
+  if (editing) {
+    return (
+      <span className="command">
+        <span className="relative text-transparent">@<span className="absolute top-1/2 -left-[0.08em] size-[0.94em] -translate-y-1/2 rounded-[0.24em]">{face}</span></span>
+        {tag.name}
+      </span>
+    );
+  }
+  return (
+    <span className="command inline-flex max-w-full items-center gap-1 align-bottom font-medium">
+      <span className="size-5 shrink-0 rounded-[5px]">{face}</span>
+      <span className="min-w-0"><span className="sr-only">@</span>{tag.name}</span>
+    </span>
+  );
+}
+
+function highlights(text: string, skills: ReadonlySet<string>, mentions?: BotMention[], available?: readonly ComposerCommand[]) {
+  const commands = commandHighlights(text, skills, available);
+  if (!mentions?.length) return commands;
+  const tags = mentions.filter(m => text.startsWith("@" + m.name, m.start)).map(tag => ({ start: tag.start, end: tag.start + tag.name.length + 1, tag }));
+  return [...tags, ...commands.filter(c => !tags.some(t => c.start < t.end && c.end > t.start))].sort((a, b) => a.start - b.start);
+}
+
+function coloredText(text: string, commands: ReturnType<typeof highlights>, editing = false) {
   const parts: ReactNode[] = [];
   let offset = 0;
-  for (const { start, end } of commands) {
-    parts.push(text.slice(offset, start), <span key={start} className="command">{text.slice(start, end)}</span>);
+  for (const range of commands) {
+    const { start, end } = range;
+    parts.push(text.slice(offset, start), "tag" in range
+      ? <Mention key={start} tag={range.tag} editing={editing} />
+      : <span key={start} className="command">{text.slice(start, end)}</span>);
     offset = end;
   }
   return <>{parts}{text.slice(offset)}</>;
 }
 
-export function OwnerText({ text, skills }: { text: string; skills: ReadonlySet<string> }) {
-  return coloredText(text, commandHighlights(text, skills));
+export function OwnerText({ text, skills, mentions }: { text: string; skills: ReadonlySet<string>; mentions?: BotMention[] }) {
+  return coloredText(text, highlights(text, skills, mentions));
 }
 
 type RangeInput = HTMLTextAreaElement & {
@@ -28,15 +61,16 @@ const typography = "px-1 py-0.5 font-sans text-15 leading-[1.6]";
 type InputProps = ComponentPropsWithoutRef<"textarea"> & {
   area: RefObject<HTMLTextAreaElement | null>;
   available: readonly ComposerCommand[];
+  mentions: BotMention[];
   skills: ReadonlySet<string>;
   value: string;
 };
 
-export function MessageInput({ area, available, skills, value, ...props }: InputProps) {
-  const commands = useMemo(() => commandHighlights(value, skills, available), [value, skills, available]);
+export function MessageInput({ area, available, skills, mentions, value, ...props }: InputProps) {
+  const commands = useMemo(() => highlights(value, skills, mentions, available), [value, skills, mentions, available]);
   const mirror = useRef<HTMLDivElement>(null);
   const shrinking = useRef<Animation>(undefined);
-  const mirrored = !nativeHighlights && commands.length > 0;
+  const mirrored = mentions.length > 0 || (!nativeHighlights && commands.length > 0);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -69,7 +103,7 @@ export function MessageInput({ area, available, skills, value, ...props }: Input
     <div className="relative">
       {mirrored && (
         <div ref={mirror} aria-hidden="true" className={cx(typography, "pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap text-ink select-none [overflow-wrap:break-word]")}>
-          {coloredText(value, commands)}{value.endsWith("\n") && "\u200b"}
+          {coloredText(value, commands, true)}{value.endsWith("\n") && "\u200b"}
         </div>
       )}
       <textarea

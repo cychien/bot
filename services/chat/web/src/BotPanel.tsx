@@ -19,7 +19,7 @@ import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
 import { activitySummary } from "./history";
 import { activeTime } from "./activeTime";
 import { Memory } from "./Memory";
-import { RoleField } from "./RoleField";
+import { RoleField, SpecialtyField } from "./RoleField";
 import { Skills } from "./Skills";
 import { stoneTint } from "./stoneDesign";
 import { AvatarPicker, BotFace } from "./ui/avatar";
@@ -218,7 +218,7 @@ interface SettingsProps {
   apply: Apply;
 }
 
-const profileOf = (bot: BotView, info: Settings | null) => info?.items.find((i) => i.kind === "profile")?.body ?? { name: bot.name, job: bot.job ?? "" };
+const profileOf = (bot: BotView, info: Settings | null) => info?.items.find((i) => i.kind === "profile")?.body ?? { name: bot.name, job: bot.job ?? "", specialty: bot.specialty };
 
 function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
   const { bot, working, offline, info, onHarness } = props;
@@ -275,6 +275,11 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
         <Hint>The latest change reaches the bot by its next message.</Hint>
       ) : null}
 
+      {bot.specialty && (
+        <Group title="Specialty" compact>
+          <p className="m-0 text-14 leading-[1.6] [overflow-wrap:anywhere]">{bot.specialty}</p>
+        </Group>
+      )}
       <Group title="Role" compact>
         {role ? (
           <p className="m-0 text-14 leading-[1.6] whitespace-pre-wrap [overflow-wrap:anywhere]">{role}</p>
@@ -311,7 +316,7 @@ function BotEditor({ bot, offline, info, busy, apply, onHarness, onAvatar, child
         offline={offline}
         onClose={() => setEditing(false)}
         onSave={async (next, harness, picture) => {
-          const changed = next.name !== profile.name || next.job !== profile.job;
+          const changed = next.name !== profile.name || next.job !== profile.job || next.specialty !== (profile.specialty ?? "");
           const refused = changed ? await apply({ op: "put", item: { kind: "profile", key: "", body: next } }) : null;
           if (refused !== null) return refused;
           if (harness !== bot.harness && !onHarness(harness)) return COULD_NOT_SAVE;
@@ -489,7 +494,7 @@ function EditBot({
           e.preventDefault();
           if (busy || blocked || !agent.value) return;
           setProblem(null);
-          void onSave({ name: draft.name.trim(), job: draft.job.trim() }, agent.value, picture).then(setProblem);
+          void onSave({ name: draft.name.trim(), job: draft.job.trim(), specialty: draft.specialty?.trim() ?? "" }, agent.value, picture).then(setProblem);
         }}
       >
         <div className="flex items-end gap-3.5">
@@ -499,6 +504,7 @@ function EditBot({
           </Field>
         </div>
         {pictureProblem && <p className="m-0 text-12 text-bad">{pictureProblem}</p>}
+        <SpecialtyField value={draft.specialty ?? ""} onChange={specialty => setDraft({ ...draft, specialty })} />
         <RoleField value={draft.job} onChange={(job) => setDraft({ ...draft, job })} />
         <DefaultAgentField agent={agent} disabled={busy || offline} hint="New sessions start with this agent." />
         {problem && <Problem>{problem}</Problem>}

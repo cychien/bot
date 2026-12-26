@@ -70,13 +70,13 @@ const definitions: readonly { name: BuckyTool; description: string; inputSchema:
   {
     name: "list_settings",
     description:
-      "List this bot's profile, memories, skills, connectors (including unconnected apps, status, usage and operations), triggers and routines (kind automation, with next run), and installed abilities. Check all kinds before changing a task. Pass focus alone for details of one kind and summaries of the rest. Use summary:true for a directory only. Use the item's version as ifVersion when editing or removing it. dependsOn lists prerequisites and dependents lists direct consumers, including paused items. Follow each by kind and key to trace the workflow. Pass kind to list one kind, and key for skill files or the active ability's card schemas and connector requirements.",
+      "Use kind bot in an owner chat to find other bots by name, specialty and enabled abilities. List this bot's profile, memories, skills, connectors (including unconnected apps, status, usage and operations), triggers and routines (kind automation, with next run), and installed abilities. Check all kinds before changing a task. Pass focus alone for details of one kind and summaries of the rest. Use summary:true for a directory only. Use the item's version as ifVersion when editing or removing it. dependsOn lists prerequisites and dependents lists direct consumers, including paused items. Follow each by kind and key to trace the workflow. Pass kind to list one kind, and key for skill files or the active ability's card schemas and connector requirements.",
     inputSchema: {
       type: "object",
       properties: {
         summary: { type: "boolean" },
         focus: { enum: ["automation", "skill", "memory", "profile", "ability"] },
-        kind: { type: "string", enum: ["profile", "skill", "memory", "automation", "ability", "connector", "operation"] },
+        kind: { type: "string", enum: ["profile", "skill", "memory", "automation", "ability", "connector", "operation", "bot"] },
         after: { type: "string", description: "Next cursor for kind operation." },
         key: { type: "string", description: "One setting's key, such as a memory key, skill name or routine id." },
       },

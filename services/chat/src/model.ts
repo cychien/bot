@@ -17,6 +17,7 @@ export interface Project {
   label: string | null;
   /** What a bot made in the client is for, as its CLAUDE.md says; null for a project a box registered. */
   job: string | null;
+  specialty?: string;
   /** A bot made in the client moves from making to ready on its box's first hello; null for any other project. */
   state: BotState | null;
   /** The model a new tab starts on, as the owner last picked it; null for the harness's default. */
@@ -92,6 +93,7 @@ export interface Turn {
   timing?: DispatchTiming;
   harness?: HarnessId;
   silentCompletion?: boolean;
+  team?: "waiting" | "ready";
   /** `finished`: the owner hears of its end as of work they asked for in a chat. `always`: they asked to be told, so
    * however short it was and wherever they are. */
   tell?: "finished" | "always";
@@ -273,7 +275,7 @@ export function resendOnHello(turns: readonly Turn[]): Turn[] {
     if (sent) out.push(sent);
     else if (!busy(list)) {
       const queued = list.find((t) => t.state === "queued");
-      if (queued) out.push(queued);
+      if (queued && queued.team !== "waiting") out.push(queued);
     }
   }
   return out.sort((a, b) => a.queuedAt - b.queuedAt);

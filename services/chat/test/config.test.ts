@@ -281,6 +281,20 @@ describe("upgrading to a single role", () => {
 });
 
 describe("the info route", () => {
+  it("tracks a shared specialty as a profile edit and preserves it across role-only edits and undo", async () => {
+    await Box.connect("bot-brew", { caps: ["config"] });
+    const set = (specialty: string) => ({ op: "put", item: { kind: "profile", key: "", body: { name: "brew-site", job: "", specialty } } });
+    const first = await change("brew-site", 0, set("Lead generation"));
+    expect(first.body.history[0]?.roleOnly).toBeUndefined();
+    const second = await change("brew-site", first.body.rev, role("Internal rules"));
+    expect(second.body.history[0]?.roleOnly).toBe(true);
+    expect(second.body.items[0]?.body).toMatchObject({ specialty: "Lead generation", job: "Internal rules" });
+    const cleared = await change("brew-site", second.body.rev, set(""));
+    expect(cleared.body.items[0]?.body).toMatchObject({ specialty: "" });
+    const undone = await change("brew-site", cleared.body.rev, { op: "undo", id: cleared.body.history[0]!.id });
+    expect(undone.body.items[0]?.body).toMatchObject({ specialty: "Lead generation", job: "Internal rules" });
+  });
+
   it("versions every change, refuses a stale base, and undoes back to the previous body", async () => {
     await Box.connect("bot-brew", { caps: ["config"] });
     await tick(0);

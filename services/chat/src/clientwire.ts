@@ -2,17 +2,48 @@
 // the other side's typecheck.
 import type { ComputerView } from "./computerwire";
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Stall, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, type Locale, locale, modelValue } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Stall, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, type Locale, locale, modelValue } from "./wire";
 
 export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
 export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
-export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT };
+export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT };
 
 /** Why these files cannot go with one message, said before any is uploaded, or null when they can. */
 export function attachmentProblem(files: { name: string; size: number }[]): string | null {
   if (files.length > ATTACHMENTS_PER_MESSAGE) return `A message holds at most ${ATTACHMENTS_PER_MESSAGE} files.`;
   const big = files.find((f) => f.size > ATTACHMENT_MAX_BYTES);
   return big ? `${big.name} is over 25 MB.` : null;
+}
+
+export const MENTION_LIMIT = 5;
+
+export interface BotMention {
+  bot: string;
+  seed: string;
+  name: string;
+  start: number;
+}
+
+export interface BotTask {
+  bot: string;
+  name: string;
+  tab: string;
+  specialty?: string;
+}
+
+function parseMentions(value: unknown, body: string): BotMention[] | null {
+  if (!Array.isArray(value) || value.length > MENTION_LIMIT) return null;
+  const mentions: BotMention[] = [];
+  let end = 0;
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object") return null;
+    const { bot, seed, name, start } = entry;
+    if (!text(bot, 64) || !text(seed, 64) || !text(name, 64) || !Number.isSafeInteger(start) || start < end ||
+        !body.startsWith("@" + name, start) || mentions.some(m => m.bot === bot)) return null;
+    mentions.push({ bot, seed, name, start });
+    end = start + name.length + 1;
+  }
+  return mentions;
 }
 
 export interface BotView {
@@ -31,6 +62,7 @@ export interface BotView {
   unreachable?: true;
   /** What the owner made it for; null for a project registered outside the client. */
   job: string | null;
+  specialty?: string;
   /** The model a new tab starts on, as the owner last picked it: null for Claude Code's default. */
   model: string | null;
   /** The effort the owner last picked for each model, by model value ("default" for Claude Code's default model). */
@@ -369,11 +401,14 @@ export interface MessageView {
   run?: MessageRun;
   /** A note in the bot's own words, which reads as a message of its own. */
   spoken?: true;
+  task?: BotTask;
+  mentions?: BotMention[];
   at: number;
 }
 
 /** A turn that has not finished, as a device joining mid-turn needs it. */
 export interface TurnView {
+  team?: "waiting" | "ready";
   id: string;
   bot: string;
   tab: string;
@@ -441,7 +476,7 @@ export type ClientFrame =
   | { t: "inbox-read"; id: number; through: boolean }
   | { t: "inbox-dismiss"; id: number }
   /** `tab` null means the bot's main tab, as an older page sends it. */
-  | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[] }
+  | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[]; mentions?: BotMention[] }
   /** `clientId` names this Stop, for the messages it takes back. An older page sends none and gets none back. */
   | { t: "stop"; bot: string; tab: string | null; clientId?: string }
   /** The running turn reads what waits behind it now, or ends for it. */
@@ -462,7 +497,7 @@ export type ClientFrame =
   | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number }
   /** `provider`: the computer it lives on, one the Create form offered; absent from an app built before the choice.
    * `harness`: the agent its conversations start on; absent means Claude Code. */
-  | { t: "make"; clientId: string; name: string; job: string; provider?: string; harness?: HarnessId; avatar?: string }
+  | { t: "make"; clientId: string; name: string; job: string; specialty?: string; provider?: string; harness?: HarnessId; avatar?: string }
   /** Set up again a bot whose setup failed, or ring at once for one that is `unreachable`. */
   | { t: "retry"; bot: string }
   | { t: "rename"; bot: string; name: string }
@@ -602,7 +637,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const clientId = text(frame.clientId, 64);
       const body = text(frame.text, MESSAGE_LIMIT);
       const attachments = frame.attachments === undefined ? [] : attachmentRefs(frame.attachments);
-      return bot && clientId && body !== null && attachments ? { t: "send", bot, tab, clientId, text: body, attachments } : null;
+      const mentions = frame.mentions === undefined ? [] : parseMentions(frame.mentions, body ?? "");
+      return bot && clientId && body !== null && attachments && mentions ? { t: "send", bot, tab, clientId, text: body, attachments, ...(mentions.length && { mentions }) } : null;
     }
     case "stop": {
       const clientId = text(frame.clientId, 64);
@@ -629,6 +665,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const clientId = text(frame.clientId, 64);
       const name = text(frame.name, BOT_NAME_LIMIT);
       const job = text(frame.job, BOT_ROLE_LIMIT);
+      const specialty = frame.specialty === undefined ? "" : text(frame.specialty, SPECIALTY_LIMIT);
+      if (specialty === null) return null;
       const provider = frame.provider === undefined ? undefined : text(frame.provider, 40);
       if (!clientId || name === null || job === null || provider === null) return null;
       if (frame.harness !== undefined && !harnessId(frame.harness)) return null;
@@ -638,6 +676,7 @@ export function parseClientFrame(data: string): ClientFrame | null {
         clientId,
         name,
         job,
+        ...(specialty.trim() && { specialty: specialty.trim() }),
         ...(provider === undefined ? {} : { provider }),
         ...(frame.harness === undefined ? {} : { harness: frame.harness }),
         ...(frame.avatar === undefined ? {} : { avatar: frame.avatar as string }),

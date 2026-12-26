@@ -85,7 +85,7 @@ export class Versions {
   }
 
   private snapshot(scope: string, versioned = false) {
-    const project = this.sql.exec("SELECT label, job, rev, settings_rev, synced_rev, synced_detail FROM projects WHERE name = ?", scope).toArray()[0];
+    const project = this.sql.exec("SELECT label, job, specialty, rev, settings_rev, synced_rev, synced_detail FROM projects WHERE name = ?", scope).toArray()[0];
     if (scope !== "*" && !project) return null;
     const items = this.sql.exec<Stored>(
       `SELECT kind, key, body, dependencies, max(version) AS version FROM config_versions WHERE scope = ? AND state = 'applied'
@@ -96,7 +96,7 @@ export class Versions {
       ...(versioned && tracksDependencies(row.kind) && { version: row.version }),
     } as Item));
     if (project && !items.some(item => item.kind === "profile")) {
-      items.unshift({ kind: "profile", key: "", body: { name: String(project.label ?? scope), job: String(project.job ?? "") } });
+      items.unshift({ kind: "profile", key: "", body: { name: String(project.label ?? scope), job: String(project.job ?? ""), ...(project.specialty && { specialty: String(project.specialty) }) } });
     }
     return { project, items };
   }
@@ -149,8 +149,10 @@ export class Versions {
     const rev = Math.max(runtimeRev, Number(project?.settings_rev ?? 0));
     const history = this.sql.exec(
       `SELECT id, kind, key, version, body IS NULL AS removed, author, undoes, at, toggle,
-         CASE WHEN kind = 'profile' THEN json_extract(body, '$.name') = (SELECT json_extract(p.body, '$.name') FROM config_versions p
-           WHERE p.scope = v.scope AND p.kind = 'profile' AND p.key = '' AND p.version = v.version - 1) END AS role_only,
+         CASE WHEN kind = 'profile' THEN EXISTS (SELECT 1 FROM config_versions p
+           WHERE p.scope = v.scope AND p.kind = 'profile' AND p.key = '' AND p.version = v.version - 1
+             AND json_extract(p.body, '$.name') = json_extract(v.body, '$.name')
+             AND coalesce(json_extract(p.body, '$.specialty'), '') = coalesce(json_extract(v.body, '$.specialty'), '')) END AS role_only,
          CASE WHEN kind IN ('memory', 'automation') THEN json_extract(coalesce(body, (SELECT p.body FROM config_versions p
            WHERE p.scope = v.scope AND p.kind = v.kind AND p.key = v.key AND p.state = 'applied' AND p.version < v.version ORDER BY p.version DESC LIMIT 1)), '$.title') END AS item_title,
          (SELECT json_extract(p.body, '$.trigger.on') FROM config_versions p WHERE p.scope = v.scope AND p.kind = v.kind AND p.key = v.key
@@ -253,9 +255,9 @@ export class Versions {
           else next.conversation = "new";
         }
       }
-      if (kind === "profile" && !latest) {
-        const original = current.items.find(item => item.kind === "profile")!;
-        this.insertInitialProfile(scope, original.body, at);
+      const profile = kind === "profile" ? current.items.find(item => item.kind === "profile")!.body : null;
+      if (profile?.specialty && change.op === "put" && change.item.kind === "profile" && change.item.body.specialty === undefined) {
+        change.item.body.specialty = profile.specialty;
       }
       let body = change.op === "put" ? JSON.stringify(change.item.body) : null;
       let dependencies = change.op === "put" ? latest?.dependencies ?? null : null;
@@ -271,6 +273,13 @@ export class Versions {
           if (typeof parsed === "string") return { error: parsed };
           if (restored.version !== catalog().get(key)?.version) return { error: `${catalog().get(key)?.name ?? key} runs its newest version. Remove it to take it off.` };
         }
+      }
+      if (profile) {
+        const specialty = body ? JSON.parse(body).specialty : undefined;
+        if (source !== "user" && (specialty ?? "") !== (profile.specialty ?? "")) {
+          return { error: "Only the owner can change the specialty shared with other bots in Bot info." };
+        }
+        if (!latest) this.insertInitialProfile(scope, profile, at);
       }
       if (kind === "automation" && source === "bot") {
         const monitored = (value?: string | null) => value && automationOf(key, value).alert;
@@ -488,8 +497,8 @@ export class Versions {
       if (!body || JSON.parse(body).enabled === false) this.sql.exec("DELETE FROM setup_asks WHERE bot = ? AND ability = ?", scope, key);
     }
     if (kind === "profile" && body) {
-      const { name, job } = JSON.parse(body);
-      this.sql.exec("UPDATE projects SET label = ?, job = ? WHERE name = ?", name, job, scope);
+      const { name, job, specialty } = JSON.parse(body);
+      this.sql.exec("UPDATE projects SET label = ?, job = ?, specialty = ? WHERE name = ?", name, job, specialty || null, scope);
     }
     this.sql.exec("UPDATE projects SET settings_rev = max(settings_rev + 1, rev + 1, ?) WHERE name = ? OR ? = '*'", landed, scope, scope);
     if (kind !== "automation" && !linksOnly) this.sql.exec("UPDATE projects SET rev = settings_rev, synced_detail = NULL WHERE name = ? OR ? = '*'", scope, scope);

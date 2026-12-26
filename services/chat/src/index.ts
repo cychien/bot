@@ -66,7 +66,7 @@ async function boxAttachment(request: Request, env: Env, key: string): Promise<R
   if (!box) return new Response(null, { status: 401 });
   const bot = await box.desk.botForBox(box.who);
   if (!bot) return new Response(null, { status: box.who.legacyMachine ? 403 : 401 });
-  if (!isBotAttachment(key, box.who.account, bot)) return new Response(null, { status: 403 });
+  if (!isBotAttachment(key, box.who.account, bot) && !(await box.desk.sharedAttachment(box.who, key))) return new Response(null, { status: 403 });
   const object = await env.FILES?.get(key);
   if (!object) return new Response(null, { status: 404 });
   return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream", "content-length": String(object.size) } });
