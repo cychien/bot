@@ -74,6 +74,38 @@ test("native CLI requests use a private HTTPS endpoint and this Box's identity o
   assert.equal(existsSync(cert), false);
 });
 
+test("Coding checks publication terms with the original query and publishes on the same Git route", async t => {
+  const calls: string[] = [];
+  const gateway = createServer((req, res) => {
+    if (req.url === "/v1/machine/auth") return res.end(JSON.stringify({
+      git: {}, leases: { git: "git-test", expiresAt: Date.now() + 300_000 },
+    }));
+    calls.push(req.method + " " + req.url + " " + req.headers.authorization);
+    res.end(JSON.stringify(req.method === "GET" ? { unattended: false } : { state: "watching" }));
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  const origin = new URL("http://127.0.0.1:" + (gateway.address() as AddressInfo).port);
+  const auth = await GatewayAuth.start(origin, "bk1.test");
+  t.after(() => auth.close());
+  const client = auth.client({} as BoxConfig);
+  const headers = { authorization: "Bearer " + client.botToken };
+  const route = "/github/auto-merge";
+  const query = new URLSearchParams({ repo: "owner/project", number: "17", session: "turn-1" });
+  const check = await fetch(new URL(route + "?" + query, client.gateway), { headers });
+  assert.equal(check.status, 200);
+  assert.deepEqual(await check.json(), { unattended: false });
+  const publish = await fetch(new URL(route, client.gateway), { method: "POST", headers, body: "{}" });
+  assert.equal(publish.status, 200);
+  assert.deepEqual(await publish.json(), { state: "watching" });
+  assert.equal((await fetch(new URL(route + "/extra?" + query, client.gateway), { headers })).status, 404);
+  assert.deepEqual(calls, [
+    "GET /github/auto-merge?repo=owner%2Fproject&number=17&session=turn-1 Bearer git-test",
+    "POST /github/auto-merge Bearer git-test",
+  ]);
+});
+
 test("an open CLI renews its credentials once for concurrent Git, MCP, logs and WebSocket traffic", async t => {
   let count = 0;
   const calls: string[] = [];
