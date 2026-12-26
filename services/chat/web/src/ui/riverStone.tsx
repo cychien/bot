@@ -5,7 +5,7 @@ import { keepAwake } from "./blink";
 import { move } from "./motion";
 import { hop, SWAY } from "./stoneMoves";
 
-export type StoneVariant = "icon" | "illustration";
+type StoneVariant = "icon" | "illustration";
 
 function StoneEyes({ spacing, y = 53, scale = 1 }: { spacing: number; y?: number; scale?: number }) {
   return [-spacing, spacing].map((x) => (
@@ -44,11 +44,22 @@ export function GhostRiverStone() {
   );
 }
 
-export const RiverStone = memo(function RiverStone({ seed = "", variant, life }: { readonly seed: string; readonly variant: StoneVariant; readonly life?: StoneLife | undefined }) {
+export interface StoneProps {
+  readonly seed: string;
+  readonly variant: StoneVariant;
+  readonly life?: StoneLife | undefined;
+  /** The id of the newest thing it has for the owner: it hops at each newer one. */
+  readonly news?: number | undefined;
+}
+
+const GLAD_MS = 1100;
+
+export const RiverStone = memo(function RiverStone({ seed = "", variant, life, news }: StoneProps) {
   const id = useId();
   const svg = useRef<SVGSVGElement>(null);
   const body = useRef<SVGGElement>(null);
   const was = useRef(life);
+  const told = useRef(news ?? 0);
   const stone = stoneDesign(seed);
   const { width, height } = stone;
 
@@ -66,6 +77,19 @@ export const RiverStone = memo(function RiverStone({ seed = "", variant, life }:
   }, [life]);
 
   useEffect(() => (life === "awake" ? keepAwake(svg.current!) : undefined), [life]);
+
+  useEffect(() => {
+    if (news === undefined || news <= told.current) return;
+    told.current = news;
+    if (!move(body.current!, hop(9), 560, { easing: "linear" })) return;
+    const face = svg.current!;
+    face.dataset.eyes = "glad";
+    const timer = window.setTimeout(() => delete face.dataset.eyes, GLAD_MS);
+    return () => {
+      window.clearTimeout(timer);
+      delete face.dataset.eyes;
+    };
+  }, [news]);
 
   return (
     <svg

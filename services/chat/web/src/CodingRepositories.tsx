@@ -70,7 +70,7 @@ export function CodingRepositories({ bot, offline }: { bot: string; offline: boo
     <Button type="button" size="sm" onClick={() => setReload(n => n + 1)}>Retry</Button>
   </div>;
   const pending = repos.filter(r => statuses[r.id]?.state !== "ready");
-  if (!pending.length) return <Row title="Pull requests" actions={repos.length ? <Pill tone="ok">Ready</Pill> : <Pill>Checking…</Pill>} />;
+  if (!pending.length) return <Row title="Pull requests" actions={repos.length ? <Pill tone="good">Ready</Pill> : <Pill>Checking…</Pill>} />;
   return <div className="grid max-h-56 gap-3 overflow-y-auto px-3 py-3">
     {pending.map(repo => {
       const status = statuses[repo.id] ?? { state: "checking" };

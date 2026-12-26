@@ -128,7 +128,8 @@ export function connectionUrl(origin: string | undefined, bot: string, id?: stri
 }
 
 export function requestedText(id: string, url: string): string {
-  return `Connection ${JSON.stringify(id)} waits for the owner, who enters the credential in Bot info > Connections. Share ${url} and say where in the service to get the credential, then end your turn. You carry on by yourself once they connect it, so do not ask them to tell you. Never ask for a credential in chat.`;
+  const next = builtIn(id) ? "" : "Say where in the service to get the credential, and never ask for it in chat. ";
+  return `The owner sees a card in this chat to connect ${JSON.stringify(id)}. ${next}If they read you elsewhere, such as in Slack, give them ${url}. Then end your turn. You carry on by yourself once they connect it, so do not ask them to tell you.`;
 }
 
 export function connectedText(id: string, name: string): string {
@@ -149,7 +150,7 @@ export function connectorList(connections: Settings["connections"], key: unknown
   return items.filter((c) => key === null || key === c.id).map((c) => {
     const api = c.proposal;
     const status = !configured.has(c.id) ? "not_connected" : c.pending ? "pending" : c.enabled === false ? "paused" : "connected";
-    const needsRequest = status === "not_connected" && !builtIn(c.provider);
+    const needsRequest = status === "not_connected";
     const operations = api ? approvedOperations(api) : c.provider === "meta" || c.provider === "stripe" ? API_PROVIDERS[c.provider].operations : undefined;
     const use = needsRequest ? "request_connector" : api ? "call_connector" : builtInUsage(c.provider);
     return { kind: "connector", key: c.id, body: {

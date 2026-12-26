@@ -1,11 +1,20 @@
-import type { Process, ProcessStep, TranscriptStep } from "../../src/clientwire";
+import { isMark, type Process, type ProcessStep, type TranscriptStep } from "../../src/clientwire";
 
 export type Tool = Extract<ProcessStep, { kind: "tool" }>;
+export type WorkStep = Extract<ProcessStep, { kind: "text" }> | Tool;
+/** `Process` with its words read back from the reply. */
+export type Work = Omit<Process, "steps"> & { steps: WorkStep[] };
 
 /** A process as it reads: the bot's words, and each run of tool calls between them as one group. */
 export type Part = { kind: "text"; text: string } | { kind: "tools"; tools: Tool[] };
 
-export function parts(steps: readonly ProcessStep[]): Part[] {
+/** A turn's work as its details list it: its tool calls, and what the bot said until the last of them. */
+export function workSteps(steps: readonly ProcessStep[], reply: string): WorkStep[] {
+  return steps.slice(0, steps.findLastIndex((step) => step.kind === "tool") + 1)
+    .flatMap((step): WorkStep[] => (step.kind === "said" ? [{ kind: "text", text: reply.slice(step.from, step.to) }] : isMark(step) ? [] : [step]));
+}
+
+export function parts(steps: readonly WorkStep[]): Part[] {
   const out: Part[] = [];
   for (const step of steps) {
     const last = out.at(-1);
@@ -26,7 +35,7 @@ const TARGETS = new Map([
   ["Skill", "Used"],
 ]);
 
-export function activitySummary({ steps, omitted, omittedFailures = 0 }: Process): { label: string; extra?: string; failed: number } {
+export function activitySummary({ steps, omitted, omittedFailures = 0 }: Work): { label: string; extra?: string; failed: number } {
   const tools = steps.filter((s) => s.kind === "tool");
   const failed = omittedFailures + tools.filter((t) => t.failed).length;
   if (omitted) return { label: plural(steps.length + omitted, "step"), failed };
@@ -46,7 +55,7 @@ export function activitySummary({ steps, omitted, omittedFailures = 0 }: Process
   return { label, failed };
 }
 
-export function activitySteps(process: Process, transcript: TranscriptStep[]): ProcessStep[] {
+export function activitySteps(process: Work, transcript: TranscriptStep[]): WorkStep[] {
   // The transcript can end with the final answer. Only restore the missing prefix.
   return [...transcript.slice(0, process.omitted), ...process.steps];
 }
@@ -70,6 +79,27 @@ export function activeLabel(tool: Tool): string {
     case "Skill": return `Using ${tool.summary || "a skill"}`;
     case "context compaction": return "Compacting the conversation";
     default: return `Using ${tool.name}`;
+  }
+}
+
+/** What the bot does right now, for someone who does not know its tools: null while it only thinks. */
+export function doing(steps: readonly ProcessStep[]): string | null {
+  const last = steps.findLast((step) => !isMark(step));
+  if (last?.kind !== "tool") return null;
+  switch (verbKey(last.name)) {
+    case "Read":
+    case "Search": return "Looking through files";
+    case "Write":
+    case "Edit": return "Making changes";
+    case "WebSearch": return "Searching the web";
+    case "WebFetch": return "Reading a web page";
+    case "Agent": return "Working on several things at once";
+    case "chat.open_screen": return "Using its computer";
+    case "chat.attach_file": return "Preparing a file";
+    case "bucky.search_context":
+    case "bucky.read_conversation": return "Looking back at this chat";
+    case "bucky.change_setting": return "Updating its settings";
+    default: return "Working";
   }
 }
 
@@ -146,7 +176,7 @@ function say(key: string, n: number): string {
 }
 
 /** The tool call still running in a live turn: the group's last call, with no result yet. */
-export function running(steps: readonly ProcessStep[]): Tool | null {
+export function running(steps: readonly WorkStep[]): Tool | null {
   const last = steps.at(-1);
   return last?.kind === "tool" && last.failed === null ? last : null;
 }

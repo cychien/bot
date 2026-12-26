@@ -16,7 +16,7 @@ const colors = HighlightStyle.define([
   { tag: [tags.string, tags.regexp, tags.inserted], color: "#17624d" },
   { tag: [tags.propertyName, tags.attributeName, tags.labelName], color: "#185b99" },
   { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.typeName, tags.tagName], color: "#3257ba" },
-  { tag: [tags.comment, tags.meta, tags.processingInstruction], color: "#737377" },
+  { tag: [tags.comment, tags.meta, tags.processingInstruction], color: "#6d6d6d" },
   { tag: [tags.link, tags.url], color: "#2563cf", textDecoration: "underline" },
   { tag: [tags.invalid, tags.deleted], color: "#b91c1c" },
 ]);

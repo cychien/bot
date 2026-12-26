@@ -15,7 +15,7 @@ import { Dialog } from "./ui/dialog";
 import { Checkbox, Field, Input, Textarea } from "./ui/field";
 import { tabName } from "./SessionMark";
 import { Icon } from "./ui/icon";
-import { CHIP, Group, List, Problem, Row, RowIcon, Toggle } from "./ui/panel";
+import { Example, Group, List, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 import { Select } from "./ui/select";
 import { TimePicker } from "./ui/time-picker";
 
@@ -48,7 +48,7 @@ const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** The bot's automations: routines that run on a schedule or once, and rules that someone else's event sets off. The owner
  * makes and edits routines here; the bot makes rules, and the owner pauses or removes them here. */
-export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenSession }: {
+export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenSession, onSay }: {
   bot: string;
   info: Settings;
   offline: boolean;
@@ -56,6 +56,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
   apply: Apply;
   onToggle: (change: Change) => void;
   onOpenSession: (tab: TabView) => void;
+  onSay: ((words: string) => void) | undefined;
 }) {
   const [rule, setRule] = useState<Routine | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -127,7 +128,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         }
       >
         {once.length + scheduled.length === 0 ? (
-          <span className={CHIP}>empty</span>
+          <Example say="Every weekday at 9, sum up what came into my inbox." onSay={onSay} />
         ) : (
           <List>
             {once.map(({ routine: r, at }) => (
@@ -171,12 +172,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
             ))}
           </List>
         ) : (
-          <p className="m-0 mt-2 rounded-md bg-subtle px-3 py-2.5 text-12 leading-relaxed text-ink-2">
-            Tell your bot in chat what to do when something happens.
-            <q className="mt-2 block border-0 border-l-2 border-solid border-line-2 pl-2.5 text-balance text-ink">
-              When someone opens a GitHub issue, summarize it for me in two sentences.
-            </q>
-          </p>
+          <Example say="When someone opens a GitHub issue, sum it up in two sentences." onSay={onSay} />
         )}
       </Group>
 

@@ -4,17 +4,16 @@ import routine from "../assets/routine.svg?inline";
 import skill from "../assets/skill.svg?inline";
 import trigger from "../assets/trigger.svg?inline";
 import worktree from "../assets/worktree.svg?inline";
+import { Button } from "./button";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
 import { isTouch } from "./media";
-
-export const CHIP = "inline-flex h-5 items-center gap-1.5 rounded-full bg-subtle px-2.5 py-0 text-12 leading-none text-ink-2 pointer-coarse:h-8 pointer-coarse:px-3 pointer-coarse:text-13";
 
 /** A titled part of a side panel: a quiet heading, an optional action beside it, then its content. */
 export function Group({ title, count, action, children, compact = false, className }: { readonly title: ReactNode; readonly count?: number | undefined; readonly action?: ReactNode; readonly children: ReactNode; readonly compact?: boolean; readonly className?: string }) {
   return (
     <section className={cx("first:mt-0", compact ? "mt-4" : "mt-5.5", className)}>
-      <div className={cx("flex min-h-5 items-center gap-1.5 text-12 font-medium text-ink-3", compact ? "mb-1" : "mb-2", "pointer-coarse:text-13")}>
+      <div className={cx("flex items-center gap-1.5 text-12 font-medium text-ink-3", compact ? "mb-1 min-h-7" : "mb-2 min-h-5", "pointer-coarse:text-13")}>
         <h3 className="m-0 text-12 font-medium pointer-coarse:text-13">{title}</h3>
         {count !== undefined ? <span className="font-normal">{count}</span> : null}
         <span className="flex-1" />
@@ -65,7 +64,7 @@ export function Expandable<T>({ items, limit, label, children }: { readonly item
 
 /** Rows in one bordered card, each divided from the one before. */
 export function List({ children }: { readonly children: ReactNode }) {
-  return <div className="overflow-hidden rounded-[14px] border border-solid border-line bg-white [&>*+*]:border-0 [&>*+*]:border-t [&>*+*]:border-solid [&>*+*]:border-line">{children}</div>;
+  return <div className="overflow-hidden rounded-[14px] bg-white shadow-card [&>*+*]:border-0 [&>*+*]:border-t [&>*+*]:border-solid [&>*+*]:border-line">{children}</div>;
 }
 
 export const ROW_PADDING = "px-3 py-2 pointer-coarse:px-4 pointer-coarse:py-2.5";
@@ -83,7 +82,7 @@ export function RowIcon(props: RowIconProps) {
   const ability = !image && "kind" in props;
   const size = 19;
   return (
-    <span className={cx("grid size-8 shrink-0 place-items-center rounded-md", ability ? "bg-ability-soft text-ability-ink" : "bg-canvas text-ink-2 shadow-tile")}>
+    <span className={cx("grid size-8 shrink-0 place-items-center rounded-md", ability ? "bg-ability-soft text-ability-ink" : "icon" in props ? "bg-bubble text-ink-2" : "bg-white shadow-tile")}>
       {image ? (
         <img src={image} alt="" width={size} height={size} className="object-contain" onError={() => setBroken(image)} />
       ) : "logo" in props ? (
@@ -166,8 +165,8 @@ export function Toggle({ on, label, disabled, onChange }: { readonly on: boolean
       disabled={disabled}
       onClick={() => onChange(!on)}
       className={cx(
-        "relative m-0 h-4.5 w-7.5 shrink-0 cursor-pointer rounded-full border-0 p-0 outline-none transition-colors focus-visible:shadow-[0_0_0_3px_rgb(28_25_23/0.12)] disabled:cursor-default disabled:opacity-45 pointer-coarse:h-7.75 pointer-coarse:w-12.75",
-        on ? "bg-ink" : "bg-[#d6d3d1]",
+        "relative m-0 h-4.5 w-7.5 shrink-0 cursor-pointer rounded-full border-0 p-0 outline-none transition-colors focus-visible:shadow-[0_0_0_3px_rgb(28_28_28/0.12)] disabled:cursor-default disabled:opacity-45 pointer-coarse:h-7.75 pointer-coarse:w-12.75",
+        on ? "bg-ink" : "bg-[#d4d4d4]",
       )}
     >
       <span className={cx("absolute top-0.5 size-3.5 rounded-full bg-white transition-[left] pointer-coarse:size-6.75", on ? "left-3.5 pointer-coarse:left-5.5" : "left-0.5")} />
@@ -177,10 +176,9 @@ export function Toggle({ on, label, disabled, onChange }: { readonly on: boolean
 
 const PILL_TONES = {
   quiet: "bg-subtle text-ink-2",
-  connected: "bg-connected-soft text-connected-ink",
-  ok: "bg-ok-soft text-ok-ink",
-  "ok-strong": "bg-ok-strong text-white",
+  good: "bg-good-soft text-good-ink",
   wash: "bg-wash text-hat-ink",
+  merged: "bg-ability-soft text-ability-ink",
 };
 
 /** A small label at a row's end, such as a repository's access. */
@@ -198,7 +196,7 @@ export function Pill({ tone = "quiet", children }: { readonly tone?: keyof typeo
 }
 
 export function ConnectedBadge() {
-  return <Pill tone="connected">Connected</Pill>;
+  return <Pill tone="good">Connected</Pill>;
 }
 
 /** A full-width button under a list. */
@@ -221,6 +219,28 @@ export function BigButton({ icon, lead, primary = false, children, ...props }: B
 /** A quiet sentence under a group. */
 export function Hint({ children, center = false, warn = false }: { readonly children: ReactNode; readonly center?: boolean; readonly warn?: boolean }) {
   return <p className={cx("m-0 mt-2 text-12 leading-[1.5]", warn ? "text-bad" : "text-ink-3", center && "text-center")}>{children}</p>;
+}
+
+export function Blank({ children, action }: { readonly children: ReactNode; readonly action: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 rounded-[14px] bg-canvas p-3.5">
+      <p className="m-0 text-13 leading-[1.55] text-ink-2">{children}</p>
+      {action}
+    </div>
+  );
+}
+
+/** An empty section: an example of what the owner could ask the bot to fill it with. */
+export function Example({ say, onSay }: { readonly say: string; readonly onSay?: ((words: string) => void) | undefined }) {
+  return (
+    <div className="flex items-end justify-between gap-4 rounded-[14px] bg-canvas p-3.5">
+      <p className="m-0 min-w-0 text-13 leading-[1.55] text-ink">
+        <span className="mb-0.5 block text-12 leading-4 font-medium text-ink-3">Example</span>
+        <q>{say}</q>
+      </p>
+      {onSay && <Button size="sm" title="Put this in the chat" onClick={() => onSay(say)}>Try it</Button>}
+    </div>
+  );
 }
 
 /** What an empty list says, in its place. */

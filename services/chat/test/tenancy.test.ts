@@ -110,7 +110,7 @@ it("delivers old and new notices to the founder and keeps another account's out"
   await exports.ChatRpc.notice({ ...notice, grant: "g_new" }, FOUNDER);
   await exports.ChatRpc.notice({ ...notice, grant: "g_other" }, other);
   expect(await rows("SELECT id FROM asks ORDER BY at, id")).toEqual([{ id: "g_new" }, { id: "g_old" }]);
-  expect(await rows("SELECT COUNT(*) AS n FROM chat_messages WHERE text LIKE 'Needs your OK%'")).toEqual([{ n: 2 }]);
+  expect(await rows("SELECT COUNT(*) AS n FROM chat_messages WHERE card_id LIKE 'p:%'")).toEqual([{ n: 2 }]);
 });
 
 it("denies new tokens and sessions at all founder-only chat entrances", async () => {

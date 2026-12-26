@@ -321,7 +321,7 @@ The state a view reads:
 |---|---|
 | `/data` | The card's data. |
 | `/config` | The ability's config on this bot, without secrets. |
-| `/card` | `{ id, open, outcome, shownAt, screenClosed, chromeHere }`. `screenClosed` says that this device does not show the bot's screen. `chromeHere` says that the bot has a Chrome of its own on this device, which only the Mac app offers. It is null until the app has said so. |
+| `/card` | `{ id, open, outcome, screenClosed, chromeHere, offline }`. `screenClosed` says that this device does not show the bot's screen. `chromeHere` says that the bot has a Chrome of its own on this device, which only the Mac app offers. It is null until the app has said so. |
 | `/result/<command>` | The last result of that command run from this card: `{ ok, output, at }`. |
 | `/ui` | Scratch state the view's own inputs write with `$bindState`; it is kept per card. |
 
@@ -360,12 +360,14 @@ Buttons and inputs are disabled while the app is offline, while the card is clos
 
 Every card in the chat is an ability's card. What Bucky shows on its own comes from a built-in ability, `bucky`, which every bot has and no owner can remove. It brings no skills or setup, only these cards, written in this format:
 
-| Card | Data | Replaces |
+| Card | Data | What it shows |
 |---|---|---|
-| `question` | `question`, `context` (longtext), `options` (list), `multi` (toggle), `screen` (toggle) | the question card: the options as `Choices`, whose pick it `send`s. The owner can also type a reply or dismiss just this question without sending anything or resuming the bot. With `screen`, it has a button that opens the bot's screen, where the owner does what it asks |
+| `question` | `question`, `context` (longtext), `options` (list), `multi`, `screen`, `chrome` (toggles) | a question: its options as a lettered list with a field for any other answer, which it `send`s. The X dismisses just this question without sending anything or resuming the bot. With `screen` or `chrome` it asks for something only the owner can do, and has a button that opens the bot's screen or its Chrome on this Mac |
+| `connect` | `id`, `title`, `reason` | a request for a connection. The owner signs in or saves the key on the card, and the bot carries on by itself. The key goes straight to the gateway's vault, and the card names the host from the request the Desk keeps |
+| `approval` | `title`, `detail` (longtext), `machine`, `url` | a paid call or run budget that waits. Its button opens the gateway's own approve page, where the owner decides |
 | `change` | `title`, `detail`, `version` (number), `pending` (legacy toggle) | Legacy cards stay in storage for compatibility. Chat hides them. Changes apply directly and the owner can undo them in Bot info > Activity. |
 
-The pull request review card becomes Coding's `change-ready`. Paid calls and run budgets have no card: the gateway's own approve page, reached from its notification, is where the owner decides them.
+The first three draw themselves with a component of their own, `Question`, `Connect` and `Approval`, which only this ability uses. The pull request review card is Coding's `change-ready`.
 
 ## Conditions
 

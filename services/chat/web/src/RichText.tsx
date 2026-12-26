@@ -1,14 +1,16 @@
 import type { ElementContent, Root } from "hast";
 import type { Nodes } from "mdast";
-import { type AnchorHTMLAttributes, type ImgHTMLAttributes, useContext } from "react";
+import { type AnchorHTMLAttributes, type HTMLAttributes, type ImgHTMLAttributes, type TableHTMLAttributes, useContext } from "react";
 import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { bareLinks } from "./bareLinks";
+import { settled } from "./bubbles";
 import { OpenPreview } from "./FilePreview";
 import { workspaceName } from "./preview";
 import { workspaceFileUrl, workspacePath } from "./links";
 import { BotFiles } from "./MessageText";
 import { wordStarts } from "./textReveal";
+import { CopyButton } from "./ui/copy";
 import { Checkbox } from "./ui/field";
 
 const REVEAL_TAIL = 320;
@@ -35,7 +37,7 @@ function Link({ href = "", children, node: _, ...props }: AnchorHTMLAttributes<H
     <a {...props} href={url} title={path} target="_blank" rel="noreferrer" onClick={event => {
       if (!open || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
       event.preventDefault();
-      open({ files: [{ name, url }], index: 0 });
+      open({ name, url }, event.currentTarget);
     }}>{children}</a>
   );
 }
@@ -46,6 +48,24 @@ function Picture({ src = "", alt, node: _, ...props }: ImgHTMLAttributes<HTMLIma
   return path === null ? <img {...props} src={src} alt={alt} /> : <Link href={src}>{alt || path}</Link>;
 }
 
+function CodeBlock({ node, children, ...props }: HTMLAttributes<HTMLPreElement> & ExtraProps) {
+  const code = node?.children[0];
+  const names = code?.type === "element" ? code.properties.className : undefined;
+  const language = Array.isArray(names) ? String(names[0]).replace(/^language-/, "") : "Code";
+  const text = code?.type === "element" && code.children[0]?.type === "text" ? code.children[0].value.replace(/\n$/, "") : "";
+  return (
+    <div className="code-block">
+      <header><span>{language}</span><CopyButton value={text} label="Copy code" /></header>
+      <pre {...props} tabIndex={0}>{children}</pre>
+    </div>
+  );
+}
+
+function Table({ node: _, ...props }: TableHTMLAttributes<HTMLTableElement> & ExtraProps) {
+  return <div className="table-block"><table {...props} /></div>;
+}
+
+/** Gives each word from `from` on an element of its own, so it can fade in. */
 function revealWords(from: number) {
   function split(node: ElementContent): ElementContent[] {
     if ((node.position?.end.offset ?? 0) <= from) return [node];
@@ -71,17 +91,18 @@ function revealWords(from: number) {
   };
 }
 
-export default function RichText({ children, card = false, animate = false }: { children: string; card?: boolean; animate?: boolean }) {
+/** `growing` is for words still being written. */
+export default function RichText({ children, card = false, growing = false }: { children: string; card?: boolean; growing?: boolean }) {
   return (
     <Markdown
-      components={{ input: Checkbox, a: Link, img: Picture }}
+      components={{ input: Checkbox, a: Link, img: Picture, pre: CodeBlock, table: Table }}
       remarkPlugins={[remarkGfm, bareLinks, lineBreaks]}
       urlTransform={(url) => (workspacePath(url) === null ? defaultUrlTransform(url) : url)}
-      rehypePlugins={animate ? [[revealWords, Math.max(0, children.length - REVEAL_TAIL)]] : undefined}
+      rehypePlugins={growing ? [[revealWords, Math.max(0, children.length - REVEAL_TAIL)]] : undefined}
       disallowedElements={card ? ["img"] : undefined}
       unwrapDisallowed={card}
     >
-      {children}
+      {growing ? settled(children) : children}
     </Markdown>
   );
 }

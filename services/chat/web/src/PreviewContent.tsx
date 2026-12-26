@@ -1,9 +1,9 @@
 import { lazy, useEffect, useEffectEvent, useRef, useState } from "react";
 import { extension } from "../../src/fileTypes";
+import { Picture } from "./Picture";
 import { BLANK, type PreviewKind } from "./preview";
 import { Loading, type PreviewProps, useFile } from "./previewFile";
 import RichText from "./RichText";
-import { Stage } from "./Stage";
 import { attachmentUrl } from "./uploads";
 
 const Code = lazy(() => import("./SkillFileEditor"));
@@ -19,26 +19,16 @@ interface Props extends PreviewProps {
   onText: (text: string) => void;
 }
 
-const centered = "flex min-h-0 flex-1 items-center justify-center bg-subtle p-4 sm:p-7";
 const reading = "min-h-0 flex-1 overflow-auto overscroll-contain select-text px-5 py-6 sm:px-10 sm:py-9";
 
 export default function PreviewContent({ file, kind, fail, onText }: Props) {
-  const url = attachmentUrl(file.key);
-  const media = { src: url + "?preview", controls: true, "aria-label": file.name, onError: () => fail("Couldn’t play this file. The format or codec may be unsupported.") };
   switch (kind) {
-    case "video":
-      return <div className={centered}><video {...media} playsInline className="max-h-full max-w-full rounded-lg bg-black shadow-sheet" /></div>;
     case "audio":
       return (
-        <div className={centered}>
-          <div className="grid w-full max-w-110 gap-4 rounded-xl bg-white p-5 shadow-sheet">
-            <p className="m-0 truncate text-center text-15 font-medium">{file.name}</p>
-            <audio {...media} className="w-full" />
-          </div>
+        <div className="m-auto w-full p-5">
+          <audio src={`${attachmentUrl(file.key)}?preview`} controls aria-label={file.name} onError={() => fail("Couldn’t play this file. The format or codec may be unsupported.")} className="block w-full" />
         </div>
       );
-    case "image":
-      return <Picture src={url} name={file.name} onError={() => fail("Couldn’t display this image.")} />;
     case "pdf":
       return <Pdf file={file} fail={fail} />;
     case "document":
@@ -50,22 +40,6 @@ export default function PreviewContent({ file, kind, fail, onText }: Props) {
     default:
       return <TextPreview file={file} kind={kind} fail={fail} onText={onText} />;
   }
-}
-
-/** Never larger than its own size at 100%, except a drawing, which stays sharp. */
-function Picture({ src, name, drawing = false, onError }: { src: string; name: string; drawing?: boolean; onError: () => void }) {
-  const [natural, setNatural] = useState<{ width: number; height: number }>();
-  return (
-    <Stage>
-      {({ width, height, zoom }) => {
-        const fit = natural && Math.min(width / natural.width, (height - 40) / natural.height, drawing ? 2 : 1);
-        return (
-          <img src={src} alt={name} onError={onError} onLoad={event => setNatural({ width: event.currentTarget.naturalWidth || 800, height: event.currentTarget.naturalHeight || 600 })}
-            className={drawing ? "block" : "block rounded-sm shadow-sheet"} style={fit ? { width: natural.width * fit * zoom, height: natural.height * fit * zoom } : { visibility: "hidden", maxWidth: width }} />
-        );
-      }}
-    </Stage>
-  );
 }
 
 function decode(bytes: Uint8Array): string {

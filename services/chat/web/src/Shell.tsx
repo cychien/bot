@@ -52,6 +52,11 @@ export class Shell extends Component<ShellProps> {
   }
 
   override render() {
-    return <div ref={this.root} className={this.props.className}>{this.props.children}</div>;
+    return (
+      <div ref={this.root} className={this.props.className}>
+        <div data-glide="left" className="paper" aria-hidden="true" />
+        {this.props.children}
+      </div>
+    );
   }
 }

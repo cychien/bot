@@ -84,12 +84,24 @@ function silhouette(seed: string) {
   return { width, height, outline: xs.map((x, i) => ({ x, y: ys[i] })) };
 }
 
-function traits(seed: string) {
+function pigment(seed: string) {
   const color = randomInt("color:" + seed);
-  const pattern = randomInt("pattern:" + seed);
   const hue = color(0, 359);
   const lightness = color(55, 79) + Math.max(0, Math.round(9 - Math.abs(hue - 92) / 6));
-  const chroma = color(5, 19);
+  return { hue, lightness, chroma: color(5, 19) };
+}
+
+const CLAY = 52;
+
+/** A pale ground in the stone's own color. A pale red reads as an error, so a red stone gives clay. */
+export function stoneTint(seed: string) {
+  const { hue, chroma } = pigment(seed);
+  return `oklch(96.4% ${round((chroma + 4) * 0.225)}% ${hue > 10 && hue < CLAY ? CLAY : hue})`;
+}
+
+function traits(seed: string) {
+  const { hue, lightness, chroma } = pigment(seed);
+  const pattern = randomInt("pattern:" + seed);
   return {
     ...silhouette(seed),
     hue, lightness, chroma,

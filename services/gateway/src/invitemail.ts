@@ -24,16 +24,16 @@ export function inviteMail(to: string, link: URL, beta: boolean): { subject: str
     html: `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${SUBJECT}</title></head>
-<body style="margin:0;background:#f8f8f9">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f8f8f9"><tr><td align="center" style="padding:32px 16px">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border:1px solid #ececef;border-radius:16px"><tr><td style="padding:32px;${FONT};font-size:16px;line-height:1.5;color:#1d1d1f">
+<body style="margin:0;background:#f4f4f4">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f4"><tr><td align="center" style="padding:32px 16px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border:1px solid #e8e8e8;border-radius:16px"><tr><td style="padding:32px;${FONT};font-size:16px;line-height:1.5;color:#1c1c1c">
 <img src="${e(new URL("/icon-192.png", link).href)}" width="48" height="48" alt="Bucky" style="display:block">
 <h1 style="margin:20px 0 8px;font-size:22px;line-height:1.3;font-weight:650">${SUBJECT}</h1>
-<p style="margin:0 0 24px;color:#58585c;overflow-wrap:anywhere">${ABOUT} Sign in with Google as <strong style="color:#1d1d1f;font-weight:600">${e(to)}</strong> to start.</p>
-${button(link, WEB, "border-color:#1d1d1f;background:#1d1d1f;color:#ffffff")}${button(mac, MAC, "border-color:#d9d9de;background:#ffffff;color:#1d1d1f")}
-<p style="margin:14px 0 0;font-size:14px;color:#737377">${terms.join("<br>")}</p>
+<p style="margin:0 0 24px;color:#525252;overflow-wrap:anywhere">${ABOUT} Sign in with Google as <strong style="color:#1c1c1c;font-weight:600">${e(to)}</strong> to start.</p>
+${button(link, WEB, "border-color:#1c1c1c;background:#1c1c1c;color:#ffffff")}${button(mac, MAC, "border-color:#dbdbdb;background:#ffffff;color:#1c1c1c")}
+<p style="margin:14px 0 0;font-size:14px;color:#6d6d6d">${terms.join("<br>")}</p>
 </td></tr></table>
-<p style="max-width:480px;margin:16px 0 0;${FONT};font-size:12px;line-height:1.5;color:#737377">${why}</p>
+<p style="max-width:480px;margin:16px 0 0;${FONT};font-size:12px;line-height:1.5;color:#6d6d6d">${why}</p>
 </td></tr></table>
 </body>
 </html>

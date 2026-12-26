@@ -44,6 +44,37 @@ const press = (id: string, action: string, params: Record<string, unknown> = {})
 
 const READY = { repo: "cychien/brew-site", number: 12, title: "Make the hero blue", summary: "The hero is blue now.", url: "https://github.com/cychien/brew-site/pull/12" };
 
+describe("a turn as it happened", () => {
+  it("keeps each file and card after the words that led to it, live and once saved", async () => {
+    const { box, phone } = await working();
+    const say = (text: string) => box.send({ t: "progress", turn: "c:c1", steps: [{ kind: "text", text }] });
+    await say("Checking the page.");
+    await box.send({ t: "delta", turn: "c:c1", text: "Here is" });
+    const uploaded = await call("/v1/box/artifacts?turn=c:c1&id=0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10&name=report.html", { method: "PUT", body: "<p>Hero</p>", headers: { authorization: "Bearer bot-brew" } });
+    const file = await uploaded.json<{ key: string }>();
+    await say("Here is the report.");
+    await box.durable({ t: "ask", turn: "c:c1", question: "Ship it?", options: ["Yes", "No"], multi: false });
+    await tick(0);
+    const id = Number((await rows("SELECT id FROM chat_messages WHERE role = 'card'"))[0]!.id);
+    const inOrder = [
+      { kind: "text", text: "Checking the page." },
+      { kind: "text", text: "Here is the report." },
+      { kind: "file", file: expect.objectContaining({ key: file.key }) },
+      { kind: "message", id },
+    ];
+    expect((await device()).frames[0]!.turns).toMatchObject([{ id: "c:c1", steps: inOrder }]);
+    const marked = phone.frames.findIndex((f) => f.t === "step" && f.steps.some((step: { kind: string }) => step.kind === "message"));
+    expect(marked).toBeGreaterThan(-1);
+    expect(marked).toBeLessThan(phone.frames.findIndex((f) => f.t === "event" && f.kind === "message" && f.message.role === "card"));
+
+    await box.durable({ t: "finished", turn: "c:c1", outcome: { kind: "done" }, reply: "Tell me when you decide.", usage: null, at: now() });
+    await tick(0);
+    const saved = phone.events().findLast((e) => e.kind === "message" && e.message.role === "bot")!.message;
+    expect(saved.process.steps).toEqual(inOrder);
+    expect(saved.attachments).toEqual([file]);
+  });
+});
+
 describe("dismissing a question", () => {
   it("clears only the selected request on every device without answering or starting a turn", async () => {
     const { box, phone } = await working();

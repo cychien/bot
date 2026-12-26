@@ -217,7 +217,7 @@ function Bought({ bought, done, onWait }: { bought: NonNullable<ReturnType<typeo
   }, [done, late, onWait]);
 
   return (
-    <p role="status" className={cx("m-0 mb-3 flex items-center gap-2 rounded-field px-3 py-2 text-13", done ? "bg-ok-soft text-ok-ink" : "bg-subtle text-ink-2")}>
+    <p role="status" className={cx("m-0 mb-3 flex items-center gap-2 rounded-field px-3 py-2 text-13", done ? "bg-good-soft text-good-ink" : "bg-subtle text-ink-2")}>
       {done ? <Icon icon={CheckIcon} size={15} /> : <Spinner size={13} />}
       {done
         ? bought.what === "plus" ? "You’re on Plus." : `${PACK} added.`

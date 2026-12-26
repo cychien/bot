@@ -1,6 +1,6 @@
 // The lines the Desk writes into a bot's chat itself, each written out by hand.
 import { describe, expect, it } from "vitest";
-import { askedLine, clock, dollars, limitedLine } from "../src/render";
+import { approvalAsked, clock, dollars, limitedLine } from "../src/render";
 
 const TPE = "Asia/Taipei";
 
@@ -10,17 +10,13 @@ describe("the Desk's own lines", () => {
     expect(clock(Date.UTC(2026, 11, 7, 1, 5), TPE)).toBe("Dec 7 09:05");
   });
 
-  it("an approval the gateway holds, as a line with where to decide it", () => {
-    expect(askedLine({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dfs.kw", priceUsd: 0.005, detail: "", approveUrl: "https://gw/t" })).toBe(
-      "Needs your OK: dfs.kw · $0.0050\nfrom brew-site. Decide it at https://gw/t",
-    );
-    const grant = (capUsd: number, commands: number) => askedLine({ kind: "grant", grant: "g_1", machine: "seo", session: null, label: "Deploy", capUsd, commands, approveUrl: "u" });
-    expect([grant(5, 0), grant(0, 1), grant(0, 2), grant(2.5, 1)]).toEqual([
-      "Needs your OK: a run budget, Deploy · up to $5.00\nfrom seo. Decide it at u",
-      "Needs your OK: a run budget, Deploy · 1 command\nfrom seo. Decide it at u",
-      "Needs your OK: a run budget, Deploy · 2 commands\nfrom seo. Decide it at u",
-      "Needs your OK: a run budget, Deploy · up to $2.50 and 1 command\nfrom seo. Decide it at u",
-    ]);
+  it("an approval the gateway holds, as what its card shows", () => {
+    expect(approvalAsked({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "dfs.kw", priceUsd: 0.005, detail: "2 keywords", approveUrl: "https://gw/t" })).toEqual({
+      title: "dfs.kw · $0.0050", detail: "2 keywords", machine: "brew-site", url: "https://gw/t",
+    });
+    const grant = (capUsd: number, commands: number) => approvalAsked({ kind: "grant", grant: "g_1", machine: "seo", session: null, label: "Deploy", capUsd, commands, approveUrl: "u" });
+    expect(grant(5, 0)).toEqual({ title: "Run budget · up to $5.00", detail: "Deploy", machine: "seo", url: "u" });
+    expect([grant(0, 1), grant(0, 2), grant(2.5, 1)].map((asked) => asked.title)).toEqual(["Run budget · 1 command", "Run budget · 2 commands", "Run budget · up to $2.50 and 1 command"]);
   });
 
   it("the usage limit's line names when it ends", () => {

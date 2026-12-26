@@ -32,7 +32,7 @@ export function ModelPicker(props: Props) {
         type="button"
         aria-label={`Model: ${name}${effort ? `, ${effort} effort` : ""}`}
         disabled={disabled}
-        className="m-0 flex h-6.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 font-sans text-13 text-ink-2 outline-none pointer-coarse:h-9 pointer-coarse:rounded-full hover:bg-subtle hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45 data-[popup-open]:bg-subtle data-[popup-open]:text-ink"
+        className="m-0 flex h-6.5 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 font-sans text-13 text-ink-2 outline-none pointer-coarse:h-9 pointer-coarse:rounded-full hover:bg-hover hover:text-ink focus-visible:shadow-focus disabled:cursor-default disabled:opacity-45 data-[popup-open]:bg-chosen data-[popup-open]:text-ink"
       >
         <HarnessLogo harness={tab.harness} size={14} />
         <span className="truncate">{name}</span>

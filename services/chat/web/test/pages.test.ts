@@ -16,6 +16,7 @@ function openTab(path: string, state: unknown = null) {
     get state() { return entries[at]!.state; },
     pushState: (state: unknown, _: string, path: string) => entries.splice(++at, Infinity, { path, state }),
     replaceState: (state: unknown, _: string, path: string) => { entries[at] = { path, state }; },
+    go,
   });
   return { path: () => entries[at]!.path, back: () => go(-1), forward: () => go(1) };
 }
@@ -43,6 +44,32 @@ describe("a phone's pages", () => {
     stop();
     tab.back();
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("are all left at once for the list, however deep they are", async () => {
+    const tab = openTab("/inbox");
+    const { leaveFor, onReturn, pagesBeneath, visit } = await import("../src/pages");
+    const read = vi.fn();
+    onReturn(read);
+    visit("/bots/brew");
+    visit("/bots/brew/info");
+    visit("/bots/brew/tabs/2");
+    leaveFor("/", read);
+    expect([tab.path(), pagesBeneath()]).toEqual(["/", 0]);
+    expect(read).toHaveBeenCalledTimes(1);
+    tab.forward();
+    expect([tab.path(), pagesBeneath()]).toEqual(["/bots/brew", 1]);
+    tab.back();
+    expect(tab.path()).toBe("/");
+  });
+
+  it("are left for the list from the first page too", async () => {
+    const tab = openTab("/bots/brew");
+    const { leaveFor, pagesBeneath } = await import("../src/pages");
+    const read = vi.fn();
+    leaveFor("/", read);
+    expect([tab.path(), pagesBeneath()]).toEqual(["/", 0]);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("still know it once the app is loaded again", async () => {

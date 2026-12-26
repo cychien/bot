@@ -33,7 +33,7 @@ export const TOOLS = [
       type: "object",
       properties: {
         question: { type: "string", description: "The question, complete enough to answer from a phone." },
-        context: { type: "string", description: "Markdown shown above the question: the findings, risks and trade-offs the owner needs to answer well. Leave it out when the question says it all." },
+        context: { type: "string", description: "Markdown shown with the question: the findings, risks and trade-offs the owner needs to answer well. Leave it out when the question says it all." },
         options: { type: "array", items: { type: "string" }, maxItems: OPTIONS_LIMIT, description: "Short answers to tap." },
         multiSelect: { type: "boolean", description: "Whether the owner may pick several options." },
         screen: { type: "boolean", description: "Whether the owner first has to do something on this computer's screen, such as sign in, solve a CAPTCHA or pay. The card then has a button that opens the screen, the only way there for many owners. Give an option to tap once it is done, in their language." },
@@ -66,7 +66,7 @@ export const TOOLS = [
   },
   {
     name: "attach_file",
-    description: "Attach a finished file to this reply. The owner can preview supported files in chat or download the original. For interactive previews, use a self-contained HTML file with inline styles, scripts and embedded assets. External resources are blocked.",
+    description: "Send a finished file to the chat, right after what you wrote last. The owner can preview supported files in chat or download the original. For interactive previews, use a self-contained HTML file with inline styles, scripts and embedded assets. External resources are blocked.",
     _meta: { "anthropic/alwaysLoad": true },
     inputSchema: {
       type: "object",

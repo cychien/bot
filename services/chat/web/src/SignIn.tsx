@@ -5,11 +5,12 @@ import type { MacApp } from "../../src/macapp";
 import { appSession, enroll, explain, googleSignInUrl, signIn, signInMethods } from "./api";
 import { macApp } from "./macApp";
 import { Button, ButtonAnchor } from "./ui/button";
+import { Crew } from "./ui/crew";
 import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { GoogleLogo } from "./ui/logos";
 import { INVITE, SIGNED_IN, WINDOW_SIGN_IN, framed } from "./signInWindow";
-import { BuckyMark, Lockup, warmHero } from "./ui/mark";
+import { Lockup, warmHero } from "./ui/mark";
 
 const SPENT_INVITE = new Set(["invite_unknown", "invite_used", "invite_expired"]);
 
@@ -90,15 +91,15 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
       : ["Sign in to Bucky", "Your bots, each on its own computer.", "New here? Bucky is invite-only for now. Without an invite, you join the waitlist."];
   const next = location.pathname + location.search;
   return (
-    <div className="flex min-h-full flex-col bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
+    <div className="flex min-h-full flex-col bg-surface max-md:bg-white font-sans text-15 text-ink antialiased [color-scheme:light]">
       <header className="flex items-center justify-between px-5 pt-[max(--spacing(5),calc(var(--title-bar)+--spacing(1)),var(--inset-top))] pb-5 sm:px-8 sm:pt-[max(--spacing(6),calc(var(--title-bar)+--spacing(1)))] sm:pb-6">
         <Lockup />
         {beta !== null && <span className="animate-fade-in text-13 text-ink-3 max-sm:hidden">{beta ? "Invite-only beta" : "Invite-only"}</span>}
       </header>
       <main className="grid flex-1 place-items-center px-6 pb-18">
         <div className="flex w-full max-w-85 flex-col items-center text-center">
-          <BuckyMark size={64} className="max-sm:size-14 max-sm:h-auto" />
-          <h1 className="m-0 mt-6 text-28 font-semibold tracking-[-0.025em] text-ink">{title}</h1>
+          <Crew />
+          <h1 className="m-0 mt-7 text-28 font-semibold tracking-[-0.025em] text-ink">{title}</h1>
           <p role={waitlisted ? "status" : undefined} className="m-0 mt-2 text-ink-2">{lead}</p>
           {error ? (
             <Notice tone="error">{error}</Notice>
@@ -120,7 +121,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
                 }}
                 variant="secondary"
                 lead={<GoogleLogo size={18} />}
-                className="h-11 w-full gap-2.5 rounded-lg text-15 shadow-google hover:shadow-google"
+                className="h-11 w-full gap-2.5 rounded-lg text-15 shadow-google"
               >
                 Continue with Google
               </ButtonAnchor>
@@ -204,7 +205,7 @@ function BrowserSignIn({ app, onProblem, onSignedIn }: { app: MacApp; onProblem:
 
 function Notice({ tone, children }: { tone: "invite" | "error"; children: ReactNode }) {
   return (
-    <p role={tone === "error" ? "alert" : undefined} className={`m-0 mt-4 flex w-full gap-2.5 rounded-lg px-3.5 py-3 text-left text-13 ${tone === "error" ? "bg-bad-soft text-bad-ink" : "bg-wash text-wash-ink"}`}>
+    <p role={tone === "error" ? "alert" : undefined} className={`m-0 mt-4 flex w-full gap-2.5 rounded-lg px-3.5 py-3 text-left text-13 ${tone === "error" ? "bg-bad-soft text-bad-ink" : "bg-white text-ink-2 shadow-card"}`}>
       <Icon icon={tone === "error" ? AlertCircleIcon : Mail01Icon} size={16} className="mt-0.5" />
       <span>{children}</span>
     </p>

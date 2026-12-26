@@ -1,88 +1,46 @@
-import { ArrowRight01Icon, HourglassIcon, PauseIcon, WifiDisconnected01Icon } from "@hugeicons/core-free-icons";
-import { useEffect, useState } from "react";
-import type { Process as ProcessView, TranscriptStep } from "../../src/clientwire";
+import { ArrowRight01Icon } from "@hugeicons/core-free-icons";
+import { useEffect, useMemo, useState } from "react";
+import type { Process, TranscriptStep } from "../../src/clientwire";
 import { MessageText } from "./MessageText";
 import { activeTime } from "./activeTime";
 import { explain, transcriptOf } from "./api";
-import type { Progress } from "./progress";
-import { type Tool, activeLabel, activitySteps, activitySummary, parts, phrase, running } from "./toolGroups";
+import { type Tool, activeLabel, activitySteps, activitySummary, parts, phrase, running, workSteps } from "./toolGroups";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
-import { Fold, SlideRows, Swap } from "./ui/motion";
-import { TextAction } from "./ui/textAction";
+import { Fold, SlideRows } from "./ui/motion";
 
 type Loaded = { kind: "idle" } | { kind: "loading" } | { kind: "ready"; steps: TranscriptStep[] } | { kind: "failed"; error: string };
 
-interface Props {
-  turn: string;
-  process: ProcessView | null;
-  status?: string;
-  halted?: Progress["halted"];
-  startedAt?: number;
-  hasReply: boolean;
-  onRetry?: () => void;
-  onBilling?: () => void;
-}
-
-function Elapsed({ startedAt, durationMs }: { startedAt?: number; durationMs?: number }) {
+export function Elapsed({ startedAt, after = 1 }: { startedAt: number; after?: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (startedAt === undefined) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [startedAt]);
-  const ms = startedAt === undefined ? durationMs : now - startedAt;
-  if (ms === undefined || ms < 1000) return null;
-  return <span className="process-time shrink-0 text-13 text-ink-3 tabular-nums">{activeTime(Math.floor(ms / 1000))}</span>;
+  }, []);
+  const seconds = Math.floor((now - startedAt) / 1000);
+  return seconds < after ? null : <span className="tabular-nums">{activeTime(seconds)}</span>;
 }
 
-const HALTED = { paused: PauseIcon, busy: HourglassIcon, unreachable: WifiDisconnected01Icon, reconnecting: WifiDisconnected01Icon, offline: WifiDisconnected01Icon };
-
-function WorkMark({ halted }: Pick<Props, "halted">) {
-  if (halted) return <Icon icon={HALTED[halted]} size={14} className="shrink-0" />;
+export function WorkSummary({ process, reply, startedAt }: { process: Process; reply: string; startedAt?: number }) {
+  const { label, extra } = activitySummary({ ...process, steps: workSteps(process.steps, reply) });
+  const { durationMs = 0 } = process;
   return (
-    <span className="work-mark" aria-hidden="true">
-      {Array.from({ length: 9 }, (_, i) => <span key={i} />)}
-    </span>
+    <>
+      {[label, extra].filter(Boolean).join(" · ")}
+      {startedAt !== undefined ? <> · <Elapsed startedAt={startedAt} after={0} /></> : durationMs >= 1000 && ` · ${activeTime(Math.floor(durationMs / 1000))}`}
+    </>
   );
 }
 
-const TRYING_MS = 3_000;
+const SHOWN_GROUPS = 12;
 
-function TryAgain({ onRetry }: { onRetry: () => void }) {
-  const [trying, setTrying] = useState(false);
-  useEffect(() => {
-    if (!trying) return;
-    const timer = window.setTimeout(() => setTrying(false), TRYING_MS);
-    return () => window.clearTimeout(timer);
-  }, [trying]);
-  return (
-    <TextAction
-      label={trying ? "Trying…" : "Try again"}
-      disabled={trying}
-      onClick={() => {
-        setTrying(true);
-        onRetry();
-      }}
-    />
-  );
-}
-
-const LIVE_GROUPS = 3;
-const FINISHED_GROUPS = 6;
-
-export function Process({ turn, process, status, halted, startedAt, hasReply, onRetry, onBilling }: Props) {
-  const live = status !== undefined;
-  const [open, setOpen] = useState(live || !hasReply);
-  const [limit, setLimit] = useState(live ? LIVE_GROUPS : FINISHED_GROUPS);
+export function WorkSteps({ turn, process, reply, live }: { turn: string; process: Process; reply: string; live: boolean }) {
+  const [limit, setLimit] = useState(SHOWN_GROUPS);
   const [wasLive, setWasLive] = useState(live);
   const [loaded, setLoaded] = useState<Loaded>({ kind: "idle" });
-  const [all, setAll] = useState(false);
   if (live !== wasLive) {
     setWasLive(live);
     setLoaded({ kind: "idle" });
-    setAll(false);
-    if (!live && hasReply) setOpen(false);
   }
 
   function load() {
@@ -94,81 +52,51 @@ export function Process({ turn, process, status, halted, startedAt, hasReply, on
     );
   }
 
-  function toggle() {
-    setOpen(!open);
-    if (!open) setLimit(live ? LIVE_GROUPS : FINISHED_GROUPS);
-  }
-
-  const { label, extra } = process ? activitySummary(process) : { label: "", extra: undefined };
-  const active = live && !halted && !hasReply && process ? running(process.steps) : null;
-  const current = active ? activeLabel(active) : status;
-  const headline = (open ? status : current) ?? label;
-
-  function steps(process: ProcessView) {
-    const full = all && process.omitted > 0 && loaded.kind === "ready" ? activitySteps(process, loaded.steps) : null;
-    const groups = parts(full ?? process.steps);
-    const hidden = all ? 0 : Math.max(0, groups.length - limit);
-    const earlier = hidden > 0 || (!full && process.omitted > 0);
-    const details = loaded.kind === "ready" ? byId(loaded.steps) : null;
-    return (
-      <SlideRows className="process-steps">
-        {earlier && (
-          <button
-            type="button"
-            className="link process-more"
-            disabled={loaded.kind === "loading"}
-            onClick={() => {
-              setAll(true);
-              if (process.omitted) load();
-            }}
-          >
-            Show earlier steps
-          </button>
-        )}
-        {groups.slice(hidden).map((part, i) =>
-          part.kind === "text" ? (
-            <div key={hidden + i} className="process-update reply">
-              <MessageText>{part.text}</MessageText>
-            </div>
-          ) : (
-            <Tools
-              key={`tools-${part.tools[0]?.id ?? hidden + i}`}
-              tools={part.tools}
-              activity={part.tools.at(-1) === active ? current : undefined}
-              details={details}
-              onOpen={load}
-            />
-          ),
-        )}
-        {loaded.kind === "loading" && <span role="status" className="text-13">Loading details…</span>}
-        {loaded.kind === "ready" && !loaded.steps.length && <span role="status" className="text-13">Transcript details are no longer available.</span>}
-        {loaded.kind === "failed" && (
-          <span role="alert" className="text-13 text-bad">
-            {loaded.error} <button type="button" className="link p-0 text-inherit underline" onClick={load}>Retry</button>
-          </span>
-        )}
-      </SlideRows>
-    );
-  }
-
+  const work = { ...process, steps: workSteps(process.steps, reply) };
+  const all = limit === Infinity;
+  const full = all && work.omitted > 0 && loaded.kind === "ready" ? activitySteps(work, loaded.steps) : null;
+  const groups = parts(full ?? work.steps);
+  const hidden = Math.max(0, groups.length - limit);
+  const active = live ? running(work.steps) : null;
+  const details = useMemo(() => (loaded.kind === "ready" ? byId(loaded.steps) : null), [loaded]);
   return (
-    <div className="process">
-      <div className="flex items-center gap-2.5 leading-[1.5]">
-        <button type="button" className="process-head" disabled={!process} aria-expanded={process ? open : undefined} onClick={toggle}>
-          {live ? <WorkMark halted={halted} /> : <Icon icon={ArrowRight01Icon} size={15} className="process-chevron" />}
-          <Swap text={headline} textClassName={live && !halted ? "shimmer" : undefined}>
-            {headline}
-            {!live && extra && <span className="@max-[520px]/chat:hidden"> · {extra}</span>}
-          </Swap>
-          <Elapsed startedAt={startedAt} durationMs={process?.durationMs} />
-          {live && process && <Icon icon={ArrowRight01Icon} size={14} className="process-chevron" />}
+    <SlideRows className="process-steps">
+      {(hidden > 0 || (!full && work.omitted > 0)) && (
+        <button
+          type="button"
+          className="link process-more"
+          disabled={loaded.kind === "loading"}
+          onClick={() => {
+            setLimit(Infinity);
+            if (work.omitted) load();
+          }}
+        >
+          Show earlier steps
         </button>
-        {onRetry && <TryAgain onRetry={onRetry} />}
-        {onBilling && <TextAction label="Go to Billing" onClick={onBilling} />}
-      </div>
-      {live && <span role="status" className="sr-only">{current}</span>}
-      <Fold open={open && process !== null}>{() => process && steps(process)}</Fold>
-    </div>
+      )}
+      {groups.slice(hidden).map((part, i) =>
+        part.kind === "text" ? (
+          <div key={hidden + i} className="process-update reply">
+            <MessageText>{part.text}</MessageText>
+          </div>
+        ) : (
+          <Tools
+            key={`tools-${part.tools[0]?.id ?? hidden + i}`}
+            tools={part.tools}
+            activity={active && part.tools.at(-1) === active ? activeLabel(active) : undefined}
+            details={details}
+            onOpen={load}
+          />
+        ),
+      )}
+      {loaded.kind === "loading" && <span role="status" className="text-13">Loading details…</span>}
+      {loaded.kind === "ready" && !loaded.steps.length && <span role="status" className="text-13">Transcript details are no longer available.</span>}
+      {loaded.kind === "failed" && (
+        <span role="alert" className="text-13 text-bad">
+          {loaded.error} <button type="button" className="link p-0 text-inherit underline" onClick={load}>Retry</button>
+        </span>
+      )}
+    </SlideRows>
   );
 }
 

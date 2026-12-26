@@ -37,6 +37,11 @@ export function previewKind(file: { name: string; mime?: string; size?: number }
   return kind && (PIECEMEAL.has(kind) || !isLarge(file)) ? kind : undefined;
 }
 
+export function readWhole(file: { name: string; mime?: string; size?: number }): boolean {
+  const kind = previewKind(file);
+  return kind !== undefined && !PIECEMEAL.has(kind);
+}
+
 export function isLarge({ size = 0 }: { size?: number }): boolean {
   return size > ATTACHMENT_MAX_BYTES;
 }

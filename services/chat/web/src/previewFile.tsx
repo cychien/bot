@@ -1,11 +1,17 @@
 import { useEffect, useEffectEvent, useState } from "react";
 import type { AttachmentRef } from "../../src/clientwire";
+import { readWhole } from "./preview";
 import { attachmentUrl, fileSize } from "./uploads";
 import { Spinner } from "./ui/spinner";
 
 export interface PreviewProps {
   file: AttachmentRef;
   fail: (error: string) => void;
+}
+
+/** Has the browser fetch a file that will be read whole, so that it is there when its preview has opened. */
+export function warm(file: AttachmentRef): void {
+  if (readWhole(file)) void fetch(attachmentUrl(file.key)).then((response) => response.arrayBuffer()).catch(() => {});
 }
 
 /** What `read` makes of the file's bytes, once it has. `read` must keep its identity between renders. */

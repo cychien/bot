@@ -7,7 +7,7 @@ import { holdTerminal, releaseTerminal, useHoldsTerminal } from "./terminalHold"
 import { terminalFont } from "./terminalSize";
 
 /** Dark in either color scheme: the agents' TUIs draw for a dark terminal. */
-const THEME = { background: "#1c1917", foreground: "#f5f5f4", cursor: "#2dd4bf", cursorAccent: "#1c1917", selectionBackground: "#115e59" };
+const THEME = { background: "#1c1c1c", foreground: "#f4f4f4", cursor: "#f4f4f4", cursorAccent: "#1c1c1c", selectionBackground: "#525252" };
 
 /** Waits between dials of a terminal whose socket dropped; the last one repeats. */
 const REDIAL_BACKOFF_MS = [500, 1_000, 3_000, 10_000];

@@ -4,12 +4,14 @@ import { expect, it } from "vitest";
 import { Attachments, FilePreviews } from "../src/FilePreview";
 import TablePreview from "../src/TablePreview";
 
-it("leaves previewable content unloaded until opened and keeps the download for unknown files", () => {
+it("leaves previewable content unloaded until opened, but for the start of a film, and lets every file be saved", () => {
   const items = ["movie.mp4", "page.html", "archive.zip"].map(name => ({ name, key: "files/a/" + name, mime: "application/octet-stream", size: 42 }));
   const html = renderToStaticMarkup(createElement(FilePreviews, { children: createElement(Attachments, { items }) }));
   expect(html).toContain('aria-label="Preview movie.mp4"');
   expect(html).toContain('aria-label="Preview page.html"');
-  expect(html).not.toMatch(/<video|<iframe|<dialog|download="page.html"/);
+  expect(html).toContain('download="page.html"');
+  expect(html).toMatch(/<video[^>]*preload="metadata"/);
+  expect(html).not.toMatch(/<iframe|<dialog/);
   expect(html).toContain('download="archive.zip"');
 });
 

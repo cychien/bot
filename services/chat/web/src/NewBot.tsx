@@ -1,4 +1,4 @@
-import { ComputerIcon } from "@hugeicons/core-free-icons";
+import { CursorInWindowIcon } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { type MachineOption, SPRITES } from "../../../gateway/src/machine";
 import { BOT_NAME_LIMIT } from "../../src/clientwire";
@@ -167,7 +167,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
                 ? computers.options.map((o) => ({
                     value: o.provider,
                     label: o.name,
-                    mark: o.provider === SPRITES ? flyMark : <Icon icon={ComputerIcon} size={16} className="text-ink-2" />,
+                    mark: o.provider === SPRITES ? flyMark : <Icon icon={CursorInWindowIcon} size={16} className="text-ink-2" />,
                     hint: o.available ? "In stock" : "Out of stock",
                     disabled: !o.available,
                   }))

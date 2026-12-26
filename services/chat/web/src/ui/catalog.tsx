@@ -25,9 +25,9 @@ export function Catalog({ noun, entries }: { noun: string; entries: Entry[] }) {
   return (
     <>
       <SearchInput placeholder={`Search ${noun}`} aria-label={`Search ${noun}`} value={search} onChange={(e) => setSearch(e.target.value)} />
-      <div className="grid max-h-[60dvh] grid-cols-1 gap-3 overflow-y-auto max-md:max-h-none max-md:overflow-visible sm:grid-cols-2 md:grid-cols-3">
+      <div className="-mx-4 -mt-1 -mb-4 grid max-h-[60dvh] grid-cols-1 gap-3 overflow-y-auto px-4 pt-1 pb-4 max-md:m-0 max-md:max-h-none max-md:overflow-visible max-md:p-0 sm:grid-cols-2 md:grid-cols-3">
         {matches.map((entry) => (
-          <article key={entry.id} className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-2 rounded-[14px] border border-solid border-line p-4 sm:flex sm:flex-col sm:items-start sm:gap-3">
+          <article key={entry.id} className="grid min-w-0 grid-cols-[1fr_auto] items-center gap-2 rounded-[14px] bg-white p-4 shadow-card sm:flex sm:flex-col sm:items-start sm:gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
               {entry.icon}
               <div className="min-w-0 [overflow-wrap:anywhere]">

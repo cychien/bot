@@ -77,7 +77,7 @@ function BotNav({ state, loaded, link, selected, locked, onOpen, onOrder }: Bots
   );
 }
 
-const FOOTER_BUTTON = "bg-transparent text-ink-2 enabled:hover:bg-ink/[0.04] aria-[current=page]:bg-ink/[0.065] aria-[current=page]:text-ink";
+const FOOTER_BUTTON = "bg-transparent text-ink-2 enabled:hover:bg-hover enabled:hover:text-ink aria-[current=page]:bg-white! aria-[current=page]:text-ink aria-[current=page]:shadow-chosen";
 
 export function Sidebar(props: SidebarProps) {
   const { state, selected, collapsed, page, locked, onHome, onPage, onNew, onCollapse, onSignOut } = props;
@@ -88,7 +88,7 @@ export function Sidebar(props: SidebarProps) {
       label={collapsed ? "Show sidebar" : "Hide sidebar"}
       iconSize={15}
       onClick={onCollapse}
-      className={cx(SIDE_ICON, collapsed && "fixed left-[calc(max(--spacing(4),var(--lights))+env(safe-area-inset-left,0px))] z-20 animate-fade-in", collapsed && (selected ? "top-2" : "top-[max(--spacing(2),calc(--spacing(3.5)-var(--title-bar)))]"))}
+      className={cx(SIDE_ICON, collapsed && "fixed left-[calc(max(--spacing(4),var(--lights))+env(safe-area-inset-left,0px))] z-20 -translate-y-1/2 animate-fade-in", collapsed && (selected ? "top-5" : "top-[max(--spacing(5),calc(--spacing(6.5)-var(--title-bar)))]"))}
     />
   );
 
@@ -96,7 +96,7 @@ export function Sidebar(props: SidebarProps) {
     <>
       {collapsed && toggle}
       {shown && (
-        <aside data-glide="from-left" data-leaving={collapsed || undefined} inert={collapsed} className="sidebar flex min-h-0 min-w-0 flex-col border-0 border-r border-solid border-line bg-surface font-sans text-15 text-ink antialiased">
+        <aside data-glide="from-left" data-leaving={collapsed || undefined} inert={collapsed} className="sidebar flex min-h-0 min-w-0 flex-col font-sans text-15 text-ink antialiased">
           <header className="flex h-[calc(--spacing(10)+var(--inset-top))] shrink-0 items-center justify-between pr-2.5 pl-[max(--spacing(4),var(--lights))] pt-[var(--inset-top)]">
             <button type="button" aria-label="Bucky home" onClick={onHome} className="rounded-md border-0 bg-transparent p-0.5 outline-none focus-visible:shadow-focus">
               <Lockup />
@@ -144,7 +144,7 @@ export function Sidebar(props: SidebarProps) {
               side="top"
               align="end"
               width={160}
-              trigger={<IconButton icon={Settings01Icon} label="Settings" iconSize={17} className="size-7 text-ink-2 data-popup-open:bg-subtle" />}
+              trigger={<IconButton icon={Settings01Icon} label="Settings" iconSize={17} className="size-7 text-ink-2 data-popup-open:bg-chosen" />}
             >
               <MenuItem icon={Logout01Icon} onSelect={onSignOut}>Sign out</MenuItem>
             </Menu>
@@ -155,7 +155,7 @@ export function Sidebar(props: SidebarProps) {
   );
 }
 
-const SIDE_ICON = "not-hover:text-ink-3/70 enabled:hover:bg-ink/[0.05]";
+const SIDE_ICON = "not-hover:text-ink-3/80";
 const ROW = "m-0 flex h-9 w-full items-center gap-2 rounded-md border-0 px-2.5 text-left text-ink outline-none focus-visible:shadow-focus";
 
 function SideNote({ children }: { children: ReactNode }) {

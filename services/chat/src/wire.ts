@@ -687,11 +687,19 @@ export function cut(text: string, limit: number): string {
   return text.length <= limit ? text : text.slice(0, limit - 1).replace(/[\uD800-\uDBFF]$/, "") + "…";
 }
 
-/** Whether `reply` shows a text step's words as a passage of its own, whole or as far as the wire clipped them. */
-export function showsStep(reply: string, text: string): boolean {
+/** Where `reply` last holds a text step's words as a passage of its own, or null. The wire clips a long one, which then
+ * goes on to the reply's end. */
+export function passageIn(reply: string, text: string): { from: number; to: number } | null {
   const clipped = text.length === TEXT_LIMIT && text.endsWith("…");
-  const passage = clipped ? text.slice(0, -1).trimStart() : `${text.trim()}\n\n`;
-  return `\n\n${reply.trim()}\n\n`.includes(`\n\n${passage}`);
+  const passage = clipped ? text.slice(0, -1).trimStart() : text.trim();
+  const end = reply.trimEnd().length;
+  if (!passage) return null;
+  for (let from = reply.lastIndexOf(passage); from >= 0; from = from ? reply.lastIndexOf(passage, from - 1) : -1) {
+    const to = clipped ? end : from + passage.length;
+    const begins = reply.endsWith("\n\n", from) || !reply.slice(0, from).trim();
+    if (begins && (to === end || reply.startsWith("\n\n", to))) return { from, to };
+  }
+  return null;
 }
 
 /** A message heavier than this answers something; a lighter one says what comes next, and stays with the steps. In

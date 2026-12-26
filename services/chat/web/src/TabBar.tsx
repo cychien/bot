@@ -23,7 +23,7 @@ export function TabBar({ current, needs, unread, onGo }: { current: TabPath; nee
             type="button"
             aria-current={selected ? "page" : undefined}
             onClick={() => (selected ? document.querySelector(".home [data-page]:not([hidden] *)")?.scrollTo({ top: 0, behavior: "smooth" }) : onGo(path))}
-            className={cx("relative m-0 grid h-13.5 cursor-pointer place-items-center content-center gap-0.5 rounded-full border-0 p-0 outline-none focus-visible:shadow-focus", selected ? "bg-ink/[0.07]" : "bg-transparent")}
+            className={cx("relative m-0 grid h-13.5 cursor-pointer place-items-center content-center gap-0.5 rounded-full border-0 p-0 outline-none focus-visible:shadow-focus", selected ? "bg-chosen" : "bg-transparent")}
           >
             <Icon icon={icon} size={25} strokeWidth={selected ? 2 : 1.6} />
             <span className={cx("text-[11px] leading-3.5", selected ? "font-semibold" : "font-medium")}>{label}</span>

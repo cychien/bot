@@ -212,9 +212,11 @@ export interface CardView {
   outcome: string | null;
 }
 
-export function cardInbox(card: CardView): "question" | "review" | "pull" | null {
+const BUILT_IN_INBOX: Record<string, "question" | "connection" | "approval"> = { question: "question", connect: "connection", approval: "approval" };
+
+export function cardInbox(card: CardView): "question" | "connection" | "approval" | "review" | "pull" | null {
   if (card.state !== "open") return null;
-  if (card.ability === "bucky") return card.card === "question" ? "question" : null;
+  if (card.ability === "bucky") return BUILT_IN_INBOX[card.card] ?? null;
   return card.autoMerge ? "pull" : "review";
 }
 
@@ -254,9 +256,35 @@ export function storedCard(value: unknown): CardView | { note: string } | null {
   return { note: [title, detail].filter(Boolean).join(": ") + (outcome ? ` (${outcome})` : "") };
 }
 
+/** Where in a turn something else came into the chat: a file the bot handed over, or another message. `during` words the
+ * bot was still writing, which go before it once they are whole. */
+export type Mark = ({ kind: "file"; file: AttachmentRef } | { kind: "message"; id: number }) & { during?: true };
+
+/** What the Desk keeps of a turn as it goes: the box's steps, and its own marks between them. */
+export type TurnStep = Step | Mark;
+
 /** A turn's process as a device draws it: the bot's words between tool calls, and each tool call with whether it
- * failed (null while it runs). Inputs and outputs load on demand, from the turn's transcript. */
-export type ProcessStep = { kind: "text"; text: string } | { kind: "tool"; id: string | null; name: string; summary: string; failed: boolean | null };
+ * failed (null while it runs). Inputs and outputs load on demand, from the turn's transcript. `said` stands for words
+ * the reply holds, from one of its characters to another. */
+export type ProcessStep =
+  | { kind: "text"; text: string }
+  | { kind: "tool"; id: string | null; name: string; summary: string; failed: boolean | null }
+  | { kind: "said"; from: number; to: number }
+  | Mark;
+
+export function isMark(step: { kind: string }): step is Mark {
+  return step.kind === "file" || step.kind === "message";
+}
+
+/** Adds words to a turn's steps, before what came into the chat while they were written. */
+export function addWords<T extends { kind: string }>(steps: T[], words: T): void {
+  let at = steps.length;
+  for (let last = steps[at - 1]; last && isMark(last) && last.during; last = steps[at - 1]) {
+    const { during: _, ...mark } = last;
+    steps[--at] = mark as unknown as T;
+  }
+  steps.splice(at, 0, words);
+}
 
 /** A finished turn's process: its last PROCESS_SHOWN steps, and how many came before them. */
 export interface Process {
@@ -274,10 +302,11 @@ export type TranscriptStep =
   | { kind: "tool"; id: string | null; name: string; summary: string; failed: boolean | null; detail: string | null; output: string | null };
 
 /** `steps` as the box sent them, folded into a transcript: each result joins its tool call. */
-export function transcript(steps: readonly Step[]): TranscriptStep[] {
+export function transcript(steps: readonly TurnStep[]): TranscriptStep[] {
   const out: TranscriptStep[] = [];
   const tools = new Map<string, Extract<TranscriptStep, { kind: "tool" }>>();
   for (const s of steps) {
+    if (isMark(s)) continue;
     if (s.kind === "text") out.push({ kind: "text", text: s.text });
     else if (s.kind === "tool") {
       const tool = { kind: "tool" as const, id: s.id ?? null, name: s.name, summary: s.summary, failed: null, detail: s.detail ?? null, output: null };
@@ -292,10 +321,11 @@ export function transcript(steps: readonly Step[]): TranscriptStep[] {
 }
 
 /** `process` with `arrived` folded in, inputs and outputs left out. */
-export function fold(process: readonly ProcessStep[], arrived: readonly Step[]): ProcessStep[] {
+export function fold(process: readonly ProcessStep[], arrived: readonly TurnStep[]): ProcessStep[] {
   const out = [...process];
   for (const s of arrived) {
-    if (s.kind === "text") out.push({ kind: "text", text: s.text });
+    if (isMark(s)) out.push(s);
+    else if (s.kind === "text") addWords(out, { kind: "text", text: s.text });
     else if (s.kind === "tool") out.push({ kind: "tool", id: s.id ?? null, name: s.name, summary: s.summary, failed: null });
     else {
       const at = out.findLastIndex((p) => p.kind === "tool" && p.id === s.id);
@@ -337,6 +367,8 @@ export interface MessageView {
   /** How a bot message's turn got to its reply; null for every other role, and for turns from before transcripts. */
   process: Process | null;
   run?: MessageRun;
+  /** A note in the bot's own words, which reads as a message of its own. */
+  spoken?: true;
   at: number;
 }
 
@@ -455,7 +487,7 @@ export type ServerFrame =
   /** The bot a `make` asked for is being set up; the device opens its chat. */
   | { t: "made"; clientId: string; bot: BotView }
   /** The steps a running turn took since the last, `light`, which a device folds into its process. */
-  | { t: "step"; turn: string; bot: string; tab: string; steps: Step[] }
+  | { t: "step"; turn: string; bot: string; tab: string; steps: TurnStep[] }
   | { t: "delta"; turn: string; bot: string; tab: string; text: string }
   /** Not durable: which bots hold the library at its last saved commit, on every change. */
   | { t: "library"; sync: LibrarySync }

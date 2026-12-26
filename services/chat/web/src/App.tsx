@@ -8,11 +8,11 @@ import { clear, load, save } from "./cache";
 import { LendNetwork } from "./LendNetwork";
 import { macApp, useMacState } from "./macApp";
 import { takeOpenIntent } from "./intent";
-import { putBack } from "./drafts";
+import { putBack, suggest } from "./drafts";
 import { useFreshPage } from "./useFreshPage";
 import type { Make } from "./NewBot";
 import { landFace, liftFace } from "./newBotFlight";
-import { layBeneath, onReturn, pagesBeneath, slide, visit } from "./pages";
+import { layBeneath, leaveFor, onReturn, pagesBeneath, slide, visit } from "./pages";
 import { part } from "./part";
 import { PANEL_CLOSE_MS, Shell } from "./Shell";
 import { Spinner } from "./ui/spinner";
@@ -451,7 +451,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   useEffect(() => {
     if (!place || state.seq === null) return;
     if (selected) return;
-    if (narrow && pagesBeneath() > 0) history.go(-pagesBeneath());
+    if (narrow) leaveFor("/", readPath);
     else open(null, true);
   }, [selected, place, state.seq]);
 
@@ -501,7 +501,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     onCloseTab: closeTab,
     link,
     info: showInfo,
-    onBack: () => goBack("/"),
+    onBack: () => leaveFor("/", readPath),
     onInfo: () => toggleInfo(bot.id),
     screen: watching,
     onScreen: toggleScreen,
@@ -515,7 +515,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   };
   return (
     <Shell
-      className={`home${chatting || elsewhere ? " has-chat" : ""}${screenBeside ? " with-screen" : watching ? " info-only" : showInfo ? (wide ? " with-info" : " info-only") : ""}${sidebar ? "" : " sidebar-collapsed"}`}
+      className={`home${chatting || elsewhere ? " has-chat" : ""}${chatting ? " has-bar" : ""}${screenBeside ? " with-screen" : watching ? " info-only" : showInfo ? (wide ? " with-info" : " info-only") : ""}${sidebar ? "" : " sidebar-collapsed"}`}
       view={`${selected ?? page}:${wide}:${narrow}`}
       sidebar={sidebar}
       panel={screenBeside ? "screen" : beside ? "info" : null}
@@ -647,6 +647,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) ?? false}
               onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image }) ?? false}
               onDeleteWorktree={(id) => linkRef.current?.send({ t: "worktree-remove", bot: bot.id, id })}
+              onSay={tab ? (words) => {
+                suggest(tab.id, words);
+                if (!wide) toggleInfo(bot.id);
+              } : undefined}
               onDelete={() => linkRef.current?.send({ t: "delete", bot: bot.id })}
             />
           </Suspense>

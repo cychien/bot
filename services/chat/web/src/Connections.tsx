@@ -230,7 +230,7 @@ export function Connections({ link, ...props }: Props) {
       <Group
         title={hasConnections ? "Connections" : "Recommended"}
         compact
-        action={<MarketplaceButton label="Connection marketplace" onClick={() => setBrowsing(true)} />}
+        action={<MarketplaceButton label="Browse connections" onClick={() => setBrowsing(true)} />}
       >
         <List>
           {(hasConnections ? installed : recommended).map((app) => {
@@ -264,7 +264,8 @@ export function Connections({ link, ...props }: Props) {
             setup.back();
           }
         }}
-        title={app ? `${state(app).installed ? "Configure" : "Connect"} ${app.name}` : "Connection marketplace"}
+        title={app ? `${state(app).installed ? "Configure" : "Connect"} ${app.name}` : "Browse connections"}
+        description={app ? undefined : "The accounts and tools your bot can use for you."}
         tile={app && <app.Logo size={22} />}
         width={app ? 540 : 800}
       >

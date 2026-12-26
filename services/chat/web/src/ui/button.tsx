@@ -10,17 +10,17 @@ const BASE =
   "m-0 inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 border-0 py-0 font-sans font-medium whitespace-nowrap no-underline transition-[background-color,box-shadow,color,opacity,scale] duration-[150ms,150ms,150ms,150ms,120ms] hover:duration-[0s,0s,0s,150ms,120ms] select-none active:scale-[0.98] disabled:pointer-events-none disabled:opacity-45 aria-disabled:pointer-events-none aria-disabled:opacity-45 outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40";
 
 const VARIANTS: Record<ButtonVariant, string> = {
-  primary: "bg-ink text-white hover:bg-ink/90",
-  secondary: "bg-white text-ink shadow-button hover:shadow-button-hover hover:bg-canvas",
-  ghost: "bg-transparent text-ink-2 hover:bg-subtle hover:text-ink",
+  primary: "bg-ink text-white shadow-ink hover:bg-ink/88 not-aria-busy:disabled:bg-chosen not-aria-busy:disabled:text-ink-3 not-aria-busy:disabled:opacity-100 not-aria-busy:disabled:shadow-none",
+  secondary: "bg-white text-ink shadow-button hover:bg-canvas",
+  ghost: "bg-transparent text-ink-2 hover:bg-hover hover:text-ink",
   danger: "bg-bad text-white hover:bg-bad-hover",
   "danger-ghost": "bg-transparent text-bad hover:bg-bad-soft hover:text-bad-ink",
 };
 
 const SIZES: Record<ButtonSize, string> = {
-  sm: "h-7.5 rounded-sm px-3 text-13 pointer-coarse:h-9 pointer-coarse:rounded-full pointer-coarse:px-3.5",
-  md: "h-9 rounded-md px-3.5 text-14 pointer-coarse:h-11 pointer-coarse:rounded-full pointer-coarse:px-4.5",
-  lg: "h-10.5 rounded-lg px-4 text-14 pointer-coarse:h-12.5 pointer-coarse:rounded-full pointer-coarse:px-5",
+  sm: "h-7.5 rounded-sm px-3 text-13 pointer-coarse:h-9 pointer-coarse:rounded-(--button-radius) pointer-coarse:px-3.5",
+  md: "h-9 rounded-md px-3.5 text-14 pointer-coarse:h-11 pointer-coarse:rounded-(--button-radius) pointer-coarse:px-4.5",
+  lg: "h-10.5 rounded-lg px-4 text-14 pointer-coarse:h-12.5 pointer-coarse:rounded-(--button-radius) pointer-coarse:px-5",
 };
 
 export function buttonClass({ variant = "secondary", size = "md", className }: { readonly variant?: ButtonVariant | undefined; readonly size?: ButtonSize | undefined; readonly className?: string | undefined } = {}): string {
@@ -76,7 +76,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
         aria-label={label}
         title={label}
         className={cx(
-          "m-0 grid shrink-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 outline-none transition-colors hover:duration-0 focus-visible:shadow-focus hover:bg-subtle hover:text-ink aria-pressed:bg-subtle aria-pressed:text-ink disabled:pointer-events-none disabled:opacity-40",
+          "m-0 grid shrink-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 outline-none transition-colors hover:duration-0 focus-visible:shadow-focus hover:bg-hover hover:text-ink aria-pressed:bg-chosen aria-pressed:text-ink disabled:pointer-events-none disabled:opacity-40",
           "reach pointer-coarse:size-9 pointer-coarse:rounded-full",
           iconSize <= 16 ? "size-6 pointer-coarse:[&>svg]:size-5" : "size-6.5 pointer-coarse:[&>svg]:size-6",
           className,

@@ -13,14 +13,13 @@ export function clock(at: number, timezone: string): string {
     .replace(",", "");
 }
 
-/** An approval the gateway holds, as a line in the bot's chat: what is asked, for how much, by whom, and where the owner
- * decides it. Paid calls and run budgets have no card (spec/ability.md, Bucky's own cards). */
-export function askedLine(notice: Extract<Notice, { kind: "ticket" | "grant" }>): string {
-  if (notice.kind === "ticket") {
-    return [`Needs your OK: ${notice.operation} · ${dollars(notice.priceUsd)}`, cut(notice.detail, 600), `from ${notice.machine}. Decide it at ${notice.approveUrl}`].filter(Boolean).join("\n");
-  }
+/** An approval the gateway holds, as its card shows it: what is asked, for how much, by whom, and where the owner
+ * decides it. */
+export function approvalAsked(notice: Extract<Notice, { kind: "ticket" | "grant" }>): Record<string, string> {
+  const where = { machine: notice.machine, url: notice.approveUrl };
+  if (notice.kind === "ticket") return { title: `${notice.operation} · ${dollars(notice.priceUsd)}`, detail: cut(notice.detail, 600), ...where };
   const asks = [notice.capUsd > 0 ? `up to ${dollars(notice.capUsd)}` : "", notice.commands ? `${notice.commands} command${notice.commands === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
-  return `Needs your OK: a run budget, ${notice.label} · ${asks}\nfrom ${notice.machine}. Decide it at ${notice.approveUrl}`;
+  return { title: `Run budget · ${asks}`, detail: notice.label, ...where };
 }
 
 /** Said once when a message waits on the subscription's usage limit. */

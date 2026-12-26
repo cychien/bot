@@ -21,19 +21,6 @@ export interface Live {
   draft: string;
 }
 
-/** What the running turn has told the owner so far, as its reply will read once it ends, and the steps around it. */
-export function liveReply({ steps, draft }: Live) {
-  const last = draft ? undefined : steps.at(-1);
-  const work: ProcessStep[] = [];
-  const words: string[] = [];
-  for (const step of steps) {
-    if (step.kind === "text" && (step === last || isAnswer(step.text))) words.push(step.text);
-    else work.push(step);
-  }
-  if (draft) words.push(draft);
-  return { steps: work, text: words.join("\n\n"), writing: !!draft || last?.kind === "text" };
-}
-
 /** A message arrives as its throttled draft and as a step the wire may clip, in either order: one of them stays, with
  * the most words. */
 function settleDraft(live: Live): Live {

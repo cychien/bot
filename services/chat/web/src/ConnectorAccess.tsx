@@ -1,4 +1,4 @@
-import { Plug01Icon } from "@hugeicons/core-free-icons";
+import { Key01Icon } from "@hugeicons/core-free-icons";
 import { type ComponentType, type ReactNode, useId, useState } from "react";
 import { credentialFields, type Binding } from "../../../gateway/src/connectors/credentials";
 import { API_PROVIDERS } from "../../../gateway/src/connectors/recipes";
@@ -115,11 +115,29 @@ export function ApiConnections({ review, ...props }: ConnectionProps & { review:
   ));
 }
 
+/** The credentials a connection waits for, or holds: those it asks to add, where it asks for more access. */
+export function credentialInputs({ proposal, expansion }: Pick<ConnectionInfo, "proposal" | "expansion">) {
+  const { provider, definition } = proposal!;
+  if (!definition) return [{ key: "credential", label: API_PROVIDERS[provider].credential, min: 8 }];
+  const current = credentialFields(definition);
+  const fields = expansion ? credentialFields(expansion.definition).filter((f) => !current.some((old) => old.key === f.key)) : current;
+  return fields.map((f) => ({ key: f.key, label: fieldLabel(f), min: f.header === "Basic username" ? 1 : 8 }));
+}
+
+/** What the gateway is told once the owner entered them. */
+export function grant({ proposal, expansion }: Pick<ConnectionInfo, "proposal" | "expansion">, secrets: Record<string, string>): ConnectorChange {
+  const { provider, operations, definition } = proposal!;
+  if (expansion && definition) return { op: "approve", definition, expansion, secret: secrets };
+  return { op: "connect", provider, operations, definition, secret: provider === "api" ? secrets : Object.values(secrets)[0]! };
+}
+
+export function apiHost({ provider, definition }: NonNullable<ConnectionInfo["proposal"]>): string {
+  return definition ? definition.host : API_PROVIDERS[provider].host;
+}
+
 function fieldLabel({ key, header }: Binding) {
-  const name = key.replace(/[-.]/g, " ").replace(/^./, s => s.toUpperCase()).replace(/\bapi\b/i, "API");
-  if (header === "Authorization") return key === "token" ? "Bearer token" : name + " (Bearer)";
-  if (header.startsWith("Basic ")) return name;
-  return name + " (" + header + ")";
+  if (header === "Authorization" && key === "token") return "API key or token";
+  return key.replace(/^basic\b/, "").replace(/[-.]/g, " ").trim().replace(/^./, s => s.toUpperCase()).replace(/\bapi\b/i, "API");
 }
 
 function Access({ connection: c, review, ...props }: ConnectionProps & { connection: ConnectionInfo; review: boolean }) {
@@ -132,10 +150,7 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
   const api = definition ? { name: "Custom API", host: definition.host, operations: {} } : API_PROVIDERS[provider];
   const expansion = dialog === "edit" ? c.expansion : undefined;
   const additional = expansion?.definition.extra?.slice(provider === "api" ? definition.extra?.length ?? 0 : 0);
-  const current = definition ? credentialFields(definition) : [];
-  const fields = expansion ? credentialFields(expansion.definition).filter(f => !current.some(old => old.key === f.key)) : current;
-  const inputs = definition ? fields.map(f => ({ key: f.key, label: fieldLabel(f), min: f.header === "Basic username" ? 1 : 8 }))
-    : [{ key: "credential", label: API_PROVIDERS[provider].credential, min: 8 }];
+  const inputs = credentialInputs({ proposal: c.proposal, expansion });
   const partial = !expansion && !c.pending && inputs.length > 1;
   const descriptions: Record<string, string> = api.operations;
   const access = provider === "custom" && operations.some((op) => definition.routes[op]?.method === "POST") ? "Can send data" : "Read only";
@@ -162,7 +177,7 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
   return (
     <div>
       <Row
-        lead={<RowIcon icon={Plug01Icon} />}
+        lead={<RowIcon icon={Key01Icon} />}
         title={title}
         detail={c.pending ? "Needs your permission" : c.expansion ? "Additional access requested" : c.enabled === false ? "Paused" : c.waiting ? "Needs a new key" : provider === "api" ? reason : definition?.host ?? access}
         disabled={props.offline}
@@ -192,8 +207,7 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
             const data = new FormData(e.currentTarget);
             const values = Object.fromEntries(inputs.map(({ key }) => [key, String(data.get("secret-" + key) ?? "").trim()]).filter(([, value]) => value));
             if (!Object.keys(values).length) return setError("Enter at least one credential to update.");
-            if (expansion && definition) void save({ op: "approve", definition, expansion, secret: values });
-            else void save({ op: "connect", provider, operations, definition, secret: provider === "api" ? values : Object.values(values)[0]! });
+            void save(grant({ proposal: c.proposal, expansion }, values));
           }}>
             {problem}
             <div className="grid gap-1 text-14 leading-relaxed text-ink">

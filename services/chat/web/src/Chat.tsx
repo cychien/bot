@@ -8,7 +8,7 @@ import {
   Cancel01Icon,
   Clock01Icon,
   GitPullRequestIcon,
-  ComputerIcon, ComputerTerminal01Icon,
+  CursorInWindowIcon, ComputerTerminal01Icon,
   HistoryIcon,
   InformationCircleIcon,
   MoreHorizontalIcon,
@@ -16,17 +16,19 @@ import {
   PlusIcon,
 } from "@hugeicons/core-free-icons";
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageRun, type MessageView, type Outcome, type Process as ProcessView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageRun, type MessageView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { inlineSkills } from "../../src/skillCommands";
 import { MessageInput, OwnerText } from "./CommandText";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
 import { SessionHistory } from "./SessionHistory";
 import { RING_AGAIN_MS } from "../../src/model";
-import { CODEX_SIGN_IN, type HarnessId, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
+import type { HarnessId } from "../../src/wire";
 import { pastedFile, preview } from "./longText";
 import { part } from "./part";
-import { BotFiles, type ReplyMotion, ReplyText, useReplyTransition } from "./MessageText";
+import { Bubble, BotTurn, useLingeringTurn } from "./BotTurn";
+import { stillness } from "./bubbleMotion";
+import { BotFiles } from "./MessageText";
 import { Attachments, FilePreviews } from "./FilePreview";
 import { ModelPicker } from "./ModelPicker";
 import type { useNotifications } from "./notifications";
@@ -40,9 +42,9 @@ import { BUILT_IN } from "../../src/abilityFormat";
 import type { ComposerOffers } from "../../src/abilities";
 import type { CardHost, CardProps } from "./Cards";
 import type { LinkState } from "./socket";
-import { Process } from "./Process";
-import { LOST_AFTER_MS, type Progress, progressOf } from "./progress";
+import { LOST_AFTER_MS, progressOf } from "./progress";
 import { stoneLife } from "./stoneLife";
+import { timeline } from "./timeline";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
 import { BotFace } from "./ui/avatar";
 import { Banner } from "./ui/banner";
@@ -53,12 +55,12 @@ import { Input } from "./ui/field";
 import { isTouch, useNarrow } from "./ui/media";
 import { Icon } from "./ui/icon";
 import { Menu, MenuItem } from "./ui/menu";
-import { Fold, useEntrance, useLasting, useLinger } from "./ui/motion";
+import { CLOSE_MS, Fold, useJoining, useLasting, useLinger } from "./ui/motion";
 import { BarButton } from "./ui/page";
 import { List, Row } from "./ui/panel";
 import { Spinner } from "./ui/spinner";
 import { TextAction } from "./ui/textAction";
-import { type Live, type Pending, conversationStarted, liveReply, visibleInChat } from "./store";
+import { type Live, type Pending, conversationStarted, visibleInChat } from "./store";
 import { type Upload, fileSize, newUpload, uploadFile } from "./uploads";
 import { WorktreeLine } from "./Worktrees";
 
@@ -124,7 +126,7 @@ interface HeaderProps extends SessionProps {
   onHistory: () => void;
 }
 
-const CHAT = "chat @container/chat flex h-full min-h-0 flex-col bg-white font-sans text-15 text-ink antialiased";
+const CHAT = "chat @container/chat flex h-full min-h-0 flex-col font-sans text-15 text-ink antialiased";
 
 export function Chat(props: Props | (SessionProps & { tab: null })) {
   const [browsing, setBrowsing] = useState(false);
@@ -161,7 +163,7 @@ function OpenSession(props: Props & HeaderProps) {
   );
 }
 
-function ChatHeader({ bot, session, screen, onBack, onInfo, children }: SessionProps & { session?: string; children: React.ReactNode }) {
+function ChatHeader({ bot, session, onBack, onInfo, children }: SessionProps & { session?: string; children: React.ReactNode }) {
   if (useNarrow()) {
     return (
       <header className="flex shrink-0 items-center gap-2 px-4 pt-[calc(--spacing(1.5)+var(--inset-top))] pb-1.5">
@@ -178,16 +180,16 @@ function ChatHeader({ bot, session, screen, onBack, onInfo, children }: SessionP
     );
   }
   return (
-    <header className="flex shrink-0 items-center gap-x-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] shadow-[inset_0_-1px_var(--color-line)] @max-[540px]/chat:flex-wrap">
-      <div data-glide="left" className="mr-1.5 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center @max-[540px]/chat:max-w-[42%]">
+    <header className="flex shrink-0 items-center gap-x-1 pt-[var(--inset-top)] pr-2.5 pl-[var(--chat-inset,10px)] [--under:var(--color-surface)]">
+      <div data-glide="left" className="mr-1 flex h-10 min-w-0 max-w-[min(32%,200px)] shrink-0 items-center">
         <button
           type="button"
           title="Bot info"
           onClick={onInfo}
-          className="flex h-7 min-w-0 items-center gap-1.5 rounded-md border-0 bg-transparent px-2.5 py-0 text-left text-14 outline-none hover:bg-subtle focus-visible:shadow-focus"
+          className="flex h-7 min-w-0 items-center gap-1.75 rounded-md border-0 bg-transparent px-2 py-0 text-left text-14 outline-none hover:bg-hover focus-visible:shadow-focus"
         >
           <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
-          <span className={cx("truncate font-medium", screen && "@max-[420px]/chat:hidden")}>{bot.name}</span>
+          <span className="truncate font-semibold tracking-[-0.01em] @max-[540px]/chat:sr-only">{bot.name}</span>
         </button>
       </div>
       {children}
@@ -208,7 +210,7 @@ function HistoryButton({ elsewhere, onHistory }: Pick<HeaderProps, "elsewhere" |
   return (
     <span className="relative grid">
       <IconButton icon={HistoryIcon} label={news ? news.label : "History"} onClick={onHistory} />
-      {news && <span aria-hidden="true" className={cx("pointer-events-none absolute right-0.5 bottom-0.5 size-1.75 pointer-coarse:right-1.25 pointer-coarse:bottom-1.25 pointer-coarse:size-2.5 rounded-full shadow-[0_0_0_1.5px_white]", news.color)} />}
+      {news && <span aria-hidden="true" className={cx("pointer-events-none absolute right-0.5 bottom-0.5 size-1.75 pointer-coarse:right-1.25 pointer-coarse:bottom-1.25 pointer-coarse:size-2.5 rounded-full shadow-[0_0_0_1.5px_var(--under,white)]", news.color)} />}
     </span>
   );
 }
@@ -259,8 +261,10 @@ function SessionPicker(props: HeaderProps) {
   );
 }
 
+/** A tab's name makes way for the button that closes it, without moving. */
+const UNDER_CLOSE = "group-hover/tab:mask-[linear-gradient(to_left,transparent_14px,black_28px)] pointer-coarse:group-has-aria-selected/tab:mask-[linear-gradient(to_left,transparent_14px,black_28px)]";
+
 function SessionTabs({ bot, tab: current, tabs: visible, onNewTab, onCloseTab, link }: Props) {
-  const multiple = visible.length > 1;
   const disabled = link !== "open" || bot.state === "deleting";
   const rail = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -279,18 +283,18 @@ function SessionTabs({ bot, tab: current, tabs: visible, onNewTab, onCloseTab, l
   }, [current.id]);
 
   return (
-    <div data-glide="left" className={cx("flex h-10 min-w-0 items-center gap-1", multiple ? "@max-[540px]/chat:order-last @max-[540px]/chat:h-9 @max-[540px]/chat:w-full" : "@max-[540px]/chat:flex-1")}>
-      <div ref={rail} className={cx("h-full min-w-0 scroll-px-6 overflow-x-auto overscroll-x-contain [scrollbar-width:none]", multiple && "session-tabs")}>
-        <Tabs.List ref={list} aria-label="Sessions" className={cx("flex h-full w-max border-0 border-l border-solid border-line", !multiple && "@max-[540px]/chat:max-w-full")}>
+    <div data-glide="left" className="flex h-10 min-w-0 items-center gap-1">
+      <div ref={rail} className="session-tabs min-w-0 scroll-px-6 overflow-x-auto overscroll-x-contain px-px py-1.5 [scrollbar-width:none]">
+        <Tabs.List ref={list} aria-label="Sessions" className="flex gap-0.5">
           {visible.map(({ tab, mark }) => (
-            <div key={tab.id} role="presentation" className="group/tab relative flex min-w-36 max-w-56 shrink-0 border-0 border-r border-solid border-line @max-[640px]/chat:min-w-24 @max-[640px]/chat:max-w-36 @max-[540px]/chat:only:min-w-0 @max-[540px]/chat:only:shrink">
+            <div key={tab.id} role="presentation" className={cx("group/tab relative flex h-7 min-w-18 max-w-56 shrink-999 rounded-md hover:bg-hover has-aria-selected:shrink-1 has-aria-selected:bg-white has-aria-selected:shadow-chosen has-aria-selected:[--under:white]", visible.length > 3 && "has-aria-selected:min-w-30")}>
               <Tabs.Tab
                 value={tab.id}
                 title={tabName(tab)}
-                className="flex min-w-0 flex-1 items-center gap-1.5 border-0 bg-transparent py-0 pr-8 pl-3 text-13 text-ink-2 outline-none hover:bg-black/[0.025] focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-ink/40 aria-selected:bg-black/5 aria-selected:font-medium aria-selected:text-ink aria-selected:shadow-[inset_0_-2px_var(--color-ink)]"
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.75 rounded-[inherit] border-0 bg-transparent px-2.5 py-0 text-left text-13 text-ink-2 outline-none focus-visible:shadow-focus aria-selected:font-medium aria-selected:text-ink"
               >
                 <SessionIcon mark={mark} size={14} />
-                <span className="truncate">{tabName(tab)}</span>
+                <span className={cx("min-w-0 flex-1 truncate", UNDER_CLOSE)}>{tabName(tab)}</span>
               </Tabs.Tab>
               <button
                 type="button"
@@ -298,7 +302,7 @@ function SessionTabs({ bot, tab: current, tabs: visible, onNewTab, onCloseTab, l
                 title="Close tab"
                 tabIndex={tab.id === current.id ? 0 : -1}
                 onClick={() => onCloseTab(tab)}
-                className="pointer-events-none absolute top-1/2 right-1.75 grid size-4.5 -translate-y-1/2 place-items-center rounded-sm border-0 bg-transparent p-0 text-ink-3 opacity-0 outline-none after:absolute after:-inset-0.75 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 pointer-coarse:group-has-aria-selected/tab:pointer-events-auto pointer-coarse:group-has-aria-selected/tab:opacity-100 hover:text-ink focus-visible:opacity-100 focus-visible:shadow-focus"
+                className="pointer-events-none absolute top-1/2 right-1.25 grid size-4.5 -translate-y-1/2 place-items-center rounded-[5px] border-0 bg-transparent p-0 text-ink-3 opacity-0 outline-none after:absolute after:-inset-1 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100 pointer-coarse:group-has-aria-selected/tab:pointer-events-auto pointer-coarse:group-has-aria-selected/tab:opacity-100 hover:bg-hover hover:text-ink focus-visible:opacity-100 focus-visible:shadow-focus"
               >
                 <Icon icon={Cancel01Icon} size={13} />
               </button>
@@ -333,14 +337,14 @@ function SessionActions(props: Props & HeaderProps) {
         {narrow && <HistoryButton {...props} />}
         <Menu align="end" width={210} trigger={<IconButton icon={MoreHorizontalIcon} iconSize={22} label="Session actions" />}>
           <MenuItem icon={PencilEdit02Icon} onSelect={() => setRenaming(tab.title)} disabled={offline}>Rename session</MenuItem>
-          <div className="min-[541px]:hidden"><MenuItem icon={ComputerIcon} onSelect={props.onScreen} disabled={!screenable}>Open screen</MenuItem></div>
+          <div className="min-[541px]:hidden"><MenuItem icon={CursorInWindowIcon} onSelect={props.onScreen} disabled={!screenable}>Open computer</MenuItem></div>
           <div className={folded.item}>
             <MenuItem icon={ComputerTerminal01Icon} onSelect={terminal.toggle} disabled={terminal.disabled}>{terminal.label}</MenuItem>
             <MenuItem icon={InformationCircleIcon} onSelect={props.onInfo}>Bot info</MenuItem>
           </div>
         </Menu>
         {!narrow && <HistoryButton {...props} />}
-        <IconButton icon={ComputerIcon} label={props.screen ? "Close screen" : "Open screen"} aria-pressed={props.screen} onClick={props.onScreen} disabled={!screenable} className="max-[540px]:hidden" />
+        <IconButton icon={CursorInWindowIcon} label={props.screen ? "Close computer" : "Open computer"} aria-pressed={props.screen} onClick={props.onScreen} disabled={!screenable} className="max-[540px]:hidden" />
         <IconButton icon={ComputerTerminal01Icon} label={terminal.label} aria-pressed={inTerminal} onClick={terminal.toggle} disabled={terminal.disabled} className={folded.button} />
         <IconButton icon={InformationCircleIcon} label="Bot info" aria-pressed={props.info} onClick={props.onInfo} className={folded.button} />
       </div>
@@ -412,14 +416,16 @@ const ASKED = /^(c|own):/;
 /** How far down a finger drags the conversation before that puts the keyboard away. */
 const PUT_AWAY_PX = 40;
 
+const MOST_JOINING = 3;
+
 function Conversation(props: Props) {
   const { bot, tab, messages, pending, live, link, onSend } = props;
   const showChrome = useBotsChrome(bot.id);
   const earlier = useEarlierMessage(props);
   const target = useRef<HTMLDivElement>(null);
   const located = useRef<number | undefined>(undefined);
-  const { closing, reveal } = useReplyTransition(live);
-  const writing = live ?? (closing && !messages.some((m) => m.role === "bot" && m.turn === closing.turn.id) ? closing : null);
+  const writing = useLingeringTurn(live, (turn) => messages.some((m) => m.role === "bot" && m.turn === turn));
+  const written = useMemo(() => (writing ? timeline(writing.steps, writing).length : 0), [writing?.steps, writing?.draft]);
   const models = props.catalogs[tab.harness] ?? [];
   const scroller = useRef<HTMLDivElement>(null);
   const draggedFrom = useRef(0);
@@ -431,6 +437,7 @@ function Conversation(props: Props) {
   }, [onSend]);
   const answer = useCallback((text: string) => send(text, []), [send]);
   const reading = useRef<Element | null>(null);
+  const drawnTo = useRef<number | null>(null);
   const [heldBefore] = useState(() => new Set([live?.turn.id, ...pending.map((p) => p.clientId)]));
   const [newContent, setNewContent] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -492,8 +499,8 @@ function Conversation(props: Props) {
   }, [latest?.id, latest?.role, latest?.text]);
 
   useLayoutEffect(() => {
-    if (!scroll.current.following && (writing?.draft || writing?.steps.length)) setNewContent(true);
-  }, [writing?.draft, writing?.steps]);
+    if (!scroll.current.following && written) setNewContent(true);
+  }, [written]);
 
   useLayoutEffect(() => {
     if (scroll.current.following) jumpToLatest();
@@ -507,7 +514,7 @@ function Conversation(props: Props) {
     row.scrollIntoView({ block: row.offsetHeight > box.clientHeight ? "start" : "center" });
     scroll.current.following = atBottom(box);
     scroll.current.measure(box);
-    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    if (!row.querySelector(".card") && !stillness()) {
       row.animate([{ backgroundColor: "rgb(244 197 57 / 18%)" }, { backgroundColor: "transparent" }], { duration: 1600 });
     }
   }, [props.targetMessage, messages, earlier]);
@@ -550,56 +557,71 @@ function Conversation(props: Props) {
     return () => observer.disconnect();
   }, [props, loadingOlder]);
 
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const inTurns = new Set([...messages.map((m) => m.process), writing].flatMap((turn) => turn?.steps.flatMap((step) => (step.kind === "message" ? [step.id] : [])) ?? []));
+  const coming = messages.filter((m) => drawnTo.current !== null && m.id > drawnTo.current).length;
+  /** Whether a message comes while the conversation is on screen. Many at once are what this device had missed. */
+  const joins = (m: MessageView) => coming <= MOST_JOINING && drawnTo.current !== null && m.id > drawnTo.current;
+  useLayoutEffect(() => {
+    if (!unloaded) drawnTo.current = messages.at(-1)?.id ?? 0;
+  }, [unloaded, messages]);
   // A sent message and a finished turn keep the row they began in, so neither is drawn anew when it is saved.
   const drawn = new Set<string>();
   const unread = link === "offline" ? undefined : messages.findLast((m) => m.role === "owner" && m.turn !== null && props.unread.has(m.turn));
-  const rows = (earlier ? [earlier, ...messages] : messages).map((m, i, all) => {
+  const within = (id: number) => {
+    const m = byId.get(id);
+    return m && row(m, undefined, true);
+  };
+  function row(m: MessageView, before?: MessageView, inTurn = false) {
     const turn = m.role === "bot" && m.turn && !drawn.has(m.turn) ? m.turn : null;
     if (turn) drawn.add(turn);
     const key = turn ? `turn:${turn}` : m.clientId ?? m.id;
-    const reply =
+    const drawnRow =
       m.role === "bot" ? (
-        <BotReply key={key} turn={m.turn} reveal={m.turn === reveal?.turn ? reveal : undefined} process={m.process} text={m.text} outcome={m.outcome} attachments={m.attachments} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
+        <BotTurn key={key} joining={joins(m)} turn={m.turn} bot={bot.name} process={m.process} reply={m.text} files={m.attachments} outcome={m.outcome} message={m.process?.steps.some((step) => step.kind === "message") ? within : undefined} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
       ) : m.role === "owner" ? (
-        <OwnerMessage key={key} text={m.text} attachments={m.attachments} skills={skills} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow } : undefined} offline={offline} onSendNow={props.onSendNow} />
+        <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
       ) : (
-        <Message key={key} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
+        <Message key={key} joining={joins(m)} inTurn={inTurn} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
-    const line = m.run && m.run.tab !== all[i - 1]?.run?.tab ? (
-      <div key={key} className="flex min-w-0 flex-col gap-1.5">
+    const line = m.run && m.run.tab !== before?.run?.tab ? (
+      <div key={key} className="flex min-w-0 flex-col gap-(--between)">
         <RunLink run={m.run} onOpen={() => props.onOpenTab(m.run!.tab)} />
-        {reply}
+        {drawnRow}
       </div>
-    ) : reply;
+    ) : drawnRow;
     return m.id === props.targetMessage ? (
-      <div key={key} ref={target} className="flex min-w-0 flex-col rounded-md">
+      <div key={key} ref={target} className="flex w-full min-w-0 flex-col rounded-md">
         {line}
         {earlier && messages.length > 0 && <p className="note mt-6">More recent messages</p>}
       </div>
     ) : line;
-  });
-  for (const p of pending) {
-    rows.push(<OwnerMessage key={p.clientId} text={p.text} attachments={p.attachments} skills={skills} entering={!heldBefore.has(p.clientId)} unsent={p} offline={link === "offline"} onResend={props.onResend} onDiscard={props.onDiscard} />);
   }
+  const rows = (earlier ? [earlier, ...messages] : messages).filter((m) => !inTurns.has(m.id)).map((m, i, all) => row(m, all[i - 1]));
+  const unsent = pending.map((p) => (
+    <OwnerMessage key={p.clientId} text={p.text} attachments={p.attachments} skills={skills} joining={!heldBefore.has(p.clientId)} unsent={p} offline={link === "offline"} onResend={props.onResend} onDiscard={props.onDiscard} />
+  ));
   if (writing) {
-    const { id } = writing.turn;
-    const { steps, text, writing: speaking } = liveReply(writing);
-    const progress = progressOf(bot, writing, props.running, speaking, { offline: link === "offline", lost });
+    const { turn, steps, draft } = writing;
+    const progress = progressOf(bot, writing, props.running, !!draft, { offline: link === "offline", lost });
     rows.push(
-      <BotReply
-        key={drawn.has(id) ? `live:${id}` : `turn:${id}`}
-        entering={!heldBefore.has(id)}
-        turn={id}
-        reveal={id === reveal?.turn ? reveal : undefined}
+      <BotTurn
+        key={drawn.has(turn.id) ? `live:${turn.id}` : `turn:${turn.id}`}
+        joining={!heldBefore.has(turn.id)}
+        turn={turn.id}
+        bot={bot.name}
         process={steps.length ? { steps, omitted: 0 } : null}
-        text={text}
-        {...progress}
-        startedAt={writing.turn.startedAt}
+        reply=""
+        draft={draft}
+        progress={progress}
+        startedAt={turn.startedAt}
+        message={within}
+        unsent={unsent}
         onRetry={progress.halted === "unreachable" && !offline ? props.onRetry : undefined}
         onBilling={progress.halted === "paused" ? props.onBilling : undefined}
       />,
     );
-  }
+  } else rows.push(...unsent);
 
   return (
     <BotFiles value={bot.id}>
@@ -616,7 +638,7 @@ function Conversation(props: Props) {
         }}
         onClickCapture={(e) => {
           const target = e.target as Element;
-          reading.current = target.closest(".tools-head") ?? target.closest(".process");
+          reading.current = target.closest(".earlier-messages")?.parentElement ?? null;
         }}
         onScroll={(e) => {
           const el = e.currentTarget;
@@ -626,7 +648,7 @@ function Conversation(props: Props) {
           updateScrollFade(el);
         }}
       >
-        <div className={cx("thread mx-auto flex flex-col gap-6 px-5 pt-2 pb-4 max-md:gap-5 max-md:px-1 max-md:pt-0", (empty || unloaded) && "h-full")}>
+        <div className={cx("thread mx-auto flex flex-col gap-(--aside) overflow-y-clip px-5 pt-2 pb-4 max-md:px-1 max-md:pt-0", (empty || unloaded) && "h-full")}>
           <div ref={top} className="min-h-px text-center text-13 text-ink-3">
             {!props.complete && messages.length > 0 && loadingOlder ? "Loading…" : null}
           </div>
@@ -641,7 +663,7 @@ function Conversation(props: Props) {
           <button
             type="button"
             onClick={jumpToLatest}
-            className="absolute bottom-3 left-1/2 inline-flex h-9 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-white pr-4 pl-3 font-sans text-13 font-medium whitespace-nowrap text-ink shadow-[0_0_0_1px_var(--color-line),0_3px_12px_rgb(0_0_0/0.10)] outline-none hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40 motion-safe:transition-[translate,opacity] motion-safe:starting:translate-y-1 motion-safe:starting:opacity-0"
+            className="absolute bottom-3 left-1/2 inline-flex h-8.5 -translate-x-1/2 cursor-pointer items-center gap-1.5 rounded-full border-0 bg-white pr-3.5 pl-2.5 font-sans text-13 font-medium whitespace-nowrap text-ink shadow-card outline-none pointer-coarse:h-10 hover:bg-canvas focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink/40 motion-safe:transition-[translate,opacity] motion-safe:starting:translate-y-1 motion-safe:starting:opacity-0"
           >
             <Icon icon={ArrowDown02Icon} size={16} />
             New content
@@ -706,14 +728,14 @@ function OwnerBubble({ text, skills, className }: { text: string; skills: Readon
   const start = useMemo(() => preview(text), [text]);
   const [whole, setWhole] = useState(false);
   return (
-    <div className={cx("max-w-full rounded-[19px] bg-subtle px-4 py-2 text-15 leading-[1.5] whitespace-pre-wrap [overflow-wrap:anywhere]", className)}>
+    <div className={cx("bubble own", className)}>
       <OwnerText text={whole ? text : start ?? text} skills={skills} />
       {start !== null && (
         <button
           type="button"
           aria-expanded={whole}
           onClick={() => setWhole(!whole)}
-          className="m-0 mt-1 block cursor-pointer border-0 bg-transparent p-0 font-sans text-13 font-medium text-ink-2 outline-none hover:text-ink focus-visible:underline max-md:min-h-9"
+          className="m-0 mt-1 block cursor-pointer border-0 bg-transparent p-0 font-sans text-13 font-medium text-white/70 outline-none hover:text-white focus-visible:underline max-md:min-h-9"
         >
           {whole ? "Show less" : "Show more"}
         </button>
@@ -782,12 +804,21 @@ const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.T
 const AbilityCard = part<CardProps>(() => import("./Cards").then((m) => m.AbilityCard, () => ({ card }) => <p className="note">{cardLine(card)} · Reload to view card</p>));
 void AbilityCard.ahead();
 
-const Message = memo(function Message({ message, said, onAnswer, onScreen, onChrome, offline, active }: { active: boolean; message: MessageView; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; onChrome: CardHost["openChrome"]; offline: boolean }) {
-  if (!message.card) return <p className="note">{linked(message.text)}</p>;
-  return (
+const Message = memo(function Message({ message, joining, inTurn, said, onAnswer, onScreen, onChrome, offline, active }: { active: boolean; message: MessageView; joining: boolean; inTurn: boolean; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; onChrome: CardHost["openChrome"]; offline: boolean }) {
+  const row = useJoining<HTMLDivElement>(joining);
+  if (!message.card && !message.spoken) return <div ref={row} className="note">{linked(message.text)}</div>;
+  const content = message.card ? (
     <Suspense fallback={<p className="note">{cardLine(message.card)}</p>}>
       <AbilityCard card={message.card} said={said} host={{ active, send: onAnswer, openScreen: onScreen, openChrome: onChrome, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
     </Suspense>
+  ) : (
+    <Bubble>{message.text}</Bubble>
+  );
+  if (inTurn) return <div ref={row} className="said w-full">{content}</div>;
+  return (
+    <div ref={row} className="turn">
+      {message.card ? <div className="said w-full">{content}</div> : content}
+    </div>
   );
 });
 
@@ -815,7 +846,7 @@ const SENDING_SHOWN_MS = 400;
 /** A bot between two steps reads a message at once. */
 const UNREAD_SHOWN_MS = 2_000;
 
-function OwnerMessage({ text, attachments, skills, unsent, unread, offline = false, entering = false, onResend, onDiscard, onSendNow }: {
+const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, unsent, unread, offline = false, joining = false, onResend, onDiscard, onSendNow }: {
   text: string;
   attachments: AttachmentRef[];
   skills: ReadonlySet<string>;
@@ -824,18 +855,19 @@ function OwnerMessage({ text, attachments, skills, unsent, unread, offline = fal
   /** Set while the running turn has not read it. */
   unread?: { by: string; sendNow?: true };
   offline?: boolean;
-  entering?: boolean;
+  joining?: boolean;
   onResend?: (pending: Pending) => void;
   onDiscard?: (pending: Pending) => void;
   onSendNow?: () => void;
 }) {
-  const row = useEntrance<HTMLDivElement>(entering, true);
+  const row = useJoining<HTMLDivElement>(joining, "100% 100%");
+  const waited = useLinger(unread !== undefined, CLOSE_MS);
   return (
-    <div ref={row} className="owner flex max-w-[min(88%,560px)] flex-col items-end gap-1.5 self-end">
+    <div ref={row} className="owner flex max-w-[min(82%,560px)] flex-col items-end gap-(--between) self-end">
       <Attachments items={attachments} />
       {text && <OwnerBubble text={text} skills={skills} className={unsent?.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : undefined} />}
       {unsent?.failed ? (
-        <p className="m-0 text-right text-12 text-ink-3">
+        <p className="m-0 px-4 text-right text-12 text-ink-3">
           <span className="text-bad">{unsent.failed}</span>{" "}
           <span className="inline-flex gap-2.5">
             <TextAction label="Retry" onClick={() => onResend?.(unsent)} />
@@ -844,83 +876,27 @@ function OwnerMessage({ text, attachments, skills, unsent, unread, offline = fal
         </p>
       ) : unsent ? (
         <Waits key={unsent.at} after={SENDING_SHOWN_MS}>{offline ? "Sends when you’re back online" : "Sending…"}</Waits>
-      ) : unread && (
+      ) : waited && (
         <Waits after={UNREAD_SHOWN_MS}>
-          {unread.sendNow ? "Sending now…" : <>{unread.by} hasn’t read this yet <TextAction label="Send now" title="Send now (Esc)" disabled={offline} onClick={() => onSendNow?.()} /></>}
+          {unread && (unread.sendNow ? "Sending now…" : <>{unread.by} hasn’t read this yet <TextAction label="Send now" title="Send now (Esc)" disabled={offline} onClick={() => onSendNow?.()} /></>)}
         </Waits>
       )}
     </div>
   );
-}
-
-/** What a message waits for. Most wait for less than anyone notices, so only a slow one says it. */
-function Waits({ after, children }: { after: number; children: React.ReactNode }) {
-  return useLasting(true, after) && <p className="m-0 animate-fade-in text-right text-12 text-ink-3">{children}</p>;
-}
-
-const BotReply = memo(function BotReply({ turn, process, text, status, halted, startedAt, outcome, reveal, attachments, entering = false, onRetry, onBilling, onContinueNative }: {
-  /** The turn began while its conversation was on screen. */
-  entering?: boolean;
-  turn: string | null;
-  reveal?: ReplyMotion;
-  process: ProcessView | null;
-  text: string;
-  status?: string;
-  halted?: Progress["halted"];
-  startedAt?: number;
-  outcome?: Outcome | null;
-  attachments?: AttachmentRef[];
-  onRetry?: () => void;
-  onBilling?: () => void;
-  onContinueNative?: () => void;
-}) {
-  const madeWay = outcome?.kind === "stopped" && outcome.by === "message";
-  const note = madeWay && !text && !process ? null : outcomeNote(outcome ?? null);
-  const streaming = status !== undefined;
-  const row = useEntrance<HTMLElement>(entering);
-  if (!streaming && !text && !note && !process && !attachments?.length) return null;
-  return (
-    <article ref={row} className="flex min-w-0 flex-col gap-1.5">
-      {/* Words move from the reply into the steps when a tool follows them, so each part gives its room back gradually. */}
-      {(turn !== null || text) && (
-        <div>
-          <Fold open={turn !== null && (process !== null || (streaming && (!text || halted !== undefined)))}>
-            {() => turn && (
-              <div className={cx((streaming || text) && "pb-1.5")}>
-                <Process turn={turn} process={process} status={status} halted={halted} startedAt={startedAt} hasReply={!!text.trim() || !!note || !!attachments?.length} onRetry={onRetry} onBilling={onBilling} />
-              </div>
-            )}
-          </Fold>
-          <Fold open={!!text}>{() => <ReplyText streaming={streaming} reveal={reveal}>{text}</ReplyText>}</Fold>
-        </div>
-      )}
-      <Attachments items={attachments} />
-      {note && <p className={cx("m-0 text-13 [overflow-wrap:anywhere]", outcome?.kind === "stopped" || outcome?.kind === "native-required" ? "text-ink-3" : "text-bad")}>{note}</p>}
-      {outcome?.nativeUnavailable && <p className="m-0 text-13 text-ink-3">This session requested an interaction that chat couldn’t handle.</p>}
-      {onContinueNative && <Button className="self-start" size="sm" variant="secondary" onClick={onContinueNative}>Open native terminal</Button>}
-    </article>
-  );
 });
 
-function outcomeNote(outcome: Outcome | null): string | null {
-  switch (outcome?.kind) {
-    case undefined:
-    case "done":
-      return null;
-    case "stopped":
-      return outcome.by ? "Stopped here to read your message." : "Stopped.";
-    case "error":
-      if (workspaceUnauthorized(outcome.message) || outcome.message === CODEX_SIGN_IN) return CODEX_SIGN_IN;
-      return `Error: ${outcome.message}`;
-    case "interrupted":
-      return outcome.lost ? "Interrupted: the bot's computer lost this message before it finished. Send it again if it still matters." : "Interrupted: the bot restarted before it finished.";
-    case "in-terminal":
-      return "This conversation is open in a terminal on the bot's computer. Close it there, or start a new session.";
-    case "native-required":
-      return NATIVE_CONTINUATION;
-    case "limited":
-      return outcome.until === null ? "Usage limit reached." : `Usage limit reached; it resets at ${new Date(outcome.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
-  }
+/** What a message waits for, or nothing once it no longer does. Most wait for less than anyone notices, so only a slow one says it. */
+function Waits({ after, children }: { after: number; children: React.ReactNode }) {
+  const waiting = children !== undefined;
+  const words = useRef(children);
+  useLayoutEffect(() => {
+    if (waiting) words.current = children;
+  });
+  return (
+    <div className="-mt-1.5">
+      <Fold open={useLasting(waiting, after)}>{() => <p className="m-0 animate-fade-in px-4 pt-1.5 text-right text-12 text-ink-3">{waiting ? children : words.current}</p>}</Fold>
+    </div>
+  );
 }
 
 function FileIcon() {
@@ -988,7 +964,7 @@ function Composer(props: {
   const { busy } = props;
   const offline = props.offline || props.locked;
   const draft = useDraft(props.draft);
-  const { text, uploads, returned } = draft;
+  const { text, uploads, placed } = draft;
   const setText = (text: string) => editDraft(props.draft, { text });
   const [question, setQuestion] = useState<string | null>(null);
   const [active, setActive] = useState<number | null>(null);
@@ -1028,11 +1004,11 @@ function Composer(props: {
     return () => window.removeEventListener(COMPOSE, onCompose);
   }, []);
 
-  const before = useRef(returned);
+  const before = useRef(placed);
   useEffect(() => {
-    if (returned > before.current && !touch) area.current?.focus();
-    before.current = returned;
-  }, [returned, touch]);
+    if (placed > before.current && !touch) area.current?.focus();
+    before.current = placed;
+  }, [placed, touch]);
 
   function patch(id: string, change: Partial<Upload>) {
     editDraft(props.draft, ({ uploads }) => ({ uploads: uploads.map((u) => (u.id === id ? { ...u, ...change } : u)) }));
@@ -1092,7 +1068,7 @@ function Composer(props: {
   return (
     <form
       className={cx(
-        "thread composer relative mx-auto mt-2 flex flex-col border border-solid border-line-2 bg-white pt-3.5 shadow-[0_2px_6px_rgb(0_0_0/0.025)] transition-[border-color,box-shadow,opacity] focus-within:border-ink/25 focus-within:shadow-[0_2px_10px_rgb(0_0_0/0.05)]",
+        "thread composer relative mx-auto mt-2 flex flex-col bg-white pt-3.5 shadow-composer transition-[box-shadow,opacity] duration-200 focus-within:shadow-composer-focus",
         "max-md:mb-(--foot) max-md:gap-1 max-md:rounded-[28px] max-md:px-3 max-md:pt-3 max-md:pb-2",
         "md:mb-[calc(--spacing(5)+env(safe-area-inset-bottom))] md:gap-3 md:rounded-[22px] md:px-3.5 md:pb-2.5",
         props.locked && "opacity-55",
@@ -1264,7 +1240,7 @@ function Composer(props: {
         <span className="flex-1" />
         {props.model}
         {busy && written && !props.stopping && (
-          <button type="button" onClick={props.onStop} disabled={offline} aria-label="Stop" title="Stop" className={cx(ROUND_BUTTON, "animate-fade-in bg-subtle text-ink hover:bg-line disabled:cursor-default disabled:opacity-45 disabled:hover:bg-subtle")}>
+          <button type="button" onClick={props.onStop} disabled={offline} aria-label="Stop" title="Stop" className={cx(ROUND_BUTTON, "animate-fade-in bg-hover text-ink hover:bg-chosen disabled:cursor-default disabled:opacity-45 disabled:hover:bg-hover")}>
             <StopMark />
           </button>
         )}
@@ -1274,7 +1250,7 @@ function Composer(props: {
           aria-label={stopping ? "Stop" : "Send"}
           title={stopping ? "Stop" : "Send"}
           disabled={stopping ? !busy || offline : !ready}
-          className={cx(ROUND_BUTTON, "bg-ink text-white transition-[background-color] hover:bg-ink/90 disabled:cursor-default disabled:opacity-100", (!stopping || offline) && "disabled:bg-ink/65")}
+          className={cx(ROUND_BUTTON, "bg-ink text-white transition-[background-color,color,scale] active:scale-94 hover:bg-ink/88 disabled:cursor-default disabled:opacity-100", (!stopping || offline) && "disabled:bg-chosen disabled:text-ink-3")}
         >
           <span className={cx(MORPH, stopping && MORPHED_AWAY)}><Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} className="pointer-coarse:size-5.5" /></span>
           <span className={cx(MORPH, !stopping && MORPHED_AWAY)}><StopMark /></span>

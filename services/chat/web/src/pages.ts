@@ -19,10 +19,24 @@ export function layBeneath(parent: string): void {
   visit(path);
 }
 
+let leavingFor: string | null = null;
+
+/** Leaves every page above the first, which becomes `path`. */
+export function leaveFor(path: string, read: () => void): void {
+  if (depth > 0) {
+    leavingFor = path;
+    return history.go(-depth);
+  }
+  visit(path, true);
+  slide("out", read);
+}
+
 export function onReturn(read: () => void): () => void {
   const popped = (event: PopStateEvent) => {
     const from = depth;
     depth = depthIn(event.state);
+    if (leavingFor) visit(leavingFor, true);
+    leavingFor = null;
     if (event.hasUAVisualTransition) read();
     else slide(depth < from ? "out" : "in", read);
   };

@@ -27,7 +27,7 @@ Box 把搜尋規則寫入每個 bot home 的共用 instructions。Claude Code �
 ## 搜尋、核對和執行
 
 1. 已有足夠資訊時直接使用。需要探索未知工作流程時可用 `search_context({"query":"上週廣告投放花費"})`。查服務可指定 `kind: "connector"`，查流程可指定 `skill` 或 `automation`。預設五筆，上限十筆，回傳 kind、key、標題和適用的節錄。指定 `kind: "memory"` 取得命中記憶的完整文字。第一名為 skill 時附上命中的分段，最多 1,200 個字元，其他 skill 只列標題與 key。執行工作流程前仍要讀取完整 skill。搜尋不會執行任何操作。
-2. 用 `list_settings({"kind":"connector","key":"ads"})` 確認最新狀態和操作。需要 setupUrl 時只採用這次工具回傳的連結。Desk 和 Gateway 仍在實際呼叫時檢查存取權。
+2. 用 `list_settings({"kind":"connector","key":"ads"})` 確認最新狀態和操作。還沒連接時用 `request_connector` 提出要求。Desk 和 Gateway 仍在實際呼叫時檢查存取權。
 3. 修改前用 `list_settings({"focus":"automation"})` 核對所有排程與觸發器，包括暫停項目、版本和相依性。其他種類只列目錄，相關項目按 key 讀取。修改其餘種類時替換 focus 的值。無參數的完整清單仍可使用。變更後重讀核對。需要精簡目錄和 Shared skill 時用 `list_settings({"summary":true})`。按 kind 和 key 讀取細節、版本及依賴。Shared skill 唯讀。用 `search_context({"query":"change_setting.routine"})` 讀取需要的格式。也支援 memory、skill、trigger、ability、profile 或完整工具名稱。精確的工具說明查詢不呼叫模型。
 4. `mode` 為 hybrid 時已結合向量及文字，partial 表示部分向量尚未就緒，lexical 表示只有文字。未命中時可以改用名稱、別名、指定種類或列出整類。搜尋 ability 或 memory 沒有命中時，重用同一個 query vector 在 related 列出最多三個可自動使用的 skill。搜尋 skill 沒有命中時則列出相關 ability。related 只供選擇下一份要核對的資料。Storage 仍須明確指定。不可根據搜尋未命中就新增重複工作、斷定沒有連線或移除現有任務。
 

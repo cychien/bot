@@ -13,9 +13,9 @@ import { AddButton, Button, IconButton } from "./ui/button";
 import { Catalog, MarketplaceButton } from "./ui/catalog";
 import { Dialog } from "./ui/dialog";
 import { Menu, MenuItem } from "./ui/menu";
-import { CHIP, Empty, Group, List, Pill, Problem, Row, RowIcon, Toggle } from "./ui/panel";
+import { Blank, Empty, Example, Group, List, Pill, Problem, Row, RowIcon, Toggle } from "./ui/panel";
 
-type Props = { info: Settings; onInfo: (next: Settings) => void; resume?: AbilityReturn | null; offline: boolean; busy: boolean; apply: Apply; onToggle: (change: Change) => void };
+type Props = { info: Settings; onInfo: (next: Settings) => void; resume?: AbilityReturn | null; offline: boolean; busy: boolean; apply: Apply; onToggle: (change: Change) => void; onSay?: ((words: string) => void) | undefined };
 type OwnSkill = Extract<Item, { kind: "skill" }>;
 type OwnAbility = Extract<Item, { kind: "ability" }>;
 
@@ -46,19 +46,21 @@ function Abilities({ info, onInfo, resume, offline, busy, apply, onToggle }: Pro
     } else setFailed(true);
   }
 
+  function browse() {
+    setFailed(false);
+    setBrowsing(true);
+  }
+
   return (
     <Group
       title="Abilities"
       compact
       action={
-        <MarketplaceButton label="Ability marketplace" onClick={() => {
-          setFailed(false);
-          setBrowsing(true);
-        }} />
+        <MarketplaceButton label="Browse abilities" onClick={browse} />
       }
     >
       {installed.length === 0 ? (
-        <span className={CHIP}>empty</span>
+        <Blank action={<Button size="sm" onClick={browse}>Browse</Button>}>Whole areas of work, such as coding, with the connections they need.</Blank>
       ) : (
         <List>
           {installed.map(({ a, item }) => {
@@ -105,7 +107,7 @@ function Abilities({ info, onInfo, resume, offline, busy, apply, onToggle }: Pro
           icon: <RowIcon kind="ability" image={abilityImage(a.id)} />,
           description: a.summary,
           keywords: a.needs.map((n) => n.connector).join(" "),
-          action: items.has(a.id) ? <Pill tone="ok">Installed</Pill> : (
+          action: items.has(a.id) ? <Pill tone="good">Installed</Pill> : (
             <Button size="sm" aria-label={`Install ${a.name}`} loading={installing === a.id} disabled={offline || busy} onClick={() => void install(a.id, a.latest)}>
               Install
             </Button>
@@ -117,7 +119,7 @@ function Abilities({ info, onInfo, resume, offline, busy, apply, onToggle }: Pro
 }
 
 export function Skills(props: Props) {
-  const { info, offline, busy, apply, onToggle } = props;
+  const { info, offline, busy, apply, onToggle, onSay } = props;
   const shared = info.scope === "*";
   const [editing, setEditing] = useState<SkillDraft | null>(null);
   const [importing, setImporting] = useState(false);
@@ -170,7 +172,7 @@ export function Skills(props: Props) {
         {problem && <Problem>{problem}</Problem>}
         {importing && <p role="status" className="m-0 text-13 text-ink-3">Reading files…</p>}
         {skills.length === 0 && uses.length === 0 ? (
-          shared ? <Empty>No skills shared yet.</Empty> : <span className={CHIP}>empty</span>
+          shared ? <Empty>No skills shared yet.</Empty> : <Example say="Make a skill for how we write release notes." onSay={onSay} />
         ) : (
           <List>
             {skills.map((s) => (

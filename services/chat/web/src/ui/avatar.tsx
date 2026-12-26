@@ -1,12 +1,11 @@
 import { Camera01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { type ChangeEvent, useRef, useState } from "react";
 import { resizeImage } from "../image";
-import type { StoneLife } from "../stoneLife";
 import { cx } from "./cx";
 import { Icon } from "./icon";
-import { RiverStone, type StoneVariant } from "./riverStone";
+import { RiverStone, type StoneProps } from "./riverStone";
 
-export function BotFace({ seed, image, variant = "icon", life }: { readonly seed: string; readonly image: string | null; readonly variant?: StoneVariant; readonly life?: StoneLife | undefined }) {
+export function BotFace({ image, variant = "icon", ...stone }: Omit<StoneProps, "variant"> & { readonly image: string | null; readonly variant?: StoneProps["variant"] }) {
   const [broken, setBroken] = useState<string | null>(null);
   if (image && image !== broken) {
     return (
@@ -16,11 +15,11 @@ export function BotFace({ seed, image, variant = "icon", life }: { readonly seed
         alt=""
         draggable={false}
         onError={() => setBroken(image)}
-        className={cx("block object-cover outline-1 -outline-offset-1 outline-[rgb(28_25_23/0.08)]", variant === "illustration" ? "size-14 rounded-[14px]" : "size-full rounded-[inherit]")}
+        className={cx("block object-cover outline-1 -outline-offset-1 outline-[rgb(28_28_28/0.08)]", variant === "illustration" ? "size-14 rounded-[14px]" : "size-full rounded-[inherit]")}
       />
     );
   }
-  return <RiverStone seed={seed} variant={variant} life={life} />;
+  return <RiverStone variant={variant} {...stone} />;
 }
 
 export function AvatarPicker({
@@ -79,12 +78,12 @@ export function AvatarPicker({
           title="Remove picture"
           disabled={disabled}
           onClick={() => onChange(null)}
-          className="absolute -top-1.25 -right-1.25 m-0 grid size-4.5 cursor-pointer place-items-center rounded-full border-0 bg-white p-0 text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_25_23/0.08)] outline-none after:absolute after:-inset-0.75 hover:text-ink focus-visible:shadow-focus"
+          className="absolute -top-1.25 -right-1.25 m-0 grid size-4.5 cursor-pointer place-items-center rounded-full border-0 bg-white p-0 text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_28_28/0.08)] outline-none after:absolute after:-inset-0.75 hover:text-ink focus-visible:shadow-focus"
         >
           <Icon icon={Cancel01Icon} size={12} strokeWidth={2} />
         </button>
       ) : (
-        <span aria-hidden="true" className="pointer-events-none absolute -right-1 -bottom-1 grid size-5.5 place-items-center rounded-full bg-white text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_25_23/0.08)] peer-enabled:peer-hover:text-ink">
+        <span aria-hidden="true" className="pointer-events-none absolute -right-1 -bottom-1 grid size-5.5 place-items-center rounded-full bg-white text-ink-2 shadow-[0_0_0_1px_var(--color-line),0_1px_2px_rgb(28_28_28/0.08)] peer-enabled:peer-hover:text-ink">
           <Icon icon={Camera01Icon} size={12} />
         </span>
       )}
