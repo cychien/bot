@@ -958,6 +958,17 @@ describe("bots of their own", () => {
     expect(fresh.frames[0]).toMatchObject({ t: "snapshot", bots: [], messages: [] });
   });
 
+  it("never gives a new bot a deleted bot's id, even after the deletion event expires", async () => {
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "first", name: "Garden", job: "" });
+    await phone.send({ t: "delete", bot: "garden" });
+    await vi.waitFor(() => expect(phone.events().at(-1)).toMatchObject({ kind: "gone", id: "garden" }));
+    await rows("DELETE FROM events");
+    await phone.send({ t: "make", clientId: "second", name: "Garden 負責人", job: "" });
+    expect(phone.frames.filter((f) => f.t === "made").map((f) => f.bot.id)).toEqual(["garden", "garden-2"]);
+    expect(await rows("SELECT name, sprite FROM projects")).toEqual([{ name: "garden-2", sprite: "bot-garden-2" }]);
+  });
+
   it("keeps a bot whose delete failed", async () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "k1", name: "garden", job: "" });
