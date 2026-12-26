@@ -1,17 +1,31 @@
 import type { ElementContent, Root } from "hast";
 import type { Nodes } from "mdast";
-import { type AnchorHTMLAttributes, type HTMLAttributes, type ImgHTMLAttributes, type TableHTMLAttributes, useContext } from "react";
+import { type AnchorHTMLAttributes, type HTMLAttributes, type ImgHTMLAttributes, type TableHTMLAttributes, use, useContext } from "react";
 import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { BotMention } from "../../src/clientwire";
 import { bareLinks } from "./bareLinks";
 import { settled } from "./bubbles";
 import { OpenPreview } from "./FilePreview";
 import { workspaceName } from "./preview";
 import { workspaceFileUrl, workspacePath } from "./links";
+import { Mention, MentionBots, TurnMentions } from "./Mention";
+import { replyMentions } from "./mentions";
 import { BotFiles } from "./MessageText";
 import { wordStarts } from "./textReveal";
 import { CopyButton } from "./ui/copy";
 import { Checkbox } from "./ui/field";
+
+declare module "hast" {
+  interface ElementData {
+    mention?: BotMention;
+  }
+}
+
+function Span({ node, ...props }: HTMLAttributes<HTMLSpanElement> & ExtraProps) {
+  const tag = node?.data?.mention;
+  return tag ? <Mention tag={tag} /> : <span {...props} />;
+}
 
 const REVEAL_TAIL = 320;
 
@@ -65,26 +79,40 @@ function Table({ node: _, ...props }: TableHTMLAttributes<HTMLTableElement> & Ex
   return <div className="table-block"><table {...props} /></div>;
 }
 
-/** Gives each word from `from` on an element of its own, so it can fade in. */
-function revealWords(from: number) {
-  function split(node: ElementContent): ElementContent[] {
-    if ((node.position?.end.offset ?? 0) <= from) return [node];
-    if (node.type === "element" && node.tagName !== "code" && node.tagName !== "pre") node.children = node.children.flatMap(split);
-    if (node.type !== "text" || node.position?.start.offset === undefined) return [node];
-    const offset = node.position.start.offset;
-    const starts = wordStarts(node.value, from - offset);
-    if (!starts.length) return [node];
+function inlineText(from: number | null, mentions?: ReturnType<typeof replyMentions>) {
+  function words(value: string, offset: number): ElementContent[] {
+    if (!value) return [];
+    const starts = from === null ? [] : wordStarts(value, from - offset);
+    if (!starts.length) return [{ type: "text", value }];
     const result: ElementContent[] = [];
-    if (starts[0]) result.push({ type: "text", value: node.value.slice(0, starts[0]) });
+    if (starts[0]) result.push({ type: "text", value: value.slice(0, starts[0]) });
     starts.forEach((start, i) => {
       result.push({
         type: "element",
         tagName: "span",
         properties: { "data-word": offset + start },
-        children: [{ type: "text", value: node.value.slice(start, starts[i + 1]) }],
+        children: [{ type: "text", value: value.slice(start, starts[i + 1]) }],
       });
     });
     return result;
+  }
+  function split(node: ElementContent, link = false): ElementContent[] {
+    if (!mentions && (node.position?.end.offset ?? 0) <= (from ?? 0)) return [node];
+    if (node.type === "element" && node.tagName !== "code" && node.tagName !== "pre") {
+      node.children = node.children.flatMap(child => split(child, link || node.tagName === "a"));
+    }
+    if (node.type !== "text" || node.position?.start.offset === undefined) return [node];
+    const offset = node.position.start.offset;
+    const tags = link ? [] : mentions?.(node.value);
+    if (!tags?.length) return words(node.value, offset);
+    let at = 0;
+    const result: ElementContent[] = [];
+    for (const tag of tags) {
+      result.push(...words(node.value.slice(at, tag.start), offset + at));
+      result.push({ type: "element", tagName: "span", properties: {}, data: { mention: tag }, children: [] });
+      at = tag.start + tag.name.length + 1;
+    }
+    return result.concat(words(node.value.slice(at), offset + at));
   }
   return (tree: Root) => {
     for (const node of tree.children) if (node.type === "element") split(node);
@@ -93,12 +121,14 @@ function revealWords(from: number) {
 
 /** `growing` is for words still being written. */
 export default function RichText({ children, card = false, growing = false }: { children: string; card?: boolean; growing?: boolean }) {
+  const mentions = !card && children.includes("@") ? replyMentions(use(MentionBots), use(TurnMentions)) : undefined;
+  const from = growing ? Math.max(0, children.length - REVEAL_TAIL) : null;
   return (
     <Markdown
-      components={{ input: Checkbox, a: Link, img: Picture, pre: CodeBlock, table: Table }}
+      components={{ input: Checkbox, a: Link, img: Picture, pre: CodeBlock, table: Table, ...(mentions && { span: Span }) }}
       remarkPlugins={[remarkGfm, bareLinks, lineBreaks]}
       urlTransform={(url) => (workspacePath(url) === null ? defaultUrlTransform(url) : url)}
-      rehypePlugins={growing ? [[revealWords, Math.max(0, children.length - REVEAL_TAIL)]] : undefined}
+      rehypePlugins={growing || mentions ? [[inlineText, from, mentions]] : undefined}
       disallowedElements={card ? ["img"] : undefined}
       unwrapDisallowed={card}
     >

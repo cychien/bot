@@ -1,30 +1,9 @@
-import { type ComponentPropsWithoutRef, type ReactNode, type RefObject, createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
-import type { BotMention, BotView } from "../../src/clientwire";
+import { type ComponentPropsWithoutRef, type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import type { BotMention } from "../../src/clientwire";
 import { type ComposerCommand, commandHighlights } from "./commands";
-import { BotFace } from "./ui/avatar";
+import { Mention } from "./Mention";
 import { cx } from "./ui/cx";
 import { shrink } from "./ui/motion";
-
-export const MentionBots = createContext<readonly BotView[]>([]);
-
-function Mention({ tag, editing }: { tag: BotMention; editing: boolean }) {
-  const bot = useContext(MentionBots).find(b => b.id === tag.bot && b.avatarSeed === tag.seed);
-  const face = <BotFace seed={tag.seed} image={bot?.avatar ?? null} />;
-  if (editing) {
-    return (
-      <span className="command">
-        <span className="relative text-transparent">@<span className="absolute top-1/2 -left-[0.08em] size-[0.94em] -translate-y-1/2 rounded-[0.24em]">{face}</span></span>
-        {tag.name}
-      </span>
-    );
-  }
-  return (
-    <span className="command inline-flex max-w-full items-center gap-1 align-bottom font-medium">
-      <span className="size-5 shrink-0 rounded-[5px]">{face}</span>
-      <span className="min-w-0"><span className="sr-only">@</span>{tag.name}</span>
-    </span>
-  );
-}
 
 function highlights(text: string, skills: ReadonlySet<string>, mentions?: BotMention[], available?: readonly ComposerCommand[]) {
   const commands = commandHighlights(text, skills, available);
@@ -39,7 +18,7 @@ function coloredText(text: string, commands: ReturnType<typeof highlights>, edit
   for (const range of commands) {
     const { start, end } = range;
     parts.push(text.slice(offset, start), "tag" in range
-      ? <Mention key={start} tag={range.tag} editing={editing} />
+      ? <Mention key={start} tag={range.tag} variant={editing ? "editing" : undefined} />
       : <span key={start} className="command">{text.slice(start, end)}</span>);
     offset = end;
   }
