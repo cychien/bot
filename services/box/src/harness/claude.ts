@@ -282,6 +282,7 @@ class ClaudeSession implements HarnessSession {
     this.reading = reading;
     for (const emit of emits) {
       if (emit.t === "started") this.on({ t: "started", turn: emit.turn, at: emit.at });
+      else if (emit.t === "progress" && message.type === "assistant" && message.messageId) this.on({ ...emit, messageId: message.messageId });
       else if (emit.t === "progress" || emit.t === "delta") this.on(emit);
       else if (emit.t === "finished") {
         const stopped = (this.ending === "stop" || this.cut) && emit.outcome.kind !== "done";

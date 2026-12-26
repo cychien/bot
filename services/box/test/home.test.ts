@@ -61,6 +61,11 @@ describe("adapters", () => {
       assert.match(instructions, /Never borrow another bot's grant/);
       assert.match(instructions, /bucky storage/);
       assert.match(instructions, /Only say you saved/);
+      assert.match(instructions, /Lead with the result.*decisive limitation/);
+      assert.match(instructions, /carry forward key findings/);
+      assert.match(instructions, /what would change your pick/);
+      assert.match(instructions, /attempts from confirmed outcomes/);
+      assert.match(instructions, /Respect exact output requests/);
     }
   });
 

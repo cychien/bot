@@ -1,28 +1,36 @@
-// What a turn told its owner, on any harness. A harness closes a turn with its last message alone, while its own
-// terminal leaves every message on screen: an answer given before more work, and one a Stop cut short, are the reply too.
-import { isAnswer } from "../../chat/src/wire.ts";
 import type { HarnessEvent } from "./harness/harness.ts";
 
 export class TurnReply {
-  private readonly answers: string[] = [];
-  /** The last message it wrote, finished or not, until it works again. */
+  private readonly answers = new Set<string>();
   private latest = "";
+  private readonly pending: { text: string; messageId?: string; answer?: boolean }[] = [];
 
   hear(event: HarnessEvent): void {
     if (event.t === "delta") this.latest = event.text;
     if (event.t !== "progress") return;
+    const withTool = event.steps.some((step) => step.kind === "tool");
     for (const step of event.steps) {
-      if (step.kind === "tool") this.latest = "";
+      if (step.kind === "tool") {
+        // Claude may split text and a tool call from one assistant message over two frames.
+        for (const part of this.pending) {
+          if (part.answer || !event.messageId || part.messageId !== event.messageId) this.answers.add(part.text);
+        }
+        this.pending.length = 0;
+        this.latest = "";
+      }
       if (step.kind !== "text") continue;
       this.latest = step.text;
-      if (isAnswer(step.text)) this.answers.push(step.text.trim());
+      const text = step.text.trim();
+      if (!text || step.answer === false || (withTool && !step.answer)) continue;
+      this.pending.push({ text, messageId: event.messageId, answer: step.answer });
     }
   }
 
-  /** `closing` is the harness's own reply; `cut` says the turn ended before the agent was done. */
   whole(closing: string, cut: boolean): string {
     const last = cut && !closing.trim() ? this.latest : closing;
-    const earlier = this.answers.filter((answer) => !last.includes(answer));
-    return earlier.length ? [...earlier, last.trim()].filter(Boolean).join("\n\n") : last;
+    const answers = new Set(this.answers);
+    for (const part of this.pending) if (part.answer) answers.add(part.text);
+    const earlier = [...answers].filter((answer) => !last.includes(answer));
+    return earlier.length ? [...earlier, last].filter(Boolean).join("\n\n") : last;
   }
 }

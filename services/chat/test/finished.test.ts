@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NotificationSettings } from "../src/clientwire";
 import { desk, TOKEN_RECHECK_MS } from "../src/desk";
 import { Box, type Device, type World, bucky, call, device, fakeWorld, gateway, inbox, now, reset, rows, settle, socket, tick, watched } from "./harness";
+import { timeline } from "../web/src/timeline";
 import { subscriber } from "./push";
 
 const MINUTE = 60_000;
@@ -75,6 +76,49 @@ describe("work that is done", () => {
       bot: "brew-site", title: "brew-site · Build the report", body: "Finished: Done: the report is ready.", url: `${place}?message=${item!.id}`, tag: place,
     });
     expect((await inbox("?filter=actions")).items).toEqual([]);
+  });
+
+  it("shows a short answer once in chat and carries it into notifications and conversation history", async () => {
+    const phone = await device("cs_phone");
+    const turn = await ask(phone, "四個人可以連坐嗎？");
+    const finding = "D06 和 D07 中間有走道，四個人無法連坐。";
+    const update = "Checking the seat maps. ".repeat(30);
+    const closing = "座位圖已附上。";
+    const reply = [finding, closing].join("\n\n");
+    await box.send({ t: "progress", turn, steps: [
+      { kind: "text", text: update, answer: false },
+      { kind: "text", text: finding, answer: true },
+      { kind: "tool", name: "Write", summary: "seats.png" },
+      { kind: "text", text: closing, answer: true },
+    ] });
+    await end(turn, reply);
+    const message = phone.events().findLast((e) => e.kind === "message")!.message;
+    expect(message.text).toBe(reply);
+    const steps = message.process!.steps;
+    expect(steps[0]).toMatchObject({ kind: "text", answer: false });
+    const items = timeline(steps, { reply });
+    expect(items.flatMap(item => item.kind === "words" && !item.passing ? [item.text] : [])).toEqual([finding, closing]);
+    const push = world.pushes.find((p) => p.endpoint === PHONE)!;
+    const history = await bucky(await ask(phone, "再提醒我一下"), "read_conversation");
+    for (const text of [(await inbox()).items[0]!.summary, JSON.parse(await read[PHONE]!(push.body)).body, history.text]) {
+      expect(text).toContain(finding);
+      expect(text).not.toContain("Checking");
+    }
+  });
+
+  it("delivers the first fare in Inbox and push even when the answer starts with a table", async () => {
+    const phone = await device("cs_phone");
+    const turn = await ask(phone, "自由座多少錢？");
+    const reply = "左營到台北\n\n### 高鐵票價\n\n| 車廂 | 成人全票 |\n|---|---:|\n| 自由座 | **$1,445** |\n| 標準對號座 | $1,490 |";
+    await end(turn, reply);
+    const summary = (await inbox()).items[0]!.summary;
+    const push = world.pushes.find((p) => p.endpoint === PHONE)!;
+    for (const text of [summary, JSON.parse(await read[PHONE]!(push.body)).body]) {
+      expect(text).toContain("自由座");
+      expect(text.split("\n").slice(0, 3).join("\n")).toContain("$1,445");
+      expect(text).not.toContain("|---");
+    }
+    expect(phone.events().findLast((e) => e.kind === "message")).toMatchObject({ message: { text: reply } });
   });
 
   it("stays quiet when it was stopped or said nothing", async () => {

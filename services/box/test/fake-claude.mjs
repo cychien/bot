@@ -285,6 +285,15 @@ async function work(message) {
     if (other) await pass(ms).then(other);
     text = readMidTurn() || text;
   }
+  if (text === "seat map") {
+    out({ type: "assistant", message: { id: "lookup", content: [{ type: "text", text: process.env.FAKE_UPDATE }] } });
+    out({ type: "assistant", message: { id: "lookup", content: [{ type: "tool_use", id: "r", name: "Read", input: { file_path: "seats.json" } }] } });
+    say(process.env.FAKE_ANSWER);
+    use("map", "Write", { file_path: "seats.png" })();
+    say("座位圖已附上。");
+    result("座位圖已附上。");
+    return;
+  }
   if (text === "answer first") {
     say(process.env.FAKE_ANSWER);
     use("w1", "Write", { file_path: "notes.md", content: "x" })();
