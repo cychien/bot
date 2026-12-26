@@ -35,6 +35,7 @@ import { Supervisor, type TurnFrame } from "./supervisor.ts";
 import { Terminals } from "./terminal.ts";
 import type { OwnerChannel } from "./owner.ts";
 import { GatewayAuth } from "./machineauth.ts";
+import { Downloads } from "./downloads.ts";
 import { openReplyFile, turnContent } from "./attachments.ts";
 import { attachFile, OpenedFiles } from "./artifacts.ts";
 import { freshFetch } from "./freshfetch.ts";
@@ -227,6 +228,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   });
   let resting: AbortController | null = null;
   const openedFiles = new OpenedFiles(config);
+  const downloads = new Downloads(config);
   const rest = async () => {
     if (resting) return;
     resting = new AbortController();
@@ -234,6 +236,9 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     companion.close();
     await desktop.rest().catch((error) => console.error("box: desktop:", error));
     await getReady(supervisor, signal);
+    if (!signal.aborted && !supervisor.busy() && !terminals.busy()) {
+      await downloads.sweep(signal).catch(error => console.error("box: attachment cleanup:", error));
+    }
     if (!signal.aborted) await gatewayAuth?.leave();
     if (retire) await endConnections(process.ppid, signal);
     resting = null;
@@ -275,6 +280,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       }
       else if (frame.t === "companion") companion.told(frame);
       else if (frame.t === "companion-link") companion.linked(frame);
+      else if (frame.t === "stop" && frame.turn) supervisor.stopFile(frame.turn);
       else if (frame.t === "stop") {
         supervisor.stop(frame.session);
         // A turn that came before it may not have reached the supervisor yet.
@@ -369,7 +375,10 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     (frame) => link.emit(frame),
     (call) => track(call.tool === "setup"
       ? setupTool((call.args ?? {}) as Record<string, unknown>)
-      : forward(config.desk, config.botToken, call, freshFetch).then(answer => openReplyFile(config, answer))),
+      : forward(config.desk, config.botToken, call, freshFetch).then(answer => {
+          const signal = answer.fileGrant && call.turn ? supervisor.protectFile(call.turn, answer.fileGrant.deadline) : undefined;
+          return openReplyFile(config, answer, freshFetch, downloads, signal);
+        })),
     (turn, path) => track(attachFile(config, turn, path)),
     {
       open: (session, url) => {

@@ -4,7 +4,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotFiles, LARGE_FILES_KEPT_BYTES } from "../src/botFiles";
 import { type Desk, desk } from "../src/desk";
-import { OUTPUT_PART_BYTES } from "../src/wire";
+import { UPLOAD_PART_BYTES } from "../src/wire";
 import { Box, call, device, fakeWorld, now, reset, rows, settle, wakes } from "./harness";
 
 const MB = 1024 * 1024;
@@ -14,7 +14,7 @@ const PAGE = { session: "cs_phone" };
 const CAPS = ["files", "rest", "warm"];
 
 const file = new Uint8Array(SIZE).map((_, i) => (i * 31) >> 8);
-const part = (n: number) => file.subarray((n - 1) * OUTPUT_PART_BYTES, n * OUTPUT_PART_BYTES);
+const part = (n: number) => file.subarray((n - 1) * UPLOAD_PART_BYTES, n * UPLOAD_PART_BYTES);
 
 const pool = () => env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void> };
 
@@ -44,7 +44,7 @@ async function begin(wanted: Record<string, string>): Promise<Record<string, str
 async function deliver(wanted: Record<string, string>): Promise<Response> {
   const query = await begin(wanted);
   const parts: string[] = [];
-  for (const n of [1, 2]) parts.push((await (await send("PUT", { ...query, part: String(n), sent: String((n - 1) * OUTPUT_PART_BYTES) }, part(n))).json<{ etag: string }>()).etag);
+  for (const n of [1, 2]) parts.push((await (await send("PUT", { ...query, part: String(n), sent: String((n - 1) * UPLOAD_PART_BYTES) }, part(n))).json<{ etag: string }>()).etag);
   return send("POST", query, JSON.stringify({ parts }));
 }
 
@@ -67,9 +67,9 @@ describe("a file too large for one upload", () => {
     expect(phone.events().findLast((e) => e.kind === "message")!.message.attachments).toEqual([ref]);
     const url = `/v1/client/attachments/${encodeURIComponent(ref.key)}`;
     for (const where of [url, `${url}?preview`]) {
-      const some = await call(where, { ...PAGE, headers: { range: `bytes=${OUTPUT_PART_BYTES - 2}-${OUTPUT_PART_BYTES + 1}` } });
-      expect([some.status, some.headers.get("content-range")]).toEqual([206, `bytes ${OUTPUT_PART_BYTES - 2}-${OUTPUT_PART_BYTES + 1}/${SIZE}`]);
-      expect(new Uint8Array(await some.arrayBuffer())).toEqual(file.slice(OUTPUT_PART_BYTES - 2, OUTPUT_PART_BYTES + 2));
+      const some = await call(where, { ...PAGE, headers: { range: `bytes=${UPLOAD_PART_BYTES - 2}-${UPLOAD_PART_BYTES + 1}` } });
+      expect([some.status, some.headers.get("content-range")]).toEqual([206, `bytes ${UPLOAD_PART_BYTES - 2}-${UPLOAD_PART_BYTES + 1}/${SIZE}`]);
+      expect(new Uint8Array(await some.arrayBuffer())).toEqual(file.slice(UPLOAD_PART_BYTES - 2, UPLOAD_PART_BYTES + 2));
     }
     expect(await rows("SELECT size FROM large_files")).toEqual([{ size: SIZE }]);
   });
@@ -96,8 +96,8 @@ describe("a file too large for one upload", () => {
     const moving = await first;
     expect([moving.status, await moving.json()]).toEqual([202, { sending: { sent: 0, size: SIZE } }]);
     const second = look("out/video.mp4", "&again");
-    const { etag: two } = await (await send("PUT", { ...query, part: "2", sent: String(OUTPUT_PART_BYTES) }, part(2))).json<{ etag: string }>();
-    expect(await (await second).json()).toEqual({ sending: { sent: OUTPUT_PART_BYTES, size: SIZE } });
+    const { etag: two } = await (await send("PUT", { ...query, part: "2", sent: String(UPLOAD_PART_BYTES) }, part(2))).json<{ etag: string }>();
+    expect(await (await second).json()).toEqual({ sending: { sent: UPLOAD_PART_BYTES, size: SIZE } });
     const ref = await (await send("POST", query, JSON.stringify({ parts: [one, two] }))).json();
     expect(await (await look("out/video.mp4", "&again")).json()).toEqual(ref);
     expect(asks()).toHaveLength(1);

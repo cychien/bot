@@ -54,6 +54,7 @@ interface Hot {
   settings?: { digest: string; update: string; turn?: TurnId };
   timing?: BoxTiming & { receivedAt: number };
   inflight: TurnId | null;
+  fileLimit?: { controller: AbortController; timer: NodeJS.Timeout; deadline: number };
   /** Since when its model has not answered the turn in flight, and why, once that is worth telling. */
   silentSince: number | null;
   stall: Stall | null;
@@ -275,10 +276,40 @@ export class Supervisor implements ModelWatch {
     if (hot.inflight !== null && hot.ending === null) this.cut(hot);
   }
 
+  protectFile(turn: TurnId, deadline: number): AbortSignal | undefined {
+    const hot = [...this.hot.values()].find(h => h.inflight === turn);
+    if (!hot || hot.ending || !Number.isSafeInteger(deadline)) return;
+    const remaining = deadline - this.now();
+    if (remaining <= 0) {
+      this.stopFile(turn);
+      return;
+    }
+    if (hot.fileLimit && hot.fileLimit.deadline <= deadline) return hot.fileLimit.controller.signal;
+    const controller = hot.fileLimit?.controller ?? new AbortController();
+    clearTimeout(hot.fileLimit?.timer);
+    hot.fileLimit = { controller, deadline, timer: setTimeout(() => this.stopFile(turn), remaining) };
+    return controller.signal;
+  }
+
+  stopFile(turn: TurnId): void {
+    const hot = [...this.hot.values()].find(h => h.inflight === turn);
+    if (!hot || hot.ending) return;
+    hot.released = true;
+    this.cut(hot);
+  }
+
+  private closeFiles(hot: Hot): void {
+    if (!hot.fileLimit) return;
+    clearTimeout(hot.fileLimit.timer);
+    hot.fileLimit.controller.abort();
+    delete hot.fileLimit;
+  }
+
   /** The in-flight turn finishes `stopped`, and a new process takes the session up again at once, so what the owner writes
    * next does not wait for one to start. */
   private cut(hot: Hot): void {
     hot.ending = "stop";
+    this.closeFiles(hot);
     hot.process.interrupt();
   }
 
@@ -632,6 +663,7 @@ export class Supervisor implements ModelWatch {
       this.out.emit({ ...finished, timing });
     } else this.out.emit(finished);
     hot.timing = undefined;
+    this.closeFiles(hot);
     hot.inflight = null;
     this.out.settled?.(hot.session);
     if (hot.gone || hot.ending !== null) return;
@@ -642,6 +674,7 @@ export class Supervisor implements ModelWatch {
   }
 
   private exited(hot: Hot): void {
+    this.closeFiles(hot);
     hot.gone = true;
     if (this.hot.get(hot.session) === hot) this.hot.delete(hot.session);
     this.quietSince = this.now();

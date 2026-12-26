@@ -2,17 +2,23 @@
 // the other side's typecheck.
 import type { ComputerView } from "./computerwire";
 import type { BotState, TurnState } from "./model";
-import { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Stall, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, type Locale, locale, modelValue } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, SMALL_FILE_MAX_BYTES, FILE_MAX_BYTES, UPLOAD_PART_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Stall, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, type Locale, locale, modelValue } from "./wire";
 
 export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, TurnState };
 export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
-export { ATTACHMENTS_PER_MESSAGE, ATTACHMENT_MAX_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT };
+export { ATTACHMENTS_PER_MESSAGE, SMALL_FILE_MAX_BYTES, FILE_MAX_BYTES, UPLOAD_PART_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT };
+
+export const LARGE_UPLOADS = {
+  allowanceGB: 10, retainedGB: 2, days: 7, draftHours: 24,
+  processingMinutes: 40, processingDays: 30, turnMinutes: 10,
+} as const;
 
 /** Why these files cannot go with one message, said before any is uploaded, or null when they can. */
 export function attachmentProblem(files: { name: string; size: number }[]): string | null {
   if (files.length > ATTACHMENTS_PER_MESSAGE) return `A message holds at most ${ATTACHMENTS_PER_MESSAGE} files.`;
-  const big = files.find((f) => f.size > ATTACHMENT_MAX_BYTES);
-  return big ? `${big.name} is over 25 MB.` : null;
+  const big = files.find((f) => f.size > FILE_MAX_BYTES);
+  if (big) return `${big.name} is over 1 GB.`;
+  return files.reduce((total, f) => total + f.size, 0) > FILE_MAX_BYTES ? "A message holds up to 1 GB of files." : null;
 }
 
 export const MENTION_LIMIT = 5;
@@ -382,6 +388,8 @@ export interface MessageRun {
   tab: string;
 }
 
+export type MessageAttachment = AttachmentRef & { expired?: true };
+
 /** One line of a bot's chat. `turn` ties an owner message to the turn it started and a bot message to the turn it ends. */
 export interface MessageView {
   id: number;
@@ -394,7 +402,7 @@ export interface MessageView {
   outcome: Outcome | null;
   /** The owner's own id for a message they sent, so the sending device matches it to its pending copy. */
   clientId: string | null;
-  attachments: AttachmentRef[];
+  attachments: MessageAttachment[];
   card: CardView | null;
   /** How a bot message's turn got to its reply; null for every other role, and for turns from before transcripts. */
   process: Process | null;
@@ -404,6 +412,14 @@ export interface MessageView {
   task?: BotTask;
   mentions?: BotMention[];
   at: number;
+}
+
+export function expireAttachments(messages: MessageView[], keys: ReadonlySet<string>): MessageView[] {
+  const expired = (file: MessageAttachment) => !file.expired && keys.has(file.key);
+  if (!messages.some(m => m.attachments.some(expired))) return messages;
+  return messages.map(m => m.attachments.some(expired)
+    ? { ...m, attachments: m.attachments.map(file => expired(file) ? { ...file, expired: true as const } : file) }
+    : m);
 }
 
 /** A turn that has not finished, as a device joining mid-turn needs it. */
@@ -425,6 +441,7 @@ export type EventBody =
   | { kind: "info"; bot: string; rev: number }
   | { kind: "inbox"; unread: number; needs?: Need[] }
   | { kind: "message"; message: MessageView }
+  | { kind: "files-expired"; keys: string[] }
   /** A Stop took back a message that the bot had not read: it leaves the chat, and the page whose Stop it was (`by`) puts
    * it in front of what is typed there. The newest comes first. */
   | { kind: "unsent"; message: MessageView; by: string }
@@ -636,7 +653,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
     case "send": {
       const clientId = text(frame.clientId, 64);
       const body = text(frame.text, MESSAGE_LIMIT);
-      const attachments = frame.attachments === undefined ? [] : attachmentRefs(frame.attachments);
+      const attachments = frame.attachments === undefined ? [] : attachmentRefs(frame.attachments, FILE_MAX_BYTES);
+      if (attachments && attachmentProblem(attachments)) return null;
       const mentions = frame.mentions === undefined ? [] : parseMentions(frame.mentions, body ?? "");
       return bot && clientId && body !== null && attachments && mentions ? { t: "send", bot, tab, clientId, text: body, attachments, ...(mentions.length && { mentions }) } : null;
     }

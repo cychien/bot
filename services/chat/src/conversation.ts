@@ -1,7 +1,7 @@
 import { BUILT_IN } from "./abilityFormat";
 import { dateText } from "./automations";
 import { type BotTask, type MessageRun, storedCard } from "./clientwire";
-import { attachmentRefs, type BuckyAnswer, type Handoff, type HandoffMessage, type Outcome, cut, harnessId, OUTPUT_MAX_BYTES } from "./wire";
+import { SMALL_FILE_MAX_BYTES, type AttachmentRef, attachmentRefs, type BuckyAnswer, type Handoff, type HandoffMessage, type Outcome, cut, harnessId, FILE_MAX_BYTES } from "./wire";
 
 /** The run a message tells of when the conversation it stands in did not write it. */
 export interface StoredRun extends MessageRun {
@@ -14,7 +14,23 @@ export type ConversationRow = { id: number; role: string; text: string; card: st
 export const CONVERSATION_COLUMNS = "id, role, text, card, attachments, run, outcome, task";
 
 function files(row: ConversationRow) {
-  return row.attachments ? attachmentRefs(JSON.parse(row.attachments), OUTPUT_MAX_BYTES) ?? [] : [];
+  return row.attachments ? attachmentRefs(JSON.parse(row.attachments), FILE_MAX_BYTES) ?? [] : [];
+}
+
+function fileIds(message: number, items: AttachmentRef[]) {
+  return items.map(({ name, size }, i) => ({ file: `${message}.${i + 1}`, name, size }));
+}
+
+export function turnWithFiles(sql: SqlStorage, turn: string, text: string, items: AttachmentRef[]): { text: string; attachments?: AttachmentRef[] } {
+  if (!items.length) return { text };
+  const attachments = items.filter(file => file.size <= SMALL_FILE_MAX_BYTES);
+  if (attachments.length < items.length) {
+    const { id } = sql.exec<{ id: number }>("SELECT id FROM chat_messages WHERE turn = ? AND role = 'owner' LIMIT 1", turn).one();
+    const large = fileIds(id, items).filter(file => file.size > SMALL_FILE_MAX_BYTES);
+    const instruction = `Large attachments (open as needed with bucky.read_conversation using each file ID): ${JSON.stringify(large)}`;
+    text = text ? text + "\n\n" + instruction : instruction;
+  }
+  return attachments.length ? { text, attachments } : { text };
 }
 
 function told({ kind, title, when, printed }: StoredRun, outcome: Outcome | null): string {
@@ -43,13 +59,13 @@ export function conversationMessage(row: ConversationRow): { role: "owner" | "bo
     const { question, context, options, multi } = card.data;
     return { role, text: JSON.stringify({ question, context, options, multi }) };
   }
-  const refs = files(row).map(({ name, size }, i) => ({ file: `${row.id}.${i + 1}`, name, size }));
+  const refs = fileIds(row.id, files(row));
   if (!refs.length) return { role, text: row.text };
   const attached = `Files in order (open each with bucky.read_conversation using its file ID): ${JSON.stringify(refs)}`;
   return { role, text: row.text ? row.text + "\n" + attached : attached };
 }
 
-const visible = `tab = ? AND session = ? AND (
+const inHistory = `(
   context_seq IS NOT NULL OR run IS NOT NULL OR
   (task IS NOT NULL AND outcome IS NOT NULL AND EXISTS (
     SELECT 1 FROM turns t WHERE t.id = chat_messages.turn AND t.session = chat_messages.session AND t.team = 'ready' AND t.state != 'queued'
@@ -58,6 +74,7 @@ const visible = `tab = ? AND session = ? AND (
     AND EXISTS (SELECT 1 FROM turns t WHERE t.id = chat_messages.turn AND t.session = chat_messages.session
       AND t.state = 'finished' AND (t.started_at IS NOT NULL OR json_extract(t.outcome, '$.kind') = 'done')))
 )`;
+const visible = `tab = ? AND session = ? AND ${inHistory}`;
 
 const PAGE_CHARS = 12_000;
 
@@ -110,14 +127,22 @@ export function withEarlierReferences(sql: SqlStorage, tab: string, session: str
   return { ...handoff, kind: handoff?.kind ?? (through ? "delta" : "seed"), messages: handoff?.messages ?? [], omitted: handoff?.omitted ?? 0, references: refs.reverse().join("\n") };
 }
 
-export function readConversation(sql: SqlStorage, tab: string, session: string, args: Record<string, unknown>): BuckyAnswer {
+export function readConversation(sql: SqlStorage, tab: string, session: string, turn: string, args: Record<string, unknown>): BuckyAnswer {
   if (Object.keys(args).some(k => k !== "file" && k !== "cursor") || (args.file !== undefined && args.cursor !== undefined)) {
     return { ok: false, text: "Use no arguments, a file ID, or a page cursor." };
   }
   if (args.file !== undefined) {
     const match = typeof args.file === "string" && /^([1-9]\d{0,15})\.([1-9]\d?)$/.exec(args.file);
-    const row = match && sql.exec<ConversationRow>(`SELECT ${CONVERSATION_COLUMNS} FROM chat_messages WHERE ${visible} AND id = ?`, tab, session, Number(match[1])).toArray()[0];
+    // A file read over HTTP can arrive before the box's WebSocket acceptance.
+    const row = match && sql.exec<ConversationRow>(
+      `SELECT ${CONVERSATION_COLUMNS} FROM chat_messages WHERE tab = ? AND session = ? AND id = ?
+       AND (${inHistory} OR (role = 'owner' AND turn = ?))`, tab, session, Number(match[1]), turn,
+    ).toArray()[0];
     const attachment = match && row && files(row)[Number(match[2]) - 1];
+    if (attachment && row.role === "owner" && attachment.size > SMALL_FILE_MAX_BYTES &&
+        !sql.exec("SELECT 1 FROM owner_uploads WHERE key = ? AND state IN ('stored', 'removing')", attachment.key).toArray().length) {
+      return { ok: false, text: "This file expired. Ask the owner to attach it again." };
+    }
     return attachment ? { ok: true, text: "", attachment } : { ok: false, text: "No such file in this conversation. Read the conversation for file IDs." };
   }
 

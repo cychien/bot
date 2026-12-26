@@ -1,4 +1,4 @@
-import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
+import { SMALL_FILE_MAX_BYTES, type AttachmentRef } from "./wire";
 
 /** What an account keeps of files over the size that fits one upload. The oldest go first beyond it. */
 export const LARGE_FILES_KEPT_BYTES = 20 * 1024 ** 3;
@@ -39,7 +39,7 @@ export class BotFiles {
   }
 
   async keep({ key, size }: AttachmentRef, now: number): Promise<void> {
-    if (size <= ATTACHMENT_MAX_BYTES) return;
+    if (size <= SMALL_FILE_MAX_BYTES) return;
     this.sql.exec("INSERT OR REPLACE INTO large_files (key, size, at) VALUES (?, ?, ?)", key, size, now);
     const gone = this.sql.exec<{ key: string }>(
       `DELETE FROM large_files WHERE at < ? OR key IN (

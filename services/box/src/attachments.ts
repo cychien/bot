@@ -7,8 +7,9 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebStream } from "node:stream/web";
-import { attachmentRefs, type AttachmentRef, type BuckyAnswer, OUTPUT_MAX_BYTES } from "../../chat/src/wire.ts";
+import { SMALL_FILE_MAX_BYTES, attachmentRefs, type AttachmentRef, type BuckyAnswer, FILE_MAX_BYTES } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "./config.ts";
+import type { Downloads } from "./downloads.ts";
 import { freshFetch } from "./freshfetch.ts";
 
 export type UserBlock =
@@ -29,23 +30,42 @@ export function attachmentsUrl(desk: URL, key: string): string {
 
 type FileConfig = Pick<BoxConfig, "desk" | "botToken" | "project">;
 
-export async function openReplyFile(config: FileConfig, answer: BuckyAnswer, fetcher: typeof fetch = freshFetch): Promise<BuckyAnswer> {
-  if (!answer.attachment) return answer;
+export async function openReplyFile(
+  config: FileConfig, answer: BuckyAnswer, fetcher: typeof fetch = freshFetch, downloads?: Downloads, signal?: AbortSignal,
+): Promise<BuckyAnswer> {
+  const ref = answer.attachment;
+  if (!ref) return answer;
+  const grant = answer.fileGrant;
+  if (grant && (!grant.token || !signal || signal.aborted || grant.deadline <= Date.now())) {
+    return { ok: false, text: "Large file processing is no longer active." };
+  }
   try {
-    const path = await downloadAttachment(config, answer.attachment, fetcher);
-    return { ok: true, text: JSON.stringify({ path, size: answer.attachment.size }) };
+    const download = () => downloadAttachment(config, ref, fetcher, grant?.token, signal);
+    const cached = downloads && ref.size > SMALL_FILE_MAX_BYTES;
+    const path = cached ? await downloads.open(ref, download, signal) : await download();
+    signal?.throwIfAborted();
+    return { ok: true, text: JSON.stringify({ path, size: ref.size, ...(cached && { temporary: true }) }) };
   } catch (error) {
     return { ok: false, text: `Could not open this file: ${error instanceof Error ? error.message : String(error)}` };
   }
 }
 
 /** Where the file now is. */
-async function downloadAttachment(config: FileConfig, ref: AttachmentRef, fetcher: typeof fetch = freshFetch): Promise<string> {
-  if (!attachmentRefs([ref], OUTPUT_MAX_BYTES) || /[/\\\x00-\x1f]/.test(ref.name) || ref.name === "." || ref.name === "..") throw new Error("invalid attachment");
+async function downloadAttachment(
+  config: FileConfig, ref: AttachmentRef, fetcher: typeof fetch = freshFetch, token?: string, active?: AbortSignal,
+): Promise<string> {
+  if (!attachmentRefs([ref], FILE_MAX_BYTES) || /[/\\\x00-\x1f]/.test(ref.name) || ref.name === "." || ref.name === "..") throw new Error("invalid attachment");
+  const timeout = AbortSignal.timeout(60_000 + Math.ceil(ref.size / SLOWEST_BYTES_PER_MS));
+  const signal = active ? AbortSignal.any([timeout, active]) : timeout;
   const response = await fetcher(attachmentsUrl(config.desk, ref.key), {
-    headers: { authorization: `Bearer ${config.botToken}` }, redirect: "error", signal: AbortSignal.timeout(60_000 + Math.ceil(ref.size / SLOWEST_BYTES_PER_MS)),
+    headers: { authorization: `Bearer ${config.botToken}`, ...(token && { "x-bucky-file-grant": token }) }, redirect: "error", signal,
   });
   if (!response.ok) throw new Error(`the chat answered ${response.status}`);
+  const length = response.headers.get("content-length");
+  if (length !== null && Number(length) !== ref.size) {
+    await response.body?.cancel();
+    throw new Error("the file size does not match the upload");
+  }
   const root = join(config.project.dir, "attachments");
   await mkdir(root, { recursive: true });
   if (!(await lstat(root)).isDirectory()) throw new Error("invalid attachments directory");
@@ -57,7 +77,7 @@ async function downloadAttachment(config: FileConfig, ref: AttachmentRef, fetche
   const path = join(dir, ref.name);
   const body = response.body ? Readable.fromWeb(response.body as WebStream<Uint8Array>) : Readable.from([]);
   try {
-    await pipeline(body, createWriteStream(path, { flags: "wx" }));
+    await pipeline(body, createWriteStream(path, { flags: "wx" }), { signal });
     if ((await lstat(path)).size !== ref.size) throw new Error("the file size does not match the upload");
   } catch (error) {
     await rm(dir, { recursive: true, force: true });

@@ -1027,7 +1027,7 @@ describe("attachments", () => {
     expect(stored!.httpMetadata?.contentType).toBe("image/png");
   });
 
-  it("refuses an upload over 25 MB, to a bot that does not exist, without a session, or from another page", async () => {
+  it("refuses a single PUT over 25 MB, to a bot that does not exist, without a session, or from another page", async () => {
     await Box.connect();
     expect((await upload("brew-site", "big.mov", new Uint8Array(25 * 1024 * 1024 + 1), "video/quicktime")).status).toBe(413);
     const edge = await upload("brew-site", "edge.mov", new Uint8Array(25 * 1024 * 1024), "video/quicktime");

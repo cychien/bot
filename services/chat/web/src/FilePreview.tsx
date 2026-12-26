@@ -1,6 +1,6 @@
 import { Download01Icon, PlayIcon } from "@hugeicons/core-free-icons";
 import { createContext, type ReactNode, type RefCallback, useContext, useEffect, useRef, useState } from "react";
-import type { AttachmentRef } from "../../src/clientwire";
+import type { AttachmentRef, MessageAttachment } from "../../src/clientwire";
 import { fileIcon, fileTint } from "./fileLook";
 import { type FileSource, Viewer } from "./FileViewer";
 import { fileKind, isLarge, previewKind } from "./preview";
@@ -15,18 +15,18 @@ export const OpenPreview = createContext<Open | null>(null);
 /** The file that each `[data-file]` in the chat shows. */
 const shown = new WeakMap<Element, AttachmentRef>();
 
-export function Attachments({ items }: { items?: AttachmentRef[] }) {
+export function Attachments({ items }: { items?: MessageAttachment[] }) {
   const open = useContext(OpenPreview);
   if (!items?.length) return null;
   return (
     <div className="attachments">
-      {items.map(file => <FileCard key={file.key} file={file} open={previewKind(file) ? open : null} />)}
+      {items.map(file => <FileCard key={file.key} file={file} open={!file.expired && previewKind(file) ? open : null} />)}
     </div>
   );
 }
 
 /** A file in the chat: a picture or a film as itself, any other as a card that opens it or saves it. */
-function FileCard({ file, open }: { file: AttachmentRef; open: Open | null }) {
+function FileCard({ file, open }: { file: MessageAttachment; open: Open | null }) {
   const url = attachmentUrl(file.key);
   const kind = fileKind(file);
   const place: { ref: RefCallback<HTMLElement>; "data-file": true } = { ref: el => { if (el) shown.set(el, file); }, "data-file": true };
@@ -38,10 +38,11 @@ function FileCard({ file, open }: { file: AttachmentRef; open: Open | null }) {
       <span className={cx("grid size-10 shrink-0 place-items-center rounded-field", fileTint(kind))}><Icon icon={fileIcon(kind)} size={21} /></span>
       <span className="grid min-w-0 text-left">
         <span className="file-name font-medium">{file.name}</span>
-        <span className="file-size">{fileSize(file.size)}</span>
+        <span className="file-size">{file.expired ? "File expired" : fileSize(file.size)}</span>
       </span>
     </>
   );
+  if (file.expired) return <div className="file"><span className="file-body mr-3">{content}</span></div>;
   if (!open) return <a className="file" href={url} download={file.name} aria-label={`Download ${file.name}`}><span className="file-body">{content}</span><span className="file-save"><Icon icon={Download01Icon} size={18} /></span></a>;
   return (
     <div {...place} className="file">

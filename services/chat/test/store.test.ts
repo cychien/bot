@@ -29,6 +29,20 @@ const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): M
 const snapshot = (tabs: TabView[], messages: MessageView[]): State =>
   reduce(EMPTY, { kind: "frame", frame: { t: "snapshot", seq: 1, bots: [{ id: "brew", name: "brew", online: true, state: "ready", paused: false, job: null, model: null, efforts: {}, harness: "claude", harnesses: ["claude"], provider: "sprites", avatar: null, avatarSeed: "k1" }], tabs, messages, turns: [], commands: {}, models: {} } });
 
+it("marks expired attachments in every loaded tab without dropping the messages or other files", () => {
+  const file = { key: "expired", name: "movie.mp4", mime: "video/mp4", size: 30_000_000 };
+  const keep = { ...file, key: "keep" };
+  const state = snapshot([tab("one"), tab("two")], [
+    message(1, "one", { role: "owner", attachments: [file, keep] }),
+    message(2, "two", { role: "owner", attachments: [file] }),
+  ]);
+  const next = reduce(state, { kind: "frame", frame: { t: "event", seq: 2, kind: "files-expired", keys: [file.key] } });
+  const expired = { ...file, expired: true };
+  expect(next.messages.one[0]).toMatchObject({ text: "m1", attachments: [expired, keep] });
+  expect(next.messages.two[0].attachments).toEqual([expired]);
+  expect(state.messages.one[0].attachments[0]).not.toHaveProperty("expired");
+});
+
 describe("another account on the same device", () => {
   const frame = (account: string, bot: string): ServerFrame => ({
     t: "snapshot", seq: 1, account, bots: [{ ...snapshot([], []).bots[0]!, id: bot, name: bot }], tabs: [tab(`${bot}-tab`, { bot })], messages: [], turns: [], commands: {}, models: {},

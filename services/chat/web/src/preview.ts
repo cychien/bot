@@ -1,4 +1,4 @@
-import { ATTACHMENT_MAX_BYTES } from "../../src/clientwire";
+import { SMALL_FILE_MAX_BYTES } from "../../src/clientwire";
 import { extension, mediaType } from "../../src/fileTypes";
 
 const KINDS = {
@@ -43,7 +43,7 @@ export function readWhole(file: { name: string; mime?: string; size?: number }):
 }
 
 export function isLarge({ size = 0 }: { size?: number }): boolean {
-  return size > ATTACHMENT_MAX_BYTES;
+  return size > SMALL_FILE_MAX_BYTES;
 }
 
 export function fileKind({ name, mime = "" }: { name: string; mime?: string }): PreviewKind | undefined {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ATTACHMENT_MAX_BYTES } from "../../src/clientwire";
+import { SMALL_FILE_MAX_BYTES } from "../../src/clientwire";
 import { previewKind, workspaceName } from "../src/preview";
 import { fileSize } from "../src/uploads";
 
@@ -21,10 +21,10 @@ describe("in-chat file previews", () => {
   });
 
   it("shows a large file only where the browser reads it piece by piece", () => {
-    const large = (name: string) => previewKind({ name, size: ATTACHMENT_MAX_BYTES + 1 });
+    const large = (name: string) => previewKind({ name, size: SMALL_FILE_MAX_BYTES + 1 });
     expect(["a.mp4", "a.mp3", "a.pdf", "a.png"].map(large)).toEqual(["video", "audio", "pdf", "image"]);
     expect(["a.csv", "a.xlsx", "a.md", "a.html", "a.docx"].map(large)).toEqual(Array(5).fill(undefined));
-    expect(previewKind({ name: "a.csv", size: ATTACHMENT_MAX_BYTES })).toBe("table");
+    expect(previewKind({ name: "a.csv", size: SMALL_FILE_MAX_BYTES })).toBe("table");
     expect([900, 30.5 * 1024 ** 2, 1024 ** 3].map(fileSize)).toEqual(["900 B", "30.5 MB", "1.0 GB"]);
   });
 });

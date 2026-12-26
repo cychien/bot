@@ -469,12 +469,24 @@ const KEY = "att/brew-site/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/a b.png";
 describe("attachment limits, checked before any upload", () => {
   const MB = 1024 * 1024;
   const files = (n: number, size = 1) => Array.from({ length: n }, (_, i) => ({ name: `f${i}.txt`, size }));
-  it("lets through exactly 25 MB and ten files, and says why for a byte more or an eleventh file", () => {
+  it("limits one file and the whole message to 1 GB and ten files", () => {
     expect(attachmentProblem([{ name: "a.mov", size: 25 * MB }])).toBeNull();
-    expect(attachmentProblem([{ name: "a.mov", size: 25 * MB + 1 }])).toBe("a.mov is over 25 MB.");
+    expect(attachmentProblem([{ name: "a.mov", size: 25 * MB + 1 }])).toBeNull();
+    expect(attachmentProblem(files(1, 1024 * MB))).toBeNull();
+    expect(attachmentProblem(files(1, 1024 * MB + 1))).toBe("f0.txt is over 1 GB.");
+    expect(attachmentProblem(files(2, 512 * MB))).toBeNull();
+    expect(attachmentProblem(files(2, 512 * MB + 1))).toBe("A message holds up to 1 GB of files.");
     expect(attachmentProblem(files(10))).toBeNull();
     expect(attachmentProblem(files(11))).toBe("A message holds at most 10 files.");
     expect(attachmentProblem([])).toBeNull();
+  });
+  it("applies the same total to a send frame while large files stay out of the box's eager attachments", () => {
+    const ref = { key: KEY, name: "a b.png", mime: "image/png", size: 512 * MB };
+    const send = (size: number) => parseClientFrame(JSON.stringify({
+      t: "send", clientId: "k", bot: "brew-site", text: "", attachments: [ref, { ...ref, size }],
+    }));
+    expect(send(ref.size)).toMatchObject({ attachments: [ref, ref] });
+    expect(send(ref.size + 1)).toBeNull();
   });
 });
 

@@ -262,6 +262,8 @@ describe("boxes", () => {
         "deleted_event_runs",
         "events",
         "file_copies",
+        "file_time",
+        "file_time_due",
         "harness_sessions",
         "land_events",
         "large_files",
@@ -274,6 +276,8 @@ describe("boxes", () => {
         "native_messages",
         "outbox",
         "outbox_due",
+        "owner_uploads",
+        "owner_uploads_due",
         "pending_by_project",
         "pending_by_session",
         "projects",
@@ -293,6 +297,7 @@ describe("boxes", () => {
         "turns",
         "turns_session",
         "untold",
+        "upload_requests",
         "worktrees",
       ]);
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);

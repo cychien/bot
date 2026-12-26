@@ -90,8 +90,7 @@ export const CHECK_OUTPUT_LIMIT = 16_000;
 export const CHECK_STATE_LIMIT = 16_000;
 const CHECK_ERROR_LIMIT = 600;
 
-/** A file the owner attached, kept in the chat Worker's bucket under `att/<bot>/` (another account's `files/<account>/<bot>/`), which the box downloads with its own
- * bot token before it runs the turn. */
+/** A file in R2. The Box downloads it with its own bot token. */
 export interface AttachmentRef {
   key: string;
   name: string;
@@ -106,11 +105,9 @@ export interface ModelChoice {
   effort: string | null;
 }
 
-export const ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024;
-/** What a bot can hand its owner. A file too large for one attachment's upload comes in parts of one size, which stays
- * under what Cloudflare takes in a request. */
-export const OUTPUT_MAX_BYTES = 1024 ** 3;
-export const OUTPUT_PART_BYTES = 16 * 1024 * 1024;
+export const SMALL_FILE_MAX_BYTES = 25 * 1024 * 1024;
+export const FILE_MAX_BYTES = 1024 ** 3;
+export const UPLOAD_PART_BYTES = 16 * 1024 * 1024;
 export const ATTACHMENTS_PER_MESSAGE = 10;
 export const PATH_LIMIT = 4096;
 /** How many of the files it sent a box watches for changes. */
@@ -132,7 +129,7 @@ export type DeskFrame =
   | { t: "warm"; session: SessionRef }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
-  | { t: "stop"; session: SessionId }
+  | { t: "stop"; session: SessionId; turn?: TurnId }
   /** The owner closed the session's tab: end its process once it has nothing left to do. The session resumes on its next
    * turn. Sent only to a box with the `release` cap. */
   | { t: "release"; session: SessionId }
@@ -567,10 +564,13 @@ export interface BuckyCall {
   args: unknown;
 }
 
+export type FileGrant = { token: string; deadline: number };
+
 export interface BuckyAnswer {
   ok: boolean;
   text: string;
   attachment?: AttachmentRef;
+  fileGrant?: FileGrant;
 }
 export const OPTION_LIMIT = 200;
 
@@ -593,7 +593,7 @@ function record(data: string): Fields | null {
 }
 
 /** Every ref well formed and at most ATTACHMENTS_PER_MESSAGE of them, or null. */
-export function attachmentRefs(value: unknown, maxBytes = ATTACHMENT_MAX_BYTES): AttachmentRef[] | null {
+export function attachmentRefs(value: unknown, maxBytes = SMALL_FILE_MAX_BYTES): AttachmentRef[] | null {
   if (!Array.isArray(value) || value.length > ATTACHMENTS_PER_MESSAGE) return null;
   const refs: AttachmentRef[] = [];
   for (const item of value) {
@@ -866,7 +866,8 @@ export function parseDeskFrame(data: string): DeskFrame | null {
     case "sync":
       return count(f.rev) ? { t: "sync", rev: f.rev } : null;
     case "stop":
-      return id(f.session) ? { t: "stop", session: f.session } : null;
+      return id(f.session) && (f.turn === undefined || id(f.turn))
+        ? { t: "stop", session: f.session, ...(f.turn !== undefined && { turn: f.turn }) } : null;
     case "release":
       return id(f.session) ? { t: "release", session: f.session } : null;
     case "rest":

@@ -11,7 +11,8 @@ import { attachmentKey, attachmentName, isAccountAttachment } from "./attachment
 import { mediaType } from "./fileTypes";
 import { deskOf } from "./desk";
 import type { Env } from "./env";
-import { ATTACHMENT_MAX_BYTES, type AttachmentRef } from "./wire";
+import { byteCount, uploadPart } from "./multipart";
+import { SMALL_FILE_MAX_BYTES, FILE_MAX_BYTES, type AttachmentRef } from "./wire";
 import { NOTIFICATIONS } from "./clientwire";
 import { pushSubscription } from "./webpush";
 import { ticketed } from "./tickets";
@@ -125,19 +126,37 @@ function signedIn(answer: { session: string } | { error: string }): Response {
   return json({ ok: true }, 200, { "set-cookie": sessionCookie(answer.session) });
 }
 
-/** Streams one attachment into the bucket and answers its ref. Limits are checked from Content-Length before a byte is
- * stored, so the client's own check is a courtesy, not the guard. */
 async function upload(request: Request, env: Env, session: SignedIn): Promise<Response> {
+  if (!env.FILES) return json({ error: "Attachments are not set up." }, 503);
   const params = new URL(request.url).searchParams;
+  const desk = deskOf(env, session.account);
+  const length = byteCount(request.headers.get("content-length"));
+  const id = params.get("id");
+  if (id !== null && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) return json({ error: "Invalid upload ID." }, 400);
+  if (id && request.method === "PUT") {
+    const part = byteCount(params.get("part"));
+    const pending = await desk.pendingUpload(id, part, length);
+    if (!pending) return json({ error: "This upload expired. Attach the file again." }, 410);
+    if ("status" in pending) return json({ error: pending.error }, pending.status);
+    return uploadPart(request, env.FILES.resumeMultipartUpload(pending.key, pending.upload), pending.size, part);
+  }
+  if (id && request.method === "DELETE") return desk.changeUpload(id, { op: "cancel" });
+  if (id && request.method === "POST" && !params.has("size")) {
+    if (!(length <= 32_768)) return json({ error: "Invalid part list." }, 400);
+    return desk.changeUpload(id, { op: "finish", parts: (await body(request)).parts });
+  }
+  if (!id && request.method !== "PUT") return json({ error: "Missing upload ID." }, 400);
   const bot = params.get("bot") ?? "";
   const name = attachmentName(params.get("name") ?? "");
-  const size = Number(request.headers.get("content-length"));
-  if (!name) return json({ error: "The file has no name." }, 400);
-  if (!Number.isSafeInteger(size) || size < 0) return json({ error: "The upload has no length." }, 411);
-  if (size > ATTACHMENT_MAX_BYTES) return json({ error: `${name} is over 25 MB.` }, 413);
-  if (!env.FILES) return json({ error: "Attachments are not set up." }, 503);
-  if (!request.body || !(await deskOf(env, session.account).hasBot(bot))) return json({ error: `There is no bot named ${bot}.` }, 404);
-  const mime = (request.headers.get("content-type") ?? "").split(";")[0]!.trim() || "application/octet-stream";
+  const size = id ? byteCount(params.get("size")) : length;
+  if (!name || name === "." || name === "..") return json({ error: "The file has no name." }, 400);
+  if (!Number.isSafeInteger(size)) return json({ error: "The upload has no length." }, 411);
+  if (size > FILE_MAX_BYTES) return json({ error: `${name} is over 1 GB.` }, 413);
+  const type = (request.headers.get("content-type") ?? "").split(";")[0]!.trim();
+  const mime = type && type.length <= 100 ? type : "application/octet-stream";
+  if (id) return desk.changeUpload(id, { op: "start", bot, name, size, mime });
+  if (size > SMALL_FILE_MAX_BYTES) return json({ error: "Use multipart upload for files over 25 MB." }, 413);
+  if (!request.body || !(await desk.hasBot(bot))) return json({ error: `There is no bot named ${bot}.` }, 404);
   const key = attachmentKey(session.account, bot, name);
   const stored = await env.FILES.put(key, request.body.pipeThrough(new FixedLengthStream(size)), { httpMetadata: { contentType: mime } });
   const ref: AttachmentRef = { key, name, mime, size: stored?.size ?? size };
@@ -585,7 +604,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     }
     return json(await desk().notifications(session.session));
   }
-  if (path === "/v1/client/uploads" && method === "PUT") return upload(request, env, session);
+  if (path === "/v1/client/uploads" && ["PUT", "POST", "DELETE"].includes(method)) return upload(request, env, session);
   if (path.startsWith("/v1/client/attachments/") && method === "GET") return attachment(request, env, decodeURIComponent(path.slice("/v1/client/attachments/".length)), session);
   const file = /^\/v1\/client\/bots\/([^/]+)\/file$/.exec(path);
   if (file && method === "GET") return workspaceFile(env, session, decodeURIComponent(file[1]!), new URL(request.url));

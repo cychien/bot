@@ -22,6 +22,8 @@ import { FOUNDER, accountId, type AccountId, type BotId, type Identity, type Sig
 import { isAccountAttachment, isBotAttachment, SHARED_ATTACHMENTS } from "./attachments";
 import { assignment, reports, resolveTeam, SYNTHESIZE } from "./delegation";
 import { BotFiles } from "./botFiles";
+import { OwnerUploads, type UploadAction } from "./ownerUploads";
+import { FileBudget, FILE_TIMEOUT } from "./fileBudget";
 import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
@@ -31,7 +33,7 @@ import { BUILT_IN } from "./abilityFormat";
 import { cardLine } from "./catalog";
 import { catchUpSearch, forgetMessages } from "./messageSearch";
 import { LISTED, type SessionList, sessionCursor, sessionLine, separateConversations, sessionPage, snapshotTabs } from "./sessions";
-import { CONVERSATION_COLUMNS, type ConversationRow, type StoredRun, chatExcerpt, conversationMessage, readConversation, withEarlierReferences } from "./conversation";
+import { CONVERSATION_COLUMNS, type ConversationRow, type StoredRun, chatExcerpt, conversationMessage, readConversation, turnWithFiles, withEarlierReferences } from "./conversation";
 import { ContextIndex, documents, workersEmbed } from "./discovery";
 import { storage } from "./storage";
 import { plainLine, plainLines } from "./plainLine";
@@ -361,6 +363,8 @@ export class Desk extends DurableObject<Env> {
   private readonly asks = new Map<string, MachineAsk>();
   private readonly looks = new Map<string, FileLook>();
   private readonly files: BotFiles;
+  private readonly uploads: OwnerUploads;
+  private readonly fileBudget: FileBudget;
   /** Bots leaving the pool's line. Their next wake waits for that, or it would be the one called off. */
   private readonly leaving = new Map<string, Promise<void>>();
   /** What each running turn writes now, as a device draws it. */
@@ -383,6 +387,8 @@ export class Desk extends DurableObject<Env> {
     if (this.setting("tabs_migrated") === null) this.intoTabs(Date.now());
     migrateDesk(this.sql);
     this.files = new BotFiles(this.sql, env.FILES);
+    this.uploads = new OwnerUploads(this.sql, env.FILES);
+    this.fileBudget = new FileBudget(this.sql);
     if (this.setting("context_positions") === null) this.giveContextPositions();
     this.checks = new Checks(this.sql);
     this.cloudChecks = new CloudChecks(env.READ_LOADER);
@@ -635,7 +641,7 @@ export class Desk extends DurableObject<Env> {
       return offered ? [[p.name, offered]] : [];
     }));
     const catalogs = Object.fromEntries(this.projects().map((p) => [p.name, this.catalogsOf(p)]));
-    send(ws, { t: "snapshot", seq: last, account: this.account(), bots: this.botViews(), tabs, messages, turns, commands, models, catalogs, ...this.inboxState(), computers: this.computers.views(Date.now()) });
+    send(ws, { t: "snapshot", seq: last, account: this.account(), bots: this.botViews(), tabs, messages: this.uploads.withAvailability(messages), turns, commands, models, catalogs, ...this.inboxState(), computers: this.computers.views(Date.now()) });
   }
 
   /** Each bot's box applies the manifest the catalog has now, but pulls only a new revision: a release that changes an
@@ -700,7 +706,7 @@ export class Desk extends DurableObject<Env> {
   /** A tab's messages before `before` (a message id), newest last, for a device scrolling up; `tab` null is the bot's
    * main tab. */
   history(bot: string, tab: TabId | null, before: number | null, limit: number): MessageView[] {
-    return this.sql
+    const messages = this.sql
       .exec(
         "SELECT * FROM chat_messages WHERE bot = ? AND tab = ? AND id < ? ORDER BY id DESC LIMIT ?",
         bot,
@@ -711,6 +717,7 @@ export class Desk extends DurableObject<Env> {
       .toArray()
       .map(toMessageView)
       .reverse();
+    return this.uploads.withAvailability(messages);
   }
 
   /** One page of a bot's sessions, the last active first: those the owner has a part in, or its automations' runs.
@@ -741,7 +748,7 @@ export class Desk extends DurableObject<Env> {
 
   private clientSend(ws: WebSocket, bot: string, tabId: TabId, clientId: string, text: string, attachments: AttachmentRef[], mentions: BotMention[], now: number): void {
     const known = this.sql.exec("SELECT * FROM chat_messages WHERE client_id = ?", clientId).toArray()[0];
-    if (known) return send(ws, { t: "sent", clientId, message: toMessageView(known) });
+    if (known) return send(ws, { t: "sent", clientId, message: this.uploads.withAvailability([toMessageView(known)])[0]! });
     if (this.turn(`c:${clientId}`)) return send(ws, { t: "refused", clientId, reason: "You stopped this message before it was read." });
     const project = this.project(bot);
     if (!project) return send(ws, { t: "refused", clientId, reason: `There is no bot named ${bot}.` });
@@ -754,6 +761,9 @@ export class Desk extends DurableObject<Env> {
     const tab = this.tab(tabId);
     if (!tab || tab.bot !== project.name) return send(ws, { t: "refused", clientId, reason: "That tab is not this bot's." });
     if (tab.closedAt !== null) return send(ws, { t: "refused", clientId, reason: "That tab is closed; reopen it to write in it." });
+    if (!this.uploads.attach(attachments, now)) {
+      return send(ws, { t: "refused", clientId, reason: "An attachment is no longer available. Attach it again." });
+    }
     const current = tab.current === null ? null : this.session(tab.current);
     const p = plan(tab, current, () => this.nextSession(project), now);
     if (p.kind === "start") this.insertSession(p.session);
@@ -1660,14 +1670,17 @@ export class Desk extends DurableObject<Env> {
     return !!tab && !!this.tab(tab)?.automation;
   }
 
-  sharedAttachment(who: Identity, key: string): boolean {
+  boxFileStatus(who: Identity, key: string, token: string | null): number {
     const bot = this.botForBox(who);
-    if (!bot || !isAccountAttachment(key, this.account())) return false;
-    return this.sql.exec(
+    if (!bot) return who.legacyMachine ? 403 : 401;
+    if (!isAccountAttachment(key, this.account())) return 403;
+    if (!isBotAttachment(key, this.account(), bot) && !this.sql.exec(
       "SELECT 1 FROM chat_messages m, json_each(m.attachments) file WHERE m.bot = ? AND " +
       SHARED_ATTACHMENTS + " AND json_extract(file.value, '$.key') = ? LIMIT 1",
       bot, key,
-    ).toArray().length > 0;
+    ).toArray().length) return 403;
+    if (this.uploads.owns(key) && !this.fileBudget.permits(token, bot, key, Date.now())) return 403;
+    return 200;
   }
 
   boxArtifact(who: Identity, id: TurnId, ref: AttachmentRef, record: boolean): string {
@@ -1850,7 +1863,14 @@ export class Desk extends DurableObject<Env> {
     if (!turn || turn.project !== bot || turn.state === "finished" || turn.state === "queued") return { ok: false, text: call.tool === "read_conversation" ? "This conversation is no longer active." : "Settings can be changed only while a turn of this bot runs." };
     if (call.tool === "read_conversation") {
       const session = this.startedFrom(turn) ?? this.session(turn.session);
-      return session ? readConversation(this.sql, session.tab, session.id, args) : { ok: false, text: "This conversation is unavailable." };
+      if (!session) return { ok: false, text: "This conversation is unavailable." };
+      const answer = readConversation(this.sql, session.tab, session.id, turn.id, args);
+      if (!answer.attachment || !this.uploads.owns(answer.attachment.key)) return answer;
+      if (turn.stopping) return { ok: false, text: "This turn is stopping." };
+      const fileGrant = this.fileBudget.reserve(turn.id, bot, answer.attachment.key, Date.now());
+      if (typeof fileGrant === "string") return { ok: false, text: fileGrant };
+      await this.reschedule();
+      return { ...answer, fileGrant };
     }
     if (call.tool === "search_context" || call.tool === "list_settings" || call.tool === "batch_read") {
       const active = () => {
@@ -2028,8 +2048,7 @@ export class Desk extends DurableObject<Env> {
       turn,
       ...(rev ? { rev } : {}),
       session: ref,
-      text: this.boxText(session.project, turn, text) + (row?.team === "ready" ? SYNTHESIZE : ""),
-      ...(attachments.length ? { attachments } : {}),
+      ...turnWithFiles(this.sql, turn, this.boxText(session.project, turn, text) + (row?.team === "ready" ? SYNTHESIZE : ""), attachments),
       choice,
       ...(handoff ? { handoff } : {}),
       ...(info.length ? { info } : {}),
@@ -2370,6 +2389,20 @@ export class Desk extends DurableObject<Env> {
   spriteOfBot(bot: string): string | null {
     const project = this.project(bot);
     return project && project.state !== "deleting" ? project.sprite : null;
+  }
+
+  pendingUpload(id: string, part: number, length: number) {
+    return this.uploads.pending(id, part, length);
+  }
+
+  async changeUpload(id: string, action: UploadAction): Promise<Response> {
+    if (action.op === "start" && !this.hasBot(action.bot)) return Response.json({ error: `There is no bot named ${action.bot}.` }, { status: 404 });
+    try {
+      const result = await this.uploads.change(this.account(), id, action);
+      return Response.json(result, { status: "status" in result ? result.status : 200 });
+    } finally {
+      await this.reschedule();
+    }
   }
 
   hasBot(bot: string): boolean {
@@ -2902,6 +2935,15 @@ export class Desk extends DurableObject<Env> {
     this.dropSilent(Date.now());
     if (this.computers.dropSilent(Date.now())) this.lentChanged();
     const now = Date.now();
+    for (const id of this.fileBudget.expired(now)) {
+      const turn = this.turn(id);
+      if (!turn || turn.state === "finished") continue;
+      this.sql.exec("UPDATE turns SET stopping = 1 WHERE id = ?", id);
+      this.turnChanged(id);
+      const project = this.project(turn.project);
+      const socket = project && this.socket(project.sprite);
+      if (socket) this.send(socket, { t: "stop", session: turn.session, turn: id });
+    }
     this.runRoutines(now);
     this.tellUnseen(now);
     await this.flushReplies();
@@ -2932,6 +2974,8 @@ export class Desk extends DurableObject<Env> {
       if (next.ring) this.ringForWork(project, now);
     }
     for (const { bot, automation } of this.checksInCloud()) this.runChecks(bot, now, automation);
+    const expired = await this.uploads.sweep(now);
+    if (expired.length) this.event("*", { kind: "files-expired", keys: expired }, now);
     this.sql.exec("DELETE FROM land_events WHERE at < ?", now - LAND_EVENT_TTL_MS);
     this.sql.exec("DELETE FROM events WHERE at < ?", now - EVENT_TTL_MS);
     this.sql.exec("UPDATE turns SET steps = '[]' WHERE finished_at < ? AND steps != '[]'", now - TRANSCRIPT_TTL_MS);
@@ -2956,9 +3000,9 @@ export class Desk extends DurableObject<Env> {
       const { attachments } = this.sql.exec("UPDATE turns SET steer_target = ? WHERE id = ? RETURNING attachments", active.id, next.id).one();
       const over = this.handedOver(next.project, next.text);
       this.send(ws, {
-        t: "steer", session: active.session, target: active.id, turn: next.id, text: this.boxText(next.project, next.id, next.text),
+        t: "steer", session: active.session, target: active.id, turn: next.id,
         choice: this.choiceOf(active.session),
-        ...(attachments ? { attachments: json<AttachmentRef[]>(attachments) } : {}),
+        ...turnWithFiles(this.sql, next.id, this.boxText(next.project, next.id, next.text), attachments ? json<AttachmentRef[]>(attachments) : []),
         ...(over === null ? {} : { unattended: over }),
       });
     }
@@ -3186,6 +3230,7 @@ export class Desk extends DurableObject<Env> {
   private advanceTurn(turn: Turn, frame: TurnFrame, now: number, printed = false): void {
     const next = advance(turn, frame);
     if (next === turn) return;
+    if (next.state === "finished" && this.fileBudget.finish(turn.id, now)) next.outcome = { kind: "error", message: FILE_TIMEOUT };
     if (next.timing && (next.state === "accepted" || next.state === "started")) next.timing = { ...next.timing, [next.state]: now };
     // What waited for this turn to read it, or to end for it, runs next in any case.
     const sentNow = next.state === "finished" && turn.state !== "queued"
@@ -3656,7 +3701,8 @@ export class Desk extends DurableObject<Env> {
     if (p) this.deliverTerminals(p, ws, Date.now());
     const openTurns = () => this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
     for (const t of openTurns().filter((t) => t.stopping)) {
-      this.send(ws, { t: "stop", session: t.session });
+      const timedOut = this.fileBudget.timedOut(t.id);
+      this.send(ws, { t: "stop", session: t.session, ...(timedOut && { turn: t.id }) });
       if (t.state === "sent") this.stopTurn(t, Date.now());
     }
     const open = openTurns();
@@ -4498,6 +4544,10 @@ export class Desk extends DurableObject<Env> {
     if (routine !== null) due.push(routine);
     const reply = num(this.sql.exec(`SELECT MIN(due) AS at FROM outbox WHERE ${UNSENT}`).one().at);
     if (reply !== null) due.push(reply);
+    const upload = this.uploads.nextDue();
+    if (upload !== null) due.push(upload);
+    const file = this.fileBudget.nextDue();
+    if (file !== null) due.push(file);
     const untold = this.untold.nextDue();
     if (untold !== null) due.push(untold);
     for (const project of this.projects()) {

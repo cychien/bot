@@ -6,7 +6,8 @@ import { attachmentKey, attachmentName } from "./attachments";
 import type { Desk } from "./desk";
 import type { Env } from "./env";
 import { extension, mediaType } from "./fileTypes";
-import { ATTACHMENT_MAX_BYTES, type AttachmentRef, OUTPUT_MAX_BYTES, OUTPUT_PART_BYTES } from "./wire";
+import { byteCount, uploadPart, uploadParts } from "./multipart";
+import { SMALL_FILE_MAX_BYTES, type AttachmentRef, FILE_MAX_BYTES } from "./wire";
 
 interface BoxCaller {
   who: Identity;
@@ -17,7 +18,6 @@ const MIME = new Map([
   ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["gif", "image/gif"], ["webp", "image/webp"],
 ]);
 
-const count = (value: string | null) => (value !== null && /^\d{1,15}$/.test(value) ? Number(value) : NaN);
 const no = (status: number, error: string) => Response.json({ error }, { status });
 
 export async function boxArtifact(request: Request, env: Env, url: URL, { who, desk }: BoxCaller): Promise<Response> {
@@ -37,16 +37,16 @@ export async function boxArtifact(request: Request, env: Env, url: URL, { who, d
   if (!files) return no(503, "Attachments are not set up.");
   const upload = query.get("upload");
   const whole = method === "PUT" && upload === null;
-  const length = count(request.headers.get("content-length"));
-  const size = whole ? length : count(query.get("size"));
+  const length = byteCount(request.headers.get("content-length"));
+  const size = whole ? length : byteCount(query.get("size"));
   if (Number.isNaN(size)) return no(411, "The upload has no length.");
-  if (whole && size > ATTACHMENT_MAX_BYTES) return no(413, "The file is over 25 MB.");
-  if (size > OUTPUT_MAX_BYTES) return no(413, "The file is over 1 GB.");
+  if (whole && size > SMALL_FILE_MAX_BYTES) return no(413, "The file is over 25 MB.");
+  if (size > FILE_MAX_BYTES) return no(413, "The file is over 1 GB.");
   if (whole && !body && size > 0) return no(400, "The upload has no file body.");
 
   const mime = MIME.get(extension(name)) ?? mediaType(name) ?? (request.headers.get("content-type") === "text/plain" ? "text/plain" : "application/octet-stream");
   const ref: AttachmentRef = { key: attachmentKey(who.account, bot, name, id), name, mime, size };
-  const sent = count(query.get("sent"));
+  const sent = byteCount(query.get("sent"));
   const admit = (stored: boolean) =>
     ask === null ? desk.boxArtifact(who, turn, ref, stored) : desk.boxFile(who, ask, ref, stored, Number.isNaN(sent) ? undefined : sent);
   const stored = { httpMetadata: { contentType: mime }, customMetadata: { turn } };
@@ -83,18 +83,10 @@ export async function boxArtifact(request: Request, env: Env, url: URL, { who, d
     if (held) return hand(false);
     return Response.json({ upload: (await files.createMultipartUpload(ref.key, stored)).uploadId });
   }
-  const parts = Math.ceil(size / OUTPUT_PART_BYTES);
   const pending = files.resumeMultipartUpload(ref.key, upload);
-  if (method === "PUT") {
-    const part = count(query.get("part"));
-    if (!(part >= 1 && part <= parts)) return no(400, "There is no such part.");
-    const due = part < parts ? OUTPUT_PART_BYTES : size - OUTPUT_PART_BYTES * (parts - 1);
-    if (!body || length !== due) return no(400, "The part has the wrong size.");
-    const { etag } = await pending.uploadPart(part, body.pipeThrough(new FixedLengthStream(due)));
-    return Response.json({ etag });
-  }
-  const etags = await request.json().then((value) => (value as { parts?: unknown }).parts, () => null);
-  if (!Array.isArray(etags) || etags.length !== parts || !etags.every((etag) => typeof etag === "string" && etag.length <= 200)) return no(400, "Some parts are missing.");
-  await pending.complete(etags.map((etag: string, i) => ({ partNumber: i + 1, etag })));
+  if (method === "PUT") return uploadPart(request, pending, size, byteCount(query.get("part")));
+  const parts = uploadParts(await request.json().then((value) => (value as { parts?: unknown }).parts, () => null), size);
+  if (!parts) return no(400, "Some parts are missing.");
+  await pending.complete(parts);
   return hand(true);
 }
