@@ -279,8 +279,8 @@ describe("run", () => {
   it("waits within wait_s for a decision the owner makes meanwhile", async () => {
     const session = newSession();
     const running = tool("run", { code: "async () => (await dataforseo.serp({ keyword: 'k' })).task", wait_s: 10 }, { session });
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    await fake.settle("t_1", "approved");
+    await expect.poll(async () => (await fake.snapshot()).lastPendingDecision, { timeout: 3000 }).toBe("t_1");
+    expect(await fake.settle("t_1", "approved")).toBe(true);
     expect((await running).out).toMatchObject({ status: "completed", result: { keyword: "k" } });
   });
 
