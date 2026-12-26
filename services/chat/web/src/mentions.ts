@@ -14,6 +14,33 @@ export function moveMentions(before: string, after: string, mentions: BotMention
   }).filter(m => validMention(after, m));
 }
 
+export function replyMentions(bots: readonly BotView[], selected: readonly BotMention[] = []) {
+  type Identity = Omit<BotMention, "start">;
+  const names = new Map<string, Identity | null>();
+  function add(tag: Identity) {
+    names.set(tag.name, names.has(tag.name) ? null : tag);
+  }
+  for (const tag of selected) add(tag);
+  for (const bot of bots) {
+    if (!selected.some(tag => tag.name === bot.name)) add({ bot: bot.id, name: bot.name, seed: bot.avatarSeed });
+  }
+  const longestFirst = [...names.keys()].sort((a, b) => b.length - a.length);
+  return (text: string): BotMention[] => {
+    const matches: BotMention[] = [];
+    for (let start = text.indexOf("@"); start >= 0; start = text.indexOf("@", start + 1)) {
+      if (/[\w@./+-]/.test(text[start - 1] ?? "")) continue;
+      const name = longestFirst.find(name => text.startsWith(name, start + 1));
+      if (!name) continue;
+      const end = start + 1 + name.length;
+      if (/^(?:[\w@+/-]|\.\w)/.test(text.slice(end, end + 2))) continue;
+      const tag = names.get(name);
+      if (tag) matches.push({ ...tag, start });
+      start = end - 1;
+    }
+    return matches;
+  };
+}
+
 function validMention(text: string, { start, name }: BotMention): boolean {
   return text.startsWith("@" + name, start) && !/[\w@./+-]/.test(text[start - 1] ?? "") &&
     !/[\w@+-]/.test(text[start + name.length + 1] ?? "") && !insideCode(text.slice(0, start));

@@ -1,9 +1,10 @@
 import { HourglassIcon, LeftToRightListBulletIcon, PauseIcon, WifiDisconnected01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode, type RefObject, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AttachmentRef, Outcome, Process } from "../../src/clientwire";
+import type { AttachmentRef, BotMention, Outcome, Process } from "../../src/clientwire";
 import { CODEX_SIGN_IN, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
 import { BubbleMotion, type Size, stillness } from "./bubbleMotion";
 import { Attachments } from "./FilePreview";
+import { TurnMentions } from "./Mention";
 import { MessageText } from "./MessageText";
 import { Elapsed, WorkSteps, WorkSummary } from "./Process";
 import type { Progress } from "./progress";
@@ -134,6 +135,7 @@ function Typing({ status, quiet, startedAt, joining, place, onDetails }: Progres
 
 interface Props {
   turn: string | null;
+  mentions?: BotMention[];
   bot: string;
   process: Process | null;
   reply: string;
@@ -154,7 +156,7 @@ interface Props {
   onContinueNative?: () => void;
 }
 
-export const BotTurn = memo(function BotTurn({ turn, bot, process, reply, draft, files, progress, startedAt, outcome, joining = false, message, unsent, onRetry, onBilling, onContinueNative }: Props) {
+export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, reply, draft, files, progress, startedAt, outcome, joining = false, message, unsent, onRetry, onBilling, onContinueNative }: Props) {
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState(false);
   const watching = useRef(false);
@@ -198,7 +200,7 @@ export const BotTurn = memo(function BotTurn({ turn, bot, process, reply, draft,
       {messages > 0 && !all && (
         <button type="button" className="earlier-messages reach" onClick={() => setAll(true)}>Show {messages} earlier messages</button>
       )}
-      {[...rows, ...unsent ?? []]}
+      <TurnMentions value={mentions}>{[...rows, ...unsent ?? []]}</TurnMentions>
       {progress?.halted && (
         <div role="status" className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-1 text-14 text-ink-2">
           <span className="flex min-w-0 items-center gap-1.75"><Icon icon={HALTED[progress.halted]} size={16} />{progress.status}</span>

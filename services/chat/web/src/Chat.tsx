@@ -18,7 +18,9 @@ import {
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AttachmentRef, type BotMention, type BotView, type Need, type Catalogs, type Command, type MessageRun, type MessageView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { inlineSkills } from "../../src/skillCommands";
-import { MentionBots, MessageInput, OwnerText } from "./CommandText";
+import { MessageInput, OwnerText } from "./CommandText";
+import { MentionBots } from "./Mention";
+import { TaskResult } from "./TaskResult";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
 import { SessionHistory } from "./SessionHistory";
@@ -26,7 +28,7 @@ import { RING_AGAIN_MS } from "../../src/model";
 import type { HarnessId } from "../../src/wire";
 import { pastedFile, preview } from "./longText";
 import { part } from "./part";
-import { Bubble, BotTurn, outcomeNote, useLingeringTurn } from "./BotTurn";
+import { Bubble, BotTurn, useLingeringTurn } from "./BotTurn";
 import { stillness } from "./bubbleMotion";
 import { BotFiles } from "./MessageText";
 import { Attachments, FilePreviews } from "./FilePreview";
@@ -565,6 +567,8 @@ function Conversation(props: Props) {
   }, [props, loadingOlder]);
 
   const byId = new Map(messages.map((m) => [m.id, m]));
+  const mentionsByTurn = new Map<string, BotMention[]>();
+  for (const m of messages) if (m.turn && m.mentions?.length) mentionsByTurn.set(m.turn, m.mentions);
   const inTurns = new Set([...messages.map((m) => m.process), writing].flatMap((turn) => turn?.steps.flatMap((step) => (step.kind === "message" ? [step.id] : [])) ?? []));
   const coming = messages.filter((m) => drawnTo.current !== null && m.id > drawnTo.current).length;
   /** Whether a message comes while the conversation is on screen. Many at once are what this device had missed. */
@@ -583,11 +587,20 @@ function Conversation(props: Props) {
     const turn = m.role === "bot" && m.turn && !drawn.has(m.turn) ? m.turn : null;
     if (turn) drawn.add(turn);
     const key = turn ? `turn:${turn}` : m.clientId ?? m.id;
+    const mentions = m.turn ? mentionsByTurn.get(m.turn) : undefined;
+    const task = m.task;
     const drawnRow =
-      m.task ? (
-        <TaskResult key={key} message={m} bot={props.bots.find(b => b.id === m.task!.bot)} needs={props.needs.some(n => n.tab === m.task!.tab)} onOpen={props.onOpenTask} />
+      task ? (
+        <TaskResult
+          key={key}
+          message={m}
+          mention={mentions?.find(tag => tag.bot === task.bot)}
+          bot={props.bots.find(b => b.id === task.bot)}
+          needs={props.needs.some(n => n.tab === task.tab)}
+          onOpen={props.onOpenTask}
+        />
       ) : m.role === "bot" ? (
-        <BotTurn key={key} joining={joins(m)} turn={m.turn} bot={bot.name} process={m.process} reply={m.text} files={m.attachments} outcome={m.outcome} message={m.process?.steps.some((step) => step.kind === "message") ? within : undefined} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
+        <BotTurn key={key} joining={joins(m)} turn={m.turn} mentions={mentions} bot={bot.name} process={m.process} reply={m.text} files={m.attachments} outcome={m.outcome} message={m.process?.steps.some((step) => step.kind === "message") ? within : undefined} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
       ) : m.role === "owner" ? (
         <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} mentions={m.mentions} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
       ) : (
@@ -618,6 +631,7 @@ function Conversation(props: Props) {
         key={drawn.has(turn.id) ? `live:${turn.id}` : `turn:${turn.id}`}
         joining={!heldBefore.has(turn.id)}
         turn={turn.id}
+        mentions={mentionsByTurn.get(turn.id)}
         bot={bot.name}
         process={steps.length ? { steps, omitted: 0 } : null}
         reply=""
@@ -835,45 +849,6 @@ const Message = memo(function Message({ message, joining, inTurn, said, onAnswer
 /** What the owner said first after a card, sent or on its way: a message answers every question open in its session. */
 function saidAfter(card: MessageView, messages: MessageView[], pending: Pending[]): string | null {
   return messages.find((m) => m.role === "owner" && m.id > card.id)?.text ?? pending.find((p) => !p.failed)?.text ?? null;
-}
-
-function TaskResult({ message, bot, needs, onOpen }: {
-  message: MessageView;
-  bot?: BotView;
-  needs: boolean;
-  onOpen: (bot: string, tab: string) => void;
-}) {
-  const { task, text, outcome, attachments } = message;
-  const [filesOpen, setFilesOpen] = useState(false);
-  if (!task) return null;
-  const name = task.name;
-  const error = outcome?.kind === "stopped" ? null : outcomeNote(outcome);
-  const status = outcome?.kind === "done" ? (text.trim() || attachments.length ? name + " reported back" : name + " returned no result")
-    : outcome?.kind === "stopped" ? "Stopped work with " + name : error ? name + " couldn’t finish"
-    : needs ? name + " needs your input" : bot?.unreachable ? "Reconnecting to " + name
-    : bot?.paused ? name + " is out of compute hours" : bot?.queued || bot?.waiting ? "Waiting for " + name
-    : "Sent a message to " + name;
-  return (
-    <div className="task-line flex min-w-0 flex-col gap-2">
-      <div role="status" className={cx("flex min-w-0 items-center gap-2 text-14 leading-5", error ? "text-bad" : needs && !outcome ? "text-attn" : "text-ink-3")}>
-        <button
-          type="button"
-          disabled={!bot}
-          title={error ?? (bot ? "Open task with " + name : undefined)}
-          onClick={() => onOpen(task.bot, task.tab)}
-          className="m-0 min-w-0 cursor-pointer truncate rounded-sm border-0 bg-transparent p-0 text-left font-sans text-inherit underline-offset-3 outline-none enabled:hover:underline focus-visible:shadow-focus disabled:cursor-default pointer-coarse:min-h-9"
-        >
-          {status}
-        </button>
-        {attachments.length > 0 && (
-          <button type="button" aria-expanded={filesOpen} onClick={() => setFilesOpen(!filesOpen)} className="shrink-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-ink-2 underline underline-offset-3 pointer-coarse:min-h-9">
-            {attachments.length === 1 ? "1 file" : attachments.length + " files"}
-          </button>
-        )}
-      </div>
-      {filesOpen && <Attachments items={attachments} />}
-    </div>
-  );
 }
 
 function RunLink({ run, onOpen }: { run: MessageRun; onOpen: () => void }) {
