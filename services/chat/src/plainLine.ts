@@ -9,12 +9,41 @@ export function plainLine(markdown: string): string {
 }
 
 const SHOWN = 1200;
-const FENCE_OR_RULE = /^(?:```|~~~|(?:---+|\*\*\*+|___+)$)/;
+const RULE = /^(?:---+|\*\*\*+|___+)$/;
 
-/** The lines a longer text opens with, as plain words. Lists keep their dots. */
+function tableCells(line: string): string[] {
+  return line.replace(/^\||\|$/g, "").split(/(?<!\\)\|/).map(cell => cell.trim().replaceAll("\\|", "|"));
+}
+
 export function plainLines(markdown: string): string[] {
-  return markdown.slice(0, SHOWN).split("\n").map((line) => line.trim())
-    .filter((line) => !FENCE_OR_RULE.test(line))
-    .map((line) => plainLine(line.replace(/^[-*+]\s+/, "• ")))
-    .filter(Boolean);
+  const lines = markdown.slice(0, SHOWN).split("\n").map(line => line.trim());
+  const words: string[] = [];
+  let fence = "";
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const mark = line.match(/^`{3,}|^~{3,}/)?.[0];
+    if (mark) {
+      if (!fence) fence = mark;
+      else if (mark.startsWith(fence) && line === mark) fence = "";
+      continue;
+    }
+    if (!line || RULE.test(line)) continue;
+    const divider = lines[i + 1];
+    if (!fence && line.includes("|") && divider?.includes("|")) {
+      const headers = tableCells(line).map(plainLine);
+      const alignments = tableCells(divider);
+      if (headers.length === alignments.length && alignments.every(cell => /^:?-+:?$/.test(cell))) {
+        i++;
+        if (!lines[i + 1]?.includes("|")) words.push(headers.join(" · "));
+        while (lines[i + 1]?.includes("|")) {
+          const row = tableCells(lines[++i]!).map(plainLine);
+          words.push(row.map((value, column) => [headers[column], value].filter(Boolean).join(" ")).join(" · "));
+        }
+        continue;
+      }
+    }
+    const text = plainLine(line.replace(/^[-*+]\s+/, "• "));
+    if (text) words.push(text);
+  }
+  return words;
 }

@@ -570,9 +570,12 @@ class CodexSession implements HarnessSession {
             this.reply = "";
             return;
           }
-          this.reply = item.text;
+          const answer = item.phase === "partial_answer" || item.phase === "final_answer";
+          const update = item.phase === "commentary" || item.type === "plan";
           this.draft = "";
-          if (item.text.trim() !== "") this.step({ kind: "text", text: item.text });
+          if (!item.text.trim()) return;
+          if (item.phase !== "commentary") this.reply = item.text;
+          this.step({ kind: "text", text: item.text, ...((answer || update) && { answer }) });
         } else this.worked(item, true);
         return;
       case "thread/tokenUsage/updated": {

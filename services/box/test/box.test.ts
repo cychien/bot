@@ -212,6 +212,17 @@ describe("box against a fake Desk", () => {
   });
 
   for (const harness of ["claude", "codex"] as const) {
+    test(`a short ${harness} answer before a file reaches the owner without the running commentary`, async () => {
+      const finding = "D06 和 D07 中間有走道，四個人無法連坐。";
+      const update = "I will check the seat maps before making a file. ".repeat(20);
+      await boot(config(), env({ FAKE_ANSWER: finding, FAKE_UPDATE: update }));
+      await desk.until("hello", () => desk.connected);
+      const session = { id: S1, fresh: true, harness } as const;
+      desk.send({ t: "turn", turn: "c:seats", session, text: "seat map" });
+      await desk.until("answered", () => !!desk.finished("c:seats"));
+      assert.equal(reply("c:seats"), `${finding}\n\n座位圖已附上。`);
+    });
+
     test(`a ${harness} reply holds the answer given before more work, and what was on screen when the owner stopped it`, async () => {
       const answer = "The checkout prices the cart, reserves stock, charges the card and writes the order. ".repeat(10).trim();
       await boot(config(), env({ FAKE_ANSWER: answer }));

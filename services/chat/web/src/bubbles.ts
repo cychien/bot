@@ -1,4 +1,4 @@
-import { isAnswer } from "../../src/wire";
+const LONG_PARAGRAPH_BYTES = 600;
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const HEADING = /^ {0,3}(?:#{1,6}\s|\*\*[^*\n]+\*\*[:：]?$)/;
@@ -43,7 +43,7 @@ export function messagesIn(text: string): string[] {
     const introduced = INTRODUCES.test(before);
     if (!messages.length || (!whole && !attached && !introduced && messages.length < MOST)) messages.push(block);
     else messages[messages.length - 1] += `\n\n${block}`;
-    whole ||= heading || RULE.test(block) || (!attached && (introduced || isAnswer(block)));
+    whole ||= heading || RULE.test(block) || (!attached && (introduced || new TextEncoder().encode(block.trim()).length > LONG_PARAGRAPH_BYTES));
     before = attached ? "" : block.trimEnd();
   }
   return messages;

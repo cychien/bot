@@ -205,7 +205,7 @@ export type StreamMessage =
   /** Tool calls' outputs, which Claude Code hands the model as a user message. */
   | { type: "results"; results: { id: string; text: string; failed: boolean }[] }
   /** `subagent`: a background subagent's message, which streams while the lead may be idle. */
-  | { type: "assistant"; content: readonly ContentBlock[]; subagent: boolean }
+  | { type: "assistant"; content: readonly ContentBlock[]; subagent: boolean; messageId?: string }
   /** The background tasks the lead started that still run, all of them each time the set changes. */
   | { type: "tasks"; tasks: string[] }
   /** One of the lead's background tasks started: `toolUseId` names the tool call that started it. */
@@ -298,7 +298,8 @@ export function parseLine(line: string): StreamMessage | null {
       if (b?.type === "text" && typeof b.text === "string") blocks.push({ type: "text", text: b.text });
       if (b?.type === "tool_use" && typeof b.name === "string") blocks.push({ type: "tool_use", id: typeof b.id === "string" ? b.id : null, name: b.name, input: b.input });
     }
-    return { type: "assistant", content: blocks, subagent: typeof m.parent_tool_use_id === "string" };
+    const messageId = object(m.message)?.id;
+    return { type: "assistant", content: blocks, subagent: typeof m.parent_tool_use_id === "string", ...(typeof messageId === "string" && { messageId }) };
   }
   if (m.type === "stream_event" && typeof m.parent_tool_use_id !== "string") {
     const event = object(m.event);

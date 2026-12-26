@@ -267,7 +267,7 @@ export type TurnStep = Step | Mark;
  * failed (null while it runs). Inputs and outputs load on demand, from the turn's transcript. `said` stands for words
  * the reply holds, from one of its characters to another. */
 export type ProcessStep =
-  | { kind: "text"; text: string }
+  | Extract<Step, { kind: "text" }>
   | { kind: "tool"; id: string | null; name: string; summary: string; failed: boolean | null }
   | { kind: "said"; from: number; to: number }
   | Mark;
@@ -325,7 +325,7 @@ export function fold(process: readonly ProcessStep[], arrived: readonly TurnStep
   const out = [...process];
   for (const s of arrived) {
     if (isMark(s)) out.push(s);
-    else if (s.kind === "text") addWords(out, { kind: "text", text: s.text });
+    else if (s.kind === "text") addWords(out, s);
     else if (s.kind === "tool") out.push({ kind: "tool", id: s.id ?? null, name: s.name, summary: s.summary, failed: null });
     else {
       const at = out.findLastIndex((p) => p.kind === "tool" && p.id === s.id);

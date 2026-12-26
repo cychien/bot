@@ -275,7 +275,7 @@ export function screenDevice(text: string): ScreenDevice | null {
  * result; `detail` is its input as the owner reads it), or a tool call's output. Boxes from before transcripts send
  * tools with neither `id` nor `detail`, and no results. */
 export type Step =
-  | { kind: "text"; text: string }
+  | { kind: "text"; text: string; answer?: boolean }
   | { kind: "tool"; name: string; summary: string; id?: string; detail?: string }
   | { kind: "result"; id: string; text: string; failed: boolean };
 
@@ -702,14 +702,6 @@ export function passageIn(reply: string, text: string): { from: number; to: numb
   return null;
 }
 
-/** A message heavier than this answers something; a lighter one says what comes next, and stays with the steps. In
- * bytes, so a language that says more per character weighs the same. */
-export const ANSWER_BYTES = 600;
-
-export function isAnswer(text: string): boolean {
-  return new TextEncoder().encode(text.trim()).length > ANSWER_BYTES;
-}
-
 export function harnessId(value: unknown): value is HarnessId {
   return (HARNESSES as readonly unknown[]).includes(value);
 }
@@ -778,7 +770,7 @@ function handoff(value: unknown): Handoff | null {
 
 function step(value: unknown): Step | null {
   const v = object(value);
-  if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT) };
+  if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT), ...(typeof v.answer === "boolean" && { answer: v.answer }) };
   if (v?.kind === "tool" && typeof v.name === "string" && typeof v.summary === "string") {
     if ((v.id !== undefined && !id(v.id)) || (v.detail !== undefined && typeof v.detail !== "string")) return null;
     return {

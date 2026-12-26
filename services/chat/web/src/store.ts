@@ -2,7 +2,7 @@ import { BUILT_IN } from "../../src/abilityFormat";
 import { type AttachmentRef, type BotView, type CardView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, fold } from "../../src/clientwire";
 import type { ComputerView } from "../../src/computerwire";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../../src/sessionLimits";
-import { TEXT_LIMIT, isAnswer } from "../../src/wire";
+import { TEXT_LIMIT } from "../../src/wire";
 
 /** A message this device sent that the Desk has not confirmed yet. */
 export interface Pending {

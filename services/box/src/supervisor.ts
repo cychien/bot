@@ -596,6 +596,7 @@ export class Supervisor implements ModelWatch {
         if (!hot.undecided) this.out.emit(event);
         return;
       case "progress":
+        return this.out.emit({ t: "progress", turn: event.turn, steps: event.steps });
       case "delta":
         return this.out.emit(event);
       case "offers":

@@ -80,6 +80,16 @@ describe("a turn in the chat", () => {
     expect(seen(saved)).toEqual(["Checking.", "Fixed.", "Want me to ship it?"]);
   });
 
+  it("shows a finding once if the final message repeats it before the file confirmation", () => {
+    const finding = "D06 和 D07 中間有走道。";
+    const reply = [finding, "座位圖已附上。"].join("\n\n");
+    const steps: ProcessStep[] = [
+      { kind: "text", text: finding, answer: true }, tool,
+      { kind: "file", file }, { kind: "said", from: 0, to: reply.length },
+    ];
+    expect(seen(timeline(steps, { reply }))).toEqual(["r.html", finding, "座位圖已附上。"]);
+  });
+
   it("shows every word of the reply, and a file no step mentions, for a turn saved before steps kept them", () => {
     expect(seen(timeline([tool], { reply: "Done.", files: [file] }))).toEqual(["Done.", "r.html"]);
     expect(seen(timeline([{ kind: "said", from: 6, to: 9 }], { reply: "One.\n\nTwo\n\nThree" }))).toEqual(["One.", "Two", "Three"]);
@@ -87,11 +97,15 @@ describe("a turn in the chat", () => {
   });
 
   it("folds away the early passing words of a long turn, and never an answer", () => {
-    const steps = [LONG, "one", "two", "three", "four", "five", "six", "seven"].flatMap((words) => [text(words), tool]);
+    const steps: ProcessStep[] = [
+      { kind: "text", text: "Sold out.", answer: true }, tool,
+      { kind: "text", text: LONG, answer: false }, tool,
+      ...["two", "three", "four", "five", "six", "seven"].flatMap((words) => [text(words), tool]),
+    ];
     const items = timeline(steps, {});
     const { before, messages } = foldedBefore(items);
     expect(messages).toBe(2);
-    expect(seen(items.filter((item) => !isFolded(item, before)))).toEqual([LONG, "three", "four", "five", "six", "seven"]);
+    expect(seen(items.filter((item) => !isFolded(item, before)))).toEqual(["Sold out.", "three", "four", "five", "six", "seven"]);
     expect(foldedBefore(timeline(steps.slice(2, 14), {}))).toEqual({ before: 0, messages: 0 });
   });
 });

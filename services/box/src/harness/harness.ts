@@ -77,7 +77,7 @@ export type HarnessEvent =
   | { t: "taken"; turn: TurnId; at: number }
   /** The harness began a turn by itself, after background work ended, with none of the owner's open. */
   | { t: "own"; turn: TurnId; at: number }
-  | { t: "progress"; turn: TurnId; steps: Step[] }
+  | { t: "progress"; turn: TurnId; steps: Step[]; messageId?: string }
   | Extract<Emit, { t: "ask" }>
   /** The reply being written, whole so far. */
   | { t: "delta"; turn: TurnId; text: string }

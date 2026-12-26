@@ -15,6 +15,12 @@ describe("a line of Markdown as plain words", () => {
     ["an open ** mark and a ` tick", "an open ** mark and a ` tick"],
   ])("%s", (markdown, words) => expect(plainLine(markdown)).toBe(words));
 
+  it("renders table values without spending a line on alignment syntax", () => {
+    expect(plainLines("**車廂** | 票價\n:---|---:\n自由座 | **$1,445**\n\n今晚 | 明早")).toEqual(["車廂 自由座 · 票價 $1,445", "今晚 | 明早"]);
+    expect(plainLines("| Item | Price |\n|---|---|\n| a\\|b | 5 |")).toEqual(["Item a|b · Price 5"]);
+    expect(plainLines("```md\nA | B\n---|---\nC | D\n```")).toEqual(["A | B", "---|---", "C | D"]);
+  });
+
   it("keeps the dots of a list and leaves out empty lines, rules and code fences", () => {
     expect(plainLines("## Two files changed\n\n- `a_b.py`\n* **README**\n\n---\n1. ship it\n```text\ngood morning\n```")).toEqual(["Two files changed", "• a_b.py", "• README", "1. ship it", "good morning"]);
   });

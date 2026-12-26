@@ -111,8 +111,15 @@ async function run(turnId, content, clientId, model, effort) {
     notify("error", { threadId: thread, turnId, willRetry: true, error: { message: "unexpected status 403 Forbidden: <html><head><title>Unable to load site</title></head></html>", codexErrorInfo: null, additionalDetails: null } });
     return;
   }
+  if (text === "seat map") {
+    item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_UPDATE, phase: "commentary" });
+    item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_ANSWER, phase: "partial_answer" });
+    item(thread, { type: "fileChange", id: "map", changes: [{ path: "seats.png" }], status: "completed" });
+    item(thread, { type: "agentMessage", id: randomUUID(), text: "座位圖已附上。", phase: "final_answer" });
+    return done("completed");
+  }
   if (text === "answer first") {
-    item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_ANSWER, phase: "commentary" });
+    item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_ANSWER, phase: "partial_answer" });
     item(thread, { type: "fileChange", id: "w1", changes: [{ path: "notes.md" }], status: "completed" });
   }
   if (text === "team") {

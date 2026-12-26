@@ -1,5 +1,5 @@
 import type { AttachmentRef, ProcessStep } from "../../src/clientwire";
-import { isAnswer } from "../../src/wire";
+import { passageIn } from "../../src/wire";
 import { messagesIn, messagesSoFar } from "./bubbles";
 
 /** What a turn put into the chat, in order. `nth` counts the times the bot spoke; `passing` words told what it was doing
@@ -30,7 +30,7 @@ export function timeline(steps: readonly ProcessStep[], { reply = "", draft = ""
     } else if (step.kind === "message") {
       items.push({ kind: "message", key: `m${step.id}`, id: step.id });
     } else if (step.kind === "text") {
-      say(messagesIn(step.text), !isAnswer(step.text));
+      if (!step.answer || !passageIn(reply, step.text)) say(messagesIn(step.text), !step.answer);
       nth++;
     } else if (step.kind === "said") {
       say(messagesIn(reply.slice(told, step.from)), false, "-");
