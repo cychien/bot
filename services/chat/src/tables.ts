@@ -1,4 +1,5 @@
 import { createMessageSearch } from "./messageSearch";
+import { SHARED_ATTACHMENTS } from "./attachments";
 import { NEEDS_OWNER } from "./clientwire";
 import { SESSION_INDEXES } from "./sessions";
 
@@ -58,6 +59,9 @@ const COLUMNS = [
   ["connections", "proposal", "TEXT"],
   ["connections", "expansion", "TEXT"],
   ["connections", "pending", "INTEGER NOT NULL DEFAULT 0"],
+  ["projects", "specialty", "TEXT"],
+  ["chat_messages", "mentions", "TEXT"],
+  ["chat_messages", "task", "TEXT"],
   ["projects", "machine", "TEXT"],
   ["projects", "settings_rev", "INTEGER NOT NULL DEFAULT 0"],
   ["projects", "rev", "INTEGER NOT NULL DEFAULT 0"],
@@ -122,11 +126,15 @@ const COLUMNS = [
   ["automations", "check_error", "TEXT"],
   ["automations", "check_told_at", "INTEGER"],
   ["turns", "tell", "TEXT"],
+  ["turns", "team", "TEXT"],
   ["tabs", "seen", "INTEGER"],
   ["push_subs", "session", "TEXT"],
 ] as const;
 
 const INDEXES = [
+  "CREATE INDEX IF NOT EXISTS chat_task_files ON chat_messages(bot) WHERE " + SHARED_ATTACHMENTS,
+  "CREATE UNIQUE INDEX IF NOT EXISTS chat_task_tab ON chat_messages(json_extract(task, '$.tab')) WHERE task IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS chat_task_parent ON chat_messages(turn) WHERE task IS NOT NULL",
   `CREATE INDEX IF NOT EXISTS chat_messages_inbox_by_id ON chat_messages (id) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_inbox_turn ON chat_messages (turn) WHERE inbox IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_unread ON chat_messages (bot) WHERE inbox IS NOT NULL AND inbox_read = 0`,

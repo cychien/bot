@@ -220,7 +220,7 @@ export const BotTurn = memo(function BotTurn({ turn, bot, process, reply, draft,
   );
 });
 
-function outcomeNote(outcome: Outcome | null): string | null {
+export function outcomeNote(outcome: Outcome | null): string | null {
   switch (outcome?.kind) {
     case undefined:
     case "done":

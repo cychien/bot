@@ -16,9 +16,9 @@ import {
   PlusIcon,
 } from "@hugeicons/core-free-icons";
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AttachmentRef, type BotView, type Catalogs, type Command, type MessageRun, type MessageView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { type AttachmentRef, type BotMention, type BotView, type Need, type Catalogs, type Command, type MessageRun, type MessageView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { inlineSkills } from "../../src/skillCommands";
-import { MessageInput, OwnerText } from "./CommandText";
+import { MentionBots, MessageInput, OwnerText } from "./CommandText";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
 import { SessionHistory } from "./SessionHistory";
@@ -26,7 +26,7 @@ import { RING_AGAIN_MS } from "../../src/model";
 import type { HarnessId } from "../../src/wire";
 import { pastedFile, preview } from "./longText";
 import { part } from "./part";
-import { Bubble, BotTurn, useLingeringTurn } from "./BotTurn";
+import { Bubble, BotTurn, outcomeNote, useLingeringTurn } from "./BotTurn";
 import { stillness } from "./bubbleMotion";
 import { BotFiles } from "./MessageText";
 import { Attachments, FilePreviews } from "./FilePreview";
@@ -35,6 +35,7 @@ import type { useNotifications } from "./notifications";
 import { NotifyOffer } from "./NotifyOffer";
 import { clearDraft, editDraft, isWritten, useDraft } from "./drafts";
 import { useBotsChrome } from "./macApp";
+import { botSuggestions, moveMentions } from "./mentions";
 import { modelCommand } from "./models";
 import { chatHistory, composerOffers } from "./api";
 import { cardLine } from "../../src/catalog";
@@ -88,6 +89,9 @@ interface SessionProps {
 }
 
 interface Props extends SessionProps {
+  bots: BotView[];
+  needs: Need[];
+  onOpenTask: (bot: string, tab: string) => void;
   tab: TabView;
   /** How many of the bot's tabs run now. */
   running: number;
@@ -112,7 +116,7 @@ interface Props extends SessionProps {
   notice: string | null;
   onNotice: () => void;
   onWake: () => void;
-  onSend: (text: string, attachments: AttachmentRef[]) => void;
+  onSend: (text: string, attachments: AttachmentRef[], mentions?: BotMention[]) => void;
   onResend: (pending: Pending) => void;
   onDiscard: (pending: Pending) => void;
   onStop: () => void;
@@ -157,7 +161,9 @@ function OpenSession(props: Props & HeaderProps) {
         <SessionActions key={tab.id} {...props} />
       </ChatHeader>
       <Tabs.Panel key={tab.id} value={tab.id} data-glide={tab.view === "terminal" ? undefined : "thread"} className="flex min-h-0 flex-1">
-        <FilePreviews><Conversation {...props} /></FilePreviews>
+        <MentionBots value={props.bots}>
+          <FilePreviews><Conversation {...props} /></FilePreviews>
+        </MentionBots>
       </Tabs.Panel>
     </Tabs.Root>
   );
@@ -431,9 +437,9 @@ function Conversation(props: Props) {
   const draggedFrom = useRef(0);
   const top = useRef<HTMLDivElement>(null);
   const scroll = useRef(new ConversationScroll());
-  const send = useCallback((text: string, attachments: AttachmentRef[]) => {
+  const send = useCallback((text: string, attachments: AttachmentRef[], mentions?: BotMention[]) => {
     scroll.current.following = true;
-    onSend(text, attachments);
+    onSend(text, attachments, mentions);
   }, [onSend]);
   const answer = useCallback((text: string) => send(text, []), [send]);
   const reading = useRef<Element | null>(null);
@@ -458,6 +464,7 @@ function Conversation(props: Props) {
 
   const terminal = tab.view === "terminal" && !!tab.ticket;
   const worktree = bot.worktrees?.find((w) => w.tab === tab.id);
+  const teammates = useMemo(() => props.bots.filter(b => b.id !== bot.id && b.state === "ready"), [props.bots, bot.id]);
   const actions = useComposerOffers(bot.id, props.infoSeq);
   const commands = useMemo(() => composerCommands(props.commands, actions), [props.commands, actions]);
   const skills = useMemo(() => inlineSkills(actions), [actions]);
@@ -577,10 +584,12 @@ function Conversation(props: Props) {
     if (turn) drawn.add(turn);
     const key = turn ? `turn:${turn}` : m.clientId ?? m.id;
     const drawnRow =
-      m.role === "bot" ? (
+      m.task ? (
+        <TaskResult key={key} message={m} bot={props.bots.find(b => b.id === m.task!.bot)} needs={props.needs.some(n => n.tab === m.task!.tab)} onOpen={props.onOpenTask} />
+      ) : m.role === "bot" ? (
         <BotTurn key={key} joining={joins(m)} turn={m.turn} bot={bot.name} process={m.process} reply={m.text} files={m.attachments} outcome={m.outcome} message={m.process?.steps.some((step) => step.kind === "message") ? within : undefined} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
       ) : m.role === "owner" ? (
-        <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
+        <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} mentions={m.mentions} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
       ) : (
         <Message key={key} joining={joins(m)} inTurn={inTurn} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
@@ -599,9 +608,9 @@ function Conversation(props: Props) {
   }
   const rows = (earlier ? [earlier, ...messages] : messages).filter((m) => !inTurns.has(m.id)).map((m, i, all) => row(m, all[i - 1]));
   const unsent = pending.map((p) => (
-    <OwnerMessage key={p.clientId} text={p.text} attachments={p.attachments} skills={skills} joining={!heldBefore.has(p.clientId)} unsent={p} offline={link === "offline"} onResend={props.onResend} onDiscard={props.onDiscard} />
+    <OwnerMessage key={p.clientId} text={p.text} attachments={p.attachments} skills={skills} mentions={p.mentions} joining={!heldBefore.has(p.clientId)} unsent={p} offline={link === "offline"} onResend={props.onResend} onDiscard={props.onDiscard} />
   ));
-  if (writing) {
+  if (writing && writing.turn.team !== "waiting") {
     const { turn, steps, draft } = writing;
     const progress = progressOf(bot, writing, props.running, !!draft, { offline: link === "offline", lost });
     rows.push(
@@ -691,6 +700,7 @@ function Conversation(props: Props) {
       {!terminal && (
         <Composer
           bot={bot.id}
+          teammates={teammates}
           draft={tab.id}
           commands={commands}
           skills={skills}
@@ -698,7 +708,7 @@ function Conversation(props: Props) {
           onCommand={command}
           onCompose={composing}
           offline={offline}
-          placeholder={making ? (waits ? `${bot.name} has not started yet` : `${bot.name} is setting up…`) : link === "offline" ? "Offline. Reconnecting…" : "Ask anything, / for commands"}
+          placeholder={making ? (waits ? `${bot.name} has not started yet` : `${bot.name} is setting up…`) : link === "offline" ? "Offline. Reconnecting…" : teammates.length ? "Ask anything, @ for bots, / for commands" : "Ask anything, / for commands"}
           locked={making || bot.state === "deleting"}
           busy={busy}
           sending={pending.some((p) => !p.failed)}
@@ -724,12 +734,12 @@ function Conversation(props: Props) {
   );
 }
 
-function OwnerBubble({ text, skills, className }: { text: string; skills: ReadonlySet<string>; className?: string }) {
+function OwnerBubble({ text, skills, mentions, className }: { text: string; mentions?: BotMention[]; skills: ReadonlySet<string>; className?: string }) {
   const start = useMemo(() => preview(text), [text]);
   const [whole, setWhole] = useState(false);
   return (
     <div className={cx("bubble own", className)}>
-      <OwnerText text={whole ? text : start ?? text} skills={skills} />
+      <OwnerText text={whole ? text : start ?? text} skills={skills} mentions={mentions} />
       {start !== null && (
         <button
           type="button"
@@ -827,6 +837,45 @@ function saidAfter(card: MessageView, messages: MessageView[], pending: Pending[
   return messages.find((m) => m.role === "owner" && m.id > card.id)?.text ?? pending.find((p) => !p.failed)?.text ?? null;
 }
 
+function TaskResult({ message, bot, needs, onOpen }: {
+  message: MessageView;
+  bot?: BotView;
+  needs: boolean;
+  onOpen: (bot: string, tab: string) => void;
+}) {
+  const { task, text, outcome, attachments } = message;
+  const [filesOpen, setFilesOpen] = useState(false);
+  if (!task) return null;
+  const name = task.name;
+  const error = outcome?.kind === "stopped" ? null : outcomeNote(outcome);
+  const status = outcome?.kind === "done" ? (text.trim() || attachments.length ? name + " reported back" : name + " returned no result")
+    : outcome?.kind === "stopped" ? "Stopped work with " + name : error ? name + " couldn’t finish"
+    : needs ? name + " needs your input" : bot?.unreachable ? "Reconnecting to " + name
+    : bot?.paused ? name + " is out of compute hours" : bot?.queued || bot?.waiting ? "Waiting for " + name
+    : "Sent a message to " + name;
+  return (
+    <div className="task-line flex min-w-0 flex-col gap-2">
+      <div role="status" className={cx("flex min-w-0 items-center gap-2 text-14 leading-5", error ? "text-bad" : needs && !outcome ? "text-attn" : "text-ink-3")}>
+        <button
+          type="button"
+          disabled={!bot}
+          title={error ?? (bot ? "Open task with " + name : undefined)}
+          onClick={() => onOpen(task.bot, task.tab)}
+          className="m-0 min-w-0 cursor-pointer truncate rounded-sm border-0 bg-transparent p-0 text-left font-sans text-inherit underline-offset-3 outline-none enabled:hover:underline focus-visible:shadow-focus disabled:cursor-default pointer-coarse:min-h-9"
+        >
+          {status}
+        </button>
+        {attachments.length > 0 && (
+          <button type="button" aria-expanded={filesOpen} onClick={() => setFilesOpen(!filesOpen)} className="shrink-0 cursor-pointer border-0 bg-transparent p-0 font-sans text-ink-2 underline underline-offset-3 pointer-coarse:min-h-9">
+            {attachments.length === 1 ? "1 file" : attachments.length + " files"}
+          </button>
+        )}
+      </div>
+      {filesOpen && <Attachments items={attachments} />}
+    </div>
+  );
+}
+
 function RunLink({ run, onOpen }: { run: MessageRun; onOpen: () => void }) {
   return (
     <button
@@ -846,10 +895,11 @@ const SENDING_SHOWN_MS = 400;
 /** A bot between two steps reads a message at once. */
 const UNREAD_SHOWN_MS = 2_000;
 
-const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, unsent, unread, offline = false, joining = false, onResend, onDiscard, onSendNow }: {
+const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, mentions, unsent, unread, offline = false, joining = false, onResend, onDiscard, onSendNow }: {
   text: string;
   attachments: AttachmentRef[];
   skills: ReadonlySet<string>;
+  mentions?: BotMention[];
   /** Set until the server has the message. */
   unsent?: Pending;
   /** Set while the running turn has not read it. */
@@ -865,7 +915,7 @@ const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, uns
   return (
     <div ref={row} className="owner flex max-w-[min(82%,560px)] flex-col items-end gap-(--between) self-end">
       <Attachments items={attachments} />
-      {text && <OwnerBubble text={text} skills={skills} className={unsent?.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : undefined} />}
+      {text && <OwnerBubble text={text} skills={skills} mentions={mentions} className={unsent?.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : undefined} />}
       {unsent?.failed ? (
         <p className="m-0 px-4 text-right text-12 text-ink-3">
           <span className="text-bad">{unsent.failed}</span>{" "}
@@ -934,6 +984,7 @@ const StopMark = () => <span className="block size-2.5 rounded-[2px] bg-current 
 
 function Composer(props: {
   bot: string;
+  teammates: BotView[];
   /** The tab whose draft this is. */
   draft: string;
   commands: ComposerCommand[];
@@ -954,7 +1005,7 @@ function Composer(props: {
   sending: boolean;
   /** The model picker, in the box's bottom bar. */
   model: React.ReactNode;
-  onSend: (text: string, attachments: AttachmentRef[]) => void;
+  onSend: (text: string, attachments: AttachmentRef[], mentions?: BotMention[]) => void;
   onStop: () => void;
   /** The running turn ends by the owner's Stop. */
   stopping: boolean;
@@ -964,7 +1015,7 @@ function Composer(props: {
   const { busy } = props;
   const offline = props.offline || props.locked;
   const draft = useDraft(props.draft);
-  const { text, uploads, placed } = draft;
+  const { text, uploads, placed, mentions } = draft;
   const setText = (text: string) => editDraft(props.draft, { text });
   const [question, setQuestion] = useState<string | null>(null);
   const [active, setActive] = useState<number | null>(null);
@@ -972,10 +1023,11 @@ function Composer(props: {
   const [dismissed, setDismissed] = useState(true);
   const [caret, setCaret] = useState(text.length);
   const suggestions = useMemo(
-    () => dismissed ? null : groupedSuggestions(props.commands, text, props.actions.globalSkills, caret, props.skills),
-    [dismissed, props.commands, props.actions.globalSkills, text, caret, props.skills],
+    () => dismissed ? null : botSuggestions(props.teammates, text, caret, mentions) ?? groupedSuggestions(props.commands, text, props.actions.globalSkills, caret, props.skills),
+    [dismissed, props.teammates, mentions, props.commands, props.actions.globalSkills, text, caret, props.skills],
   );
   const offering = suggestions !== null;
+  const tagging = offering && "bot" in suggestions.options[0]!;
   const selected = offering ? Math.min(active ?? suggestions.preferred, suggestions.options.length - 1) : 0;
   const selectedOption = useRef<HTMLButtonElement>(null);
   const [refused, setProblem] = useState<string | null>(null);
@@ -1035,13 +1087,18 @@ function Composer(props: {
     setProblem(null);
   }
 
-  function pick(command: Command) {
+  function pick(command: Command & { bot?: BotView }) {
     const el = area.current;
     if (!el || !suggestions) return;
     const { start, end } = suggestions.token;
-    const space = end === text.length || text[end] === " " ? " " : "";
-    el.setRangeText(`/${command.name}${space}`, start, text[end] === " " ? end + 1 : end, "end");
-    setText(el.value);
+    const bot = command.bot;
+    const space = end === text.length || text[end] === " " || (bot && /[\p{L}\p{N}_+-]/u.test(text[end]!)) ? " " : "";
+    el.setRangeText((bot ? "@" : "/") + command.name + space, start, text[end] === " " ? end + 1 : end, "end");
+    if (bot) {
+      const tag = { bot: bot.id, seed: bot.avatarSeed, name: bot.name, start };
+      const tags = [...moveMentions(text, el.value, mentions), tag].sort((a, b) => a.start - b.start);
+      editDraft(props.draft, { text: el.value, mentions: tags });
+    } else setText(el.value);
     setCaret(el.selectionEnd);
     setActive(null);
     el.focus({ preventScroll: true });
@@ -1050,7 +1107,7 @@ function Composer(props: {
 
   function submit() {
     if (!ready) return;
-    const handled = uploads.length === 0 ? props.onCommand(text.trim()) : null;
+    const handled = !mentions.length && uploads.length === 0 ? props.onCommand(text.trim()) : null;
     if (handled) {
       setProblem(handled.problem);
       if (handled.problem) return;
@@ -1058,7 +1115,9 @@ function Composer(props: {
       setQuestion(null);
       return;
     }
-    props.onSend(text.trim(), uploads.map((u) => u.ref!));
+    const offset = text.length - text.trimStart().length;
+    const tags = mentions.map(m => ({ ...m, start: m.start - offset }));
+    props.onSend(text.trim(), uploads.map((u) => u.ref!), tags.length ? tags : undefined);
     for (const { preview } of uploads) if (preview) URL.revokeObjectURL(preview);
     clearDraft(props.draft);
     setQuestion(null);
@@ -1123,10 +1182,10 @@ function Composer(props: {
         </div>
       )}
       {offering && (
-        <div id={listId} className="commands absolute inset-x-0 bottom-full z-10 mb-2 overscroll-contain pointer-coarse:glass pointer-coarse:border-0" role="listbox" aria-label="Commands">
+        <div id={listId} className="commands absolute inset-x-0 bottom-full z-10 mb-2 overscroll-contain pointer-coarse:glass pointer-coarse:border-0" role="listbox" aria-label={tagging ? "Delegate to a bot" : "Commands"}>
           {suggestions.options.map((command, i) => (
             <button
-              key={command.name}
+              key={"bot" in command ? command.bot.id : command.name}
               id={`${listId}-${i}`}
               type="button"
               role="option"
@@ -1137,17 +1196,31 @@ function Composer(props: {
               onMouseMove={() => setActive(i)}
               onClick={() => pick(command)}
             >
-              <span className="command-name shrink-0 text-13 leading-4.5 font-semibold">/{command.name}</span>
-              {command.description && (
-                <span className="command-description max-w-full truncate text-13 leading-4.5 text-ink-3" title={command.description}>{commandSummary(command.description)}</span>
+              {"bot" in command ? (
+                <span className="flex w-full min-w-0 items-center gap-2.5" title={command.description || undefined}>
+                  <span className="size-6 shrink-0 rounded-md"><BotFace seed={command.bot.avatarSeed} image={command.bot.avatar} /></span>
+                  <span className="truncate text-14 font-medium text-ink">{command.name}</span>
+                  {props.teammates.some(b => b.name === command.name && b.id !== command.bot.id) && <span className="truncate text-13 text-ink-3">{command.bot.id}</span>}
+                </span>
+              ) : (
+                <>
+                  <span className="command-name shrink-0 text-13 leading-4.5 font-semibold">/{command.name}</span>
+                  {command.description && (
+                    <span className="command-description max-w-full truncate text-13 leading-4.5 text-ink-3" title={command.description}>{commandSummary(command.description)}</span>
+                  )}
+                </>
               )}
             </button>
           ))}
         </div>
       )}
+      {mentions.length > 0 && uploads.length > 0 && (
+        <p className="mx-1 my-0 text-12 leading-4 text-ink-3" role="status">Attached files go to all mentioned bots.</p>
+      )}
       <MessageInput
         area={area}
         available={props.commands}
+        mentions={mentions}
         skills={props.skills}
         rows={1}
         value={text}
@@ -1165,8 +1238,9 @@ function Composer(props: {
         onBlur={() => setDismissed(true)}
         onSelect={(e) => {
           const { selectionStart, selectionEnd } = e.currentTarget;
-          setCaret(selectionStart === selectionEnd ? selectionStart : -1);
-          setActive(null);
+          const next = selectionStart === selectionEnd ? selectionStart : -1;
+          if (next !== caret) setActive(null);
+          setCaret(next);
         }}
         onChange={(e) => {
           if (e.target.value) props.onCompose();
@@ -1193,7 +1267,7 @@ function Composer(props: {
               return;
             }
             const chosen = offered[selected]!;
-            const complete = suggestions.token.name === chosen.name && caret === text.length;
+            const complete = !tagging && suggestions.token.name === chosen.name && caret === text.length;
             if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !complete)) {
               e.preventDefault();
               pick(chosen);

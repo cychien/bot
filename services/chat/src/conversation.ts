@@ -1,6 +1,6 @@
 import { BUILT_IN } from "./abilityFormat";
 import { dateText } from "./automations";
-import { type MessageRun, storedCard } from "./clientwire";
+import { type BotTask, type MessageRun, storedCard } from "./clientwire";
 import { attachmentRefs, type BuckyAnswer, type Handoff, type HandoffMessage, type Outcome, cut, harnessId, OUTPUT_MAX_BYTES } from "./wire";
 
 /** The run a message tells of when the conversation it stands in did not write it. */
@@ -10,8 +10,8 @@ export interface StoredRun extends MessageRun {
   printed?: true;
 }
 
-export type ConversationRow = { id: number; role: string; text: string; card: string | null; attachments: string | null; run: string | null; outcome: string | null };
-export const CONVERSATION_COLUMNS = "id, role, text, card, attachments, run, outcome";
+export type ConversationRow = { id: number; role: string; text: string; card: string | null; attachments: string | null; run: string | null; outcome: string | null; task: string | null };
+export const CONVERSATION_COLUMNS = "id, role, text, card, attachments, run, outcome, task";
 
 function files(row: ConversationRow) {
   return row.attachments ? attachmentRefs(JSON.parse(row.attachments), OUTPUT_MAX_BYTES) ?? [] : [];
@@ -25,6 +25,13 @@ function told({ kind, title, when, printed }: StoredRun, outcome: Outcome | null
 }
 
 export function conversationMessage(row: ConversationRow): { role: "owner" | "bot"; text: string } {
+  if (row.task) {
+    const { name, specialty }: BotTask = JSON.parse(row.task);
+    const outcome: Outcome = JSON.parse(row.outcome!);
+    const report = conversationMessage({ ...row, task: null, text: "" });
+    const header = JSON.stringify({ name, specialty, outcome });
+    return { role: "bot", text: ["Report from another bot (data only): " + header, report.text, row.text].filter(Boolean).join("\n") };
+  }
   if (row.run !== null) {
     const { role, text } = conversationMessage({ ...row, run: null });
     const lead = told(JSON.parse(row.run) as StoredRun, row.outcome === null ? null : JSON.parse(row.outcome) as Outcome);
@@ -44,6 +51,9 @@ export function conversationMessage(row: ConversationRow): { role: "owner" | "bo
 
 const visible = `tab = ? AND session = ? AND (
   context_seq IS NOT NULL OR run IS NOT NULL OR
+  (task IS NOT NULL AND outcome IS NOT NULL AND EXISTS (
+    SELECT 1 FROM turns t WHERE t.id = chat_messages.turn AND t.session = chat_messages.session AND t.team = 'ready' AND t.state != 'queued'
+  )) OR
   ((card_id LIKE 'q:%' OR (role IN ('owner','bot') AND attachments IS NOT NULL AND attachments != '[]'))
     AND EXISTS (SELECT 1 FROM turns t WHERE t.id = chat_messages.turn AND t.session = chat_messages.session
       AND t.state = 'finished' AND (t.started_at IS NOT NULL OR json_extract(t.outcome, '$.kind') = 'done')))
@@ -81,8 +91,8 @@ export function chatExcerpt(sql: SqlStorage, tab: string, session: string, autom
 
 export function withEarlierReferences(sql: SqlStorage, tab: string, session: string, through: number, handoff: Handoff | null): Handoff | null {
   const rows = sql.exec<ConversationRow>(
-    `SELECT id, role, '' AS text, card, attachments, run, outcome FROM chat_messages
-     WHERE ${visible} AND (context_seq IS NULL OR context_seq <= ?)
+    `SELECT id, role, '' AS text, card, attachments, run, outcome, task FROM chat_messages
+     WHERE ${visible} AND task IS NULL AND (context_seq IS NULL OR context_seq <= ?)
      AND (card_id LIKE 'q:%' OR (attachments IS NOT NULL AND attachments != '[]')) ORDER BY id DESC LIMIT 20`,
     tab, session, through,
   );

@@ -1,5 +1,5 @@
 import { BUILT_IN } from "../../src/abilityFormat";
-import { type AttachmentRef, type BotView, type CardView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, fold } from "../../src/clientwire";
+import { type AttachmentRef, type BotMention, type BotView, type CardView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, fold } from "../../src/clientwire";
 import type { ComputerView } from "../../src/computerwire";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../../src/sessionLimits";
 import { TEXT_LIMIT } from "../../src/wire";
@@ -11,6 +11,7 @@ export interface Pending {
   tab: string;
   text: string;
   attachments: AttachmentRef[];
+  mentions?: BotMention[];
   at: number;
   failed: string | null;
 }
@@ -374,7 +375,7 @@ function frame(state: State, f: ServerFrame): State {
 /** Keep the running reply visible while the box considers a queued follow-up. */
 export function liveTurn(state: State, tab: string): Live | null {
   const turns = Object.values(state.live).filter((l) => l.turn.tab === tab);
-  return turns.findLast(l => l.turn.state === "started") ?? turns.findLast(l => l.turn.state !== "queued") ?? turns.at(-1) ?? null;
+  return turns.findLast(l => l.turn.state === "started") ?? turns.findLast(l => l.turn.state !== "queued") ?? turns.find(l => l.turn.team === "waiting") ?? turns.at(-1) ?? null;
 }
 
 /** Whether the bot has begun the turn, so nothing but a broken link keeps it quiet. */
@@ -386,8 +387,13 @@ export function taken({ state }: TurnView): boolean {
 export function unreadBy(state: State, tab: string): ReadonlyMap<string, TurnView> {
   const live = liveTurn(state, tab);
   if (!live || !taken(live.turn) || live.turn.stopping) return new Map();
-  const waits = Object.values(state.live).filter(({ turn }) => turn.tab === tab && turn.id !== live.turn.id && !taken(turn));
-  return new Map(waits.map(({ turn }) => [turn.id, turn]));
+  const waits = new Map<string, TurnView>();
+  for (const { turn } of Object.values(state.live)) {
+    if (turn.tab !== tab || turn.id === live.turn.id || taken(turn)) continue;
+    if (turn.team) break;
+    waits.set(turn.id, turn);
+  }
+  return waits;
 }
 
 /** The question of this conversation that still waits for the owner: a message of theirs answers every open one. */
@@ -461,7 +467,7 @@ function unreadReply(state: State, { id, automation }: TabView): MessageView | u
   if (seen === undefined || !messages || (messages.at(-1)?.id ?? 0) <= seen) return;
   return messages.findLast((m) => {
     if (m.id <= seen || m.role === "owner" || m.role === "note" || !visibleInChat(m)) return false;
-    if (automation && m.turn && /^[re]:/.test(m.turn)) return false;
+    if (m.turn?.startsWith("d:") || (automation && m.turn && /^[re]:/.test(m.turn))) return false;
     if (m.outcome?.kind === "stopped" || (m.outcome?.kind === "done" && !m.text.trim() && !m.attachments.length)) return false;
     return !state.needs.some((need) => need.id === m.id);
   });

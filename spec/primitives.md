@@ -6,6 +6,10 @@
 
 設定增多時，兩個 harness 使用[漸進式 context 和搜尋](./context-search.md)。固定規則與預設記憶常駐。Box 保留完整的 skill 檔案，連線依需求查詢。Gateway 的 API operations 可用 `search_context` 指定 `kind: "operation"` 搜尋。僅供查閱的記憶可用 `recall: "search"` 按需取得。所有 bot 使用相同的內部搜尋規則，不寫入 owner 可編輯的 Role。
 
+## 用 @ 指派工作給其他 bot
+
+在原對話輸入 `@`，依名稱或 Specialty 選取同帳號的 bot。每個 bot 會在獨立 session 收到這則訊息和附件，完成後由原 bot 統整回覆。詳見[在 Bucky 用 @ 指派任務](./bot-delegation.md)。
+
 ## 用 /create-skill 和 /reflect 建立或更新流程
 
 每個帳號的 Shared settings 預設有這兩個 skill，所有 bot 都可用，無須安裝 Coding。使用者從 `/` 選單選取或在訊息開頭明確輸入指令才會啟動。只說「這版可以了」、在句中提到指令、收到外部事件或執行 routine 都不會自動啟動。

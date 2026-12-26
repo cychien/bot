@@ -11,6 +11,7 @@ export const WIRE_VERSION = 1;
 export const UPDATE_CLOSE = 4010;
 
 export const BOT_NAME_LIMIT = 40;
+export const SPECIALTY_LIMIT = 160;
 // A role can hold all three former fields and the two paragraph breaks between them.
 export const BOT_ROLE_LIMIT = 4_000 + 2 * (64_000 + 2);
 export const MEMORY_TITLE_LIMIT = 80;
