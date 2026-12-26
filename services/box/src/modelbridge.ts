@@ -211,7 +211,8 @@ export async function modelBridge(gateway: URL, credential: Credential, watch: (
     if (path === "/mcp" && services) return void toTools(req, res, { url: services.tools, scope: "tools" }, credential, upstream, introductions).catch(() => res.destroy());
     if (path === "/otlp/v1/logs" && services && req.method === "POST") return void handle(services.telemetry, "logs");
     if (path === "/v1/sprites/url-auth" && req.method === "POST") return void handle(new URL(path, gateway), "preview");
-    if (/^\/(?:git\/|github\/api\/repos\/|github\/auto-merge$)/.test(path)) return void handle(new URL(path, gateway), "git");
+    const pathname = path.split("?", 1)[0];
+    if (/^\/(?:git\/|github\/api\/repos\/|github\/auto-merge$)/.test(pathname)) return void handle(new URL(path, gateway), "git");
     if (LEGACY_PATH.test(path)) return void handle(new URL(path, gateway), "legacy");
     return res.writeHead(404).end();
   });
