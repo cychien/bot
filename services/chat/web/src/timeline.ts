@@ -18,19 +18,25 @@ interface Said {
 export function timeline(steps: readonly ProcessStep[], { reply = "", draft = "", files = [] }: Said): Item[] {
   const items: Item[] = [];
   const placed = new Set<string>();
+  const lastMessage = reply ? steps.findLastIndex(step => step.kind === "message") : -1;
   let nth = 0;
   let told = 0;
   const say = (messages: string[], passing: boolean, part = "") => {
+    const last = items.at(-1);
+    if (reply && !passing && last?.kind === "words" && last.passing) {
+      const first = messages[0];
+      if (first === last.text || first?.startsWith(last.text + "\n\n")) items.pop();
+    }
     messages.forEach((text, i) => items.push({ kind: "words", key: `${nth}${part}.${i}`, text, nth, passing }));
   };
-  for (const step of steps) {
+  for (const [index, step] of steps.entries()) {
     if (step.kind === "file") {
       placed.add(step.file.key);
       items.push({ kind: "file", key: step.file.key, file: step.file });
     } else if (step.kind === "message") {
       items.push({ kind: "message", key: `m${step.id}`, id: step.id });
     } else if (step.kind === "text") {
-      if (!step.answer || !passageIn(reply, step.text)) say(messagesIn(step.text), !step.answer);
+      if (index < lastMessage || !step.answer || !passageIn(reply, step.text)) say(messagesIn(step.text), !step.answer);
       nth++;
     } else if (step.kind === "said") {
       say(messagesIn(reply.slice(told, step.from)), false, "-");
