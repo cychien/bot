@@ -63,9 +63,11 @@ describe("adapters", () => {
       assert.match(instructions, /Only say you saved/);
       assert.match(instructions, /Lead with the result.*decisive limitation/);
       assert.match(instructions, /carry forward key findings/);
-      assert.match(instructions, /what would change your pick/);
+      assert.match(instructions, /say why and whether you are showing a shortlist or all options/);
+      assert.match(instructions, /For changing facts, give the source and when you checked/);
       assert.match(instructions, /attempts from confirmed outcomes/);
-      assert.match(instructions, /Respect exact output requests/);
+      assert.match(instructions, /When the owner specifies an exact response, return only that result/);
+      assert.match(instructions, /Keep simple answers short/);
     }
   });
 

@@ -25,7 +25,7 @@ export interface SyncPaths {
   oldRules: string;
 }
 
-const HOME_VERSION = 26;
+const HOME_VERSION = 27;
 const NATIVE_SKILL_LIMIT = 128;
 const NATIVE_DESCRIPTION_LIMIT = 12_000;
 
