@@ -82,6 +82,7 @@ export interface FakeState {
   /** Live bot tokens, token to machine name. */
   tokens: Record<string, string>;
   tickets: Ticket[];
+  lastPendingDecision?: string;
   grants: Grant[];
   /** The programs counted, and what the count is refused with. */
   programs: { machine: string; program: string }[];
@@ -143,6 +144,7 @@ export class FakeLedger extends DurableObject {
 
   decision(id: string, machine: string): Decided | null {
     const found = [...this.state.tickets, ...this.state.grants].find((t) => t.id === id && t.machine === machine);
+    if (found?.status === "pending") this.state.lastPendingDecision = id;
     return found ? { id, status: found.status } : null;
   }
 
