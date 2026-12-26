@@ -958,6 +958,23 @@ describe("bots of their own", () => {
     expect(fresh.frames[0]).toMatchObject({ t: "snapshot", bots: [], messages: [] });
   });
 
+  it("allocates one id when a creation request is replayed while checking past ids", async () => {
+    const phone = await device();
+    const laptop = await device();
+    const pool = env.GATEWAY as unknown as { usePool(options: unknown): Promise<void> };
+    await pool.usePool({ lateHistory: true });
+    const make = { t: "make", clientId: "retry", name: "Garden", job: "" };
+    const pending = Promise.all([phone.send(make), laptop.send(make)]);
+    try {
+      await vi.waitFor(async () => expect((await gateway().poolSeen()).filter((c) => c.op === "history")).toHaveLength(2));
+    } finally {
+      await pool.usePool({});
+      await pending;
+    }
+    expect(await gateway().bots()).toEqual([["make", "garden"]]);
+    for (const client of [phone, laptop]) expect(client.frames.find((f) => f.t === "made")?.bot.id).toBe("garden");
+  });
+
   it("never gives a new bot a deleted bot's id, even after the deletion event expires", async () => {
     const phone = await device();
     await phone.send({ t: "make", clientId: "first", name: "Garden", job: "" });

@@ -254,6 +254,7 @@ export const TRANSCRIPT_TTL_MS = 30 * 24 * 3600_000;
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, sprite TEXT NOT NULL UNIQUE, url TEXT NOT NULL, current TEXT, last_activity_at INTEGER, rang_at INTEGER, rings INTEGER NOT NULL DEFAULT 0,
      told TEXT, created_at INTEGER NOT NULL, repos TEXT NOT NULL DEFAULT '[]', land_due INTEGER)`,
+  `CREATE TABLE IF NOT EXISTS retired_bot_ids (id TEXT PRIMARY KEY)`,
   `CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project TEXT NOT NULL, created_at INTEGER NOT NULL,
      last_turn_at INTEGER NOT NULL, fresh INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, session TEXT NOT NULL, project TEXT NOT NULL, text TEXT NOT NULL,
@@ -2490,19 +2491,47 @@ export class Desk extends DurableObject<Env> {
     if (project) this.event(name, { kind: "bot", bot: this.botView(project, this.socket(project.sprite, closing) !== null) }, Date.now());
   }
 
+  botCreatedAt(): Record<string, number> {
+    const bots = this.sql.exec<{ name: string; created_at: number }>("SELECT name, created_at FROM projects");
+    return Object.fromEntries(bots.toArray().map(({ name, created_at }) => [name, created_at]));
+  }
+
+  private async rememberMeteredBots(): Promise<void> {
+    if (this.setting("metered_bots_imported") !== null) return;
+    const ids = await this.env.GATEWAY.meteredBotIds(this.account());
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("INSERT OR IGNORE INTO retired_bot_ids (id) SELECT value FROM json_each(?) EXCEPT SELECT name FROM projects", JSON.stringify(ids));
+      this.sql.exec("INSERT OR IGNORE INTO settings (key, value) VALUES ('metered_bots_imported', '1')");
+    });
+  }
+
   /** A new bot with its own Sprite: listed at once as making, then set up by the gateway; its box's hello makes it
    * ready. Idempotent on the device's client id, so a resent `make` makes one bot. */
   private async clientMake(ws: WebSocket, clientId: string, name: string, job: string, specialty: string | null, provider: string, harness: HarnessId, avatar: string | null, now: number): Promise<void> {
     const label = name.trim();
     if (!label) return send(ws, { t: "refused", clientId, reason: "A bot needs a name." });
-    const known = this.sql.exec("SELECT * FROM projects WHERE made_by = ?", clientId).toArray()[0];
-    if (known) return send(ws, { t: "made", clientId, bot: this.botView(toProject(known), false) });
+    const alreadyMade = () => {
+      const known = this.sql.exec("SELECT * FROM projects WHERE made_by = ?", clientId).toArray()[0];
+      if (!known) return false;
+      send(ws, { t: "made", clientId, bot: this.botView(toProject(known), false) });
+      return true;
+    };
+    if (alreadyMade()) return;
     const token = (ws.deserializeAttachment() as ClientAttachment).token;
     const full = (await this.outOfStock(provider)) ?? (await this.unconnected(token, harness));
     if (full) return send(ws, { t: "refused", clientId, reason: full });
     const picture = avatar === null ? null : await avatarRecord(avatar);
-    const id = botId(label, (id) => this.sql.exec("SELECT 1 FROM projects WHERE name = ? OR sprite = ?", id, `bot-${id}`).toArray().length > 0);
-    if (id === null) return send(ws, { t: "refused", clientId, reason: "Too many bots have that name; pick another." });
+    try {
+      await this.rememberMeteredBots();
+    } catch {
+      return send(ws, { t: "refused", clientId, reason: "Could not check previous bot names. Try again in a moment." });
+    }
+    if (alreadyMade()) return;
+    const taken = this.sql.exec<{ id: string }>(
+      `SELECT name AS id FROM projects UNION ALL SELECT substr(sprite, 5) FROM projects WHERE sprite GLOB 'bot-*'
+       UNION ALL SELECT id FROM retired_bot_ids`,
+    );
+    const id = botId(label, new Set(taken.toArray().map((row) => row.id)));
     const sprite = this.account() === FOUNDER ? `bot-${id}` : machineName();
     this.sql.exec(
       `INSERT INTO projects (name, sprite, url, created_at, repos, label, job, specialty, state, made_by, provider, harness, position)
@@ -2658,6 +2687,7 @@ export class Desk extends DurableObject<Env> {
     this.discovery.invalidate(bot);
     this.sql.exec("DELETE FROM config_versions WHERE scope = ?", bot);
     for (const table of ["automations", "connections", "bot_storage", "ability_activity", "outbox", "ability_setup", "setup_asks", "asks", "deleted_event_runs", "checks", "worktrees", "file_copies"]) this.sql.exec(`DELETE FROM ${table} WHERE bot = ?`, bot);
+    this.sql.exec("INSERT OR IGNORE INTO retired_bot_ids (id) VALUES (?)", bot);
     this.sql.exec("DELETE FROM projects WHERE name = ?", bot);
     this.event(bot, { kind: "gone", id: bot }, Date.now());
     if (hadInbox) this.inboxChanged(Date.now());

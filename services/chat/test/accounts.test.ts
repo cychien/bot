@@ -21,7 +21,8 @@ async function resetB(): Promise<void> {
   await runInDurableObject(deskOf(env, B), async (_, state) => {
     for (const ws of state.getWebSockets()) ws.close(1000, "reset");
     await state.storage.deleteAlarm();
-    for (const t of ["projects", "sessions", "turns", "chat_messages", "events", "tabs", "config_versions"]) state.storage.sql.exec(`DELETE FROM ${t}`);
+    for (const t of ["projects", "retired_bot_ids", "sessions", "turns", "chat_messages", "events", "tabs", "config_versions"]) state.storage.sql.exec(`DELETE FROM ${t}`);
+    state.storage.sql.exec("DELETE FROM settings WHERE key = 'metered_bots_imported'");
   });
 }
 
@@ -163,6 +164,32 @@ describe("a second account (A10)", () => {
     const { phone, sprite } = await bGarden();
     await phone.send({ t: "delete", bot: "garden" });
     await vi.waitFor(async () => expect(await gateway().bots()).toEqual([["make", "garden"], ["delete", sprite, B, "garden"]]));
+  });
+
+  it("reserves ids metered before the Desk kept deleted ids and reads only its own bot creation times for Billing", async () => {
+    await fake().usePool({ meteredBotIds: { [B]: ["garden"], [FOUNDER]: ["garden-2"] } });
+    const phone = await device(B_PHONE);
+    await phone.send({ t: "make", clientId: "k", name: "Garden", job: "" });
+    expect(phone.frames.find((f) => f.t === "made")?.bot.id).toBe("garden-2");
+    const created = now();
+    await tick(5_000);
+    expect((await call("/v1/client/plan", { session: B_PHONE })).status).toBe(200);
+    expect((await fake().poolSeen()).find((c) => c.op === "plan")).toEqual({ op: "plan", account: B, botCreatedAt: { "garden-2": created } });
+  });
+
+  it("retries a failed history import and can make more than 99 bots whose names share a slug", async () => {
+    const phone = await device(B_PHONE);
+    const make = { t: "make", clientId: "k", name: "負責人", job: "" };
+    await fake().usePool({ historyUnavailable: true });
+    await phone.send(make);
+    expect(phone.frames.at(-1)).toMatchObject({ t: "refused", clientId: "k" });
+    const ids = Array.from({ length: 99 }, (_, i) => i === 0 ? "bot" : `bot-${i + 1}`);
+    await fake().usePool({ meteredBotIds: { [B]: ids } });
+    await phone.send(make);
+    expect(phone.frames.find((f) => f.t === "made")?.bot.id).toBe("bot-100");
+    await fake().usePool({ historyUnavailable: true });
+    await phone.send({ ...make, clientId: "k2" });
+    expect(phone.frames.filter((f) => f.t === "made").map((f) => f.bot.id)).toEqual(["bot-100", "bot-101"]);
   });
 });
 

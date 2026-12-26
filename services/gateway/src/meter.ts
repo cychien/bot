@@ -173,7 +173,8 @@ export interface MeterState {
   recentSeconds: number | null;
   /** The latest checkouts whose add-on time arrived. */
   credited: string[];
-  byBot: { bot: string; seconds: number }[];
+  /** A null bot groups deleted bots, including earlier users of a current id. */
+  byBot: { bot: string | null; seconds: number }[];
 }
 
 /** The account's plan and compute time, as its Billing page shows them. */
@@ -195,7 +196,7 @@ export interface PlanView {
    * account has too little use to say. */
   forecast?: { runsOutAt: number | null };
   running: number | null;
-  byBot: { bot: string; seconds: number }[];
+  byBot: MeterState["byBot"];
   credited: string[];
   offers: Offers;
 }

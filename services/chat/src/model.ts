@@ -48,7 +48,7 @@ export interface Project {
 export type BotState = "making" | "ready" | "failed" | "deleting";
 
 /** A slug of the name the owner gave a bot, which names its Sprite `bot-<id>`: free in `taken`, at most 24 characters. */
-export function botId(name: string, taken: (id: string) => boolean): string | null {
+export function botId(name: string, taken: ReadonlySet<string>): string {
   const stem =
     name
       .toLowerCase()
@@ -57,11 +57,12 @@ export function botId(name: string, taken: (id: string) => boolean): string | nu
       .replace(/^-+/, "")
       .slice(0, 20)
       .replace(/-+$/, "") || "bot";
-  for (let n = 1; n < 100; n++) {
-    const id = n === 1 ? stem : `${stem}-${n}`;
-    if (!taken(id)) return id;
+  if (!taken.has(stem)) return stem;
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`;
+    const id = stem.slice(0, 24 - suffix.length).replace(/-+$/, "") + suffix;
+    if (!taken.has(id)) return id;
   }
-  return null;
 }
 
 /** A Claude Code session. It lives on its project's Sprite for life: its transcript is on that disk, and `--resume`
