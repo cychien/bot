@@ -37,7 +37,7 @@ describe("applyBundle", () => {
     assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
     assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 25, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 26, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(skills, "draft")), false);
@@ -64,6 +64,7 @@ describe("applyBundle", () => {
       assert.ok(!claude.includes("\n## Rules"));
       assert.ok(claude.includes("Write weekly reports."));
       assert.equal(claude.split(MEMORY_RULES).length, 2);
+      assert.equal(claude.split("Assume the owner reads only your final reply").length, 2);
     }
   });
 
@@ -151,10 +152,10 @@ describe("ConfigSync", () => {
     assert.deepEqual(JSON.parse(readFileSync(join(paths.home.manual, ".manual.json"), "utf8")), []);
   });
 
-  test("refreshes connection and memory guidance on a box upgrade even at the same revision", async () => {
+  test("refreshes reply, connection and memory guidance on a box upgrade even at the same revision", async () => {
     const { paths } = machine();
     mkdirSync(join(paths.home.root, "box"), { recursive: true });
-    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 21, rev: 5, skills: [] }));
+    writeFileSync(paths.manifest, JSON.stringify({ homeVersion: 25, rev: 5, skills: [] }));
     writeFileSync(paths.home.agents, "Bucky Connections is the only way to access external services.");
     const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, () => {}, () => {}, (async () => Response.json(bundle(5, []))) as typeof fetch);
     sync.need(5);
