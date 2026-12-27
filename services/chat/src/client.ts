@@ -353,7 +353,10 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return json(await desk().inbox(Number.isSafeInteger(before) && before > 0 ? before : Number.MAX_SAFE_INTEGER, params.get("filter") === "actions"));
   }
   if (path === "/v1/client/machines" && method === "GET") return answered(await env.GATEWAY.clientMachineOptions(token));
-  if (path === "/v1/client/plan" && method === "GET") return answered(await env.GATEWAY.plan(token, await desk().botCreatedAt()));
+  if (path === "/v1/client/plan" && method === "GET") {
+    const { createdAt, filesBytes } = await desk().accountData();
+    return answered(await env.GATEWAY.plan(token, createdAt, filesBytes));
+  }
   if (path === "/v1/client/plan/billing" && method === "POST") {
     const { what } = await body(request);
     return answered(await env.GATEWAY.billingLink(token, `${site.origin}/billing`, what === "manage" ? what : "plus"));

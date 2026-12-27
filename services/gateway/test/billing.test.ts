@@ -11,8 +11,8 @@ import { Ledger, ledger } from "../src/ledger";
 import { machinePool } from "../src/machinepool";
 import { switchBeta } from "../src/billing";
 import { accountPlan } from "../src/directory";
-import type { PlanView } from "../src/meter";
-import type { HoursNotice } from "../src/machine";
+import { GB, type PlanView } from "../src/meter";
+import type { AccountData, HoursNotice, SpaceNotice } from "../src/machine";
 
 const DANA = accountId("aaaaaaaaaaaaaaaa");
 const KEY = "a-test-signing-key-of-32-bytes!!";
@@ -31,7 +31,10 @@ const book = () => ledger(env as unknown as Env, DANA);
 let sent: { url: string; auth: string | null; body: Record<string, unknown> }[];
 let polarDown: boolean;
 let hoursBack: string[];
-let notices: { bot: string; notice: HoursNotice }[];
+let notices: { bot: string; notice: HoursNotice | SpaceNotice }[];
+/** What the Desk says the account has, and how often it was asked; null for one from before it could say. */
+let has: AccountData | null;
+let asked: number;
 let deskDown: boolean;
 let clock: { mockReturnValue(at: number): unknown };
 
@@ -66,8 +69,8 @@ let seq = 0;
 const work = (bot: string, fromMs: number, toMs: number | null, as = ++seq) => book().recordWork({ bot, generation: 1, seq: as, fromMs, toMs });
 const session = () => ledger(env as unknown as Env, DANA).createClientSession("phone", `cs2.${DANA}.`);
 const at = (now: number) => void clock.mockReturnValue(now);
-async function plan(): Promise<PlanView> {
-  const view = await rpc().plan(await session());
+async function plan(bots: string[] = [], filesBytes = 0): Promise<PlanView> {
+  const view = await rpc().plan(await session(), Object.fromEntries(bots.map((bot) => [bot, 1])), filesBytes);
   if ("error" in view) throw new Error(view.error);
   return view;
 }
@@ -86,8 +89,10 @@ beforeEach(async () => {
   polarDown = deskDown = false;
   hoursBack = [];
   notices = [];
+  has = { bots: [], filesBytes: 0 };
+  asked = 0;
   await runInDurableObject(book(), async (instance, state) => {
-    for (const table of ["awake", "work", "permits", "periods", "spans", "costs", "extra_uses", "notices", "settings"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ["awake", "work", "permits", "periods", "spans", "costs", "extra_uses", "space_uses", "notices", "settings"]) state.storage.sql.exec(`DELETE FROM ${table}`);
     await state.storage.deleteAlarm();
     Object.assign((instance as unknown as { env: object }).env, POLAR, {
       NOTICES: {
@@ -99,6 +104,12 @@ beforeEach(async () => {
           if (deskDown) throw new Error("Desk unavailable");
           notices.push({ bot, notice });
         },
+        accountData: async () => {
+          asked += 1;
+          if (!has) throw new TypeError("The RPC receiver does not implement the method \"accountData\".");
+          return has;
+        },
+        spaceNotice: async (_account: string, bot: string, notice: SpaceNotice) => void notices.push({ bot, notice }),
       },
     });
   });
@@ -513,7 +524,81 @@ describe("extra hours", () => {
     await allow(20);
     await book().watch(DANA, [], [{ bot: "garden", since: BOUGHT }], Date.now());
     await alarm();
-    expect(notices.map(({ notice }) => notice.kind)).toEqual(["extra"]);
+    expect(notices).toMatchObject([{ notice: { kind: "extra" } }]);
+  });
+});
+
+describe("space past the plan's", () => {
+  /** What the bots' disks took in an hour that just settled. */
+  const settled = async (hour: number, disks: Record<string, number>) => {
+    at(BOUGHT + (hour + 1) * H + 7 * M);
+    await book().recordCosts(BOUGHT + hour * H, Object.entries(disks).map(([bot, gb]) =>
+      ({ bot, upSince: null, minutes: [{ at: BOUGHT + hour * H, cpu: 0, memory: 0, disk: 0, storedBytes: gb * GB }] })));
+    await runDurableObjectAlarm(book());
+  };
+  const FROM = BOUGHT + H + 7 * M + 3 * DAY;
+
+  beforeEach(async () => {
+    await subscription("active", BOUGHT);
+    await book().permit(DANA, "garden", BOUGHT);
+    await runInDurableObject(book(), (_, state) => state.storage.sql.exec("DELETE FROM permits"));
+    has = { bots: ["garden", "notes"], filesBytes: 5 * GB };
+  });
+
+  it("is told once a period, and uses compute time by the hour from three days later", async () => {
+    const disks = { garden: 18, notes: 10 };
+    await settled(0, disks);
+    expect(notices).toEqual([{ bot: "garden", notice: { bytes: 33 * GB, includedBytes: 25 * GB, countsFrom: FROM, gbDaySeconds: 20 } }]);
+    expect(await plan(["garden", "notes"], 5 * GB)).toMatchObject({ usedSeconds: 0, space: { bytes: 33 * GB, includedBytes: 25 * GB, countsFrom: FROM, seconds: 0 } });
+    for (const hour of [1, 71, 73]) await settled(hour, disks);
+    expect((await plan()).space!.seconds).toBe(0);
+    for (let hour = 74; hour < 98; hour++) await settled(hour, disks);
+    await settled(97, disks);
+    const view = await plan(["garden", "notes"], 5 * GB);
+    expect(view).toMatchObject({ usedSeconds: 8 * 20, byBot: [], space: { countsFrom: FROM, seconds: 8 * 20 } });
+    expect(notices).toHaveLength(1);
+  });
+
+  it("goes by what the account has now: a bot it deleted stops counting at once, and the next time starts anew", async () => {
+    await settled(0, { garden: 18, notes: 10 });
+    await settled(74, { garden: 18, notes: 10 });
+    expect((await plan(["garden"], 5 * GB)).space).toMatchObject({ bytes: 23 * GB, countsFrom: null, seconds: 7 });
+    has = { bots: ["garden"], filesBytes: 5 * GB };
+    await settled(75, { garden: 18, notes: 10 });
+    expect((await plan(["garden"])).space).toMatchObject({ bytes: 18 * GB, countsFrom: null, seconds: 7 });
+    await settled(76, { garden: 30 });
+    expect((await plan(["garden"], 5 * GB)).space).toMatchObject({ bytes: 35 * GB, countsFrom: BOUGHT + 77 * H + 7 * M + 3 * DAY, seconds: 7 });
+  });
+
+  it("asks the Desk once a day while there is room, and nothing where the plan sets no limit", async () => {
+    for (let hour = 0; hour < 25; hour++) await settled(hour, { garden: 4, notes: 1 });
+    expect(asked).toBe(2);
+    expect((await plan(["garden", "notes"], 5 * GB)).space).toEqual({ bytes: 10 * GB, includedBytes: 25 * GB, countsFrom: null, seconds: 0 });
+    await subscription("canceled", Date.now());
+    has = { bots: ["garden"], filesBytes: 90 * GB };
+    for (const hour of [50, 51]) await settled(hour, { garden: 40 });
+    expect((await plan(["garden"], 90 * GB)).space).toBeNull();
+    expect([asked, notices]).toEqual([2, []]);
+  });
+
+  it("counts nothing until the Desk can say what the account has, nor starts by an hour read late", async () => {
+    has = null;
+    for (const hour of [0, 80]) await settled(hour, { garden: 40 });
+    has = { bots: ["garden"], filesBytes: 0 };
+    at(BOUGHT + 200 * H);
+    await book().recordCosts(BOUGHT + 100 * H, [{ bot: "garden", upSince: null, minutes: [{ at: BOUGHT + 100 * H, cpu: 0, memory: 0, disk: 0, storedBytes: 40 * GB }] }]);
+    await runDurableObjectAlarm(book());
+    expect(notices).toEqual([]);
+    expect((await plan()).space!.seconds).toBe(0);
+  });
+
+  it("is charged like any use once the plan's hours are used up", async () => {
+    await rpc().setExtraHours(await session(), 20);
+    has = { bots: ["notes"], filesBytes: 2185 * GB };
+    await settled(0, { notes: 0 });
+    await work("garden", BOUGHT, BOUGHT + 80 * H);
+    for (const hour of [79, 80]) await settled(hour, { notes: 0 });
+    expect(sent.filter(({ url }) => url.endsWith("/v1/events/ingest")).map(({ body }) => (body.events as { metadata: { hours: number } }[])[0]!.metadata.hours)).toEqual([0.5, 0.5]);
   });
 });
 
@@ -527,7 +612,7 @@ describe("the beta", () => {
     await beta(true);
     expect(await plan()).toEqual({
       plan: "plus", name: "Plus", periodEnd: RESET, endsAt: null, paymentDue: false, beta: true, usedSeconds: 0, includedSeconds: 80 * 3600, extra: null,
-      running: 10, bots: 15, byBot: [], offers: { plus: false, manage: false },
+      running: 10, bots: 15, byBot: [], space: { bytes: 0, includedBytes: 25 * GB, countsFrom: null, seconds: 0 }, offers: { plus: false, manage: false },
     });
     expect(await share()).toBe(10);
     for (const what of ["plus", "manage"] as const) expect(await rpc().billingLink(await session(), "https://app.example.com/", what)).toHaveProperty("error");
@@ -597,7 +682,7 @@ describe("the Billing page", () => {
     const token = await session();
     expect(await plan()).toEqual({
       plan: "free", name: "Free", periodEnd: RESET, endsAt: null, paymentDue: false, beta: false, usedSeconds: 0, includedSeconds: 15 * 3600, extra: null,
-      running: 3, bots: null, byBot: [], offers: { plus: true, manage: false },
+      running: 3, bots: null, byBot: [], space: null, offers: { plus: true, manage: false },
     });
     expect(await rpc().billingLink(token, PAGE)).toEqual({ url: "https://polar.test/checkout/ch_1" });
     expect(sent).toEqual([{

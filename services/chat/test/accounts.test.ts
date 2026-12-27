@@ -174,7 +174,7 @@ describe("a second account (A10)", () => {
     const created = now();
     await tick(5_000);
     expect((await call("/v1/client/plan", { session: B_PHONE })).status).toBe(200);
-    expect((await fake().poolSeen()).find((c) => c.op === "plan")).toEqual({ op: "plan", account: B, botCreatedAt: { "garden-2": created } });
+    expect((await fake().poolSeen()).find((c) => c.op === "plan")).toEqual({ op: "plan", account: B, botCreatedAt: { "garden-2": created }, filesBytes: 0 });
   });
 
   it("retries a failed history import and can make more than 99 bots whose names share a slug", async () => {

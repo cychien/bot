@@ -1,5 +1,5 @@
 import { createMessageSearch } from "./messageSearch";
-import { SHARED_ATTACHMENTS } from "./attachments";
+import { HAS_ATTACHMENTS, SHARED_ATTACHMENTS } from "./attachments";
 import { NEEDS_OWNER } from "./clientwire";
 import { SESSION_INDEXES } from "./sessions";
 
@@ -51,10 +51,7 @@ const SCHEMA = [
      upload TEXT, parts TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL, at INTEGER NOT NULL, due INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS owner_uploads_due ON owner_uploads (due)`,
   `CREATE TABLE IF NOT EXISTS upload_requests (hour INTEGER PRIMARY KEY, writes INTEGER NOT NULL)`,
-  `CREATE TABLE IF NOT EXISTS file_time (
-     turn TEXT PRIMARY KEY, bot TEXT NOT NULL, started INTEGER NOT NULL, deadline INTEGER NOT NULL,
-     token TEXT NOT NULL UNIQUE, files TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0)`,
-  `CREATE INDEX IF NOT EXISTS file_time_due ON file_time (deadline) WHERE closed = 0`,
+  `CREATE TABLE IF NOT EXISTS file_grants (turn TEXT PRIMARY KEY, bot TEXT NOT NULL, token TEXT NOT NULL UNIQUE, files TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS large_files (key TEXT PRIMARY KEY, size INTEGER NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS worktrees (bot TEXT NOT NULL, id TEXT NOT NULL, report TEXT NOT NULL, removing INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (bot, id))`,
@@ -144,6 +141,7 @@ const COLUMNS = [
 ] as const;
 
 const INDEXES = [
+  "CREATE INDEX IF NOT EXISTS chat_files ON chat_messages(at) WHERE " + HAS_ATTACHMENTS,
   "CREATE INDEX IF NOT EXISTS chat_task_files ON chat_messages(bot) WHERE " + SHARED_ATTACHMENTS,
   "CREATE UNIQUE INDEX IF NOT EXISTS chat_task_tab ON chat_messages(json_extract(task, '$.tab')) WHERE task IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS chat_task_parent ON chat_messages(turn) WHERE task IS NOT NULL",

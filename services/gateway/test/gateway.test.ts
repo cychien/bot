@@ -1416,6 +1416,7 @@ describe("the owner's pages", () => {
       { bot: "fern", upSince: null, minutes: minute(last, 0, 0, 0.03) },
     ]);
     await ledger(env, dana).recordCosts(last + H, [{ bot: "fern", upSince: null, minutes: minute(last + H, 0, 0, 0.004) }]);
+    await runInDurableObject(ledger(env, dana), (_, state) => state.storage.sql.exec("INSERT INTO space_uses (hour_ms, ms) VALUES (?, ?)", last + H, 0.2 * H));
     await runInDurableObject(machinePool(env), (_, state) => {
       for (const hour of [last, last + H]) state.storage.sql.exec("INSERT INTO cost_hours (provider, cell, hour_ms, unowned_usd) VALUES ('sprites', 'org', ?, 0.05)", hour);
     });
@@ -1432,6 +1433,8 @@ describe("the owner's pages", () => {
 
     const december = await costs("?month=2026-12");
     expect(december).toContain("From 2026-12-01 00:00 UTC to 2026-12-01 01:00 UTC.");
+    expect(december).toContain("dana&amp;co@example.com, 1 bot\n");
+    expect(december).toContain("fern 0.0 0.0 &lt;$0.01 $0.00 $0.00 &lt;$0.01 &lt;$0.01 Space past the plan’s 0.0 0.2 $0.00 ");
     expect(december).toContain('<a href="/admin/costs?month=2026-11">November 2026</a>');
     expect(december).not.toContain("month=2027-01");
   });

@@ -399,15 +399,18 @@ function costsTable(what: "Account" | "Bot", costs: BotCost[]): string {
 export function costsPage({ month, earlier, later, recorded, unownedUsd, accounts }: CostReport): Response {
   const title = `Machine costs in ${monthName(month.start)}`;
   const months = [...(earlier ? [month.start - 1] : []), ...(later ? [month.end] : [])];
-  const groups = accounts.map(({ name, bots }) => ({ total: together(name, bots), bots: bots.toSorted(dearestFirst) })).sort((a, b) => dearestFirst(a.total, b.total));
+  const groups = accounts.map(({ name, bots, spaceMs }) => {
+    const rows = [...bots.toSorted(dearestFirst), ...(spaceMs > 0 ? [{ ...together("Space past the plan’s", []), costMs: spaceMs }] : [])];
+    return { total: together(name, rows), bots: bots.length, rows };
+  }).sort((a, b) => dearestFirst(a.total, b.total));
   const totals = groups.map(({ total }) => total);
   const body = recorded
     ? `<p class="muted">From ${when(recorded.start)} to ${when(recorded.end)}.</p>
        <p class="price">${cents(costUsd(together("", totals)) + unownedUsd)}</p>
        <p>Of that, ${cents(unownedUsd)} was for machines that belong to no bot.</p>
        <h2>Accounts</h2>${costsTable("Account", totals)}
-       <p class="muted">Accounts are charged compute hours: what their bots’ machines cost while they are on, ${usd(HOUR_USD)} to the hour, and what programs in the cloud count. Not counted is the cost of a machine that sleeps, and of time that Bucky pays for.</p>
-       ${groups.map(({ total, bots }) => `<details><summary>${e(total.bot)}, ${counted(bots.length, "bot")}</summary>${costsTable("Bot", bots)}</details>`).join("")}`
+       <p class="muted">Accounts are charged compute hours: what their bots’ machines cost while they are on, ${usd(HOUR_USD)} to the hour, what programs in the cloud count, and space past their plan’s. Not counted is the cost of a machine that sleeps, and of time that Bucky pays for.</p>
+       ${groups.map(({ total, bots, rows }) => `<details><summary>${e(total.bot)}, ${counted(bots, "bot")}</summary>${costsTable("Bot", rows)}</details>`).join("")}`
     : `<p class="muted">Nothing is recorded for this month. An hour’s cost is recorded three hours after it ends.</p>`;
   const others = months.map((at) => `<a href="/admin/costs?month=${new Date(at).toISOString().slice(0, 7)}">${monthName(at)}</a>`).join("");
   return page(title, `<p><a href="/admin">Bot gateway</a></p><h1>${title}</h1>${body}${others && `<p class="actions">${others}</p>`}`);

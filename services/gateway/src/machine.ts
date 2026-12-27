@@ -266,6 +266,15 @@ export interface HoursNotice {
   resetsAt: number;
 }
 
+/** What an account hears once a period while it stores more than its plan includes. */
+export interface SpaceNotice {
+  bytes: number;
+  includedBytes: number;
+  /** From when on each GB more uses `gbDaySeconds` of compute time a day. */
+  countsFrom: number;
+  gbDaySeconds: number;
+}
+
 /** Why a bot's pages were closed: visitors used up what one share of a page allows, or no compute time is left. */
 export type PagesClosed = "visits" | "hours";
 
@@ -290,4 +299,13 @@ export interface MachineSink {
   hoursNotice(account: AccountId, bot: BotId, notice: HoursNotice): Promise<void>;
   /** The bot's work takes `pace` compute hours for each hour right now, far more than everyday work. */
   usesFast(account: AccountId, bot: BotId, pace: number): Promise<void>;
+  /** The bots the account has, and how many bytes the files in its chats take. */
+  accountData(account: AccountId): Promise<AccountData>;
+  /** Said where `bot` works, whose disk takes the most. */
+  spaceNotice(account: AccountId, bot: BotId, notice: SpaceNotice): Promise<void>;
+}
+
+export interface AccountData {
+  bots: string[];
+  filesBytes: number;
 }

@@ -292,6 +292,8 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   /** The providers a new bot of the account can go to, and which are out of stock. */
   machineOptions(account: AccountId): Promise<MachineOption[]>;
   meteredBotIds(account: AccountId): Promise<string[]>;
+  /** Whether the account's owner can send bots files over 25 MB. */
+  largeFiles(account: AccountId): Promise<boolean>;
   /** The placed machine's first start: its slot, its bot token, and its box. */
   makeMachine(account: AccountId, bot: BotId, machine: MachineRef, spec: MachineSpec, session: string | null): Promise<MadeMachine>;
   deleteBot(sprite: string, account: AccountId, bot: BotId, session: string): Promise<BotAnswer>;
@@ -307,8 +309,8 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   removeModelLogin(token: string, id: string): Promise<{ ok: true } | ClientRefusal>;
   /** `machineOptions` for a device whose live session `token` is, for the Create form. */
   clientMachineOptions(token: string): Promise<MachineOption[] | ClientRefusal>;
-  /** The account's plan and compute hours, for its Billing page. */
-  plan(token: string, botCreatedAt?: Record<string, number>): Promise<PlanView | ClientRefusal>;
+  /** The account's plan, compute hours and space, for its Billing page. `filesBytes`: what the files in its chats take. */
+  plan(token: string, botCreatedAt?: Record<string, number>, filesBytes?: number): Promise<PlanView | ClientRefusal>;
   /** Polar's checkout for Plus, coming back to `returnUrl`, or its portal, where the account manages what it bought. */
   billingLink(token: string, returnUrl: string, what?: PolarPage): Promise<{ url: string } | ClientRefusal>;
   /** Lets hours past the plan's cost up to `usd` a month, in whole US dollars; 0 has bots stop at the plan's. */

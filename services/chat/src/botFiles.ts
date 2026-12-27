@@ -1,7 +1,9 @@
+import { HAS_ATTACHMENTS } from "./attachments";
 import { SMALL_FILE_MAX_BYTES, type AttachmentRef } from "./wire";
 
 /** What an account keeps of files over the size that fits one upload. The oldest go first beyond it. */
 export const LARGE_FILES_KEPT_BYTES = 20 * 1024 ** 3;
+/** R2 deletes every file after this long, by the bucket's own rule. */
 const KEPT_MS = 30 * 24 * 60 * 60_000;
 
 /** What the Desk knows of the bots' files that R2 holds: which copy still is the file on a sleeping machine, so a link to
@@ -36,6 +38,17 @@ export class BotFiles {
     if (!row) return null;
     const ref = JSON.parse(row.ref) as AttachmentRef;
     return (await this.bucket?.head(ref.key).catch(() => null)) ? ref : null;
+  }
+
+  /** What the files that the chats still have take, each counted once. */
+  storedBytes(now: number): number {
+    return this.sql.exec<{ bytes: number }>(
+      `SELECT COALESCE(SUM(file_size), 0) AS bytes FROM (
+         SELECT json_extract(file.value, '$.key') AS file_key, json_extract(file.value, '$.size') AS file_size
+         FROM chat_messages m, json_each(m.attachments) file WHERE ${HAS_ATTACHMENTS} GROUP BY file_key HAVING MIN(m.at) > ?)
+       WHERE file_size <= ? OR file_key IN (SELECT key FROM large_files UNION ALL SELECT key FROM owner_uploads WHERE state = 'stored')`,
+      now - KEPT_MS, SMALL_FILE_MAX_BYTES,
+    ).one().bytes;
   }
 
   async keep({ key, size }: AttachmentRef, now: number): Promise<void> {

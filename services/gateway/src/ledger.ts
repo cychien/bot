@@ -6,10 +6,10 @@ import { type AccountPlan, accountPlan } from "./directory";
 import {
   ALONE_MS, type Alone, type BotCost, type BotUse, DAY_MS, EXTRA_HOUR_USD, EXTRA_STEP_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, MOST_USED, type MachineCosts, type Meter, type MeterState, PLANS,
   PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer, type PlanTerms, type ProgramPermit, type Refusal, type Watched, type WorkInterval, extraMostUsd, extraMsOf, extraUsdOf, extraUsedMs, fastPace, fits,
-  hourOf, leftMs, msOf, paidOf, periodAt, refusal, windowMs,
+  SPACE_GB_DAY_MS, SPACE_GRACE_MS, hourOf, leftMs, msOf, paidOf, periodAt, refusal, spaceMs, windowMs,
 } from "./meter";
 import { chargeExtra, offersTo } from "./polar";
-import type { HoursNotice } from "./machine";
+import type { AccountData, HoursNotice } from "./machine";
 
 const TICKET_TTL_MS = 24 * 3600_000;
 const RESERVATION_TTL_MS = 15 * 60_000;
@@ -39,6 +39,9 @@ type Clock = {
 /** The part of that time whose cost is known, and the cost in US dollars. */
 type Known = { bot: string; clockMs: number; cpu: number; memory: number; disk: number };
 type BotUsage = { usedMs: number; runningMs: number; onMs: number; cloudMs: number; cpu: number; memory: number; disk: number };
+
+/** Stands among the bots for what the account stores past its plan's space. No bot has this id. */
+const SPACE = "";
 
 type OpenPeriod = Pick<Period, keyof Period> & { extraMs: number };
 const OPEN_PERIOD = 'p.plan, p.start_ms AS start, p.end_ms AS "end", p.included_ms AS includedMs, p.extra_ms AS extraMs';
@@ -216,6 +219,7 @@ export class Ledger extends DurableObject<Env> {
         cpu_usd REAL NOT NULL, memory_usd REAL NOT NULL, disk_usd REAL NOT NULL,
         paid_cpu_usd REAL NOT NULL, paid_memory_usd REAL NOT NULL, paid_disk_usd REAL NOT NULL, stored_bytes REAL NOT NULL,
         PRIMARY KEY (hour_ms, bot)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS space_uses (hour_ms INTEGER PRIMARY KEY, ms INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
@@ -808,7 +812,8 @@ export class Ledger extends DurableObject<Env> {
   }
 
   /** What each bot used between two moments: what its machine cost in the time that counts toward the account, and for
-   * the time whose cost nobody knows yet, that time at the bot's pace. A null bot groups those not in `botCreatedAt`. */
+   * the time whose cost nobody knows yet, that time at the bot's pace. A null bot groups those not in `botCreatedAt`, and
+   * SPACE is what the account stored past its plan in the hours that began between them. */
   private usedBetween(from: number, to: number, now: number, botCreatedAt?: Record<string, number>): Map<string | null, BotUsage> {
     const known = this.known(from, to, now);
     const bots = new Map<string | null, BotUsage>();
@@ -822,7 +827,13 @@ export class Ledger extends DurableObject<Env> {
       if (gone < 1) add(bots, bot, used, 1 - gone);
       if (gone > 0) add(bots, null, used, gone);
     }
+    const usedMs = this.spaceMs(from, to);
+    if (usedMs > 0) add(bots, SPACE, { usedMs, runningMs: 0, onMs: 0, cloudMs: 0, cpu: 0, memory: 0, disk: 0 }, 1);
     return bots;
+  }
+
+  private spaceMs(from: number, to: number): number {
+    return this.sql.exec<{ ms: number }>("SELECT COALESCE(SUM(ms), 0) AS ms FROM space_uses WHERE hour_ms >= ? AND hour_ms < ?", from, to).one().ms;
   }
 
   /** What each bot used in a period, which counts in more than one span when another plan ran in between. */
@@ -851,7 +862,19 @@ export class Ledger extends DurableObject<Env> {
     };
   }
 
-  async meterState(account: AccountId, now: number, botCreatedAt?: Record<string, number>): Promise<MeterState> {
+  /** The disks of `bots` at some moment, the largest first, each as last known within the day before. */
+  private disks(bots: readonly string[], at: number): { bot: string; bytes: number }[] {
+    return this.sql.exec<{ bot: string; bytes: number; hour: number }>(
+      `SELECT bot, stored_bytes AS bytes, MAX(hour_ms) AS hour FROM costs
+       WHERE hour_ms > ?1 - ${DAY_MS} AND hour_ms <= ?1 AND bot IN (SELECT value FROM json_each(?2)) GROUP BY bot ORDER BY bytes DESC`, at, JSON.stringify(bots),
+    ).toArray();
+  }
+
+  private storedBytes({ bots, filesBytes }: AccountData, at: number): number {
+    return this.disks(bots, at).reduce((sum, { bytes }) => sum + bytes, filesBytes);
+  }
+
+  async meterState(account: AccountId, now: number, botCreatedAt?: Record<string, number>, filesBytes = 0): Promise<MeterState> {
     const terms = await accountPlan(this.env, account);
     const meter = this.meter(terms, now, botCreatedAt);
     const { period, extraMs, usedMs, runningMs, promisedMs } = meter;
@@ -861,13 +884,18 @@ export class Ledger extends DurableObject<Env> {
     const recentFrom = now - FORECAST_DAYS * 24 * HOUR_MS;
     const goesBack = this.sql.exec("SELECT 1 FROM usage_intervals WHERE to_ms <= ? LIMIT 1", recentFrom).toArray().length > 0;
     const recent = goesBack ? this.usedBetween(recentFrom, now, now) : null;
+    const { spaceBytes } = PLANS[period.plan];
+    const bytes = this.storedBytes({ bots: Object.keys(botCreatedAt ?? {}), filesBytes }, now);
     return {
       plan: period.plan, periodStart: period.start, periodEnd: period.end,
       includedSeconds: period.includedMs === null ? null : seconds(period.includedMs),
       extraSeconds: seconds(extraMs), extraLimitUsd: this.extraLimitUsd(terms, now),
       usedSeconds, runningSeconds, heldSeconds: runningSeconds + Math.ceil(promisedMs / 1000),
       recentSeconds: recent && seconds(total(recent, "usedMs") + total(recent, "runningMs")),
-      byBot: [...meter.bots].map(([bot, used]) => botUse(bot, used)).sort((a, b) => b.seconds - a.seconds || (a.bot ?? "").localeCompare(b.bot ?? "")),
+      byBot: [...meter.bots].filter(([bot]) => bot !== SPACE).map(([bot, used]) => botUse(bot, used)).sort((a, b) => b.seconds - a.seconds || (a.bot ?? "").localeCompare(b.bot ?? "")),
+      space: spaceBytes === null ? null : {
+        bytes, includedBytes: spaceBytes, countsFrom: bytes > spaceBytes ? this.spaceCountsFrom(now) : null, seconds: seconds(meter.bots.get(SPACE)?.usedMs ?? 0),
+      },
     };
   }
 
@@ -1017,17 +1045,29 @@ export class Ledger extends DurableObject<Env> {
   }
 
   private async tellUse(account: AccountId, now: number): Promise<void> {
-    const due = this.sql.exec<{ kind: HoursNotice["kind"]; bot: string } & OpenPeriod>(
+    const due = this.sql.exec<{ kind: HoursNotice["kind"] | "space"; bot: string } & OpenPeriod>(
       `SELECT n.kind, n.bot, ${OPEN_PERIOD} FROM notices n JOIN periods p ON p.plan = n.plan AND p.start_ms = n.period_start WHERE n.due_ms <= ?`, now,
     ).toArray();
-    for (const { kind, bot, plan, start, end, includedMs, extraMs } of due) {
-      const extra = extraMs > 0 ? { hourUsd: EXTRA_HOUR_USD, limitUsd: extraUsdOf(extraMs) } : null;
-      const told = await Promise.resolve(this.env.NOTICES?.hoursNotice?.(account, bot as BotId, { kind, includedHours: includedMs! / HOUR_MS, extra, resetsAt: end })).then(() => true, (error: unknown) => {
+    for (const { kind, bot, ...period } of due) {
+      const told = await (kind === "space" ? this.tellSpace(account, bot as BotId, period, now) : this.tellHours(account, bot as BotId, kind, period)).then(() => true, (error: unknown) => {
         console.log(JSON.stringify({ event: "ledger.notice_failed", account, kind, message: String(error) }));
         return false;
       });
-      this.sql.exec("UPDATE notices SET due_ms = ? WHERE plan = ? AND period_start = ? AND kind = ?", told ? null : now + TELL_AGAIN_MS, plan, start, kind);
+      this.sql.exec("UPDATE notices SET due_ms = ? WHERE plan = ? AND period_start = ? AND kind = ?", told ? null : now + TELL_AGAIN_MS, period.plan, period.start, kind);
     }
+  }
+
+  private async tellHours(account: AccountId, bot: BotId, kind: HoursNotice["kind"], { end, includedMs, extraMs }: OpenPeriod): Promise<void> {
+    const extra = extraMs > 0 ? { hourUsd: EXTRA_HOUR_USD, limitUsd: extraUsdOf(extraMs) } : null;
+    await this.env.NOTICES?.hoursNotice?.(account, bot, { kind, includedHours: includedMs! / HOUR_MS, extra, resetsAt: end });
+  }
+
+  private async tellSpace(account: AccountId, bot: BotId, { plan }: OpenPeriod, now: number): Promise<void> {
+    const includedBytes = PLANS[plan].spaceBytes;
+    const data = this.lastData();
+    if (includedBytes === null || !data) return;
+    const bytes = this.storedBytes(data, now);
+    if (bytes > includedBytes) await this.env.NOTICES?.spaceNotice?.(account, bot, { bytes, includedBytes, countsFrom: this.spaceCountsFrom(now), gbDaySeconds: SPACE_GB_DAY_MS / 1000 });
   }
 
   /** Counts a run of a bot's program in the cloud, or says why no time is left for it, just as a wake would, but never
@@ -1056,7 +1096,56 @@ export class Ledger extends DurableObject<Env> {
   /** Takes what the account's machines cost in the hour from `hour`, which no longer changes. */
   async recordCosts(hour: number, machines: readonly MachineCosts[]): Promise<void> {
     this.keepCosts(hour, machines, true);
-    await this.chargeUpTo(hour, Date.now());
+    const now = Date.now();
+    await this.countSpace(hour, now);
+    await this.chargeUpTo(hour, now);
+  }
+
+  /** When what the account stores past its plan starts to use compute time, if it goes on from `now`. */
+  private spaceCountsFrom(now: number): number {
+    return Number(this.setting("space_over_since") ?? now) + SPACE_GRACE_MS;
+  }
+
+  /** What the Desk last said the account has. */
+  private lastData(): (AccountData & { at: number }) | null {
+    const last = this.setting("account_data");
+    return last === null ? null : JSON.parse(last);
+  }
+
+  /** Counts what the account stored in an hour that settled. Its owner hears once a period that it is more than the plan
+   * includes, and once it was for three days, the rest uses compute time. */
+  private async countSpace(hour: number, now: number): Promise<void> {
+    const account = this.setting("account");
+    if (account === null) return;
+    const { plan, start } = this.periodNow(await accountPlan(this.env, accountId(account)), now);
+    const { spaceBytes } = PLANS[plan];
+    const data = spaceBytes === null ? null : await this.accountData(accountId(account), spaceBytes, hour, now);
+    const past = data ? this.storedBytes(data, hour) - spaceBytes! : 0;
+    if (!data || past <= 0) {
+      this.sql.exec("DELETE FROM settings WHERE key = 'space_over_since'");
+      return;
+    }
+    if (this.setting("space_over_since") === null) {
+      if (now - hour > DAY_MS) return;
+      this.set("space_over_since", now);
+    }
+    const largest = this.disks(data.bots, hour)[0];
+    if (largest) this.sql.exec("INSERT OR IGNORE INTO notices (plan, period_start, kind, bot, due_ms) VALUES (?, ?, 'space', ?, ?)", plan, start, largest.bot, now);
+    if (hour >= this.spaceCountsFrom(now)) this.sql.exec("INSERT OR REPLACE INTO space_uses (hour_ms, ms) VALUES (?, ?)", hour, Math.round(spaceMs(past)));
+  }
+
+  /** What the account has. Its Desk is asked once a day, and again before anything past `spaceBytes` counts. */
+  private async accountData(account: AccountId, spaceBytes: number, hour: number, now: number): Promise<AccountData | null> {
+    const last = this.lastData();
+    if (last && now - last.at < DAY_MS && this.storedBytes(last, hour) <= spaceBytes) return last;
+    try {
+      const data = await this.env.NOTICES?.accountData?.(account);
+      if (data) this.set("account_data", JSON.stringify({ ...data, at: now }));
+      return data ?? last;
+    } catch (error) {
+      console.log(JSON.stringify({ event: "ledger.data_unknown", account, message: String(error) }));
+      return last;
+    }
   }
 
   /** Puts down what is to be charged of the time used until the end of an hour that settled. Hours settle in order, so
@@ -1115,8 +1204,9 @@ export class Ledger extends DurableObject<Env> {
     }
   }
 
-  /** What each bot's machine cost between two whole hours that settled. */
-  async costs(from: number, to: number): Promise<BotCost[]> {
+  /** What each bot's machine cost between two whole hours that settled, and the compute time that space past the plan's
+   * used in them. */
+  async costs(from: number, to: number): Promise<{ bots: BotCost[]; spaceMs: number }> {
     const bots = new Map<string, BotCost>();
     const of = (bot: string) => {
       const found = bots.get(bot) ?? { bot, cpu: 0, memory: 0, disk: 0, paid: 0, clockMs: 0, costMs: 0 };
@@ -1131,7 +1221,7 @@ export class Ledger extends DurableObject<Env> {
       const cost = of(bot);
       Object.assign(cost, usd, { costMs: cost.costMs + msOf(usd.paid) });
     }
-    return [...bots.values()];
+    return { bots: [...bots.values()], spaceMs: this.spaceMs(from, to) };
   }
 
   /** Awake seconds per bot within [fromMs, toMs), each stretch clipped to it. */

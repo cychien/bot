@@ -36,9 +36,7 @@ export async function openReplyFile(
   const ref = answer.attachment;
   if (!ref) return answer;
   const grant = answer.fileGrant;
-  if (grant && (!grant.token || !signal || signal.aborted || grant.deadline <= Date.now())) {
-    return { ok: false, text: "Large file processing is no longer active." };
-  }
+  if (grant && (!signal || signal.aborted)) return { ok: false, text: "This turn has ended." };
   try {
     const download = () => downloadAttachment(config, ref, fetcher, grant?.token, signal);
     const cached = downloads && ref.size > SMALL_FILE_MAX_BYTES;

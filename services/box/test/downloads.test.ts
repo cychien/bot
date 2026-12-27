@@ -66,7 +66,7 @@ test("a large owner file requires a live turn, shares its download only inside t
   assert.ok(existsSync(JSON.parse(c.text).path));
 });
 
-test("a file deadline aborts an in-progress fetch", async t => {
+test("the end of its turn aborts an in-progress fetch", async t => {
   const { config, downloads, file } = fixture(t);
   const fileGrant = { token: crypto.randomUUID(), deadline: Date.now() + 60_000 };
   const controller = new AbortController();

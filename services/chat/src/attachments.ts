@@ -1,6 +1,7 @@
 import { FOUNDER } from "../../gateway/src/identity";
 
-export const SHARED_ATTACHMENTS = "(task IS NOT NULL OR (turn GLOB 'd:*' AND role = 'owner')) AND attachments IS NOT NULL AND attachments != '[]'";
+export const HAS_ATTACHMENTS = "attachments IS NOT NULL AND attachments != '[]'";
+export const SHARED_ATTACHMENTS = `(task IS NOT NULL OR (turn GLOB 'd:*' AND role = 'owner')) AND ${HAS_ATTACHMENTS}`;
 
 /** Where an account's bot keeps the files attached to it. The founder's stay under `att/<bot>/`, the one shape boxes
  * already running accept. */

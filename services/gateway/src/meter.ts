@@ -19,6 +19,11 @@ export interface PlanLimits {
   running: number | null;
   /** How many bots it may have; null sets no number. */
   bots: number | null;
+  /** How much the disks of its bots and the files in its chats may take, in bytes, before the rest uses compute time;
+   * null sets no limit. */
+  spaceBytes: number | null;
+  /** Whether its owner can send bots files over 25 MB. */
+  largeFiles: boolean;
 }
 
 export const MINUTE_MS = 60_000;
@@ -26,13 +31,14 @@ export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
 /** What an hour of compute time stands for: this much of what a bot's machine costs, in US dollars. */
 export const HOUR_USD = 0.12;
+export const GB = 1024 ** 3;
 
 /** A period keeps the time it opened with, so a new number here reaches an account at its next period, and in the beta
  * at once. */
 export const PLANS: Readonly<Record<PlanId, PlanLimits>> = {
-  free: { plan: "free", name: "Free", includedSeconds: 15 * 3600, running: 3, bots: null },
-  plus: { plan: "plus", name: "Plus", includedSeconds: 80 * 3600, running: 10, bots: 15 },
-  founder: { plan: "founder", name: "Founder", includedSeconds: null, running: null, bots: null },
+  free: { plan: "free", name: "Free", includedSeconds: 15 * 3600, running: 3, bots: null, spaceBytes: null, largeFiles: false },
+  plus: { plan: "plus", name: "Plus", includedSeconds: 80 * 3600, running: 10, bots: 15, spaceBytes: 25 * GB, largeFiles: true },
+  founder: { plan: "founder", name: "Founder", includedSeconds: null, running: null, bots: null, spaceBytes: null, largeFiles: true },
 };
 
 /** What a program that runs in the cloud counts each time, unless the bot's computer is on, which counts already. */
@@ -53,6 +59,13 @@ export const extraUsdOf = (ms: number) => Math.round((ms / HOUR_MS) * EXTRA_HOUR
 export const EXTRA_STEP_MS = HOUR_MS / 10_000;
 /** The account hears once that this part of its time is used. */
 export const MOST_USED = 0.8;
+
+/** What each GB past the plan's space counts as a day, which is what keeping it costs, and how long after there was one
+ * that starts. */
+export const SPACE_GB_DAY_MS = 20_000;
+export const SPACE_GRACE_MS = 3 * DAY_MS;
+/** The compute time that keeping so many bytes past the plan's space for an hour stands for. */
+export const spaceMs = (bytes: number) => ((bytes / GB) * SPACE_GB_DAY_MS) / 24;
 
 /** The most compute time one permit holds, and how long before its end the pool renews it. */
 export const PERMIT_WINDOW_MS = 15 * 60_000;
@@ -261,6 +274,18 @@ export interface MeterState {
   recentSeconds: number | null;
   /** A null bot groups deleted bots, including earlier users of a current id. */
   byBot: BotUse[];
+  /** Null where the plan sets no limit. */
+  space: SpaceUse | null;
+}
+
+/** How much an account's bots' disks and the files in its chats take, beside what its plan includes. */
+export interface SpaceUse {
+  bytes: number;
+  includedBytes: number;
+  /** From when on what is more uses compute time; null while nothing is. */
+  countsFrom: number | null;
+  /** How much of the period's compute time it used. */
+  seconds: number;
 }
 
 /** What a bot used in a period, `cloudSeconds` of it by its programs in the cloud. `onSeconds`: how long its computer
@@ -295,6 +320,7 @@ export interface PlanView {
   running: number | null;
   bots: number | null;
   byBot: MeterState["byBot"];
+  space: SpaceUse | null;
   offers: Offers;
 }
 
@@ -333,7 +359,7 @@ export function planView(state: MeterState, account: { endsAt: number | null; pa
   const view: PlanView = {
     plan: state.plan, name: PLANS[state.plan].name, periodEnd: state.periodEnd, endsAt: state.plan === "plus" ? account.endsAt : null, paymentDue: account.paymentDue, beta: account.beta,
     usedSeconds, includedSeconds: state.includedSeconds, extra: extraHours(state, usedSeconds, account.extraMostUsd),
-    running: PLANS[state.plan].running, bots: PLANS[state.plan].bots, byBot: state.byBot, offers,
+    running: PLANS[state.plan].running, bots: PLANS[state.plan].bots, byBot: state.byBot, space: state.space, offers,
   };
   if (state.includedSeconds === null || state.recentSeconds === null) return view;
   const left = Math.max(0, state.includedSeconds - usedSeconds);

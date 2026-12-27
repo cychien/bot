@@ -55,7 +55,8 @@ interface Hot {
   settings?: { digest: string; update: string; turn?: TurnId };
   timing?: BoxTiming & { receivedAt: number };
   inflight: TurnId | null;
-  fileLimit?: { controller: AbortController; timer: NodeJS.Timeout; deadline: number };
+  /** Ends what the turn in flight downloads. */
+  files?: AbortController;
   /** Since when its model has not answered the turn in flight, and why, once that is worth telling. */
   silentSince: number | null;
   stall: Stall | null;
@@ -277,33 +278,17 @@ export class Supervisor implements ModelWatch {
     if (hot.inflight !== null && hot.ending === null) this.cut(hot);
   }
 
-  protectFile(turn: TurnId, deadline: number): AbortSignal | undefined {
-    const hot = [...this.hot.values()].find(h => h.inflight === turn);
-    if (!hot || hot.ending || !Number.isSafeInteger(deadline)) return;
-    const remaining = deadline - this.now();
-    if (remaining <= 0) {
-      this.stopFile(turn);
-      return;
-    }
-    if (hot.fileLimit && hot.fileLimit.deadline <= deadline) return hot.fileLimit.controller.signal;
-    const controller = hot.fileLimit?.controller ?? new AbortController();
-    clearTimeout(hot.fileLimit?.timer);
-    hot.fileLimit = { controller, deadline, timer: setTimeout(() => this.stopFile(turn), remaining) };
-    return controller.signal;
-  }
-
-  stopFile(turn: TurnId): void {
-    const hot = [...this.hot.values()].find(h => h.inflight === turn);
+  /** Aborts once the turn ends or is stopped; undefined when it does not run. */
+  whileRuns(turn: TurnId): AbortSignal | undefined {
+    const hot = [...this.hot.values()].find((h) => h.inflight === turn);
     if (!hot || hot.ending) return;
-    hot.released = true;
-    this.cut(hot);
+    hot.files ??= new AbortController();
+    return hot.files.signal;
   }
 
   private closeFiles(hot: Hot): void {
-    if (!hot.fileLimit) return;
-    clearTimeout(hot.fileLimit.timer);
-    hot.fileLimit.controller.abort();
-    delete hot.fileLimit;
+    hot.files?.abort();
+    delete hot.files;
   }
 
   /** The in-flight turn finishes `stopped`, and a new process takes the session up again at once, so what the owner writes
