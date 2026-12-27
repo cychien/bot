@@ -303,7 +303,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "unattended", "handoff_through", "steer_target", "send_now", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping", "report_to", "tell", "team"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "unattended", "handoff_through", "steer_target", "send_now", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping", "report_to", "tell", "team", "others_at"]);
       expect(sql.exec("SELECT id, session, state, silent_completion, alert FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent", silent_completion: 0, alert: null }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
@@ -2329,7 +2329,7 @@ describe("a conversation across harnesses", () => {
     return result.json<{ ok: boolean; text: string; attachment?: { key: string } }>();
   }
 
-  it("hands over file-only messages and questions, with immutable file IDs scoped to the active conversation", async () => {
+  it("hands over file-only messages and questions, with immutable file IDs that the bot's other chats can open too", async () => {
     const box = await both();
     const refs = [1, 2].map(size => ({ key: `att/brew-site/${crypto.randomUUID()}/same.bin`, name: "same.bin", mime: "application/octet-stream", size }));
     await phone.send({ t: "send", bot: "brew-site", clientId: "files", text: "", attachments: refs });
@@ -2363,7 +2363,7 @@ describe("a conversation across harnesses", () => {
     await phone.send({ t: "send", bot: "brew-site", tab, clientId: "other", text: "separate" });
     await box.durable({ t: "accepted", turn: "c:other" });
     expect(JSON.parse((await history("c:other")).text).messages).toHaveLength(1);
-    expect((await history("c:other", { file: files[0] })).ok).toBe(false);
+    expect((await history("c:other", { file: files[0] })).attachment).toEqual(refs[0]);
   });
 
   it("repairs a legacy handoff once on acceptance, without replaying instructions or losing its cursor", async () => {

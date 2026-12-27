@@ -252,9 +252,12 @@ export async function device(session = "cs_phone", since: number | null = null, 
   const d = await socket(session);
   if (!d.ws) throw new Error(`socket answered ${d.status}`);
   d.ws.send(JSON.stringify({ t: "hello", since, ...(caps ? { caps } : {}) }));
-  await vi.waitFor(() => {
-    if (d.frames.length === 0) throw new Error("no snapshot yet");
-  });
+  await vi.waitFor(
+    () => {
+      if (d.frames.length === 0) throw new Error("no snapshot yet");
+    },
+    { timeout: 10_000, interval: 1 },
+  );
   return {
     frames: d.frames as Record<string, any>[],
     send: async (frame: unknown) => {

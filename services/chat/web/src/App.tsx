@@ -12,6 +12,7 @@ import { putBack, suggest } from "./drafts";
 import { useFreshPage } from "./useFreshPage";
 import type { Make } from "./NewBot";
 import { landFace, liftFace } from "./newBotFlight";
+import { OpenChat } from "./links";
 import { layBeneath, leaveFor, onReturn, pagesBeneath, slide, visit } from "./pages";
 import { part } from "./part";
 import { PANEL_CLOSE_MS, Shell } from "./Shell";
@@ -196,6 +197,13 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     };
     if (swapped) show();
     else slide("in", show);
+  }
+
+  function openChat(href: string): boolean {
+    const chat = placeAt(new URL(href));
+    if (!chat?.tab) return false;
+    open(chat.bot, false, chat.tab, false, chat.message);
+    return true;
   }
 
   /** Back to the page beneath, or to `parent` where there is none. */
@@ -584,43 +592,45 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             <Library sync={state.library} onSync={(sync) => dispatch({ kind: "frame", frame: { t: "library", sync } })} onBack={() => goBack("/")} />
           </Suspense>
         ) : page ? null : bot && chat ? (
-          <Suspense fallback={loading}>
-            {tab ? (
-              <Chat
-                key={bot.id}
-                {...chat}
-                tab={tab}
-                bots={state.bots}
-                needs={state.needs}
-                onOpenTask={(bot, tab) => open(bot, false, tab)}
-                running={runningCount(state, bot.id)}
-                commands={state.commands[bot.id] ?? []}
-                infoSeq={state.infoSeq[bot.id]}
-                catalogs={state.catalogs[bot.id] ?? {}}
-                {...conversationOf(state, tab.id)}
-                pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
-                live={liveTurn(state, tab.id)}
-                unread={unreadBy(state, tab.id)}
-                onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
-                targetMessage={place?.message}
-                onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
-                onView={(view) => showView(bot.id, tab.id, view)}
-                notifications={notifications}
-                notice={notice?.tab === tab.id ? notice.text : null}
-                onNotice={() => setNotice(null)}
-                onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, here: true, composing: true })}
-                onSend={sendHere}
-                onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.mentions, p.clientId)}
-                onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}
-                onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
-                onStop={stopHere}
-                onSendNow={() => linkRef.current?.send({ t: "send-now", bot: bot.id, tab: tab.id })}
-                onOlder={() => older(bot.id, tab.id)}
-              />
-            ) : wanted && link !== "offline" ? loading : (
-              <Chat key={bot.id} {...chat} tab={null} />
-            )}
-          </Suspense>
+          <OpenChat value={openChat}>
+            <Suspense fallback={loading}>
+              {tab ? (
+                <Chat
+                  key={bot.id}
+                  {...chat}
+                  tab={tab}
+                  bots={state.bots}
+                  needs={state.needs}
+                  onOpenTask={(bot, tab) => open(bot, false, tab)}
+                  running={runningCount(state, bot.id)}
+                  commands={state.commands[bot.id] ?? []}
+                  infoSeq={state.infoSeq[bot.id]}
+                  catalogs={state.catalogs[bot.id] ?? {}}
+                  {...conversationOf(state, tab.id)}
+                  pending={state.pending.filter((p) => (p.tab ?? mainTabOf(p.bot)) === tab.id)}
+                  live={liveTurn(state, tab.id)}
+                  unread={unreadBy(state, tab.id)}
+                  onRename={(title) => tabFrame({ t: "tab", op: "rename", bot: bot.id, tab: tab.id, title })}
+                  targetMessage={place?.message}
+                  onModel={(model, effort, harness) => pickModel(bot, tab, model, effort, harness)}
+                  onView={(view) => showView(bot.id, tab.id, view)}
+                  notifications={notifications}
+                  notice={notice?.tab === tab.id ? notice.text : null}
+                  onNotice={() => setNotice(null)}
+                  onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, here: true, composing: true })}
+                  onSend={sendHere}
+                  onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.mentions, p.clientId)}
+                  onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}
+                  onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
+                  onStop={stopHere}
+                  onSendNow={() => linkRef.current?.send({ t: "send-now", bot: bot.id, tab: tab.id })}
+                  onOlder={() => older(bot.id, tab.id)}
+                />
+              ) : wanted && link !== "offline" ? loading : (
+                <Chat key={bot.id} {...chat} tab={null} />
+              )}
+            </Suspense>
+          </OpenChat>
         ) : !narrow && loaded && state.seq !== null && state.bots.length === 0 ? (
           <NoBots onMake={startMaking} />
         ) : (
@@ -701,10 +711,12 @@ function pageInPath(): SettingsPath | "/library" | "/inbox" | null {
   return path === "/settings" || path === "/billing" || path === "/inbox" ? path : null;
 }
 
-function placeInPath(): Place | null {
-  const m = /^\/bots\/([^/]+)(?:\/tabs\/([^/]+))?(\/info|\/screen)?$/.exec(location.pathname);
+const placeInPath = () => placeAt(location);
+
+function placeAt({ pathname, search }: { pathname: string; search: string }): Place | null {
+  const m = /^\/bots\/([^/]+)(?:\/tabs\/([^/]+))?(\/info|\/screen)?$/.exec(pathname);
   if (!m) return null;
-  const message = m[2] ? Number(new URLSearchParams(location.search).get("message")) : 0;
+  const message = m[2] ? Number(new URLSearchParams(search).get("message")) : 0;
   return { bot: decodeURIComponent(m[1]!), tab: m[2] ? decodeURIComponent(m[2]) : null, info: m[3] === "/info", screen: m[3] === "/screen",
     message: Number.isSafeInteger(message) && message > 0 ? message : undefined };
 }

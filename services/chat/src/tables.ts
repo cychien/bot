@@ -136,6 +136,7 @@ const COLUMNS = [
   ["automations", "check_told_at", "INTEGER"],
   ["turns", "tell", "TEXT"],
   ["turns", "team", "TEXT"],
+  ["turns", "others_at", "INTEGER"],
   ["tabs", "seen", "INTEGER"],
   ["push_subs", "session", "TEXT"],
 ] as const;

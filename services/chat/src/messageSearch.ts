@@ -1,5 +1,6 @@
 import { cardLine } from "./catalog";
 import { storedCard } from "./clientwire";
+import { cut } from "./wire";
 
 // Full-text search over what was said, in any language. SQLite's own tokenizers see a run of Chinese, Japanese or Korean
 // as one word, so each such run is indexed as its overlapping pairs of characters, and a query is cut the same way.
@@ -45,6 +46,11 @@ export function createMessageSearch(sql: SqlStorage): void {
   sql.exec("INSERT OR IGNORE INTO message_terms_at VALUES (1, 0)");
 }
 
+export function searchable({ text, card }: { text: string; card: string | null }): string {
+  const view = card === null ? null : storedCard(JSON.parse(card));
+  return view && !("note" in view) ? cardLine(view) : text;
+}
+
 /** Index one batch of the messages written since the last search; false once none is left. */
 function indexBatch(sql: SqlStorage): boolean {
   const { through } = sql.exec<{ through: number }>("SELECT through FROM message_terms_at").one();
@@ -53,8 +59,7 @@ function indexBatch(sql: SqlStorage): boolean {
   ).toArray();
   for (const row of rows) {
     if (row.role !== "owner" && row.role !== "bot" && row.role !== "card") continue;
-    const card = row.card === null ? null : storedCard(JSON.parse(row.card));
-    const terms = searchTerms(card && !("note" in card) ? cardLine(card) : row.text);
+    const terms = searchTerms(searchable(row));
     if (terms) sql.exec("INSERT INTO message_terms (rowid, scope, terms) VALUES (?, ?, ?)", row.id, scopeTerm(row.bot), terms);
   }
   if (rows.length) sql.exec("UPDATE message_terms_at SET through = ?", rows.at(-1)!.id);
@@ -78,6 +83,51 @@ export function searchMessages(sql: SqlStorage, bot: string, query: string): Map
     `scope:${scopeTerm(bot)} AND terms:(${match})`, MATCHES, bot,
   );
   return new Map([...rows].map(({ tab, id }) => [tab, id]));
+}
+
+function parts(query: string): string[] {
+  const found = runs(query).flatMap((run) => {
+    const pieces = IS_CJK.test(run) ? pairs(run) : [run];
+    return pieces.length > 1 ? pieces.slice(0, -1) : pieces;
+  });
+  return [...new Set(found)].slice(0, 24);
+}
+
+/** A message with a smaller share of a query's words has them by chance. */
+const RELATED = 1 / 3;
+const CANDIDATE_TABS = 40;
+
+/** For what `searchMessages` misses: a model puts words together that no one message holds. */
+export function relatedMessages(sql: SqlStorage, bot: string, query: string): Map<string, number> {
+  const wanted = parts(query);
+  if (!wanted.length) return new Map();
+  const rows = sql.exec<{ tab: string; id: number; text: string; card: string | null }>(
+    `SELECT m.tab AS tab, m.id AS id, substr(m.text, 1, ?) AS text, m.card AS card, MIN(hit.score) AS score
+     FROM (SELECT rowid AS id, bm25(message_terms, 0, 1) AS score FROM message_terms WHERE message_terms MATCH ? ORDER BY score LIMIT ?) hit
+     JOIN chat_messages m ON m.id = hit.id JOIN tabs t ON t.id = m.tab
+     WHERE m.bot = ? AND t.listed = 1 GROUP BY m.tab ORDER BY score LIMIT ?`,
+    INDEXED_CHARS, `scope:${scopeTerm(bot)} AND terms:(${wanted.map((part) => `"${part}"*`).join(" OR ")})`, MATCHES, bot, CANDIDATE_TABS,
+  ).toArray();
+  const found = rows.map((row) => ({ ...row, words: searchable(row).normalize("NFKC").toLowerCase() }));
+  // A model names one thing in several ways, so words that no message has do not count.
+  const known = wanted.filter((part) => found.some(({ words }) => words.includes(part)));
+  return new Map(found.filter(({ words }) => known.filter((part) => words.includes(part)).length >= known.length * RELATED).map(({ tab, id }) => [tab, id]));
+}
+
+export function bestPassage(text: string, query: string, length: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (line.length <= length) return line;
+  const lower = line.toLowerCase();
+  const places = lower.length === line.length
+    ? parts(query).flatMap((part) => [...lower.matchAll(new RegExp(part, "gu"))].slice(0, 12).map(({ index }) => ({ part, index })))
+    : [];
+  const holds = (from: number) => new Set(places.filter(({ index }) => index >= from && index < from + length - 40).map(({ part }) => part)).size;
+  const best = places.reduce((found, { index }) => {
+    const held = holds(index);
+    return held > found.held || (held === found.held && index < found.index) ? { held, index } : found;
+  }, { held: 0, index: 0 }).index;
+  const from = best > 30 ? best - 20 : 0;
+  return (from ? "…" : "") + cut(line.slice(from).replace(/^[\uDC00-\uDFFF]/, ""), length);
 }
 
 /** Forget the messages `where` names, before they are deleted. */

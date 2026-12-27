@@ -127,6 +127,10 @@ export function connectionUrl(origin: string | undefined, bot: string, id?: stri
   return (origin ? new URL(origin).origin : "") + path + query;
 }
 
+export function chatUrl(origin: string | undefined, bot: string, tab: string): string {
+  return `${origin ? new URL(origin).origin : ""}/bots/${encodeURIComponent(bot)}/tabs/${encodeURIComponent(tab)}`;
+}
+
 export function requestedText(id: string, url: string): string {
   const next = builtIn(id) ? "" : "Say where in the service to get the credential, and never ask for it in chat. ";
   return `The owner sees a card in this chat to connect ${JSON.stringify(id)}. ${next}If they read you elsewhere, such as in Slack, give them ${url}. Then end your turn. You carry on by yourself once they connect it, so do not ask them to tell you.`;

@@ -70,7 +70,7 @@ export function activeLabel(tool: Tool): string {
     case "WebSearch": return "Searching the web";
     case "bucky.list_settings": return "Checking settings";
     case "bucky.change_setting": return "Updating settings";
-    case "bucky.read_conversation": return "Reviewing this chat";
+    case "bucky.read_conversation": return "Reading earlier messages";
     case "bucky.search_context": return "Looking up saved information";
     case "chat.open_worktree": return "Opening a worktree";
     case "WebFetch": return `Reading ${tool.summary || "a page"}`;
@@ -96,8 +96,8 @@ export function doing(steps: readonly ProcessStep[]): string | null {
     case "Agent": return "Working on several things at once";
     case "chat.open_screen": return "Using its computer";
     case "chat.attach_file": return "Preparing a file";
-    case "bucky.search_context":
-    case "bucky.read_conversation": return "Looking back at this chat";
+    case "bucky.search_context": return "Looking things up";
+    case "bucky.read_conversation": return "Looking back at earlier messages";
     case "bucky.change_setting": return "Updating its settings";
     default: return "Working";
   }
@@ -159,7 +159,7 @@ function say(key: string, n: number): string {
     case "bucky.change_setting":
       return "Requested a settings change";
     case "bucky.read_conversation":
-      return "Reviewed this chat";
+      return "Read earlier messages";
     case "bucky.search_context":
       return "Looked up saved information";
     case "chat.notify_user":

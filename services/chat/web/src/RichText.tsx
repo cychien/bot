@@ -8,7 +8,7 @@ import { bareLinks } from "./bareLinks";
 import { settled } from "./bubbles";
 import { OpenPreview } from "./FilePreview";
 import { workspaceName } from "./preview";
-import { workspaceFileUrl, workspacePath } from "./links";
+import { OpenChat, plainClick, workspaceFileUrl, workspacePath } from "./links";
 import { Mention, MentionBots, TurnMentions } from "./Mention";
 import { replyMentions } from "./mentions";
 import { BotFiles } from "./MessageText";
@@ -41,15 +41,19 @@ function lineBreaks() {
 function Link({ href = "", children, node: _, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
   const bot = useContext(BotFiles);
   const open = useContext(OpenPreview);
+  const openChat = useContext(OpenChat);
   const path = workspacePath(href);
   if (path !== null && bot === null) return <>{children}</>;
-  if (href.startsWith("#") || href.startsWith(`${location.origin}/`)) return <a {...props} href={href}>{children}</a>;
+  if (href.startsWith("#")) return <a {...props} href={href}>{children}</a>;
+  if (href.startsWith(`${location.origin}/`)) {
+    return <a {...props} href={href} onClick={event => { if (plainClick(event) && openChat(href)) event.preventDefault(); }}>{children}</a>;
+  }
   if (path === null || bot === null) return <a {...props} href={href} target="_blank" rel="noreferrer">{children}</a>;
   const url = workspaceFileUrl(bot, path);
   const name = workspaceName(path);
   return (
     <a {...props} href={url} title={path} target="_blank" rel="noreferrer" onClick={event => {
-      if (!open || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+      if (!open || !plainClick(event)) return;
       event.preventDefault();
       open({ name, url }, event.currentTarget);
     }}>{children}</a>
