@@ -12,6 +12,7 @@ import { machinePool } from "../src/machinepool";
 import { switchBeta } from "../src/billing";
 import { accountPlan } from "../src/directory";
 import type { PlanView } from "../src/meter";
+import type { HoursNotice } from "../src/machine";
 
 const DANA = accountId("aaaaaaaaaaaaaaaa");
 const KEY = "a-test-signing-key-of-32-bytes!!";
@@ -30,6 +31,7 @@ const book = () => ledger(env as unknown as Env, DANA);
 let sent: { url: string; auth: string | null; body: Record<string, unknown> }[];
 let polarDown: boolean;
 let hoursBack: string[];
+let notices: { bot: string; notice: HoursNotice }[];
 let deskDown: boolean;
 let clock: { mockReturnValue(at: number): unknown };
 
@@ -83,14 +85,19 @@ beforeEach(async () => {
   sent = [];
   polarDown = deskDown = false;
   hoursBack = [];
+  notices = [];
   await runInDurableObject(book(), async (instance, state) => {
-    for (const table of ["awake", "work", "permits", "periods", "spans", "costs", "settings"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ["awake", "work", "permits", "periods", "spans", "costs", "extra_uses", "notices", "settings"]) state.storage.sql.exec(`DELETE FROM ${table}`);
     await state.storage.deleteAlarm();
     Object.assign((instance as unknown as { env: object }).env, POLAR, {
       NOTICES: {
         hoursBack: async (account: string) => {
           if (deskDown) throw new Error("Desk unavailable");
           hoursBack.push(account);
+        },
+        hoursNotice: async (_account: string, bot: string, notice: HoursNotice) => {
+          if (deskDown) throw new Error("Desk unavailable");
+          notices.push({ bot, notice });
         },
       },
     });
@@ -102,6 +109,7 @@ beforeEach(async () => {
     sent.push({ url, auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) });
     if (polarDown) return new Response("unavailable", { status: 503 });
     if (url.endsWith("/v1/checkouts/")) return Response.json({ url: "https://polar.test/checkout/ch_1" }, { status: 201 });
+    if (url.endsWith("/v1/events/ingest")) return Response.json({ inserted: 1, duplicates: 0 });
     if (url.endsWith("/v1/customer-sessions/")) return Response.json({ customer_portal_url: "https://polar.test/portal/cs_1" }, { status: 201 });
     return new Response("unmocked", { status: 404 });
   });
@@ -315,6 +323,7 @@ describe("going on after a pause", () => {
     expect(hoursBack).toEqual([]);
     expect(await alarmAt()).toBe(BOUGHT + M);
     deskDown = false;
+    at(BOUGHT + M);
     await runDurableObjectAlarm(book());
     expect(hoursBack).toEqual([DANA]);
     expect(await alarmAt()).toBeNull();
@@ -338,9 +347,173 @@ describe("going on after a pause", () => {
     expect(hoursBack).toEqual([DANA]);
   });
 
+  it("tells the Desk of a bot refused by the code of before, whose alarm the ledger now sets", async () => {
+    await refuse();
+    await runInDurableObject(book(), (_, state) => void state.storage.sql.exec("DELETE FROM settings WHERE key = 'resume_at'"));
+    await book().recordCosts(BOUGHT - DAY, []);
+    await runDurableObjectAlarm(book());
+    expect([hoursBack, await alarmAt()]).toEqual([[], RESET]);
+    at(RESET);
+    await runDurableObjectAlarm(book());
+    expect(hoursBack).toEqual([DANA]);
+  });
+
   it("says nothing to a Desk that was never refused", async () => {
     await subscription("active", BOUGHT);
     expect(await alarmAt()).toBeNull();
+  });
+});
+
+describe("extra hours", () => {
+  const allow = async (usd: number) => rpc().setExtraHours(await session(), usd);
+  const permit = () => book().permit(DANA, "garden", Date.now());
+  /** The garden's bot worked from the day Plus was bought until now, `hours` later. */
+  const worked = async (hours: number, from = 0) => {
+    at(BOUGHT + hours * H);
+    await work("garden", BOUGHT + from * H, BOUGHT + hours * H);
+  };
+  const settled = (hour: number) => book().recordCosts(BOUGHT + hour * H, []);
+  const charged = () => sent.filter(({ url }) => url.endsWith("/v1/events/ingest")).map(({ body }) => body.events);
+  const event = (seq: number, hours: number) => ({ name: "extra_compute", external_customer_id: DANA, external_id: `${DANA}:${BOUGHT}:${seq}`, metadata: { hours } });
+  const alarm = () => runDurableObjectAlarm(book());
+
+  beforeEach(async () => {
+    await subscription("active", BOUGHT);
+    await permit();
+  });
+
+  it("let bots go on past the plan's up to the limit, and stop them there", async () => {
+    await worked(80);
+    expect(await permit()).toMatchObject({ ok: false, message: "This month’s 80 compute hours on Plus are used up. Turn on extra hours in Billing to go on now." });
+    expect((await plan()).extra).toEqual({ limitUsd: 0, mostUsd: 20, usd: 0, seconds: 0 });
+    expect(await allow(10)).toEqual({ ok: true });
+    await alarm();
+    expect(hoursBack).toEqual([DANA]);
+    expect(await permit()).toMatchObject({ ok: true });
+    await worked(85, 80);
+    expect(await plan()).toMatchObject({ usedSeconds: 85 * 3600, includedSeconds: 80 * 3600, extra: { limitUsd: 10, mostUsd: 20, usd: 1, seconds: 50 * 3600 } });
+    await worked(130, 85);
+    expect(await permit()).toMatchObject({ ok: false, message: "This month’s 80 compute hours on Plus and $10 of extra hours are used up. Raise your limit in Billing to go on now." });
+    await allow(20);
+    expect(await permit()).toMatchObject({ ok: true });
+  });
+
+  it("take whole amounts of up to $20 a month, and $100 once Plus was renewed", async () => {
+    for (const usd of [21, 2.5, -1, Number.NaN]) expect(await allow(usd), String(usd)).toEqual({ error: "Pick a whole amount of up to $20 a month." });
+    await subscription("active", RENEWS, { started_at: iso(BOUGHT), current_period_start: iso(RENEWS), current_period_end: iso(RENEWS + 31 * DAY) });
+    at(RENEWS);
+    expect((await plan()).extra).toMatchObject({ mostUsd: 100 });
+    expect(await allow(100)).toEqual({ ok: true });
+    expect(await allow(101)).toEqual({ error: "Pick a whole amount of up to $100 a month." });
+  });
+
+  it("are for whoever pays for Plus, and wait while a payment is due", async () => {
+    await allow(20);
+    await subscription("past_due", BOUGHT + 1);
+    expect(await allow(5)).toEqual({ error: "Extra hours come with a paid Plus." });
+    expect((await plan()).extra).toBeNull();
+    await subscription("active", BOUGHT + 2);
+    expect((await plan()).extra).toMatchObject({ limitUsd: 20, seconds: 100 * 3600 });
+    await subscription("canceled", BOUGHT + 3);
+    await switchBeta(env as unknown as Env, true);
+    expect(await plan()).toMatchObject({ plan: "plus", extra: null });
+    expect(await allow(5)).toEqual({ error: "Extra hours come with a paid Plus." });
+  });
+
+  it("stay charged as far as they were used when their owner turns them off", async () => {
+    await allow(10);
+    await worked(85);
+    expect(await allow(0)).toEqual({ ok: true });
+    expect((await plan()).extra).toEqual({ limitUsd: 0, mostUsd: 20, usd: 1, seconds: 5 * 3600 });
+    expect(await permit()).toMatchObject({ ok: false, message: "This month’s 80 compute hours on Plus and $1 of extra hours are used up. Raise your limit in Billing to go on now." });
+    at(RENEWS);
+    expect((await plan()).extra).toMatchObject({ limitUsd: 0, usd: 0, seconds: 0 });
+  });
+
+  it("are charged once their cost is final, each once, and never past the limit", async () => {
+    await allow(1);
+    await worked(100);
+    for (const hour of [78, 79]) await settled(hour);
+    await alarm();
+    expect(charged()).toEqual([]);
+    for (const hour of [80, 81, 81]) await settled(hour);
+    await alarm();
+    expect(charged()).toEqual([[event(0, 1), event(1, 1)]]);
+    for (const hour of [82, 83, 84, 85, 86]) await settled(hour);
+    await alarm();
+    expect(charged().slice(1)).toEqual([[event(2, 1), event(3, 1), event(4, 1)]]);
+  });
+
+  it("are charged by what the machine cost, to a ten-thousandth of an hour", async () => {
+    await allow(20);
+    await work("earlier", BOUGHT, BOUGHT + 80 * H);
+    await worked(81, 80);
+    const minutes = Array.from({ length: 60 }, (_, i) => ({ at: BOUGHT + 80 * H + i * M, cpu: 0.001, memory: 0.0021, disk: 0.0000113, storedBytes: 0 }));
+    await book().recordCosts(BOUGHT + 80 * H, [{ bot: "garden", upSince: BOUGHT, minutes }]);
+    await alarm();
+    expect(charged()).toEqual([[event(0, 1.5556)]]);
+  });
+
+  it("are charged again under the same name until Polar took them", async () => {
+    await allow(20);
+    await worked(81);
+    await settled(80);
+    polarDown = true;
+    await alarm();
+    polarDown = false;
+    at(BOUGHT + 81 * H + 10 * M - 1);
+    await alarm();
+    expect(charged()).toHaveLength(1);
+    at(BOUGHT + 81 * H + 10 * M);
+    await alarm();
+    await alarm();
+    expect(charged()).toEqual([[event(0, 1)], [event(0, 1)]]);
+  });
+
+  it("of a period's last hours are charged to it after it ended", async () => {
+    await allow(20);
+    const last = (RENEWS - BOUGHT) / H;
+    await worked(last, last - 82);
+    at(RENEWS + 4 * H);
+    await plan();
+    await settled(last - 1);
+    await settled(last);
+    await alarm();
+    expect(charged()).toEqual([[event(0, 2)]]);
+  });
+
+  it("are announced: once most of the plan's hours are used, and once the first is charged", async () => {
+    const look = () => book().watch(DANA, [], [{ bot: "notes", since: BOUGHT }, { bot: "garden", since: BOUGHT }], Date.now());
+    const told = { includedHours: 80, resetsAt: RENEWS };
+    await worked(63);
+    await look();
+    await worked(65, 63);
+    deskDown = true;
+    await look();
+    await alarm();
+    deskDown = false;
+    at(Date.now() + M);
+    await alarm();
+    await look();
+    await alarm();
+    expect(notices).toEqual([{ bot: "garden", notice: { kind: "most", ...told, extra: null } }]);
+    await allow(20);
+    await worked(81, 65);
+    await look();
+    await look();
+    await alarm();
+    expect(notices.slice(1)).toEqual([{ bot: "garden", notice: { kind: "extra", ...told, extra: { hourUsd: 0.2, limitUsd: 20 } } }]);
+  });
+
+  it("are announced once alone when the plan's hours were used up between two looks, and never where bots stop", async () => {
+    await worked(81);
+    await book().watch(DANA, [], [{ bot: "garden", since: BOUGHT }], Date.now());
+    await alarm();
+    expect(notices).toEqual([]);
+    await allow(20);
+    await book().watch(DANA, [], [{ bot: "garden", since: BOUGHT }], Date.now());
+    await alarm();
+    expect(notices.map(({ notice }) => notice.kind)).toEqual(["extra"]);
   });
 });
 
@@ -353,7 +526,7 @@ describe("the beta", () => {
     expect(env.TEST_MIGRATIONS.flatMap((m) => m.queries).join()).toContain("VALUES ('beta', 'on')");
     await beta(true);
     expect(await plan()).toEqual({
-      plan: "plus", name: "Plus", periodEnd: RESET, endsAt: null, paymentDue: false, beta: true, usedSeconds: 0, includedSeconds: 80 * 3600,
+      plan: "plus", name: "Plus", periodEnd: RESET, endsAt: null, paymentDue: false, beta: true, usedSeconds: 0, includedSeconds: 80 * 3600, extra: null,
       running: 10, bots: 15, byBot: [], offers: { plus: false, manage: false },
     });
     expect(await share()).toBe(10);
@@ -423,7 +596,7 @@ describe("the Billing page", () => {
   it("shows Free's use and opens the checkout for Plus, with the account as the customer", async () => {
     const token = await session();
     expect(await plan()).toEqual({
-      plan: "free", name: "Free", periodEnd: RESET, endsAt: null, paymentDue: false, beta: false, usedSeconds: 0, includedSeconds: 15 * 3600,
+      plan: "free", name: "Free", periodEnd: RESET, endsAt: null, paymentDue: false, beta: false, usedSeconds: 0, includedSeconds: 15 * 3600, extra: null,
       running: 3, bots: null, byBot: [], offers: { plus: true, manage: false },
     });
     expect(await rpc().billingLink(token, PAGE)).toEqual({ url: "https://polar.test/checkout/ch_1" });

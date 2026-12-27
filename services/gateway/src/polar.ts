@@ -1,9 +1,9 @@
-// Polar, the merchant of record: the checkout for Plus, the customer portal, and the signed webhooks that say what was
-// paid for. Until its credentials are set nothing is offered.
+// Polar, the merchant of record: the checkout for Plus, the customer portal, the signed webhooks that say what was paid
+// for, and the extra hours it adds to the next payment. Until its credentials are set nothing is offered.
 import type { Env } from "./env";
 import { type AccountId, accountId } from "./identity";
 import type { AccountPlan } from "./directory";
-import { type Offers, type Span, periodAt } from "./meter";
+import { DAY_MS, type Offers, type Span, periodAt } from "./meter";
 
 const POLAR_API = "https://api.polar.sh";
 const POLAR_VERSION = "2026-10";
@@ -55,6 +55,19 @@ export async function checkoutUrl(env: Env, account: AccountId, email: string, r
 export async function portalUrl(env: Env, account: AccountId, returnUrl: string): Promise<string> {
   const made = await polar<{ customer_portal_url: string }>(env, "/v1/customer-sessions/", { external_customer_id: account, return_url: returnUrl });
   return made.customer_portal_url;
+}
+
+/** Compute time past the plan's, to charge for once: `id` names it, so sent again it changes nothing. */
+export interface ExtraUse {
+  id: string;
+  hours: number;
+}
+
+/** Has the account's next payment for Plus include `uses`. The meter of its product adds up `hours`. */
+export async function chargeExtra(env: Env, account: AccountId, uses: readonly ExtraUse[]): Promise<void> {
+  await polar(env, "/v1/events/ingest", {
+    events: uses.map(({ id, hours }) => ({ name: "extra_compute", external_customer_id: account, external_id: `${account}:${id}`, metadata: { hours } })),
+  });
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -131,6 +144,8 @@ export interface Subscription {
   account: AccountId;
   state: SubscriptionStanding;
   period: Span | null;
+  /** A period after its first was paid for. */
+  renewed: boolean;
   /** When it stops, once cancelled for the end of its period. */
   endsAt: number | null;
   customer: string | null;
@@ -144,10 +159,12 @@ export function subscriptionOf(env: Env, body: unknown): Subscription | null {
   const { data: d, account, customer, at } = event;
   const start = time(d.current_period_start);
   const end = time(d.current_period_end);
+  const startedAt = time(d.started_at);
   return {
     id: d.id as string, account, customer, at,
     state: (d.product_id === env.POLAR_PLUS_PRODUCT && STANDING[String(d.status)]) || "ended",
     period: start !== null && end !== null && end > start ? { start, end } : null,
+    renewed: start !== null && startedAt !== null && start - startedAt >= DAY_MS,
     endsAt: d.cancel_at_period_end === true ? (time(d.ends_at) ?? end) : null,
   };
 }

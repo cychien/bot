@@ -1,19 +1,23 @@
 import { CheckIcon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { type BotUse, PLANS, PLUS_USD, type PlanView, type PolarPage } from "../../../gateway/src/meter";
+import { type BotUse, EXTRA_HOUR_USD, EXTRA_MOST_USD, type ExtraHours, PLANS, PLUS_USD, type PlanView, type PolarPage } from "../../../gateway/src/meter";
 import type { BotView } from "../../src/clientwire";
-import { ApiError, billingLink, plan as readPlan } from "./api";
-import { botsLine, day, hours, hoursLine, onLine, paceLine, partsLine } from "./planText";
+import { ApiError, billingLink, plan as readPlan, setExtraHours } from "./api";
+import { botsLine, day, dollars, extraLine, hours, hoursLine, onLine, paceLine, partsLine, usedUp } from "./planText";
 import { boughtPlus } from "./purchase";
 import { BotFace } from "./ui/avatar";
 import { Button } from "./ui/button";
 import { cx } from "./ui/cx";
+import { Dialog } from "./ui/dialog";
+import { Field } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { InfoTip } from "./ui/infoTip";
 import { BuckyMark } from "./ui/mark";
-import { Group, GroupAction, List, Pill, Problem } from "./ui/panel";
+import { Group, GroupAction, List, Pill, Problem, Toggle } from "./ui/panel";
 import { GhostRiverStone } from "./ui/riverStone";
+import { Segments } from "./ui/segments";
 import { Spinner } from "./ui/spinner";
+import { TextAction } from "./ui/textAction";
 
 function problemOf(error: unknown): string {
   return error instanceof ApiError ? error.message : "Could not reach the server. Check the connection and try again.";
@@ -86,6 +90,7 @@ export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
             {view.beta && <Pill tone="wash">Beta</Pill>}
           </div>
           <Hours view={view} />
+          {view.extra && <Extra extra={view.extra} included={view.includedSeconds!} disabled={offline} onChanged={reload} />}
           {view.beta && (
             <Offer>
               Plus is free during the beta. When it ends, your account moves to Free: {PLANS.free.includedSeconds! / 3600} compute hours a month and {PLANS.free.running} bots running at once. Your bots and their files stay.
@@ -98,7 +103,7 @@ export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
           )}
           {view.offers.plus && (
             <Offer action={<Button variant="primary" size="sm" loading={leaving === "plus"} {...polar("plus")}>Upgrade to Plus</Button>}>
-              Plus has {PLUS_HOURS} compute hours a month and up to {PLANS.plus.bots} bots, {PLANS.plus.running} running at once, for ${PLUS_USD} a month plus tax.
+              Plus has {PLUS_HOURS} compute hours a month and up to {PLANS.plus.bots} bots, {PLANS.plus.running} running at once, for ${PLUS_USD} a month plus tax. More hours cost ${EXTRA_HOUR_USD.toFixed(2)} each, and only if you turn them on.
             </Offer>
           )}
           <Usage byBot={view.byBot} bots={bots} />
@@ -112,6 +117,7 @@ function Hours({ view }: { view: PlanView }) {
   const { includedSeconds: included, usedSeconds } = view;
   const used = included === null ? usedSeconds : Math.min(usedSeconds, included);
   const pace = paceLine(view);
+  const goesOn = view.extra !== null && view.extra.limitUsd > 0 && !usedUp(view);
   return (
     <div className="px-4 py-3.5">
       <div className="flex items-center gap-1 text-13 font-medium text-ink-2">
@@ -138,7 +144,7 @@ function Hours({ view }: { view: PlanView }) {
             aria-valuetext={`${hours(used)} of ${hours(included)}`}
             className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-subtle"
           >
-            <div className={cx("h-full rounded-full", used / included >= 0.9 ? "bg-bad" : "bg-ink")} style={{ width: `${(used / included) * 100}%` }} />
+            <div className={cx("h-full rounded-full", used / included >= 0.9 && !goesOn ? "bg-bad" : "bg-ink")} style={{ width: `${(used / included) * 100}%` }} />
           </div>
           <p className="m-0 mt-2.5 text-13 text-pretty text-ink-2">
             {hoursLine(view, Date.now())}
@@ -146,6 +152,74 @@ function Hours({ view }: { view: PlanView }) {
           </p>
         </>
       )}
+    </div>
+  );
+}
+
+const EXTRA_LIMITS = [5, 10, 20, 50, 100];
+
+/** Hours past the plan's: a switch, and the limit a month its owner picks before the first can cost anything. */
+function Extra({ extra, included, disabled, onChanged }: { extra: ExtraHours; included: number; disabled: boolean; onChanged: () => Promise<void> }) {
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState(10);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const on = extra.limitUsd > 0;
+
+  function pick() {
+    setPicked(on ? extra.limitUsd : 10);
+    setProblem(null);
+    setPicking(true);
+  }
+
+  async function limit(usd: number) {
+    setBusy(true);
+    setProblem(null);
+    try {
+      await setExtraHours(usd);
+      await onChanged();
+      setPicking(false);
+    } catch (error) {
+      setProblem(problemOf(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-between gap-4 px-4 py-3">
+      <div className="min-w-0 text-13 text-pretty text-ink-2">
+        <p className="m-0 font-medium">Extra hours</p>
+        <p className="m-0">
+          {extraLine(extra)} {on && <TextAction label="Change limit" disabled={disabled || busy} onClick={pick} />}
+        </p>
+        {problem && !picking && <Problem>{problem}</Problem>}
+      </div>
+      <Toggle on={on} label="Extra hours" disabled={disabled || busy || (!on && extra.mostUsd === 0)} onChange={(next) => (next ? pick() : void limit(0))} />
+      <Dialog
+        open={picking}
+        onOpenChange={setPicking}
+        title="Extra hours"
+        description={`$${EXTRA_HOUR_USD.toFixed(2)} an hour plus tax, after the ${included / 3600} your plan includes`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setPicking(false)}>Cancel</Button>
+            <Button variant="primary" loading={busy} disabled={disabled || (on && picked === extra.limitUsd)} onClick={() => void limit(picked)}>
+              {on ? "Change limit" : "Turn on"}
+            </Button>
+          </>
+        }
+      >
+        <Field label="Monthly limit" hint={extra.mostUsd < EXTRA_MOST_USD.renewed ? `Up to $${EXTRA_MOST_USD.renewed} once you paid for a second month of Plus.` : undefined}>
+          <span>
+            <Segments label="Monthly limit" value={String(picked)} options={EXTRA_LIMITS.filter((usd) => usd <= extra.mostUsd).map((usd) => [String(usd), dollars(usd)])} onPick={(usd) => setPicked(Number(usd))} />
+          </span>
+        </Field>
+        <p className="m-0 text-13 text-pretty text-ink-2">
+          {dollars(picked)} is {picked / EXTRA_HOUR_USD} more hours. Your bots pause once they used them. You only pay for hours used, with your next bill, and can turn this off at any time.
+        </p>
+        {problem && <Problem>{problem}</Problem>}
+      </Dialog>
     </div>
   );
 }

@@ -256,6 +256,16 @@ export interface MachineContract {
  * would end nothing the bot left running there. */
 export type IdleAnswer = "busy" | "fenced" | "restartable";
 
+/** What an account hears once a period of its compute hours: `most` of those its plan includes are used, or all of them,
+ * and each `extra` one is charged from there on. */
+export interface HoursNotice {
+  kind: "most" | "extra";
+  includedHours: number;
+  /** What an extra hour costs and the most they may this period, in US dollars; null while there are none. */
+  extra: { hourUsd: number; limitUsd: number } | null;
+  resetsAt: number;
+}
+
 /** Why a bot's pages were closed: visitors used up what one share of a page allows, or no compute time is left. */
 export type PagesClosed = "visits" | "hours";
 
@@ -276,6 +286,8 @@ export interface MachineSink {
   hoursBack(account: AccountId): Promise<void>;
   /** Nobody can open the pages a bot showed to anyone any more, until it shares them again. */
   pagesClosed(account: AccountId, bot: BotId, why: PagesClosed): Promise<void>;
+  /** Said where `bot` works, which used the most of late. */
+  hoursNotice(account: AccountId, bot: BotId, notice: HoursNotice): Promise<void>;
   /** The bot's work takes `pace` compute hours for each hour right now, far more than everyday work. */
   usesFast(account: AccountId, bot: BotId, pace: number): Promise<void>;
 }

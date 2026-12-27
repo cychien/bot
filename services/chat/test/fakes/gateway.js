@@ -268,6 +268,11 @@ export class GatewayRpc extends WorkerEntrypoint {
     };
   }
 
+  async setExtraHours(token, usd) {
+    botCalls.push(["setExtraHours", usd]);
+    return { ok: true };
+  }
+
   async billingLink(token, returnUrl, what) {
     botCalls.push(["billingLink", returnUrl, what]);
     return { url: "https://polar.test/checkout/ch_1" };

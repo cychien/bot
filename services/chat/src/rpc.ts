@@ -1,6 +1,6 @@
 // What the gateway may tell chat, over its `NOTICES` service binding, and the land relay, over its `CHAT` binding. Only the account owner can deploy those bindings, as with the gateway's own `GatewayRpc`.
 import { FOUNDER, type AccountId, type BotId } from "../../gateway/src/identity";
-import type { Generation, IdleAnswer, MachineSink, PagesClosed } from "../../gateway/src/machine";
+import type { Generation, HoursNotice, IdleAnswer, MachineSink, PagesClosed } from "../../gateway/src/machine";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
 import type { CodingEvent, ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, ConnectorId, EventSink, Triggered } from "../../gateway/src/connector";
@@ -27,6 +27,10 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, Machin
 
   async pagesClosed(account: AccountId, bot: BotId, why: PagesClosed): Promise<void> {
     await deskOf(this.env, account).pagesClosed(bot, why);
+  }
+
+  async hoursNotice(account: AccountId, bot: BotId, notice: HoursNotice): Promise<void> {
+    await deskOf(this.env, account).hoursNotice(bot, notice);
   }
 
   async usesFast(account: AccountId, bot: BotId, pace: number): Promise<void> {

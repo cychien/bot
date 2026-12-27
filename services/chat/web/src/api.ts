@@ -309,3 +309,8 @@ export function plan(): Promise<PlanView> {
 export function billingLink(what: PolarPage): Promise<{ url: string }> {
   return call("POST", "/v1/client/plan/billing", { what });
 }
+
+/** Lets hours past the plan's cost up to `usd` a month; with 0 bots stop at the plan's. */
+export function setExtraHours(usd: number): Promise<{ ok: true }> {
+  return call("POST", "/v1/client/plan/extra", { usd });
+}

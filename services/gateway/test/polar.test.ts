@@ -49,10 +49,15 @@ describe("subscriptionOf", () => {
 
   it("is active with its period, dated by its last change", () => {
     expect(subscriptionOf(env, event("active"))).toEqual({
-      id: "sub_1", account: ACCOUNT, state: "active", period: { start: Date.UTC(2026, 11, 17, 9), end }, endsAt: null, customer: "cus_9", at: Date.UTC(2026, 11, 17, 9),
+      id: "sub_1", account: ACCOUNT, state: "active", period: { start: Date.UTC(2026, 11, 17, 9), end }, renewed: false, endsAt: null, customer: "cus_9", at: Date.UTC(2026, 11, 17, 9),
     });
     expect(subscriptionOf(env, event("trialing"))).toMatchObject({ state: "active" });
     expect(subscriptionOf(env, event("active", { modified_at: null }))).toMatchObject({ at: Date.UTC(2026, 11, 17, 8, 59) });
+  });
+
+  it("was renewed once it pays for a period after its first", () => {
+    const started = (started_at: string | null) => subscriptionOf(env, event("active", { started_at }))?.renewed;
+    expect([started("2026-12-17T09:00:03Z"), started("2026-11-17T09:00:00Z"), started(null)]).toEqual([false, true, false]);
   });
 
   it("names when one cancelled for the end of its period stops", () => {

@@ -1,5 +1,6 @@
 // The lines the Desk writes into a bot's chat itself, as pure functions, so each is tested as a string.
 import type { Notice } from "../../gateway/src/contract";
+import type { HoursNotice } from "../../gateway/src/machine";
 import { cut } from "./wire";
 
 export function dollars(usd: number): string {
@@ -27,8 +28,19 @@ export function limitedLine(until: number, timezone: string): string {
   return `The usage limit lasts until ${clock(until, timezone)}, and the work goes on then.`;
 }
 
+const dayOf = (at: number, timezone: string) => new Intl.DateTimeFormat("en-US", { timeZone: timezone, month: "short", day: "numeric" }).format(at);
+
+/** Said once a month each: most of the account's compute hours are used, and each one from now on is charged. */
+export function hoursUsedLine({ kind, includedHours, extra, resetsAt }: HoursNotice, timezone: string): string {
+  const reset = dayOf(resetsAt, timezone);
+  const price = extra && `costs ${dollars(extra.hourUsd)}, up to your limit of ${dollars(extra.limitUsd).replace(".00", "")} this month`;
+  if (kind === "extra") return `This month’s ${includedHours} compute hours are used up. Each hour until they reset on ${reset} ${price}.`;
+  const then = price ? `Each hour after them ${price}.` : `Once they are used up, your bots pause until they reset on ${reset}.`;
+  return `Your bots used 80% of this month’s ${includedHours} compute hours. ${then}`;
+}
+
 /** When a paused bot goes on if its owner does nothing. */
 export function resumesLine(firstStart: boolean, resetsAt: number, timezone: string): string {
-  const day = new Intl.DateTimeFormat("en-US", { timeZone: timezone, month: "short", day: "numeric" }).format(resetsAt);
+  const day = dayOf(resetsAt, timezone);
   return firstStart ? `It starts by itself when your hours reset on ${day}.` : `Its work is saved and goes on by itself when your hours reset on ${day}.`;
 }

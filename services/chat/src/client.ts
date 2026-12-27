@@ -358,6 +358,10 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const { what } = await body(request);
     return answered(await env.GATEWAY.billingLink(token, `${site.origin}/billing`, what === "manage" ? what : "plus"));
   }
+  if (path === "/v1/client/plan/extra" && method === "POST") {
+    const { usd } = await body(request);
+    return answered(await env.GATEWAY.setExtraHours(token, Number(usd)));
+  }
   const setup = /^\/v1\/client\/bots\/([^/]+)\/abilities\/([a-z0-9-]+)\/setup$/.exec(path);
   if (setup && method === "POST") {
     const b = await body(request);
