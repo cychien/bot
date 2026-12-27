@@ -38,6 +38,17 @@ export function progressOf(bot: BotView, { turn, steps }: Pick<Live, "turn" | "s
   return { status: "Thinking", quiet: true };
 }
 
+/** Whether a bot waits for hours, for its owner, or for its turn. */
+export function isHeld(bot: BotView): boolean {
+  return bot.paused || bot.waiting !== undefined || bot.queued === true;
+}
+
+/** Whether an offline bot was held back and not cut off, from the moment it is held until it is back: once it may go on,
+ * its machine starts like for any other message. */
+export function startsAgain(before: boolean, bot: BotView): boolean {
+  return !bot.online && (before || isHeld(bot));
+}
+
 /** What keeps an offline bot from its work, or null. */
 function heldBy(bot: BotView): Progress | null {
   if (bot.alone) return { status: "Paused", halted: "alone" };
