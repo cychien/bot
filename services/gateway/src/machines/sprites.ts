@@ -1,7 +1,8 @@
 // The Sprites provider: one Fly organization per cell. It only translates MachineProvider's verbs to the Sprites API
 // with the cell's own token; placement, slots, the line, the lease's timing, and the settings are the pool's.
 import type { Env } from "../env";
-import { type CellFull, type CellId, type CellInfo, type ExecResult, type Listed, MachineNameTaken, type MachineName, type MachineProvider, type MachineRef, type MachineStatus, type Occupancy, SPRITES } from "../machine";
+import { type CellFull, type CellId, type CellInfo, type ExecResult, type Listed, MachineNameTaken, type MachineName, type MachineProvider, type MachineRef, type MachineStatus, type MinuteCost, type Occupancy, SPRITES } from "../machine";
+import { MINUTE_MS } from "../meter";
 import { SPRITES_API, SPRITES_API_BETA } from "../sprites";
 
 export { SPRITES } from "../machine";
@@ -20,12 +21,23 @@ const CALL_TIMEOUT_MS = 30_000;
 /** The control plane caps one keep-awake lease at an hour; the pool renews well inside it. */
 const LEASE_CAP_MS = 60 * 60_000;
 const LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+/** The Fly project that holds every Sprite of a cell. */
+const PROJECT = "default";
+const GIB_HOUR = 1024 ** 3 * 3600;
+/** In US dollars, from https://fly.io/pricing. Stored bytes already include a suspended Sprite's memory image. */
+const RATES = {
+  cpuSecond: 0.0385 / 3600,
+  memoryByteSecond: 0.021875 / GIB_HOUR,
+  hotByteSecond: 0.000683 / GIB_HOUR,
+  storedByteSecond: 0.000027 / GIB_HOUR,
+  write: 0.005 / 1000,
+};
 
 /** `https://http--<name>--default--<cell>.sprites.app`, or null unless both are hostname labels without `--` and the
  * host fits one 63-character label. The one place a Sprite's origin is derived. */
 export function spriteUrl(cell: CellId, name: MachineName): string | null {
   if (![name, cell].every((part) => LABEL.test(part) && !part.includes("--"))) return null;
-  const host = `http--${name}--default--${cell}`;
+  const host = `http--${name}--${PROJECT}--${cell}`;
   return host.length <= 63 ? `https://${host}.sprites.app` : null;
 }
 
@@ -38,6 +50,17 @@ interface SpriteListed {
   last_start?: { at_ms: number } | null;
   updated_at_ms?: number;
   url_settings?: { services?: Record<string, { auth?: string }> };
+}
+
+/** What Fly bills one Sprite for in one minute. */
+interface SpriteUsage {
+  sprite_ref: string;
+  start: string;
+  cpu_time_sec: number | null;
+  reserved_memory_byte_sec: number | null;
+  hot_storage_byte_sec: number | null;
+  storage_byte_sec: number | null;
+  storage_write_requests: number | null;
 }
 
 /** A cell's token, kept where the pool keeps it; never logged or returned. */
@@ -225,5 +248,32 @@ export class SpriteProvider implements MachineProvider {
       page = ((listed.pagination ?? {}) as Record<string, unknown>).next_page_token as string | null;
     } while (page);
     return { machines, running: Math.max(running, [...machines.values()].filter((m) => m.running).length), runningLimit };
+  }
+
+  async costs(cell: CellId, from: number, to: number): Promise<Map<MachineName, MinuteCost[]>> {
+    const costs = new Map<MachineName, MinuteCost[]>();
+    for (const u of await this.usage(cell, from, to)) {
+      const [project, name] = u.sprite_ref.split("/");
+      if (project !== PROJECT || !name) continue;
+      const cpu = (u.cpu_time_sec ?? 0) * RATES.cpuSecond;
+      const memory = (u.reserved_memory_byte_sec ?? 0) * RATES.memoryByteSecond;
+      const disk = (u.hot_storage_byte_sec ?? 0) * RATES.hotByteSecond + (u.storage_byte_sec ?? 0) * RATES.storedByteSecond + (u.storage_write_requests ?? 0) * RATES.write;
+      if (cpu + memory + disk === 0) continue;
+      const minutes = costs.get(name) ?? [];
+      minutes.push({ at: Date.parse(u.start), cpu, memory, disk });
+      costs.set(name, minutes);
+    }
+    return costs;
+  }
+
+  /** Fly refuses to answer with more than 10,000 rows, so a cell with many Sprites is read in halves. */
+  private async usage(cell: CellId, from: number, to: number): Promise<SpriteUsage[]> {
+    const query = new URLSearchParams({ group_by: "sprite", interval: "1m", start: new Date(from).toISOString(), end: new Date(to).toISOString() });
+    const response = await this.call(cell, "GET", `/usage?${query}`);
+    const text = await response.text();
+    if (response.ok) return (JSON.parse(text) as { usage: SpriteUsage[] }).usage;
+    if (!text.includes("usage_query_too_large") || to - from <= MINUTE_MS) throw new SpritesError(`Sprites answered GET /usage with ${response.status}: ${text.slice(0, 200)}`);
+    const middle = from + Math.floor((to - from) / 2 / MINUTE_MS) * MINUTE_MS;
+    return [...(await this.usage(cell, from, middle)), ...(await this.usage(cell, middle, to))];
   }
 }

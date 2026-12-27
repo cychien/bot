@@ -1,3 +1,5 @@
+import type { MinuteCost } from "./machine";
+
 export type WorkInterval = {
   bot: string;
   generation: number;
@@ -17,8 +19,11 @@ export interface PlanLimits {
   running: number | null;
 }
 
+export const MINUTE_MS = 60_000;
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
+/** The machine cost, in US dollars, that an hour stands for when compute time is counted by cost. */
+export const HOUR_USD = 0.12;
 
 /** A period keeps the time it opened with, so a new number here reaches an account at its next period. */
 export const PLANS: Readonly<Record<PlanId, PlanLimits>> = {
@@ -68,6 +73,36 @@ export interface PlanTerms {
 export interface Period extends Span {
   plan: PlanId;
   includedMs: number | null;
+}
+
+/** One bot's machine over an hour. `upSince`: when the stretch it is still up in began. */
+export interface MachineHour {
+  bot: string;
+  upSince: number | null;
+  minutes: readonly MinuteCost[];
+}
+
+export function totalUsd(minutes: readonly MinuteCost[]): number {
+  return minutes.reduce((usd, { cpu, memory, disk }) => usd + cpu + memory + disk, 0);
+}
+
+/** How much of the minute from `at` counts toward the account, of the time its machine was up. The rest is Bucky's. */
+export function paidShare(at: number, paid: readonly Span[], up: readonly Span[]): number {
+  const within = (spans: readonly Span[]) => spans.reduce((ms, { start, end }) => ms + Math.max(0, Math.min(end, at + MINUTE_MS) - Math.max(start, at)), 0);
+  const paidMs = within(paid);
+  return paidMs === 0 ? 0 : paidMs / Math.max(paidMs, within(up));
+}
+
+/** A bot's machine over some time: what it cost in US dollars, `paid` of it in time that counts toward the account,
+ * and how much compute time that is by the clock, as accounts are charged, and by cost. */
+export interface BotCost {
+  bot: string;
+  cpu: number;
+  memory: number;
+  disk: number;
+  paid: number;
+  clockMs: number;
+  costMs: number;
 }
 
 /** The calendar month in UTC that holds `now`: every plan's period but a subscription's. */

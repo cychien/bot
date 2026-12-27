@@ -46,6 +46,13 @@ class FakeSprites {
   refusesLeases = false;
   /** What the answer to a stop waits for. */
   stops: Promise<void> = Promise.resolve();
+  /** What Fly bills a machine for in the minute from `at`, the machines of `orgs` by their organization. */
+  readonly uses = new Map<string, (at: number) => Record<string, number>>();
+  /** Which hours were read, and of which organization. */
+  readonly usageReads: string[] = [];
+  refusesUsage = false;
+  /** What the answer about usage waits for. */
+  billing: Promise<void> = Promise.resolve();
 
   asleep(name: string): void {
     this.status.set(name, "suspended");
@@ -106,6 +113,17 @@ class FakeSprites {
         pagination: { next_page_token: null },
       });
       return this.listed().then(() => list);
+    }
+    if (path.startsWith("/usage?")) {
+      const org = this.orgs.get(new Headers(init?.headers).get("authorization") ?? "") ?? ORG;
+      const { start, end } = Object.fromEntries(new URL(url).searchParams) as { start: string; end: string };
+      this.usageReads.push(`${org} ${start.slice(11, 16)}`);
+      if (this.refusesUsage) return Response.json({ error: "try again" }, { status: 503 });
+      const usage: object[] = [];
+      for (let at = Date.parse(start); at < Date.parse(end); at += 60_000) {
+        for (const [name, use] of this.uses) if ((name.split("/")[1] ? name.split("/")[0] : ORG) === org) usage.push({ sprite_ref: `default/${name.split("/").at(-1)}`, start: new Date(at).toISOString(), ...use(at) });
+      }
+      return this.billing.then(() => Response.json({ usage }));
     }
     const lease = /^\/sprites\/([a-z0-9-]+)\/keep-awake$/.exec(path);
     if (lease) {
@@ -212,13 +230,13 @@ beforeEach(async () => {
   });
   for (const account of [FOUNDER, DANA]) {
     await runInDurableObject(ledger(env as unknown as Env, account), async (_, state) => {
-      for (const table of ["awake", "work", "permits", "programs", "periods", "spans", "orders"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+      for (const table of ["awake", "work", "permits", "programs", "periods", "spans", "orders", "costs"]) state.storage.sql.exec(`DELETE FROM ${table}`);
       state.storage.sql.exec("DELETE FROM settings WHERE key IN ('account', 'refused')");
       await state.storage.deleteAlarm();
     });
   }
   await withPool((instance, state) => {
-    for (const table of ["settings", "cells", "residents", "waiting", "pending_starts", "pending_forks", "runtime_reports", "pending_work", "shares"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ["settings", "cells", "residents", "waiting", "pending_starts", "pending_forks", "runtime_reports", "pending_work", "shares", "cost_hours", "gone"]) state.storage.sql.exec(`DELETE FROM ${table}`);
     (instance as unknown as { load(): void }).load();
     const e = (instance as unknown as { env: Env }).env as { SPRITES_TOKEN?: string; NOTICES?: unknown };
     e.SPRITES_TOKEN = "org-token";
@@ -1789,3 +1807,160 @@ async function addCell(cell: string): Promise<void> {
 async function reload(): Promise<void> {
   await withPool((instance) => (instance as unknown as { load(): void }).load());
 }
+
+describe("what machines cost", () => {
+  const M = 60_000;
+  const H = 60 * M;
+  /** Ahead of the real clock, which runs a due alarm at once. */
+  const TEN = monthOf(Date.now()).end + 34 * H;
+  /** A cent a minute awake, and a hundredth of that asleep. */
+  const awake = { cpu_time_sec: (0.01 / 0.0385) * 3600 };
+  const asleep = { storage_write_requests: 0.0001 / (0.005 / 1000) };
+  const dollars = (usd: number) => expect.closeTo(usd, 6);
+  const costs = (account = FOUNDER, from = TEN, to = from + H) => ledger(env as unknown as Env, account).costs(from, to);
+  const recorded = () => pool().recordedCosts(TEN - 40 * 24 * H, TEN + 40 * 24 * H);
+  const alarmAt = () => runInDurableObject(pool(), (_, state) => state.storage.getAlarm());
+  let clock: { mockReturnValue(at: number): unknown };
+  let logged: Record<string, unknown>[];
+
+  /** The alarm at `now`, and all that it started. */
+  async function alarm(now: number): Promise<void> {
+    clock.mockReturnValue(now);
+    const passes = vi.spyOn(MachinePool.prototype as unknown as { costPass(cell: unknown): Promise<void> }, "costPass");
+    await runDurableObjectAlarm(pool());
+    await Promise.all(passes.mock.results.map((r) => r.value));
+    passes.mockRestore();
+    await runInDurableObject(pool(), (instance) => (instance as unknown as { schedule(): Promise<void> }).schedule());
+  }
+
+  beforeEach(async () => {
+    clock = vi.spyOn(Date, "now").mockReturnValue(TEN);
+    logged = [];
+    vi.spyOn(console, "log").mockImplementation((line: string) => void logged.push(JSON.parse(line)));
+    await danaOn("plus", 0);
+    await sellAll();
+  });
+
+  it("is recorded for each account three hours after each hour, one hour at a time, and not before", async () => {
+    await pool().placeMachine(who("garden"), "bot-garden");
+    await pool().placeMachine(dana("fern"), "bot-fern");
+    fly.uses.set("bot-garden", (at) => (at < TEN + 30 * M ? awake : asleep));
+    fly.uses.set("bot-fern", (at) => (at >= TEN + H ? awake : asleep));
+    await ledger(env as unknown as Env).observed("garden", 1, TEN, TEN + 30 * M);
+    await ledger(env as unknown as Env).recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: TEN, toMs: TEN + 20 * M });
+    expect(await alarmAt()).toBe(TEN + 4 * H);
+    await alarm(TEN + 4 * H - 1);
+    expect(fly.usageReads).toEqual([]);
+    expect(await recorded()).toBeNull();
+
+    await alarm(TEN + 4 * H);
+    expect(fly.usageReads).toEqual([`${ORG} 10:00`]);
+    expect(await recorded()).toEqual({ start: TEN, end: TEN + H, unownedUsd: 0 });
+    expect(await costs()).toEqual([{ bot: "garden", cpu: dollars(0.3), memory: 0, disk: dollars(0.003), paid: dollars(0.2), clockMs: 20 * M, costMs: expect.closeTo((0.2 / 0.12) * H, 3) }]);
+    expect(await costs(DANA)).toEqual([{ bot: "fern", cpu: 0, memory: 0, disk: dollars(0.006), paid: 0, clockMs: 0, costMs: 0 }]);
+
+    expect(await alarmAt()).toBe(TEN + 5 * H);
+    await alarm(TEN + 5 * H);
+    expect(fly.usageReads).toEqual([`${ORG} 10:00`, `${ORG} 11:00`]);
+    expect(await costs(DANA, TEN + H)).toMatchObject([{ bot: "fern", cpu: dollars(0.6) }]);
+  });
+
+  it("knows since when a bot runs that is still up", async () => {
+    await pool().placeMachine(who("garden"), "bot-garden");
+    fly.uses.set("bot-garden", (at) => (at >= TEN + 10 * M ? awake : asleep));
+    await runInDurableObject(ledger(env as unknown as Env), (_, state) => {
+      state.storage.sql.exec("INSERT INTO work (bot, generation, seq, from_ms, to_ms) VALUES ('garden', 1, 1, ?, NULL)", TEN + 10 * M + 40_000);
+      state.storage.sql.exec("INSERT INTO permits (bot, from_ms, until_ms) VALUES ('garden', ?, ?)", TEN + 10 * M, TEN + 9 * H);
+    });
+    await withPool((instance) => void (instance as unknown as { awakeFrom: Map<string, number> }).awakeFrom.set("bot-garden", TEN + 10 * M + 20_000));
+    await alarm(TEN + 4 * H);
+    expect(await costs()).toMatchObject([{ cpu: dollars(0.5), paid: dollars(0.49 + 0.01 * 0.5) }]);
+  });
+
+  it("goes back a week at first, and after a reset goes on where it was", async () => {
+    await pool().placeMachine(who("garden"), "bot-garden");
+    await withPool((_, state) => void state.storage.sql.exec("UPDATE cells SET registered_at = ?", TEN - 30 * 24 * H));
+    await reload();
+    await alarm(TEN + 5 * M);
+    await alarm(TEN + 6 * M);
+    expect(fly.usageReads).toEqual([`${ORG} 10:00`, `${ORG} 11:00`]);
+    expect(await recorded()).toMatchObject({ start: TEN - 7 * 24 * H, end: TEN - 7 * 24 * H + 2 * H });
+    await reload();
+    await alarm(TEN + 7 * M);
+    expect(await recorded()).toMatchObject({ start: TEN - 7 * 24 * H, end: TEN - 7 * 24 * H + 3 * H });
+    expect(await alarmAt()).toBe(TEN + 7 * M + 1_000);
+  });
+
+  it("is read again whole ten minutes after Fly or a Ledger failed, so no hour is missing or counted twice", async () => {
+    await pool().placeMachine(who("garden"), "bot-garden");
+    await pool().placeMachine(dana("fern"), "bot-fern");
+    for (const machine of ["bot-garden", "bot-fern"]) fly.uses.set(machine, () => asleep);
+    fly.refusesUsage = true;
+    await alarm(TEN + 4 * H);
+    expect(logged).toEqual([expect.objectContaining({ event: "pool.costs_failed", cell: ORG, hour: new Date(TEN).toISOString(), message: expect.stringContaining("503") })]);
+    expect(await alarmAt()).toBe(TEN + 4 * H + 10 * M);
+
+    fly.refusesUsage = false;
+    const { recordCosts } = Ledger.prototype;
+    let calls = 0;
+    const part = vi.spyOn(Ledger.prototype, "recordCosts").mockImplementation(async function (this: Ledger, ...given) {
+      if (++calls === 2) throw new Error("Ledger unavailable");
+      return recordCosts.apply(this, given);
+    });
+    await alarm(TEN + 4 * H + 10 * M);
+    expect(calls).toBe(2);
+    expect(await recorded()).toBeNull();
+    part.mockRestore();
+
+    await alarm(TEN + 4 * H + 20 * M);
+    expect(await recorded()).toEqual({ start: TEN, end: TEN + H, unownedUsd: 0 });
+    for (const account of [FOUNDER, DANA]) expect(await costs(account)).toMatchObject([{ disk: dollars(0.006) }]);
+    expect(logged.at(-1)).toEqual({ event: "pool.costs_recorded", cell: ORG, hour: new Date(TEN).toISOString(), machines: 2, owned_usd: dollars(0.012), unowned_usd: 0 });
+  });
+
+  it("stays with the account whose bot was deleted, and keeps machines with no bot apart", async () => {
+    await pool().placeMachine(dana("fern"), "bot-fern");
+    fly.uses.set("bot-fern", (at) => (at < TEN + 40 * M ? awake : {}));
+    fly.uses.set("bot-template", () => asleep);
+    clock.mockReturnValue(TEN + 40 * M);
+    await pool().destroyOwned(dana("fern"), "bot-fern");
+    await reload();
+    await alarm(TEN + 4 * H);
+    expect(await costs(DANA)).toMatchObject([{ bot: "fern", cpu: dollars(0.4), paid: 0 }]);
+    expect(await recorded()).toEqual({ start: TEN, end: TEN + H, unownedUsd: dollars(0.006) });
+    expect(await pool().recordedCosts(TEN + H, TEN + 2 * H)).toMatchObject({ unownedUsd: 0 });
+  });
+
+  it("holds up no bot while Fly is slow to say", async () => {
+    let answer = () => {};
+    fly.billing = new Promise((done) => (answer = done));
+    await pool().placeMachine(who("garden"), "bot-garden");
+    clock.mockReturnValue(TEN + 4 * H);
+    await runDurableObjectAlarm(pool());
+    await vi.waitFor(() => expect(fly.usageReads).toHaveLength(1));
+    expect(await pool().wake(who("garden"), ref("garden"), "message", null)).toMatchObject({ kind: "waking" });
+    expect(fly.log.at(-1)).toBe("doorbell bot-garden");
+    clock.mockReturnValue(TEN + 4 * H + M);
+    await runDurableObjectAlarm(pool());
+    expect(fly.usageReads).toHaveLength(1);
+    answer();
+    await vi.waitFor(async () => expect(await recorded()).toMatchObject({ end: TEN + H }));
+  });
+
+  it("is read of a retired cell until the last bot's hours there are recorded, and never holds back the other cells", async () => {
+    fly.orgs.set("Bearer other-token", "other-org");
+    await pool().placeMachine(who("garden"), "bot-garden");
+    await pool().registerCell("sprites", "other-org", "other-token", { reserve: 0, spares: 0, state: "open" });
+    await withPool((_, state) => void state.storage.sql.exec("INSERT INTO residents (machine, provider, cell, origin, account, bot, phase, generation, since) VALUES ('bot-fern', 'sprites', 'other-org', 'https://fern.example', ?, 'fern', 'asleep', 0, ?)", DANA, TEN));
+    await reload();
+    fly.uses.set("other-org/bot-fern", () => asleep);
+    clock.mockReturnValue(TEN + H + 5 * M);
+    expect(await pool().setCellState("sprites", "other-org", "draining")).toEqual({ ok: true });
+    await pool().destroyOwned(dana("fern"), "bot-fern");
+    expect((await pool().view()).cells.find((c) => c.cell === "other-org")!.settings.state).toBe("retired");
+    for (const hour of [4, 5, 6]) await alarm(TEN + hour * H);
+    expect(fly.usageReads.toSorted()).toEqual([`${ORG} 10:00`, `${ORG} 11:00`, `${ORG} 12:00`, "other-org 10:00", "other-org 11:00"]);
+    expect(await costs(DANA, TEN, TEN + 3 * H)).toMatchObject([{ bot: "fern", disk: dollars(0.012) }]);
+    expect(await recorded()).toMatchObject({ start: TEN, end: TEN + 3 * H });
+  });
+});

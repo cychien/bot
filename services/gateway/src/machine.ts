@@ -77,6 +77,14 @@ export interface Occupancy {
   runningLimit: number;
 }
 
+/** What a machine cost in the minute from `at`, in US dollars. One that sleeps still costs some disk. */
+export interface MinuteCost {
+  at: number;
+  cpu: number;
+  memory: number;
+  disk: number;
+}
+
 /** One machine provider. Every verb is safe to repeat: a wake of a running machine is a no-op, a suspend or destroy of
  * one already there succeeds. One contract suite proves an implementation. */
 export interface MachineProvider {
@@ -109,6 +117,9 @@ export interface MachineProvider {
   /** Every machine of the cell and the provider's own count: what the pool's count is reconciled against, and the
    * meter's evidence. */
   occupancy(cell: CellId): Promise<Occupancy>;
+  /** What each machine of the cell cost between two whole minutes, deleted ones included. Wakes none. Final once `to`
+   * is three hours past. */
+  costs(cell: CellId, from: number, to: number): Promise<Map<MachineName, MinuteCost[]>>;
 }
 
 /** A provider as the Create form offers it to one account. */

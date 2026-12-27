@@ -3,7 +3,8 @@ import type { PoolView } from "./machinepool";
 import { providerName } from "./machines";
 import type { ClientSession, GrantStatus, Passkey, Ticket } from "./ledger";
 import type { FreePlaces, Invite, Waiting } from "./directory";
-import { PLANS, type PlanId } from "./meter";
+import type { CostReport } from "./costs";
+import { type BotCost, HOUR_MS, HOUR_USD, PLANS, type PlanId } from "./meter";
 import type { menu } from "./operations";
 import { escapeHtml as e, grantAsks, usd } from "./util";
 
@@ -60,6 +61,7 @@ td:last-child:has(> form) { padding-right: 0; text-align: right; } td > form { m
   .runtime td:nth-child(3)::before { content: "Claude Code"; }
   .runtime td:nth-child(4)::before { content: "Codex"; }
 }
+.costs :is(th, td):not(:first-child) { padding: 6px 0 6px 16px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; } .costs td:first-child { overflow-wrap: anywhere; min-width: 8rem; }
 .banner { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; margin: 16px 0; }
 #status:empty { display: none; } #status { color: var(--danger); }
 `;
@@ -345,6 +347,7 @@ function machinesSection(pool: PoolView): string {
     .join("");
   const alerts = pool.alerts.length ? `<ul class="alerts">${pool.alerts.map((a) => `<li>${e(a)}</li>`).join("")}</ul>` : "";
   return `<h2>Machines</h2>
+     <p><a href="/admin/costs">What the machines cost</a></p>
      ${alerts}
      <form method="post" action="/admin/machines/settings" class="settings">
        ${cells}
@@ -372,6 +375,39 @@ function table(head: string[], rows: string[][], empty: string): string {
   return rows.length
     ? `<div class="scroll"><table><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table></div>`
     : `<p class="muted">${empty}</p>`;
+}
+
+const monthName = (at: number) => new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric", timeZone: "UTC" }).format(at);
+const hours = (ms: number) => (ms > 0 && ms < HOUR_MS / 10 ? "&lt;0.1" : (ms / HOUR_MS).toFixed(1));
+const cents = (amount: number) => (amount > 0 && amount < 0.01 ? "&lt;$0.01" : `$${Math.max(0, amount).toFixed(2)}`);
+const costUsd = ({ cpu, memory, disk }: BotCost) => cpu + memory + disk;
+const dearestFirst = (a: BotCost, b: BotCost) => costUsd(b) - costUsd(a);
+
+function together(name: string, costs: BotCost[]): BotCost {
+  const sum = (of: Exclude<keyof BotCost, "bot">) => costs.reduce((total, cost) => total + cost[of], 0);
+  return { bot: name, cpu: sum("cpu"), memory: sum("memory"), disk: sum("disk"), paid: sum("paid"), clockMs: sum("clockMs"), costMs: sum("costMs") };
+}
+
+function costsTable(what: "Account" | "Bot", costs: BotCost[]): string {
+  const rows = costs.map((c) => [e(c.bot), hours(c.clockMs), hours(c.costMs), cents(costUsd(c)), cents(c.cpu), cents(c.memory), cents(c.disk), cents(costUsd(c) - c.paid)]);
+  return `<div class="costs">${table([what, "Clock hours", "Cost hours", "Cost", "CPU", "Memory", "Disk", "Not counted"], rows, "No bot had a machine.")}</div>`;
+}
+
+export function costsPage({ month, earlier, later, recorded, unownedUsd, accounts }: CostReport): Response {
+  const title = `Machine costs in ${monthName(month.start)}`;
+  const months = [...(earlier ? [month.start - 1] : []), ...(later ? [month.end] : [])];
+  const groups = accounts.map(({ name, bots }) => ({ total: together(name, bots), bots: bots.toSorted(dearestFirst) })).sort((a, b) => dearestFirst(a.total, b.total));
+  const totals = groups.map(({ total }) => total);
+  const body = recorded
+    ? `<p class="muted">From ${when(recorded.start)} to ${when(recorded.end)}.</p>
+       <p class="price">${cents(costUsd(together("", totals)) + unownedUsd)}</p>
+       <p>Of that, ${cents(unownedUsd)} was for machines that belong to no bot.</p>
+       <h2>Accounts</h2>${costsTable("Account", totals)}
+       <p class="muted">Accounts are charged by the clock. Cost hours are the same time counted by what it cost, ${usd(HOUR_USD)} to the hour; nobody is charged by them. Not counted is the cost of a machine that sleeps, and of time that Bucky pays for.</p>
+       ${groups.map(({ total, bots }) => `<details><summary>${e(total.bot)}, ${counted(bots.length, "bot")}</summary>${costsTable("Bot", bots)}</details>`).join("")}`
+    : `<p class="muted">Nothing is recorded for this month. An hour’s cost is recorded three hours after it ends.</p>`;
+  const others = months.map((at) => `<a href="/admin/costs?month=${new Date(at).toISOString().slice(0, 7)}">${monthName(at)}</a>`).join("");
+  return page(title, `<p><a href="/admin">Bot gateway</a></p><h1>${title}</h1>${body}${others && `<p class="actions">${others}</p>`}`);
 }
 
 export function adminPage(data: AdminData): Response {

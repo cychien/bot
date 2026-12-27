@@ -105,6 +105,14 @@ Register the App with Contents, Pull requests and Issues read and write access, 
 
 Add the Workspace product, field checks and target to `src/operations.ts`. The Gateway supplies the menu and schemas to Tools and Chat. Test allowed, paused, missing and revoked access through the service binding.
 
+## What machines cost
+
+The pool records what every machine cost, one hour at a time and three hours after the hour ended, when Fly no longer changes its usage. Each account's Ledger keeps the part of its bots, and `/admin/costs` shows it by month beside the hours the account was charged. It is only a record: plans count time by the clock.
+
+- A cell starts with the last seven days. An hour that could not be read or stored is tried again after ten minutes (`pool.costs_failed`), and later hours wait for it, so none is missing.
+- Bots deleted before their machines were first recorded count as machines that belong to no bot.
+- The prices are `RATES` in `src/machines/sprites.ts`. Change them there when [Fly's](https://fly.io/pricing) change; hours already recorded keep the price of their time.
+
 ## Changing the ledger
 
 A deploy reaches the Worker at once, but the Durable Object can keep running the old code for a few minutes. Keep every change between them compatible both ways: add fields and columns, read a missing one as its default, and migrate the table in the Ledger's constructor with a guarded `ALTER TABLE`.

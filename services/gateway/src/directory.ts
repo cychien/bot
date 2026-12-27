@@ -37,6 +37,11 @@ export async function accountPlan(env: Env, account: AccountId): Promise<Account
   };
 }
 
+export async function allAccounts(env: Env): Promise<{ id: AccountId; name: string }[]> {
+  const { results } = await env.DIRECTORY.prepare("SELECT id, email, name FROM accounts ORDER BY created_at, id").all<{ id: string; email: string; name: string }>();
+  return results.map(({ id, email, name }) => ({ id: accountId(id), name: email || name }));
+}
+
 export async function betaRuns(env: Env): Promise<boolean> {
   return (await env.DIRECTORY.prepare(`SELECT ${BETA} AS beta`).first<number>("beta")) === 1;
 }

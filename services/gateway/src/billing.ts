@@ -7,6 +7,7 @@ import { ledger } from "./ledger";
 import { machinePool } from "./machinepool";
 import type { PolarPage } from "./meter";
 import { checkoutUrl, offersTo, packOrderOf, portalUrl, sells, subscriptionOf, verifiedWebhook } from "./polar";
+import { eachOf } from "./util";
 
 const log = (event: string, fields: object) => console.log(JSON.stringify({ event, ...fields }));
 
@@ -51,16 +52,11 @@ async function planChanged(env: Env, account: AccountId): Promise<void> {
   await machinePool(env).setShare(account, running);
 }
 
-const AT_ONCE = 20;
-
 /** Starts or ends the beta for everyone at once. An account that could not be told goes by it from its next permit, at
  * most one permit's time later. */
 export async function switchBeta(env: Env, on: boolean): Promise<void> {
   const accounts = await setBeta(env, on);
-  for (let i = 0; i < accounts.length; i += AT_ONCE) {
-    await Promise.all(accounts.slice(i, i + AT_ONCE).map((account) =>
-      planChanged(env, account).catch((error: unknown) => log("gateway.beta_not_told", { account, message: String(error) }))));
-  }
+  await eachOf(accounts, (account) => planChanged(env, account).catch((error: unknown) => log("gateway.beta_not_told", { account, message: String(error) })));
   log("gateway.beta_switched", { on, accounts: accounts.length });
 }
 

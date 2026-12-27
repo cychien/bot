@@ -4,8 +4,8 @@ import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
 import { type AccountPlan, accountPlan } from "./directory";
 import {
-  DAY_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, type Meter, type MeterState, PLANS, PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer,
-  type PlanTerms, type ProgramPermit, type Refusal, type WorkInterval, addOnLeftMs, creditFor, fits, leftMs, periodAt, refusal, windowMs,
+  type BotCost, DAY_MS, FORECAST_DAYS, HOUR_MS, HOUR_USD, LEAST_MS, type MachineHour, type Meter, type MeterState, PLANS, PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer,
+  type PlanTerms, type ProgramPermit, type Refusal, type WorkInterval, addOnLeftMs, creditFor, fits, leftMs, paidShare, periodAt, refusal, windowMs,
 } from "./meter";
 import { type PackOrder, offersTo } from "./polar";
 
@@ -168,6 +168,8 @@ export class Ledger extends DurableObject<Env> {
         PRIMARY KEY (plan, start_ms));
       CREATE TABLE IF NOT EXISTS spans (from_ms INTEGER PRIMARY KEY, plan TEXT NOT NULL, period_start INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, checkout TEXT, at INTEGER NOT NULL, step INTEGER NOT NULL, paid_ms INTEGER NOT NULL, credit_ms INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS costs (bot TEXT NOT NULL, hour_ms INTEGER NOT NULL, cpu_usd REAL NOT NULL, memory_usd REAL NOT NULL,
+        disk_usd REAL NOT NULL, paid_usd REAL NOT NULL, PRIMARY KEY (bot, hour_ms)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
@@ -872,6 +874,56 @@ export class Ledger extends DurableObject<Env> {
       bot, hour, hour * HOUR_MS, ms,
     );
     return { ok: true };
+  }
+
+  /** Keeps what the account's machines cost in the hour from `hour`, in place of what it had of that hour. Only a
+   * record: the plan counts time by the clock. */
+  async recordCosts(hour: number, machines: readonly MachineHour[]): Promise<void> {
+    type Stretch = { bot: string; start: number; end: number };
+    const paid = this.sql.exec<Stretch>(
+      `SELECT bot, from_ms AS start, to_ms AS "end" FROM awake WHERE legacy = 1 AND to_ms > ?1 AND from_ms < ?2
+       UNION ALL SELECT bot, from_ms, to_ms FROM work WHERE generation != ${HOURLY_PROGRAM_GENERATION} AND to_ms > ?1 AND from_ms < ?2
+       UNION ALL SELECT w.bot, w.from_ms, p.until_ms FROM work w JOIN permits p ON w.bot = p.bot WHERE w.to_ms IS NULL AND p.until_ms > ?1 AND w.from_ms < ?2`,
+      hour, hour + HOUR_MS,
+    ).toArray();
+    const up = this.sql.exec<Stretch>('SELECT bot, from_ms AS start, to_ms AS "end" FROM awake WHERE to_ms > ? AND from_ms < ?', hour, hour + HOUR_MS).toArray();
+    const bots = new Map<string, { cpu: number; memory: number; disk: number; paid: number }>();
+    for (const { bot, upSince, minutes } of machines) {
+      const paidOf = paid.filter((s) => s.bot === bot);
+      const upOf = up.filter((s) => s.bot === bot);
+      if (upSince !== null && !upOf.some((s) => s.start === upSince)) upOf.push({ bot, start: upSince, end: Infinity });
+      const usd = bots.get(bot) ?? { cpu: 0, memory: 0, disk: 0, paid: 0 };
+      for (const { at, cpu, memory, disk } of minutes) {
+        usd.cpu += cpu;
+        usd.memory += memory;
+        usd.disk += disk;
+        usd.paid += (cpu + memory + disk) * paidShare(at, paidOf, upOf);
+      }
+      bots.set(bot, usd);
+    }
+    for (const [bot, usd] of bots) {
+      this.sql.exec("INSERT OR REPLACE INTO costs (bot, hour_ms, cpu_usd, memory_usd, disk_usd, paid_usd) VALUES (?, ?, ?, ?, ?, ?)", bot, hour, usd.cpu, usd.memory, usd.disk, usd.paid);
+    }
+  }
+
+  /** What each bot's machine cost between two whole hours. A program in the cloud has no machine: it counts alike by
+   * the clock and by cost. */
+  async costs(from: number, to: number): Promise<BotCost[]> {
+    const bots = new Map<string, BotCost>();
+    const of = (bot: string) => {
+      const found = bots.get(bot) ?? { bot, cpu: 0, memory: 0, disk: 0, paid: 0, clockMs: 0, costMs: 0 };
+      bots.set(bot, found);
+      return found;
+    };
+    for (const { bot, closed, live } of this.workBetween(from, to, Date.now())) of(bot!).clockMs = closed + live;
+    for (const { bot, ...usd } of this.sql.exec<{ bot: string; cpu: number; memory: number; disk: number; paid: number }>(
+      `SELECT bot, SUM(cpu_usd) AS cpu, SUM(memory_usd) AS memory, SUM(disk_usd) AS disk, SUM(paid_usd) AS paid FROM costs
+       WHERE hour_ms >= ? AND hour_ms < ? GROUP BY bot`, from, to,
+    )) Object.assign(of(bot), usd, { costMs: (usd.paid / HOUR_USD) * HOUR_MS });
+    for (const { bot, ms } of this.sql.exec<{ bot: string; ms: number }>(
+      `SELECT bot, SUM(to_ms - from_ms) AS ms FROM work WHERE generation = ${HOURLY_PROGRAM_GENERATION} AND to_ms > ?1 AND from_ms >= ?1 AND from_ms < ?2 GROUP BY bot`, from, to,
+    )) of(bot).costMs += ms;
+    return [...bots.values()];
   }
 
   /** Awake seconds per bot within [fromMs, toMs), each stretch clipped to it. */
