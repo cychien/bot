@@ -98,8 +98,16 @@ Bots made in the chat client each get a Sprite `bot-<id>`, forked from the check
 python3 services/sprites/template.py build [--ref main] [--dry-run]
 ```
 
-Production (`bot-template`) and `--dev` (`bot-template-dev`) share limits of 8 vCPUs, 8 GB RAM and 100 GB disk.
-A build checks the settings before checkpointing. New bots inherit the source Sprite's current limits when forked.
+Production (`bot-template`) and `--dev` (`bot-template-dev`) share limits of 8 vCPUs, 16 GB RAM and 100 GB disk.
+A build checks the settings before checkpointing. New bots inherit the source Sprite's current limits when forked,
+even from an older checkpoint. 16 GB is the most a Sprite can have and still suspend, and only a ceiling: Fly bills the
+memory in use, and [compute hours](../gateway/README.md#what-machines-cost) follow it.
+
+A bot forked earlier keeps its limits. While it sleeps with nothing left running, raise it with
+`ssh <org>@sprites.dev 'sprite update <bot> --max-ram-gb 16'`. That drops what it kept in memory, and its next start
+boots from its files with the new limit. The box and other Sprite services come back by themselves, other programs do
+not.
+
 The gateway's MachinePool normally suspends idle bots after 10 seconds. Its 10-second window after user interaction
 overlaps the idle timer. Fly suspends a bot 30 seconds after its last request, unless the pool holds it awake. That ends
 the visits to its public previews, which the pool cannot see end. A bot forked from an older template may keep 5
