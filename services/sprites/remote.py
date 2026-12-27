@@ -517,9 +517,9 @@ def is_preview(name, definition):
 
 def preview(remove=False):
     """What the preview runtime needs outside /home/sprite, each step a no-op the second time: the system user `preview`
-    (home PREVIEW_ROOT, no login shell, in no group), PREVIEW_ROOT owned by it, and PREVIEW_RUNTIME_MOUNT, an empty
-    root-owned folder jail.sh copies the runtime into. The Coding ability runs it, and with `remove` takes all of it away
-    again; a machine that is not a Sprite has no previews, so there it does nothing."""
+    (home PREVIEW_ROOT, no login shell, in no group) and PREVIEW_ROOT owned by it. The Coding ability runs it, and with
+    `remove` takes all of it away again, the folder jail.sh makes included; a machine that is not a Sprite has no
+    previews, so there it does nothing."""
     if not shutil.which("sprite-env"):
         print("previews: not a Sprite, so there is nothing to prepare")
         return
@@ -539,7 +539,6 @@ def preview(remove=False):
         run(["sudo", "useradd", "--system", "--user-group", "--home-dir", str(PREVIEW_ROOT), "--no-create-home",
              "--shell", "/usr/sbin/nologin", PREVIEW_USER])
     run(["sudo", "install", "-d", "-m", "750", "-o", PREVIEW_USER, "-g", PREVIEW_USER, str(PREVIEW_ROOT)])
-    run(["sudo", "install", "-d", "-m", "755", "-o", "root", "-g", "root", str(PREVIEW_RUNTIME_MOUNT)])
     private_dir(agents() / "preview")
     browser_tools()
 

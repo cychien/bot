@@ -55,8 +55,7 @@ In order, each step safe to run again:
    background task ends), a land drain runs, or a background subagent or shell that is not a sentinel made progress in
    the last `hold.stuckS` (30 minutes), the box holds the Sprite's keep-awake lease, since only inbound traffic keeps a
    Sprite awake.
-10. Prepares previews (`skit preview`): the system user `preview`, `/srv/preview` owned by it, and the empty
-    root-owned `/run/preview-runtime` the jail copies the runtime into.
+10. Prepares previews (`skit preview`): the system user `preview` and `/srv/preview` owned by it.
 11. Checks the result: `bypassPermissions` as the mode, skit's hooks and only our skills, the MCP server, the box as the only
     private service beside previews the jail starts, and the guest API answering.
 
