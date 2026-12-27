@@ -15,8 +15,6 @@ export interface AccountPlan extends PlanTerms {
   customer: string | null;
   /** A renewal's payment failed: Plus waits for it, on Free's terms. */
   paymentDue: boolean;
-  /** On Plus for nothing, until the beta ends. */
-  beta: boolean;
 }
 
 export async function accountPlan(env: Env, account: AccountId): Promise<AccountPlan | null> {

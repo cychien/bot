@@ -363,6 +363,21 @@ describe("the beta", () => {
     expect(await book().permit(DANA, "garden", Date.now())).toMatchObject({ ok: false, message: "This month’s 80 compute hours on Plus are used up." });
   });
 
+  it("gives the month that is open the hours Plus has now, while a paid one keeps those it opened with", async () => {
+    const openedWith = (hours: number) => runInDurableObject(book(), (_, state) => void state.storage.sql.exec("UPDATE periods SET included_ms = ?", hours * H));
+    await beta(true);
+    await plan();
+    await openedWith(120);
+    expect((await plan()).includedSeconds).toBe(80 * 3600);
+    await openedWith(120);
+    await work("garden", BOUGHT - 80 * H, BOUGHT);
+    expect(await book().permit(DANA, "garden", Date.now())).toMatchObject({ ok: false, message: "This month’s 80 compute hours on Plus are used up." });
+    await subscription("active", BOUGHT);
+    await plan();
+    await openedWith(120);
+    expect((await plan()).includedSeconds).toBe(120 * 3600);
+  });
+
   it("puts them back on Free the moment it ends, with a whole month of Free however much they used", async () => {
     await beta(true);
     at(BOUGHT + 40 * H);

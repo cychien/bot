@@ -709,8 +709,9 @@ export class Ledger extends DurableObject<Env> {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = ?", key).toArray()[0]?.value ?? null;
   }
 
-  /** The period `now` counts in, on the terms it opened with. When the account's plan or period changed, a new span
-   * starts where the last one stopped counting, so every moment of use belongs to one period. */
+  /** The period `now` counts in, on the terms it opened with; the beta's, which nobody pays for, has what Plus includes
+   * now. When the account's plan or period changed, a new span starts where the last one stopped counting, so every
+   * moment of use belongs to one period. */
   private periodNow(terms: PlanTerms | null, now: number): Period {
     const due = periodAt(terms, now);
     const opened = (where: string, ...values: SqlStorageValue[]) =>
@@ -718,11 +719,12 @@ export class Ledger extends DurableObject<Env> {
         `SELECT p.plan, p.start_ms AS start, p.end_ms AS "end", p.included_ms AS includedMs FROM periods p ${where}`, ...values,
       ).toArray()[0];
     const last = opened("JOIN spans s ON s.plan = p.plan AND s.period_start = p.start_ms ORDER BY s.from_ms DESC LIMIT 1");
-    if (last?.plan === due.plan && last.start === due.start && last.end === due.end) return last;
+    const beta = terms?.beta ?? false;
+    if (last?.plan === due.plan && last.start === due.start && last.end === due.end && (!beta || last.includedMs === due.includedMs)) return last;
     this.sql.exec(
-      `INSERT INTO periods (plan, start_ms, end_ms, included_ms) VALUES (?, ?, ?, ?)
-       ON CONFLICT (plan, start_ms) DO UPDATE SET end_ms = excluded.end_ms`,
-      due.plan, due.start, due.end, due.includedMs,
+      `INSERT INTO periods (plan, start_ms, end_ms, included_ms) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT (plan, start_ms) DO UPDATE SET end_ms = excluded.end_ms, included_ms = iif(?5, excluded.included_ms, included_ms)`,
+      due.plan, due.start, due.end, due.includedMs, Number(beta),
     );
     if (last?.plan !== due.plan || last.start !== due.start) {
       const from = last ? Math.max(due.start, Math.min(last.end, now)) : due.start;

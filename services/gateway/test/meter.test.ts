@@ -11,7 +11,7 @@ const H = 60 * M;
 const DAY = 24 * H;
 const december = { start: Date.UTC(2026, 11, 1), end: Date.UTC(2027, 0, 1) };
 const sub = { start: Date.UTC(2026, 11, 10, 8), end: Date.UTC(2027, 0, 10, 8) };
-const plus = (over: Partial<PlanTerms> = {}): PlanTerms => ({ plan: "plus", period: sub, endsAt: null, ...over });
+const plus = (over: Partial<PlanTerms> = {}): PlanTerms => ({ plan: "plus", period: sub, endsAt: null, beta: false, ...over });
 
 function meter(plan: PlanId, over: Partial<Omit<Meter, "period">> = {}): Meter {
   const included = PLANS[plan].includedSeconds;
@@ -32,8 +32,8 @@ describe("periodAt", () => {
     expect(monthOf(now)).toEqual(december);
     expect(periodAt(plus(), now)).toEqual({ plan: "plus", ...sub, includedMs: 80 * H });
     expect(periodAt(plus({ period: null }), now)).toEqual({ plan: "plus", ...december, includedMs: 80 * H });
-    expect(periodAt({ plan: "free", period: sub, endsAt: null }, now)).toEqual({ plan: "free", ...december, includedMs: 15 * H });
-    expect(periodAt({ plan: "founder", period: null, endsAt: null }, now)).toEqual({ plan: "founder", ...december, includedMs: null });
+    expect(periodAt(plus({ plan: "free" }), now)).toEqual({ plan: "free", ...december, includedMs: 15 * H });
+    expect(periodAt(plus({ plan: "founder", period: null }), now)).toEqual({ plan: "founder", ...december, includedMs: null });
     expect(periodAt(null, now)).toEqual({ plan: "free", ...december, includedMs: 15 * H });
   });
 

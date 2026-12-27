@@ -27,7 +27,8 @@ export const DAY_MS = 24 * HOUR_MS;
 /** What an hour of compute time stands for: this much of what a bot's machine costs, in US dollars. */
 export const HOUR_USD = 0.12;
 
-/** A period keeps the time it opened with, so a new number here reaches an account at its next period. */
+/** A period keeps the time it opened with, so a new number here reaches an account at its next period, and in the beta
+ * at once. */
 export const PLANS: Readonly<Record<PlanId, PlanLimits>> = {
   free: { plan: "free", name: "Free", includedSeconds: 15 * 3600, running: 3, bots: null },
   plus: { plan: "plus", name: "Plus", includedSeconds: 80 * 3600, running: 10, bots: 15 },
@@ -72,6 +73,8 @@ export interface PlanTerms {
   plan: PlanId;
   period: Span | null;
   endsAt: number | null;
+  /** On Plus for nothing, until the beta ends. */
+  beta: boolean;
 }
 
 /** One allotment of compute time, for what is used between its `start` and `end`; null time is unmetered. */
@@ -140,7 +143,7 @@ function plusPeriod({ period, endsAt }: PlanTerms, now: number): Span | null {
   return { start: period.end, end: period.end + (period.end - period.start) };
 }
 
-const FREE_TERMS: PlanTerms = { plan: "free", period: null, endsAt: null };
+const FREE_TERMS: PlanTerms = { plan: "free", period: null, endsAt: null, beta: false };
 
 /** Null terms are those of an account the directory does not know: Free's. */
 export function periodAt(known: PlanTerms | null, now: number): Period {
