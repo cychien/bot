@@ -4,7 +4,7 @@ import { type BigIntStats, constants } from "node:fs";
 import { type FileHandle, open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { ATTACHMENT_MAX_BYTES, type BuckyAnswer, type DeskFrame, FILES_WATCHED, OUTPUT_MAX_BYTES, OUTPUT_PART_BYTES, type TurnId } from "../../chat/src/wire.ts";
+import { SMALL_FILE_MAX_BYTES, type BuckyAnswer, type DeskFrame, FILES_WATCHED, FILE_MAX_BYTES, UPLOAD_PART_BYTES, type TurnId } from "../../chat/src/wire.ts";
 import type { BoxConfig } from "./config.ts";
 import { freshFetch } from "./freshfetch.ts";
 
@@ -109,7 +109,7 @@ async function deliver(config: Desk, wanted: Record<string, string>, scope: stri
   const { name, size, file, mark } = output;
   try {
     const hash = createHash("sha256").update(JSON.stringify([scope, name]));
-    const bytes = size <= ATTACHMENT_MAX_BYTES ? await readPart(file, 0, size) : null;
+    const bytes = size <= SMALL_FILE_MAX_BYTES ? await readPart(file, 0, size) : null;
     if (bytes) hash.update(bytes);
     else await hashFile(file, size, hash);
     const unchanged = async () => markOf(await file.stat({ bigint: true })) === mark;
@@ -163,15 +163,15 @@ async function sendParts(send: Send, file: FileHandle, size: number, unchanged: 
   const begun = await send("POST", { size: String(size) });
   if ("error" in begun || typeof begun.upload !== "string") return begun;
   const about = { size: String(size), upload: begun.upload };
-  const parts: string[] = Array.from({ length: Math.ceil(size / OUTPUT_PART_BYTES) }, () => "");
+  const parts: string[] = Array.from({ length: Math.ceil(size / UPLOAD_PART_BYTES) }, () => "");
   let next = 0;
   let sent = 0;
   let refused: Refusal | null = null;
   const lane = async () => {
     while (next < parts.length && !refused) {
       const part = next++;
-      const at = part * OUTPUT_PART_BYTES;
-      const bytes = await readPart(file, at, Math.min(OUTPUT_PART_BYTES, size - at));
+      const at = part * UPLOAD_PART_BYTES;
+      const bytes = await readPart(file, at, Math.min(UPLOAD_PART_BYTES, size - at));
       const answer = await send("PUT", { ...about, part: String(part + 1), sent: String(sent) }, bytes);
       if ("error" in answer) refused ??= answer;
       else if (typeof answer.etag !== "string") refused ??= { error: "", status: 502 };
@@ -216,7 +216,7 @@ async function openOutput(dir: string, path: string): Promise<Output | Problem> 
     if (local === ".." || local.startsWith(".." + sep) || isAbsolute(local)) return "outside";
     const file = await open(place, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = await file.stat({ bigint: true });
-    const problem = !stat.isFile() ? "irregular" : stat.size > OUTPUT_MAX_BYTES ? "large" : null;
+    const problem = !stat.isFile() ? "irregular" : stat.size > FILE_MAX_BYTES ? "large" : null;
     if (!problem) return { name: basename(path), size: Number(stat.size), file, mark: markOf(stat) };
     await file.close();
     return problem;

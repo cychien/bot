@@ -251,6 +251,23 @@ describe("box against a fake Desk", () => {
     });
   }
 
+  test("the local large file deadline cuts only its turn, without a stop from the Desk", async () => {
+    const { supervisor } = await boot();
+    await desk.until("hello", () => desk.connected);
+    const session = { id: S1, fresh: true } as const;
+    desk.send({ t: "turn", turn: "c:movie", session, text: "long:20000" });
+    await desk.until("running", () => desk.of("c:movie").some(f => f.t === "progress"));
+    const signal = supervisor.protectFile("c:movie", Date.now() + 250);
+    assert.ok(signal && !signal.aborted);
+    assert.equal(supervisor.protectFile("c:movie", Date.now() + 60_000), signal);
+    desk.send({ t: "turn", turn: "c:next", session: { ...session, fresh: false }, text: "hello" });
+    await desk.until("both turns ended", () => !!desk.finished("c:movie") && !!desk.finished("c:next"));
+    assert.ok(signal.aborted);
+    assert.deepEqual(desk.finished("c:movie")!.outcome, { kind: "stopped" });
+    assert.deepEqual(desk.finished("c:next")!.outcome, { kind: "done" });
+    assert.equal(supervisor.protectFile("c:movie", Date.now() + 60_000), undefined);
+  });
+
   for (const harness of ["claude", "codex"] as const) {
     test(`a message sent after a Stop runs once the ${harness} turn ended, on a session that knows what was written`, async () => {
       await boot();

@@ -1,5 +1,5 @@
 import { BUILT_IN } from "../../src/abilityFormat";
-import { type AttachmentRef, type BotMention, type BotView, type CardView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, fold } from "../../src/clientwire";
+import { type AttachmentRef, type BotMention, type BotView, type CardView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, expireAttachments, fold } from "../../src/clientwire";
 import type { ComputerView } from "../../src/computerwire";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../../src/sessionLimits";
 import { TEXT_LIMIT } from "../../src/wire";
@@ -327,6 +327,12 @@ function frame(state: State, f: ServerFrame): State {
     case "event": {
       const next = { ...state, seq: Math.max(state.seq ?? 0, f.seq) };
       if (f.kind === "message") return withMessage(next, f.message);
+      if (f.kind === "files-expired") {
+        const keys = new Set(f.keys);
+        const messages = { ...state.messages };
+        for (const [tab, list] of Object.entries(messages)) messages[tab] = expireAttachments(list, keys);
+        return { ...next, messages };
+      }
       if (f.kind === "unsent") return withoutMessage(next, f.message);
       if (f.kind === "turn") return withTurn(next, f.turn);
       if (f.kind === "gone") return withoutBot(next, f.id);

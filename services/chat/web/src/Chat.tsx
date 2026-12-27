@@ -16,7 +16,7 @@ import {
   PlusIcon,
 } from "@hugeicons/core-free-icons";
 import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { type AttachmentRef, type BotMention, type BotView, type Need, type Catalogs, type Command, type MessageRun, type MessageView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
+import { LARGE_UPLOADS, SMALL_FILE_MAX_BYTES, type AttachmentRef, type BotMention, type BotView, type Need, type Catalogs, type Command, type MessageRun, type MessageView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { inlineSkills } from "../../src/skillCommands";
 import { MessageInput, OwnerText } from "./CommandText";
 import { MentionBots } from "./Mention";
@@ -1012,6 +1012,7 @@ function Composer(props: {
   const picker = useRef<HTMLInputElement>(null);
   const touch = isTouch();
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
+  const large = uploads.some((u) => u.size > SMALL_FILE_MAX_BYTES && !u.error);
   const written = isWritten(draft);
   // The message is saved a moment before its turn is announced.
   const working = useLinger(busy || props.sending, 150);
@@ -1046,17 +1047,18 @@ function Composer(props: {
     const why = props.offline ? "You’re offline. Attach files once you’re back." : attachmentProblem([...uploads, ...files]);
     setProblem(why);
     if (why) return;
-    props.onCompose();
+    if (!large && files.every(file => file.size <= SMALL_FILE_MAX_BYTES)) props.onCompose();
     for (const file of files) {
       const added = newUpload(file);
       editDraft(props.draft, ({ uploads }) => ({ uploads: [...uploads, added] }));
-      uploadFile(props.bot, file, (progress) => patch(added.id, { progress }))
+      uploadFile(props.bot, file, added, (progress) => patch(added.id, { progress }))
         .then((ref) => patch(added.id, { ref, progress: 1 }))
         .catch((error: Error) => patch(added.id, { error: error.message }));
     }
   }
 
   function remove(u: Upload) {
+    u.controller?.abort();
     if (u.preview) URL.revokeObjectURL(u.preview);
     editDraft(props.draft, ({ uploads }) => ({ uploads: uploads.filter((x) => x.id !== u.id) }));
     setProblem(null);
@@ -1114,7 +1116,8 @@ function Composer(props: {
     >
       {(uploads.length > 0 || problem) && (
         <div className="tray">
-          {problem && <p className="tray-problem">{problem}</p>}
+          {problem && <p role="alert" className="tray-problem">{problem}</p>}
+          {[...new Set(uploads.map(u => u.error))].map(error => error && <p key={error} role="alert" className="tray-problem">{error}</p>)}
           {uploads.map((u) => (
             <div key={u.id} className={`chip${u.error ? " failed" : ""}`} title={u.error ?? u.name}>
               {u.preview ? <img src={u.preview} alt="" /> : <FileIcon />}
@@ -1128,6 +1131,14 @@ function Composer(props: {
               </button>
             </div>
           ))}
+          {large && (
+            <p className="m-0 basis-full text-12 text-balance text-ink-3">
+              Files over 25&nbsp;MB share {LARGE_UPLOADS.allowanceGB}&nbsp;GB every {LARGE_UPLOADS.days}&nbsp;days.
+              We keep the newest {LARGE_UPLOADS.retainedGB}&nbsp;GB for up to {LARGE_UPLOADS.days}&nbsp;days and delete older files.
+              Drafts expire in {LARGE_UPLOADS.draftHours}&nbsp;hours.
+              Processing allows {LARGE_UPLOADS.turnMinutes}&nbsp;min per turn and {LARGE_UPLOADS.processingMinutes}&nbsp;min per account over {LARGE_UPLOADS.processingDays}&nbsp;days.
+            </p>
+          )}
         </div>
       )}
       {question !== null && text.startsWith("/") && <p className="composer-question">{question}</p>}
@@ -1218,7 +1229,7 @@ function Composer(props: {
           setCaret(next);
         }}
         onChange={(e) => {
-          if (e.target.value) props.onCompose();
+          if (e.target.value && !large) props.onCompose();
           setText(e.target.value);
           setCaret(e.target.selectionStart);
           setDismissed(false);

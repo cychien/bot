@@ -67,7 +67,7 @@ export async function forward(desk: URL, botToken: string, call: BuckyCall, fetc
     const answer = (await res.json()) as Partial<BuckyAnswer>;
     if (typeof answer.ok !== "boolean" || typeof answer.text !== "string") return unreachable("an answer it could not read");
     if (call.tool === "read_conversation" && answer.ok && answer.attachment) {
-      return { ok: true, text: "", attachment: answer.attachment };
+      return { ok: true, text: "", attachment: answer.attachment, ...(answer.fileGrant && { fileGrant: answer.fileGrant }) };
     }
     return { ok: answer.ok, text: answer.text };
   } catch (error) {

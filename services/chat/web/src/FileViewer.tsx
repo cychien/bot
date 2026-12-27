@@ -172,7 +172,7 @@ function FileView({ source, by, motion, placeOf, steps, onClose }: FileViewProps
   // A stored file is deleted in the end, which no player or reader can tell from a damaged one.
   function failed(why: string) {
     fetch(attachmentUrl(file!.key), { headers: { range: "bytes=0-0" } }).then(
-      ({ status }) => fail(status === 404 ? "This file isn’t kept any more. Ask the bot to send it again." : why),
+      ({ status }) => fail(status === 404 ? "This file is no longer available. Attach it again or ask the bot for a new copy." : why),
       () => fail(why),
     );
   }

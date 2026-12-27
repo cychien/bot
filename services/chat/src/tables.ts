@@ -46,6 +46,15 @@ const SCHEMA = [
   // The worktrees on each bot's machine as its box last told of them (wire.ts WorktreeReport). `removing` from when the
   // owner deletes one until the box answers.
   `CREATE TABLE IF NOT EXISTS file_copies (bot TEXT NOT NULL, path TEXT NOT NULL, ref TEXT NOT NULL, current INTEGER NOT NULL, PRIMARY KEY (bot, path))`,
+  `CREATE TABLE IF NOT EXISTS owner_uploads (
+     id TEXT PRIMARY KEY, key TEXT NOT NULL UNIQUE, size INTEGER NOT NULL, mime TEXT NOT NULL,
+     upload TEXT, parts TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL, at INTEGER NOT NULL, due INTEGER NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS owner_uploads_due ON owner_uploads (due)`,
+  `CREATE TABLE IF NOT EXISTS upload_requests (hour INTEGER PRIMARY KEY, writes INTEGER NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS file_time (
+     turn TEXT PRIMARY KEY, bot TEXT NOT NULL, started INTEGER NOT NULL, deadline INTEGER NOT NULL,
+     token TEXT NOT NULL UNIQUE, files TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0)`,
+  `CREATE INDEX IF NOT EXISTS file_time_due ON file_time (deadline) WHERE closed = 0`,
   `CREATE TABLE IF NOT EXISTS large_files (key TEXT PRIMARY KEY, size INTEGER NOT NULL, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS worktrees (bot TEXT NOT NULL, id TEXT NOT NULL, report TEXT NOT NULL, removing INTEGER NOT NULL DEFAULT 0,
      PRIMARY KEY (bot, id))`,
