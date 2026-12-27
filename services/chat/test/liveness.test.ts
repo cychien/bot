@@ -32,6 +32,14 @@ describe("the Desk's liveness report", () => {
     expect(livenessReport(idle, 1, freezable)).toBe(null);
   });
 
+  it("tells how long the bot may work alone once its owner picked that, and each time they pick anew", () => {
+    const picked = livenessReport({ ...idle, aloneMs: 7 }, 1, livenessReport(idle, 1, null))!;
+    expect(picked).toMatchObject({ seq: 2, aloneMs: 7 });
+    expect(livenessReport({ ...idle, aloneMs: 7 }, 1, picked)).toBe(null);
+    expect(livenessReport({ ...idle, aloneMs: null }, 1, picked)).toMatchObject({ seq: 3, aloneMs: null });
+    expect(livenessReport(idle, 1, null)).not.toHaveProperty("aloneMs");
+  });
+
   it("reads the last report of a Desk from before answers were told as one with none", () => {
     expect(livenessReport(idle, 1, { generation: 1, seq: 4, busy: [], interactedAt: null, workDueAt: null })).toBe(null);
   });

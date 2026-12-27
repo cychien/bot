@@ -83,6 +83,8 @@ export interface MinuteCost {
   cpu: number;
   memory: number;
   disk: number;
+  /** How many bytes its own disk held. */
+  storedBytes: number;
 }
 
 /** One machine provider. Every verb is safe to repeat: a wake of a running machine is a no-op, a suspend or destroy of
@@ -173,9 +175,10 @@ export type WakeAnswer =
   | Paused
   | { kind: "failed"; message: string };
 
-/** The account has no compute time left to promise, so the bot stays asleep. `resetsAt`: when its plan gives it time
- * again; absent from an older pool. */
-export type Paused = { kind: "paused"; reason: "plan_limit"; message: string; resetsAt?: number };
+/** The bot stays asleep: its account has no compute time left to promise, or (`alone`) it used all it may in one go
+ * with nobody there, and someone has to say that it goes on. `resetsAt`: when the plan gives time again; absent from an
+ * older pool. */
+export type Paused = { kind: "paused"; reason: "plan_limit"; message: string; resetsAt?: number } | { kind: "paused"; reason: "alone"; message: string; resetsAt?: undefined };
 
 /** The Desk's facts about one awake bot, sent on every change and only then. The Desk is the one reporter per bot;
  * the pool turns these into busy, watched, or idle with its own runtime settings, so the watch window and the idle
@@ -202,6 +205,8 @@ export interface LivenessReport {
   /** The machine may be frozen the moment it has nothing to do. A box from before this keeps a connection open for a few
    * seconds that a freeze would break. */
   freezable?: boolean;
+  /** The most compute time it may use in one go with nobody there, in ms, or null for any; absent for the default. */
+  aloneMs?: number | null;
 }
 
 /** What the pool answers a report with: whether it now holds the machine's keep-awake lease. The Desk writes a turn
@@ -271,4 +276,6 @@ export interface MachineSink {
   hoursBack(account: AccountId): Promise<void>;
   /** Nobody can open the pages a bot showed to anyone any more, until it shares them again. */
   pagesClosed(account: AccountId, bot: BotId, why: PagesClosed): Promise<void>;
+  /** The bot's work takes `pace` compute hours for each hour right now, far more than everyday work. */
+  usesFast(account: AccountId, bot: BotId, pace: number): Promise<void>;
 }

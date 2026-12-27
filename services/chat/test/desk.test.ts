@@ -1656,6 +1656,79 @@ describe("the machine pool", () => {
     expect(await wakesAsked()).toBe(1);
   });
 
+  describe("that used all it may with nobody there", () => {
+    const ALONE = "It used 5 compute hours in one go with nobody here. Its work waits right where it is.";
+    const alone = { kind: "paused", reason: "alone", message: ALONE } as const;
+    const shown = () => phone.events().filter((e) => e.kind === "bot").map((e) => [e.bot.paused, e.bot.alone ?? false]).at(-1);
+
+    async function stopped() {
+      await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+      const box = await current();
+      const t = await ask(box, "a long one");
+      await box.durable({ t: "started", turn: t.turn, session: t.session, at: now() });
+      await said(alone);
+      await settle();
+      return t;
+    }
+
+    it("asks its owner to go on, and wakes for nothing else until they say so", async () => {
+      const t = await stopped();
+      expect(notes()).toEqual([`brew-site is paused. ${ALONE}`]);
+      expect(await inInbox()).toEqual([`brew-site is paused. ${ALONE}`]);
+      expect(shown()).toEqual([true, true]);
+      await runInDurableObject(desk(env), (instance: Desk) => instance.hoursBack());
+      await phone.send({ t: "focus", bot: "brew-site", composing: true });
+      await runInDurableObject(desk(env), (instance: Desk) => instance.landWork(["cychien/brew-site"]));
+      for (let i = 0; i < 4; i++) await tick(15_000);
+      expect(await wakesAsked()).toBe(0);
+      expect(shown()).toEqual([true, true]);
+
+      await pool().usePool({ wake: { kind: "waking", generation: 2 } });
+      await phone.send({ t: "retry", bot: "brew-site" });
+      await vi.waitFor(async () => expect(await wakesAsked()).toBe(1));
+      expect(shown()).toEqual([false, false]);
+      expect(await inInbox()).toEqual([]);
+      const back = await Box.connect();
+      await back.durable({ t: "finished", turn: t.turn, session: t.session, at: now(), outcome: { kind: "done" }, reply: "Built.", usage: null });
+      expect((await rows("SELECT state FROM turns WHERE id = ?", t.turn))[0]).toEqual({ state: "finished" });
+    });
+
+    it("goes on with the next message too, and says so again if it stops again", async () => {
+      await stopped();
+      await phone.send({ t: "send", bot: "brew-site", clientId: "m-on", text: "go on" });
+      await vi.waitFor(async () => expect(await wakesAsked()).toBe(1));
+      expect(shown()).toEqual([false, false]);
+      await said(alone);
+      await settle();
+      expect(notes()).toHaveLength(2);
+      expect(await inInbox()).toHaveLength(1);
+    });
+
+    it("tells the pool how long that is once its owner picks it", async () => {
+      await pool().usePool({ wake: { kind: "waking", generation: 1 } });
+      const box = await current();
+      await ask(box, "a long one");
+      const reported = async () => (await pool().poolSeen()).filter((c) => c.op === "report").map((c) => (c.report as { aloneMs?: number | null }).aloneMs);
+      expect(await reported()).toEqual(expect.not.arrayContaining([expect.anything()]));
+      for (const hours of [2, 0]) await phone.send({ t: "alone", bot: "brew-site", hours });
+      await vi.waitFor(async () => expect((await reported()).slice(-2)).toEqual([2 * 3_600_000, null]));
+      expect(phone.events().filter((e) => e.kind === "bot").map((e) => e.bot.aloneHours).slice(-2)).toEqual([2, 0]);
+    });
+  });
+
+  it("says once a day that a bot uses compute hours fast", async () => {
+    await project();
+    const fast = (pace: number) => runInDurableObject(desk(env), (instance: Desk) => instance.usesFast("brew-site", pace));
+    await fast(4.4);
+    await tick(23 * 3_600_000);
+    await fast(5);
+    expect(notes()).toEqual(["This work keeps brew-site’s computer busy, so an hour of it uses about 4 compute hours."]);
+    await tick(3_600_000);
+    await fast(5.6);
+    expect(notes()).toHaveLength(2);
+    expect(await inInbox()).toEqual([]);
+  });
+
   it("tries a bot again soon that was stopped because nobody could say whether it has compute time", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 2 } });
     const box = await current();

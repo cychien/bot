@@ -10,6 +10,7 @@ import {
 import { type ReactElement, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire";
 import type { Change, Profile, Settings, Version } from "../../src/config";
+import { ALONE_MS, HOUR_MS } from "../../../gateway/src/meter";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
 import { ApiError, type Apply, botInfo, changeInfo, COULD_NOT_SAVE, plan } from "./api";
 import { RETURN_KEY, returningAbility } from "./abilitySettings";
@@ -31,6 +32,7 @@ import { Icon } from "./ui/icon";
 import { FlyLogo, HarnessLogo } from "./ui/logos";
 import { useNarrow } from "./ui/media";
 import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
+import { Select } from "./ui/select";
 import { BarButton } from "./ui/page";
 import { Blank, Expandable, Group, Hint, Problem } from "./ui/panel";
 import { Worktrees } from "./Worktrees";
@@ -77,6 +79,7 @@ export interface BotPanelProps {
   onOpenSession: (tab: TabView) => void;
   onOpenTab: (tab: string) => void;
   onHarness: (harness: HarnessId) => boolean;
+  onAloneHours: (hours: number) => boolean;
   /** A new picture as a data URL, or null to remove it. */
   onAvatar: (image: string | null) => boolean;
   onDeleteWorktree: (id: string) => void;
@@ -301,7 +304,7 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
   );
 }
 
-function BotEditor({ bot, offline, info, busy, apply, onHarness, onAvatar, children }: BotPanelProps & SettingsProps & { children: (edit: () => void) => ReactNode }) {
+function BotEditor({ bot, offline, info, busy, apply, onHarness, onAloneHours, onAvatar, children }: BotPanelProps & SettingsProps & { children: (edit: () => void) => ReactNode }) {
   const [editing, setEditing] = useState(false);
   const profile = profileOf(bot, info);
 
@@ -315,11 +318,12 @@ function BotEditor({ bot, offline, info, busy, apply, onHarness, onAvatar, child
         busy={busy}
         offline={offline}
         onClose={() => setEditing(false)}
-        onSave={async (next, harness, picture) => {
+        onSave={async (next, harness, aloneHours, picture) => {
           const changed = next.name !== profile.name || next.job !== profile.job || next.specialty !== (profile.specialty ?? "");
           const refused = changed ? await apply({ op: "put", item: { kind: "profile", key: "", body: next } }) : null;
           if (refused !== null) return refused;
           if (harness !== bot.harness && !onHarness(harness)) return COULD_NOT_SAVE;
+          if (aloneHours !== null && aloneHours !== bot.aloneHours && !onAloneHours(aloneHours)) return COULD_NOT_SAVE;
           if (picture && !onAvatar(picture.image)) return COULD_NOT_SAVE;
           setEditing(false);
           return null;
@@ -452,12 +456,13 @@ function EditBot({
   offline: boolean;
   onClose: () => void;
   /** Says why it was refused, or null once it is saved. */
-  onSave: (profile: Profile, harness: HarnessId, picture: { image: string | null } | null) => Promise<string | null>;
+  onSave: (profile: Profile, harness: HarnessId, aloneHours: number | null, picture: { image: string | null } | null) => Promise<string | null>;
 }) {
   const id = useId();
   const [draft, setDraft] = useState(profile);
   const agent = useDefaultAgent(open, bot.harness);
   const blocked = offline || !draft.name.trim() || agent.blocked;
+  const [aloneHours, setAloneHours] = useState<number | null>(null);
   const [picture, setPicture] = useState<{ image: string | null } | null>(null);
   const [pictureProblem, setPictureProblem] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -466,6 +471,7 @@ function EditBot({
     if (!open) return;
     setProblem(null);
     setDraft(profile);
+    setAloneHours(null);
     setPicture(null);
     setPictureProblem(null);
   }, [open]);
@@ -494,7 +500,7 @@ function EditBot({
           e.preventDefault();
           if (busy || blocked || !agent.value) return;
           setProblem(null);
-          void onSave({ name: draft.name.trim(), job: draft.job.trim(), specialty: draft.specialty?.trim() ?? "" }, agent.value, picture).then(setProblem);
+          void onSave({ name: draft.name.trim(), job: draft.job.trim(), specialty: draft.specialty?.trim() ?? "" }, agent.value, aloneHours, picture).then(setProblem);
         }}
       >
         <div className="flex items-end gap-3.5">
@@ -507,9 +513,33 @@ function EditBot({
         <SpecialtyField value={draft.specialty ?? ""} onChange={specialty => setDraft({ ...draft, specialty })} />
         <RoleField value={draft.job} onChange={(job) => setDraft({ ...draft, job })} />
         <DefaultAgentField agent={agent} disabled={busy || offline} hint="New sessions start with this agent." />
+        <AloneField open={open} hours={aloneHours ?? bot.aloneHours} onChange={setAloneHours} disabled={busy || offline} />
         {problem && <Problem>{problem}</Problem>}
       </form>
     </Dialog>
+  );
+}
+
+const ALONE_HOURS = [2, 5, 10, 20, 0];
+
+/** How long the bot works with nobody there. The default is ALONE_MS, or no end where compute time has none. */
+function AloneField({ open, hours, onChange, disabled }: { open: boolean; hours: number | undefined; onChange: (hours: number) => void; disabled: boolean }) {
+  const id = useId();
+  const [unlimited, setUnlimited] = useState(false);
+  useEffect(() => {
+    if (open && hours === undefined) void plan().then((view) => setUnlimited(view.includedSeconds === null), () => {});
+  }, [open]);
+  return (
+    <Field label="Works alone for" htmlFor={id} hint="With nobody here, it then pauses and asks you before it goes on.">
+      <Select
+        id={id}
+        label="Works alone for"
+        value={String(hours ?? (unlimited ? 0 : ALONE_MS / HOUR_MS))}
+        onChange={(value) => onChange(Number(value))}
+        options={ALONE_HOURS.map((option) => ({ value: String(option), label: option ? `Up to ${option} compute hours` : "As long as it takes" }))}
+        disabled={disabled}
+      />
+    </Field>
   );
 }
 

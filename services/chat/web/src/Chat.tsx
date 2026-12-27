@@ -640,7 +640,7 @@ function Conversation(props: Props) {
         startedAt={turn.startedAt}
         message={within}
         unsent={unsent}
-        onRetry={progress.halted === "unreachable" && !offline ? props.onRetry : undefined}
+        onRetry={(progress.halted === "unreachable" || progress.halted === "alone") && !offline ? props.onRetry : undefined}
         onBilling={progress.halted === "paused" ? props.onBilling : undefined}
       />,
     );

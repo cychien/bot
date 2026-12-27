@@ -58,8 +58,12 @@ export interface BotView {
   /** Its box holds a link to the Desk now; otherwise a message rings its doorbell first. */
   online: boolean;
   state: BotState;
-  /** Its account has no compute time left, so its work waits until some is back. */
+  /** Its work waits until its account has compute time again or, with `alone`, until its owner has it go on, as it used
+   * all it may in one go with nobody there. */
   paused: boolean;
+  alone?: true;
+  /** The most compute hours that is: 0 for any number, absent for the default. */
+  aloneHours?: number;
   /** Set while it waits to run because this many of the account's bots run already, as many as its plan runs at once. */
   waiting?: number;
   /** Set while it waits to run because no machine is free. */
@@ -102,6 +106,7 @@ export interface WorktreeView {
 }
 
 const BOTS_ORDERED = 1_000;
+const ALONE_HOURS_LIMIT = 1_000;
 
 /** `items` in the order `ids` gives, then those it does not name, in the order they had. */
 export function arranged<T>(items: T[], ids: string[], idOf: (item: T) => string): T[] {
@@ -510,6 +515,8 @@ export type ClientFrame =
   | { t: "model"; bot: string; tab: string | null; model: string; effort: string | null; harness?: HarnessId }
   /** The harness the bot's new conversations start on. */
   | { t: "harness"; bot: string; harness: HarnessId }
+  /** How many compute hours the bot may use in one go with nobody there: 0 for any number. */
+  | { t: "alone"; bot: string; hours: number }
   /** Open the tab's conversation in a terminal of `cols` by `rows`, or bring it back to the chat. */
   | { t: "view"; bot: string; tab: string | null; view: "chat" | "terminal"; cols: number; rows: number }
   /** `provider`: the computer it lives on, one the Create form offered; absent from an app built before the choice.
@@ -676,6 +683,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return { t: "model", bot, tab, model: frame.model, effort: frame.effort, ...(frame.harness === undefined ? {} : { harness: frame.harness }) };
     case "harness":
       return bot && harnessId(frame.harness) ? { t: "harness", bot, harness: frame.harness } : null;
+    case "alone":
+      return bot && Number.isInteger(frame.hours) && (frame.hours as number) >= 0 && (frame.hours as number) <= ALONE_HOURS_LIMIT ? { t: "alone", bot, hours: frame.hours as number } : null;
     case "view":
       if (!bot || (frame.view !== "chat" && frame.view !== "terminal") || !termSize(frame.cols) || !termSize(frame.rows)) return null;
       return { t: "view", bot, tab, view: frame.view, cols: frame.cols, rows: frame.rows };

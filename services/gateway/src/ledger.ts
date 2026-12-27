@@ -4,8 +4,8 @@ import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
 import { type AccountPlan, accountPlan } from "./directory";
 import {
-  type BotCost, type BotUse, DAY_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, type MachineCosts, type Meter, type MeterState, PLANS, PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer,
-  type PlanTerms, type ProgramPermit, type Refusal, type WorkInterval, fits, hourOf, leftMs, msOf, paidOf, periodAt, refusal, windowMs,
+  ALONE_MS, type Alone, type BotCost, type BotUse, DAY_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, type MachineCosts, type Meter, type MeterState, PLANS, PROGRAM_DAY_MS, PROGRAM_RUN_MS,
+  type Period, type PermitAnswer, type PlanTerms, type ProgramPermit, type Refusal, type Watched, type WorkInterval, fastPace, fits, hourOf, leftMs, msOf, paidOf, periodAt, refusal, windowMs,
 } from "./meter";
 import { offersTo } from "./polar";
 
@@ -203,7 +203,8 @@ export class Ledger extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS spans (from_ms INTEGER PRIMARY KEY, plan TEXT NOT NULL, period_start INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS costs (hour_ms INTEGER NOT NULL, bot TEXT NOT NULL, settled INTEGER NOT NULL, clock_ms INTEGER NOT NULL,
         cpu_usd REAL NOT NULL, memory_usd REAL NOT NULL, disk_usd REAL NOT NULL,
-        paid_cpu_usd REAL NOT NULL, paid_memory_usd REAL NOT NULL, paid_disk_usd REAL NOT NULL, PRIMARY KEY (hour_ms, bot)) WITHOUT ROWID;
+        paid_cpu_usd REAL NOT NULL, paid_memory_usd REAL NOT NULL, paid_disk_usd REAL NOT NULL, stored_bytes REAL NOT NULL,
+        PRIMARY KEY (hour_ms, bot)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
@@ -861,13 +862,26 @@ export class Ledger extends DurableObject<Env> {
   }
 
   /** Takes what the account's machines cost lately, from the start of an hour on, which can still change a little.
-   * Answers why its bots must stop now, if by that its time is used up. */
-  async watch(account: AccountId, machines: readonly MachineCosts[], now: number): Promise<Refusal | null> {
+   * `running`: those of its bots that run. */
+  async watch(account: AccountId, machines: readonly MachineCosts[], running: readonly Alone[], now: number): Promise<Watched> {
     this.sql.exec("INSERT OR IGNORE INTO settings (key, value) VALUES ('account', ?)", account);
     for (const hour of new Set(machines.flatMap(({ minutes }) => minutes.map(({ at }) => hourOf(at))))) this.keepCosts(hour, machines, false);
     const terms = await accountPlan(this.env, account);
     const meter = this.meter(terms, now);
-    return fits(meter, LEAST_MS) ? null : this.refuse(meter, terms);
+    const metered = meter.period.includedMs !== null;
+    return {
+      refusal: fits(meter, LEAST_MS) ? null : await this.refuse(meter, terms),
+      alone: running.flatMap(({ bot, since, limitMs = metered ? ALONE_MS : null }) => {
+        if (limitMs === null) return [];
+        const { usedMs = 0, runningMs = 0 } = this.usedBetween(since, now, now).get(bot) ?? {};
+        return usedMs + runningMs >= limitMs ? [{ bot, limitMs }] : [];
+      }),
+      fast: metered ? running.flatMap(({ bot }) => {
+        const { upSince = null, minutes = [] } = machines.find((m) => m.bot === bot && m.upSince !== null) ?? {};
+        const pace = fastPace(minutes.filter(({ at }) => at >= upSince!));
+        return pace === null ? [] : [{ bot, pace }];
+      }) : [],
+    };
   }
 
   /** Notes that someone waits for time, so the alarm tells the Desk once there is some. */
@@ -951,14 +965,14 @@ export class Ledger extends DurableObject<Env> {
       hour, hour + HOUR_MS,
     ).toArray();
     const up = this.sql.exec<Stretch>('SELECT bot, from_ms AS start, to_ms AS "end" FROM awake WHERE to_ms > ? AND from_ms < ?', hour, hour + HOUR_MS).toArray();
-    const bots = new Map<string, { all: [number, number, number]; paid: [number, number, number]; clock: Map<number, number> }>();
+    const bots = new Map<string, { all: [number, number, number]; paid: [number, number, number]; clock: Map<number, number>; storedBytes: number }>();
     for (const { bot, upSince, ...costs } of machines) {
       const minutes = costs.minutes.filter(({ at }) => hourOf(at) === hour);
       if (!minutes.length) continue;
       const paidBy = paid.filter((s) => s.bot === bot);
       const upOf = up.filter((s) => s.bot === bot);
       if (upSince !== null && !upOf.some((s) => s.start === upSince)) upOf.push({ bot, start: upSince, end: Infinity });
-      const sum = bots.get(bot) ?? { all: [0, 0, 0], paid: [0, 0, 0], clock: new Map() };
+      const sum = bots.get(bot) ?? { all: [0, 0, 0], paid: [0, 0, 0], clock: new Map(), storedBytes: 0 };
       for (const { at, cpu, memory, disk } of minutes) {
         const { ms, share } = paidOf(at, paidBy, upOf);
         [cpu, memory, disk].forEach((usd, i) => {
@@ -967,16 +981,19 @@ export class Ledger extends DurableObject<Env> {
         });
         sum.clock.set(at, ms);
       }
+      sum.storedBytes = minutes.reduce((latest, minute) => (minute.at > latest.at ? minute : latest)).storedBytes;
       bots.set(bot, sum);
     }
     for (const [bot, sum] of bots) {
       const clockMs = [...sum.clock.values()].reduce((ms, minute) => ms + minute, 0);
       this.sql.exec(
-        `INSERT INTO costs (hour_ms, bot, settled, clock_ms, cpu_usd, memory_usd, disk_usd, paid_cpu_usd, paid_memory_usd, paid_disk_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO costs (hour_ms, bot, settled, clock_ms, cpu_usd, memory_usd, disk_usd, paid_cpu_usd, paid_memory_usd, paid_disk_usd, stored_bytes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (hour_ms, bot) DO UPDATE SET settled = excluded.settled, clock_ms = excluded.clock_ms, cpu_usd = excluded.cpu_usd, memory_usd = excluded.memory_usd,
-           disk_usd = excluded.disk_usd, paid_cpu_usd = excluded.paid_cpu_usd, paid_memory_usd = excluded.paid_memory_usd, paid_disk_usd = excluded.paid_disk_usd
+           disk_usd = excluded.disk_usd, paid_cpu_usd = excluded.paid_cpu_usd, paid_memory_usd = excluded.paid_memory_usd, paid_disk_usd = excluded.paid_disk_usd,
+           stored_bytes = excluded.stored_bytes
          WHERE excluded.settled >= costs.settled`,
-        hour, bot, Number(settled), clockMs, ...sum.all, ...sum.paid,
+        hour, bot, Number(settled), clockMs, ...sum.all, ...sum.paid, sum.storedBytes,
       );
     }
   }

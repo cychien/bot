@@ -57,6 +57,7 @@ describe("an unfinished turn's row", () => {
     expect(says({ paused: true })).toEqual(paused);
     expect(says({ paused: true, unreachable: true }, "started", { steps: true, writing: true })).toEqual(paused);
     expect(says({ paused: true, online: true }, "started", { steps: true })).toEqual({ status: "Looking through files" });
+    expect(says({ paused: true, alone: true }, "started", { steps: true })).toEqual({ status: "Paused", halted: "alone" });
     expect(says({ queued: true })).toEqual({ status: "Waiting for a free computer" });
     expect(says({ waiting: 3 }, "started", { steps: true })).toEqual({ status: "Waiting for 3 other bots" });
     expect(says({ online: true }, "queued", { running: 4 })).toEqual({ status: "Waiting for 4 running sessions" });

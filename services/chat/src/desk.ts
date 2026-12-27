@@ -25,6 +25,7 @@ import { BotFiles } from "./botFiles";
 import { OwnerUploads, type UploadAction } from "./ownerUploads";
 import { FileBudget, FILE_TIMEOUT } from "./fileBudget";
 import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason, noMoreBots } from "../../gateway/src/machine";
+import { DAY_MS, HOUR_MS } from "../../gateway/src/meter";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
 import { DEFAULT_SKILLS } from "./defaultSkills";
@@ -212,6 +213,7 @@ const NO_TERMINAL = "This bot's machine cannot open a terminal yet. It can once 
 /** Marks the Inbox's word that a bot cannot be reached, to take it back once it is. */
 const UNREACHABLE = "unreachable";
 const PAUSED = "paused";
+const ALONE = "alone";
 const UNPLACED = "unplaced";
 const pullRef = (repo: string, number: number) => `pull:${repo.toLowerCase()}#${number}`;
 
@@ -567,6 +569,11 @@ export class Desk extends DurableObject<Env> {
       case "harness":
         this.clientHarness(frame.bot, frame.harness, now);
         break;
+      case "alone":
+        this.sql.exec("UPDATE projects SET alone_hours = ? WHERE name = ?", frame.hours, frame.bot);
+        this.botChanged(frame.bot);
+        this.liveness(frame.bot);
+        break;
       case "view":
         await this.clientView(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.view, frame.cols, frame.rows, now);
         break;
@@ -779,10 +786,7 @@ export class Desk extends DurableObject<Env> {
     );
     this.tryAnew(project.name);
     this.sql.exec("UPDATE projects SET interacted_at = max(coalesce(interacted_at, 0), ?), last_activity_at = ? WHERE name = ?", now, now, project.name);
-    if (project.paused) {
-      this.unpause(project, now);
-      if (project.state === "making") this.ringForWork(project, now);
-    }
+    if (project.paused) this.unpause(project, now);
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
     const turn = `c:${clientId}`;
     if (this.env.TELEMETRY) this.latency.sent(turn, ws);
@@ -797,6 +801,7 @@ export class Desk extends DurableObject<Env> {
     if (team.length) this.delegate(message, p.session.id, team, now);
     this.turnChanged(turn);
     this.dispatch(p.session.id, now);
+    if (project.paused && num(this.projectRow(project.name)!.rang_at) === null) this.ringForWork(this.project(project.name)!, now);
     this.tabChanged(tab.id);
   }
 
@@ -1166,7 +1171,7 @@ export class Desk extends DurableObject<Env> {
    * the box is still to be told, once it is linked and current. */
   private prewake(bot: string, tabId: TabId, now: number): boolean {
     const project = this.project(bot);
-    if (!project || !reachable(project) || this.limitedUntil(now) !== null) return false;
+    if (!project || project.alone || !reachable(project) || this.limitedUntil(now) !== null) return false;
     const tab = this.tab(tabId);
     if (!tab || tab.bot !== project.name || tab.closedAt !== null) return false;
     const socket = this.socket(project.sprite);
@@ -2640,10 +2645,9 @@ export class Desk extends DurableObject<Env> {
 
   private async clientRetry(ws: WebSocket, bot: string, now: number): Promise<void> {
     const project = this.project(bot);
-    if (project?.unreachable) {
-      this.tryAnew(bot);
-      return this.ringForWork(project, now);
-    }
+    if (project?.alone) this.unpause(project, now);
+    if (project?.unreachable) this.tryAnew(bot);
+    if (project?.alone || project?.unreachable) return this.ringForWork(project, now);
     if (project?.state !== "failed") return;
     this.sql.exec("UPDATE projects SET state = 'making' WHERE name = ?", bot);
     this.troubleOver(bot, now);
@@ -4207,10 +4211,12 @@ export class Desk extends DurableObject<Env> {
     return { rings: Number(row.rings), answered: Number(row.answered_rings), told };
   }
 
-  /** Whether work can go to the box now, or else whether its doorbell is rung for it now. */
+  /** Whether work can go to the box now, or else whether its doorbell is rung for it now: never for one that stopped
+   * working alone, which only its owner has go on. */
   private reached(project: Project, now: number, limitedUntil = this.limitedUntil(now)): ReturnType<typeof reach> {
     const row = this.projectRow(project.name)!;
-    return reach(this.socket(project.sprite) !== null, num(row.rang_at), limitedUntil, now, ringEvery(this.rung(project, row)));
+    const how = reach(this.socket(project.sprite) !== null, num(row.rang_at), limitedUntil, now, ringEvery(this.rung(project, row)));
+    return how.kind === "ring" && project.alone ? { ...how, ringAgain: false } : how;
   }
 
   private nextRing(project: Project): ReturnType<typeof nextRing> {
@@ -4243,7 +4249,7 @@ export class Desk extends DurableObject<Env> {
 
   /** What kept the bot from its work is over, so its notice leaves the inbox. */
   private troubleOver(name: string, now: number): void {
-    this.settled("bot = ? AND inbox_ref IN (?, ?, ?)", now, name, UNREACHABLE, PAUSED, UNPLACED);
+    this.settled("bot = ? AND inbox_ref IN (?, ?, ?, ?)", now, name, UNREACHABLE, PAUSED, ALONE, UNPLACED);
   }
 
   /** The owner dropped work, and maybe all that the bot was rung for. */
@@ -4335,21 +4341,23 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE projects SET came_up = CASE WHEN ? OR generation IS ? THEN came_up ELSE 0 END, generation = ? WHERE name = ?", linked ? 1 : 0, generation, generation, name);
   }
 
-  /** The account has no compute time left for the bot: no more rings until some is back or the owner sends again, and
-   * one note saying why, where they wait. The Inbox lists the first bot's note for all, as they share the time. */
-  private paused(name: string, { message, resetsAt }: Pick<Paused, "message" | "resetsAt">): void {
+  /** The pool lets the bot sleep whatever it does: no more rings until the owner sends again or, with no compute time
+   * left, some is back, and one note saying why, where they wait. Bots share the time, so the Inbox lists the first
+   * one's note for all. */
+  private paused(name: string, { reason, message, resetsAt }: Pick<Paused, "reason" | "message" | "resetsAt">): void {
     const project = this.project(name);
     if (!project) return;
     this.refuseAsks(name, message);
     this.halted(project);
     this.unrung(name);
-    this.sql.exec("UPDATE projects SET told = 'paused' WHERE name = ?", name);
+    const why = reason === "alone" ? ALONE : PAUSED;
+    this.sql.exec("UPDATE projects SET told = ? WHERE name = ?", why, name);
     if (project.paused) return;
     const now = Date.now();
     this.troubleOver(name, now);
     const text = `${project.label ?? name} is paused. ${message}${resetsAt === undefined ? "" : ` ${resumesLine(project.state === "making", resetsAt, this.timezone)}`}`;
-    const listed = this.sql.exec("SELECT 1 FROM chat_messages WHERE inbox IS NOT NULL AND inbox_ref = ? LIMIT 1", PAUSED).toArray().length > 0;
-    this.post({ bot: name, session: this.waitingTurn(name)?.session, role: "note", inbox: listed ? null : "blocked", inboxRef: PAUSED, text }, now);
+    const listed = why === PAUSED && this.sql.exec("SELECT 1 FROM chat_messages WHERE inbox IS NOT NULL AND inbox_ref = ? LIMIT 1", PAUSED).toArray().length > 0;
+    this.post({ bot: name, session: this.waitingTurn(name)?.session, role: "note", inbox: listed ? null : "blocked", inboxRef: why, text }, now);
     this.botChanged(name);
   }
 
@@ -4370,7 +4378,7 @@ export class Desk extends DurableObject<Env> {
   async hoursBack(): Promise<void> {
     const now = Date.now();
     for (const project of this.projects()) {
-      if (!project.paused) continue;
+      if (!project.paused || project.alone) continue;
       this.unpause(project, now);
       if (project.state === "making" || this.waiting(project.name)) this.ringForWork(project, now);
     }
@@ -4389,6 +4397,16 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE projects SET pages_closed_at = ? WHERE name = ?", now, bot);
     if (this.worktrees(bot).length) this.botChanged(bot);
     this.post({ bot, role: "note", inbox: "notice", text }, now);
+  }
+
+  /** From the pool, through ChatRpc, again and again while it lasts: said once a day, as its owner knows it then. */
+  async usesFast(bot: string, pace: number): Promise<void> {
+    const project = this.project(bot);
+    const now = Date.now();
+    if (!project || now - (num(this.projectRow(bot)!.fast_told_at) ?? 0) < DAY_MS) return;
+    this.sql.exec("UPDATE projects SET fast_told_at = ? WHERE name = ?", now, bot);
+    const text = `This work keeps ${project.label ?? bot}’s computer busy, so an hour of it uses about ${Math.round(pace)} compute hours.`;
+    this.post({ bot, session: this.waitingTurn(bot)?.session, role: "note", text }, now);
   }
 
   /** Whether the owner uses a device that shows the tab now. */
@@ -4430,6 +4448,7 @@ export class Desk extends DurableObject<Env> {
       turns, lost: lostUntil !== null && lostUntil > Date.now(), asks: this.asksOf(project.name).length, checks, box,
       interactedAt: num(row.interacted_at), answeredAt, workDueAt: this.checks.dueAt(project.name),
       freezable: socket !== null && !!attachment(socket).freeze,
+      ...(project.aloneHours !== null && { aloneMs: project.aloneHours * HOUR_MS || null }),
     };
   }
 
@@ -4753,7 +4772,7 @@ export class Desk extends DurableObject<Env> {
       count: async (isolate) => {
         const permit = await this.env.GATEWAY.countProgram(this.account(), bot as BotId, isolate).catch(() => null);
         const project = this.project(bot);
-        if (permit?.ok && project?.paused) this.unpause(project, Date.now());
+        if (permit?.ok && project?.paused && !project.alone) this.unpause(project, Date.now());
         return permit;
       },
     };
@@ -4980,7 +4999,9 @@ function toProject(r: Row): Project {
     efforts: r.efforts == null ? {} : json<Record<string, string>>(r.efforts),
     harness: harnessId(r.harness) ? r.harness : "claude",
     harnesses: r.box_harnesses == null ? ["claude"] : json<unknown[]>(r.box_harnesses).filter(harnessId),
-    paused: r.told === "paused",
+    paused: r.told === PAUSED || r.told === ALONE,
+    alone: r.told === ALONE,
+    aloneHours: num(r.alone_hours),
     unreachable: r.told === "unreachable",
     cell: r.cell == null ? null : String(r.cell),
     provider: r.provider == null ? SPRITES : String(r.provider),
@@ -5180,6 +5201,7 @@ function botView(project: Project, online: boolean): BotView {
   return {
     id: project.name, name: project.label ?? project.name, online, state: project.state ?? "ready", paused: project.paused, job: project.job, ...(project.specialty && { specialty: project.specialty }), model: project.model,
     efforts: project.efforts, harness: project.harness, harnesses: project.harnesses, provider: project.provider, ...(project.waitingShare !== null ? { waiting: project.waitingShare } : project.queued ? { queued: true as const } : {}), ...(project.unreachable ? { unreachable: true as const } : {}),
+    ...(project.alone && { alone: true as const }), ...(project.aloneHours !== null && { aloneHours: project.aloneHours }),
     avatar: project.avatar === null ? null : `/v1/client/bots/${encodeURIComponent(project.name)}/avatar/${project.avatar}`,
     avatarSeed: project.avatarSeed,
   };

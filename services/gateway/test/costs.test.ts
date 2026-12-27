@@ -15,8 +15,8 @@ const TEN = Date.UTC(2026, 11, 20, 10);
 const book = () => ledger(env, LEE);
 
 /** A machine that runs costs a cent a minute, and one that sleeps a hundredth of that. */
-const awake = (at: number): MinuteCost => ({ at, cpu: 0.002, memory: 0.007, disk: 0.001 });
-const asleep = (at: number): MinuteCost => ({ at, cpu: 0, memory: 0, disk: 0.0001 });
+const awake = (at: number): MinuteCost => ({ at, cpu: 0.002, memory: 0.007, disk: 0.001, storedBytes: 2e9 });
+const asleep = (at: number): MinuteCost => ({ at, cpu: 0, memory: 0, disk: 0.0001, storedBytes: 1e9 });
 const minutes = (from: number, count: number, cost: (at: number) => MinuteCost) => Array.from({ length: count }, (_, i) => cost(from + i * M));
 const close = (cost: Partial<BotCost>) => Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, typeof v === "number" ? expect.closeTo(v, 6) : v]));
 
@@ -69,7 +69,7 @@ describe("an account's machine costs", () => {
 
   it("are shown once they are final", async () => {
     await book().recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: TEN, toMs: TEN + H });
-    await book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 60, awake) }], TEN + 2 * H);
+    await book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 60, awake) }], [], TEN + 2 * H);
     expect(await book().costs(TEN, TEN + H)).toEqual([close({ bot: "garden", cpu: 0, memory: 0, disk: 0, paid: 0, clockMs: H, costMs: 0 })]);
     await book().recordCosts(TEN, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 60, awake) }]);
     expect(await book().costs(TEN, TEN + H)).toMatchObject([close({ paid: 0.6 })]);
@@ -96,12 +96,12 @@ describe("compute time", () => {
   it("goes by the clock until a bot's cost is known, and then by its latest pace", async () => {
     await work(TEN, TEN + 30 * M);
     expect(await used(TEN + H)).toEqual({ minutes: 30, byBot: [{ bot: "garden", seconds: 1800, onSeconds: 1800, cloudSeconds: 0, parts: null }] });
-    await book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 9, awake) }], TEN + 30 * M);
+    await book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 9, awake) }], [], TEN + 30 * M);
     expect((await used(TEN + H)).minutes).toBe(9 * 5 + 21);
-    await book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 10, awake) }], TEN + 30 * M);
+    await book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 10, awake) }], [], TEN + 30 * M);
     expect((await used(TEN + H)).minutes).toBe(30 * 5);
     await work(TEN + H, TEN + H + 30 * M);
-    await cost(TEN + H, minutes(TEN + H, 20, (at) => ({ at, cpu: 0, memory: 0.001, disk: 0 })));
+    await cost(TEN + H, minutes(TEN + H, 20, (at) => ({ ...asleep(at), memory: 0.001, disk: 0 })));
     expect((await used(TEN + 2 * H)).minutes).toBe(10 * 5 + 20 * 0.5 + 20 * 0.5 + 10 * 0.5);
     await work(TEN, TEN + 30 * M, "notes");
     expect((await used(TEN + 2 * H)).byBot).toMatchObject([{ bot: "garden" }, { bot: "notes", seconds: 1800 }]);
@@ -110,17 +110,17 @@ describe("compute time", () => {
   it("of a running bot is what is known and its pace since", async () => {
     await book().permit(LEE, "garden", TEN);
     await work(TEN, null);
-    await book().watch(LEE, [{ bot: "garden", upSince: TEN, minutes: minutes(TEN, 10, awake) }], TEN + 14 * M);
+    await book().watch(LEE, [{ bot: "garden", upSince: TEN, minutes: minutes(TEN, 10, awake) }], [], TEN + 14 * M);
     expect(await book().meterState(LEE, TEN + 14 * M)).toMatchObject({ usedSeconds: 50 * 60, runningSeconds: 20 * 60, heldSeconds: 25 * 60, byBot: [{ bot: "garden", seconds: 70 * 60, onSeconds: 14 * 60 }] });
   });
 
   it("changes until an hour's cost is final, and never after", async () => {
     await work(TEN, TEN + H);
-    const lately = (count: number) => book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, count, awake) }], TEN + 2 * H);
+    const lately = (count: number) => book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, count, awake) }], [], TEN + 2 * H);
     await lately(30);
     await lately(60);
     expect((await used(TEN + 2 * H)).minutes).toBe(300);
-    await cost(TEN, minutes(TEN, 60, (at) => ({ at, cpu: 0.002, memory: 0.002, disk: 0 })));
+    await cost(TEN, minutes(TEN, 60, (at) => ({ ...asleep(at), cpu: 0.002, memory: 0.002, disk: 0 })));
     expect((await used(TEN + 4 * H)).minutes).toBe(120);
     await lately(60);
     expect((await used(TEN + 4 * H)).minutes).toBe(120);
@@ -135,7 +135,7 @@ describe("compute time", () => {
       state.storage.sql.exec("INSERT INTO spans (from_ms, plan, period_start) VALUES (?, 'plus', ?)", newYear, newYear);
     });
     await work(newYear - 20 * M, newYear + 10 * M);
-    await cost(newYear - 30 * M, [...minutes(newYear - 20 * M, 15, awake), ...minutes(newYear - 5 * M, 15, (at) => ({ at, cpu: 0, memory: 0.002, disk: 0 }))]);
+    await cost(newYear - 30 * M, [...minutes(newYear - 20 * M, 15, awake), ...minutes(newYear - 5 * M, 15, (at) => ({ ...asleep(at), memory: 0.002, disk: 0 }))]);
     const parts = await runInDurableObject(book(), (instance) => {
       const within = (from: number, to: number) => (instance as unknown as { usedBetween(from: number, to: number, now: number): Map<string, { usedMs: number }> }).usedBetween(from, to, newYear + H).get("garden")!.usedMs / M;
       return [within(newYear - H, newYear), within(newYear, newYear + H), within(newYear - H, newYear + H)];
@@ -173,13 +173,65 @@ describe("compute time", () => {
     await work(TEN - 14 * H, TEN - 10 * M, "notes");
     expect(await book().permit(LEE, "garden", TEN)).toMatchObject({ ok: true, until: TEN + 15 * M });
     await work(TEN, null);
-    const lately = (count: number) => book().watch(LEE, [{ bot: "garden", upSince: TEN, minutes: minutes(TEN, count, awake) }], TEN + (count + 4) * M);
-    expect(await lately(9)).toBeNull();
-    expect(await lately(10)).toEqual({ reason: "plan_limit", message: "This month’s 15 compute hours on Free are used up.", resetsAt: monthOf(TEN).end });
+    const lately = (count: number) => book().watch(LEE, [{ bot: "garden", upSince: TEN, minutes: minutes(TEN, count, awake) }], [], TEN + (count + 4) * M);
+    expect((await lately(9)).refusal).toBeNull();
+    expect((await lately(10)).refusal).toEqual({ reason: "plan_limit", message: "This month’s 15 compute hours on Free are used up.", resetsAt: monthOf(TEN).end });
     expect(await book().permit(LEE, "notes", TEN + 14 * M)).toMatchObject({ ok: false });
     await env.DIRECTORY.prepare("INSERT OR REPLACE INTO accounts (id, email, name, plan, created_at) VALUES (?, 'lee@example.com', 'Lee', 'founder', 1)").bind(LEE).run();
-    expect(await lately(11)).toBeNull();
+    expect((await lately(11)).refusal).toBeNull();
     await env.DIRECTORY.prepare("DELETE FROM accounts WHERE id = ?").bind(LEE).run();
+  });
+});
+
+describe("a bot that works alone", () => {
+  const plan = (id: string) => env.DIRECTORY.prepare("INSERT OR REPLACE INTO accounts (id, email, name, plan, created_at) VALUES (?, 'lee@example.com', 'Lee', ?, 1)").bind(LEE, id).run();
+  /** What the Ledger says once `count` minutes at five times the usual are known of garden, up since `TEN`. */
+  const look = (count: number, since = TEN, limit: { limitMs?: number | null } = {}, cost = awake) =>
+    book().watch(LEE, [{ bot: "garden", upSince: TEN, minutes: minutes(TEN, count, cost) }], [{ bot: "garden", since, ...limit }, { bot: "notes", since }], TEN + count * M);
+
+  beforeEach(async () => {
+    await plan("plus");
+    await book().permit(LEE, "garden", TEN);
+    await book().recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: TEN, toMs: null });
+    await runInDurableObject(book(), (_, state) => void state.storage.sql.exec("UPDATE permits SET until_ms = ?", TEN + 3 * H));
+  });
+
+  it("stops after five compute hours in one go, or as many as its owner said", async () => {
+    expect((await look(59)).alone).toEqual([]);
+    expect((await look(60)).alone).toEqual([{ bot: "garden", limitMs: 5 * H }]);
+    expect((await look(80, TEN + 30 * M)).alone).toEqual([]);
+    expect((await look(90, TEN + 30 * M)).alone).toEqual([{ bot: "garden", limitMs: 5 * H }]);
+    expect((await look(90, TEN, { limitMs: null })).alone).toEqual([]);
+    expect((await look(23, TEN, { limitMs: 2 * H })).alone).toEqual([]);
+    expect((await look(24, TEN, { limitMs: 2 * H })).alone).toEqual([{ bot: "garden", limitMs: 2 * H }]);
+  });
+
+  it("runs on where time has no limit, unless its owner set one for it", async () => {
+    await plan("founder");
+    expect((await look(90)).alone).toEqual([]);
+    expect((await look(90, TEN, { limitMs: 5 * H })).alone).toEqual([{ bot: "garden", limitMs: 5 * H }]);
+    expect((await look(90)).fast).toEqual([]);
+  });
+
+  it("uses time fast once each of its last five minutes took three times as long as it lasted", async () => {
+    const at = (times: (minute: number) => number) => (from: number): MinuteCost => ({ ...asleep(from), memory: 0.002 * times((from - TEN) / M), disk: 0 });
+    const fast = async (count: number, times: (minute: number) => number) => (await look(count, TEN, {}, at(times))).fast;
+    expect(await fast(4, () => 6)).toEqual([]);
+    expect(await fast(5, () => 3)).toEqual([{ bot: "garden", pace: expect.closeTo(3) }]);
+    expect(await fast(9, (minute) => minute - 1)).toEqual([{ bot: "garden", pace: expect.closeTo(5) }]);
+    expect(await fast(9, (minute) => (minute === 6 ? 2.9 : 6))).toEqual([]);
+    const before = await book().watch(LEE, [{ bot: "garden", upSince: TEN + 6 * M, minutes: minutes(TEN, 10, at(() => 6)) }], [{ bot: "garden", since: TEN }], TEN + 10 * M);
+    expect(before.fast).toEqual([]);
+  });
+});
+
+describe("the disk of a bot's machine", () => {
+  it("is as large as it last was", async () => {
+    const stored = () => runInDurableObject(book(), (_, state) => state.storage.sql.exec("SELECT hour_ms, bot, stored_bytes FROM costs ORDER BY hour_ms").toArray());
+    await book().watch(LEE, [{ bot: "garden", upSince: null, minutes: [asleep(TEN + M), awake(TEN)] }], [], TEN + H);
+    expect(await stored()).toEqual([{ hour_ms: TEN, bot: "garden", stored_bytes: 1e9 }]);
+    await book().recordCosts(TEN, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 60, awake) }]);
+    expect(await stored()).toEqual([{ hour_ms: TEN, bot: "garden", stored_bytes: 2e9 }]);
   });
 });
 

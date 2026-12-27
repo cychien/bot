@@ -28,8 +28,12 @@ export interface Project {
   harnesses: HarnessId[];
   /** The effort the owner last picked for each model, by model value. */
   efforts: Record<string, string>;
-  /** Its account has no compute time left, so its work waits until some is back. */
+  /** Its work waits: its account has no compute time left, or it is `alone`. */
   paused: boolean;
+  /** Paused as it used all it may in one go with nobody there, until its owner has it go on. */
+  alone: boolean;
+  /** The most compute hours that is: 0 for any number, null for the pool's default. */
+  aloneHours: number | null;
   /** Work waits for it, and its box said nothing to the rings so far. */
   unreachable: boolean;
   /** The machine provider it lives on, chosen when it was made. */
@@ -229,7 +233,7 @@ export interface Ringing {
   inLine: boolean;
   /** Work waits for it, and not only a person who looks at its machine. */
   work: boolean;
-  /** What its owner knows already: that it cannot be reached, or that its account has no compute time left. */
+  /** What its owner knows already: that it cannot be reached, or that its work waits for compute time or for them. */
   told: "unreachable" | "paused" | null;
 }
 

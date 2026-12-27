@@ -60,6 +60,8 @@ interface SpriteUsage {
   reserved_memory_byte_sec: number | null;
   hot_storage_byte_sec: number | null;
   storage_byte_sec: number | null;
+  /** The part of that which keeps the memory of one asleep. */
+  suspend_storage_byte_sec: number | null;
   storage_write_requests: number | null;
 }
 
@@ -260,7 +262,7 @@ export class SpriteProvider implements MachineProvider {
       const disk = (u.hot_storage_byte_sec ?? 0) * RATES.hotByteSecond + (u.storage_byte_sec ?? 0) * RATES.storedByteSecond + (u.storage_write_requests ?? 0) * RATES.write;
       if (cpu + memory + disk === 0) continue;
       const minutes = costs.get(name) ?? [];
-      minutes.push({ at: Date.parse(u.start), cpu, memory, disk });
+      minutes.push({ at: Date.parse(u.start), cpu, memory, disk, storedBytes: ((u.storage_byte_sec ?? 0) - (u.suspend_storage_byte_sec ?? 0)) / 60 });
       costs.set(name, minutes);
     }
     return costs;

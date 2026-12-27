@@ -109,6 +109,7 @@ Add the Workspace product, field checks and target to `src/operations.ts`. The G
 Compute hours go by what a bot's machine costs: `HOUR_USD` of it is an hour (`src/meter.ts`). The pool reads the cost of every machine from Fly by the minute, and each account's Ledger keeps the part of its bots, from the time that counts toward the account.
 
 - While machines run, the pool reads the last hour every three minutes, up to four minutes ago. An account whose time is used up by that has its bots stopped at once. Three hours after an hour ended, when Fly no longer changes its usage, its cost is read once more, for good.
+- The same read stops a bot that used five compute hours in one go with nobody there, unless its owner set another limit, and has the Desk say so once a bot uses hours fast (`ALONE_MS` and `FAST` in `src/meter.ts`). Neither happens where compute time has no limit.
 - Until its cost is known, time counts at the pace of the bot's latest ten minutes or more, and for a new bot by the clock. Permits go by the same pace, so near the end of a plan a bot that uses hours fast gets short ones.
 - `/admin/costs` shows by month what is final.
 - A cell starts with the last seven days. An hour that could not be read or stored is tried again after ten minutes (`pool.costs_failed`), and later hours wait for it, so none is missing.

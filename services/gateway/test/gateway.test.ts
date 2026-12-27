@@ -1408,7 +1408,7 @@ describe("the owner's pages", () => {
     expect(await costs()).toContain("Nothing is recorded for this month.");
 
     const dana = accountId("aaaaaaaaaaaaaaaa");
-    const minute = (at: number, cpu: number, memory: number, disk: number) => [{ at, cpu, memory, disk }];
+    const minute = (at: number, cpu: number, memory: number, disk: number) => [{ at, cpu, memory, disk, storedBytes: 0 }];
     await env.DIRECTORY.prepare("INSERT OR REPLACE INTO accounts (id, email, name, created_at) VALUES (?, 'dana&co@example.com', 'Dana', 1)").bind(dana).run();
     await ledger(env, dana).recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: last, toMs: last + H / 2 });
     await ledger(env, dana).recordCosts(last, [
@@ -1451,7 +1451,7 @@ describe("the owner's pages", () => {
     await env.DIRECTORY.prepare("INSERT OR REPLACE INTO accounts (id, email, name, created_at) VALUES (?, 'eva@example.com', 'Eva', 1)").bind(eva).run();
     await ledger(env, eva).recordWork({ bot: "reed", generation: 1, seq: 1, fromMs: february, toMs: february + H });
     // Added up in another order, these come to a hair less than what was counted.
-    const minutes = [{ at: february, cpu: 0.01, memory: 0.08, disk: 0.01 }, { at: february + 60_000, cpu: 0.08, memory: 0.001, disk: 0.02 }];
+    const minutes = [{ at: february, cpu: 0.01, memory: 0.08, disk: 0.01, storedBytes: 0 }, { at: february + 60_000, cpu: 0.08, memory: 0.001, disk: 0.02, storedBytes: 0 }];
     await ledger(env, eva).recordCosts(february, [{ bot: "reed", upSince: null, minutes }]);
     expect(await text("2025-02")).toMatch(/reed 1\.0 [\d.]+ (?:\$\d\.\d\d ){4}\$0\.00 /);
   });

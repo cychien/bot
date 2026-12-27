@@ -7,7 +7,7 @@ import type { Env } from "./env";
 import type { Report } from "../../box/src/runtime/release";
 import { FOUNDER, legacyIdentity, type AccountId, type BotId, type Identity } from "./identity";
 import { ledger } from "./ledger";
-import { DAY_MS, HOUR_MS, MINUTE_MS, type MachineCosts, type PlanLimits, RENEW_BEFORE_MS, type Refusal, type Span, type WorkInterval, hourOf, totalUsd } from "./meter";
+import { type AloneTooLong, DAY_MS, HOUR_MS, MINUTE_MS, type MachineCosts, type PlanLimits, RENEW_BEFORE_MS, type Refusal, type Span, type WorkInterval, aloneTooLong, hourOf, totalUsd } from "./meter";
 import { type CellFull, type CellId, type Generation, type Hold, type IdleAnswer, type LivenessReport, MachineNameTaken, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, type MinuteCost, OUT_OF_STOCK, type PagesClosed, type Placed, type ProviderId, type WakeAnswer, type WakeReason, noMoreBots } from "./machine";
 import { provider, providerName } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
@@ -90,6 +90,7 @@ interface Permit {
   askAt: number;
 }
 type PermitReply = "granted" | "unanswered" | Refusal;
+type WhyStopped = "unanswered" | Refusal | AloneTooLong;
 /** How many names a new bot's fork tries: its own, then fresh ones beside machines the pool does not own. */
 const NAME_TRIES = 3;
 
@@ -1110,13 +1111,24 @@ export class MachinePool extends DurableObject<Env> {
   }
 
   private async watch(account: AccountId, costs: readonly MachineCosts[]): Promise<void> {
-    const refusal = await ledger(this.env, account).watch(account, costs, Date.now());
-    if (!refusal) return;
-    await Promise.all([...this.cells.values()].flatMap((cell) =>
+    const running = () => [...this.cells.values()].flatMap((cell) =>
       [...cell.state.residents.values()]
         .filter((r) => r.owner?.account === account && r.phase === "running" && this.permits.has(r.machine))
-        .map((r) => this.pause(cell, r, refusal)),
-    ));
+        .map((r) => ({ cell, r, alone: { bot: r.owner!.bot, since: this.aloneSince(r), ...(r.report?.aloneMs !== undefined && { limitMs: r.report.aloneMs }) } })));
+    const asked = running();
+    const { refusal, alone, fast } = await ledger(this.env, account).watch(account, costs, asked.map((a) => a.alone), Date.now());
+    await Promise.all(running().map(async ({ cell, r, alone: { bot, since } }) => {
+      if (refusal) return this.pause(cell, r, refusal);
+      const over = alone.find((a) => a.bot === bot);
+      if (over && asked.some((a) => a.alone.bot === bot && a.alone.since === since)) return this.pause(cell, r, aloneTooLong(over.limitMs));
+      const uses = fast.find((f) => f.bot === bot);
+      if (uses) await this.sink()?.usesFast?.(account, bot, uses.pace).catch(() => {});
+    }));
+  }
+
+  /** Since when a machine has been up in one go with nobody there. */
+  private aloneSince(r: Resident): number {
+    return Math.max(this.awakeFrom.get(r.machine) ?? r.since, r.report?.interactedAt ?? 0);
   }
 
   private lastOwner(machine: MachineName): Identity | null {
@@ -1371,8 +1383,8 @@ export class MachinePool extends DurableObject<Env> {
     this.save(cell);
   }
 
-  /** Stops a machine that got no compute time, at once, and tells its Desk why. */
-  private async pause(cell: Cell, { machine, owner }: Resident, reply: Exclude<PermitReply, "granted">): Promise<void> {
+  /** Stops a machine at once, whatever it does, and tells its Desk why. */
+  private async pause(cell: Cell, { machine, owner }: Resident, reply: WhyStopped): Promise<void> {
     console.log(JSON.stringify({ event: "pool.paused", machine, reason: reply === "unanswered" ? reply : reply.reason }));
     try {
       await this.suspendOne(cell, machine);

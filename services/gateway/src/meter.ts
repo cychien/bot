@@ -51,6 +51,13 @@ const SHORT_WINDOW_MS = 2 * RENEW_BEFORE_MS;
 /** Less than this left counts as none. */
 export const LEAST_MS = 1000;
 
+/** The most compute time a bot uses in one go with nobody there before it stops and asks. One whose account's time has
+ * no limit stops only if its owner set a limit for it. */
+export const ALONE_MS = 5 * HOUR_MS;
+/** A bot uses time fast once each of its last minutes took this many times as long as it lasted. */
+const FAST = 3;
+const FAST_MINUTES = 5;
+
 /** How late the webhook for a renewal may be before Plus stops. */
 export const RENEWAL_GRACE_MS = 3 * DAY_MS;
 export const FORECAST_DAYS = 7;
@@ -82,6 +89,13 @@ export interface MachineCosts {
 
 export function totalUsd(minutes: readonly MinuteCost[]): number {
   return minutes.reduce((usd, { cpu, memory, disk }) => usd + cpu + memory + disk, 0);
+}
+
+/** How many compute hours a machine takes for each hour right now, or null unless that is a lot, and steadily so. */
+export function fastPace(minutes: readonly MinuteCost[]): number | null {
+  const last = minutes.toSorted((a, b) => b.at - a.at).slice(0, FAST_MINUTES);
+  const pace = (some: readonly MinuteCost[]) => msOf(totalUsd(some)) / (some.length * MINUTE_MS);
+  return last.length === FAST_MINUTES && last.every((minute) => pace([minute]) >= FAST) ? pace(last) : null;
 }
 
 /** How much compute time a machine's cost is. */
@@ -164,6 +178,29 @@ export function windowMs(left: number): number {
 }
 
 export type Refusal = { reason: "plan_limit"; message: string; resetsAt: number };
+/** Why a bot stops that used `ms` in one go with nobody there. */
+export type AloneTooLong = { reason: "alone"; message: string };
+export const aloneTooLong = (ms: number): AloneTooLong => {
+  const hours = ms / HOUR_MS;
+  return { reason: "alone", message: `It used ${hours} compute ${hours === 1 ? "hour" : "hours"} in one go with nobody here. Its work waits right where it is.` };
+};
+
+/** A bot that runs, and since when in one go with nobody there. `limitMs` as in `LivenessReport.aloneMs`. */
+export interface Alone {
+  bot: string;
+  since: number;
+  limitMs?: number | null;
+}
+
+/** What an account's bots should hear about what their machines cost lately. */
+export interface Watched {
+  /** Why all of them stop now, if the account's time is used up. */
+  refusal: Refusal | null;
+  /** Those that used what they may with nobody there. */
+  alone: { bot: string; limitMs: number }[];
+  /** Those that use time fast. */
+  fast: { bot: string; pace: number }[];
+}
 /** A permit the Ledger recorded: the bot may stay awake until `until` before the pool asks again. `running`: how many bots the
  * account's plan runs at once. */
 export type PermitAnswer = { ok: true; until: number; running: number | null } | ({ ok: false } & Refusal);

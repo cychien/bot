@@ -56,8 +56,8 @@ describe("the Sprites provider", () => {
       const costs = await provider().costs("bot-979", TEN, TEN + 2 * M);
       expect([...costs.keys()]).toEqual(["bot-garden", "bot-fern"]);
       const near = (usd: number) => expect.closeTo(usd, 9);
-      expect(costs.get("bot-garden")).toEqual([TEN, TEN + M].map((at) => ({ at, cpu: near(0.0385), memory: near(0.021875), disk: near(0.683 + 0.027 + 0.005) })));
-      expect(costs.get("bot-fern")).toEqual([TEN, TEN + M].map((at) => ({ at, cpu: 0, memory: 0, disk: near(0.027) })));
+      expect(costs.get("bot-garden")).toEqual([TEN, TEN + M].map((at) => ({ at, cpu: near(0.0385), memory: near(0.021875), disk: near(0.683 + 0.027 + 0.005), storedBytes: near(100 * 1024 ** 3 * 60) })));
+      expect(costs.get("bot-fern")).toEqual([TEN, TEN + M].map((at) => ({ at, cpu: 0, memory: 0, disk: near(0.027), storedBytes: near(1000 * 1024 ** 3 * 60) })));
       expect(asked.map((url) => [url.pathname, Object.fromEntries(url.searchParams)])).toEqual([
         ["/v1/usage", { group_by: "sprite", interval: "1m", start: "2026-12-20T10:00:00.000Z", end: "2026-12-20T10:02:00.000Z" }],
       ]);

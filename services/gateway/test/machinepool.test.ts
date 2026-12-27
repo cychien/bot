@@ -195,6 +195,7 @@ let fly: FakeSprites;
 let idleAnswer: IdleAnswer | (() => boolean);
 let confirms: string[];
 let told: { account: string; bot: string; state: unknown }[];
+let paces: [bot: string, pace: number][];
 let closed: { account: string; bot: string; why: string }[];
 
 const pool = () => machinePool(env as unknown as Env);
@@ -221,6 +222,7 @@ beforeEach(async () => {
   idleAnswer = "fenced";
   confirms = [];
   told = [];
+  paces = [];
   closed = [];
   const realFetch = globalThis.fetch;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -249,6 +251,7 @@ beforeEach(async () => {
       },
       machineState: async (account: string, bot: string, state: unknown) => void told.push({ account, bot, state }),
       pagesClosed: async (account: string, bot: string, why: string) => void closed.push({ account, bot, why }),
+      usesFast: async (_account: string, bot: string, pace: number) => void paces.push([bot, Math.round(pace * 10) / 10]),
     };
   });
 });
@@ -2032,6 +2035,31 @@ describe("what machines cost", () => {
       const paused = { kind: "paused", reason: "plan_limit", message: "This month’s 80 compute hours on Plus are used up.", resetsAt: monthOf(TEN).end };
       expect(told.toSorted((a, b) => a.bot.localeCompare(b.bot))).toEqual(["fern", "moss"].map((bot) => ({ account: DANA, bot, state: paused })));
       expect(await pool().wake(dana("fern"), ref("fern"), "message", null)).toEqual(paused);
+    });
+
+    it("stops a bot that used five compute hours with nobody there, but none that someone just came back to", async () => {
+      for (const bot of [dana("fern"), dana("moss"), dana("reed")]) await start(bot, 5.5);
+      await pool().report(dana("reed"), ref("reed"), report(1, 2, { busy: ["turn"], aloneMs: null }));
+      const spoke = TEN + 20 * M;
+      clock.mockReturnValue(spoke);
+      await pool().report(dana("moss"), ref("moss"), report(1, 2, { busy: ["turn"], interactedAt: spoke }));
+      for (let at = TEN + 9 * M; at < TEN + 57 * M; at += 3 * M) await alarm(at);
+      expect(fly.running().toSorted()).toEqual(["bot-fern", "bot-moss", "bot-reed"]);
+      await alarm(TEN + 57 * M);
+      expect(fly.running().toSorted()).toEqual(["bot-moss", "bot-reed"]);
+      const message = "It used 5 compute hours in one go with nobody here. Its work waits right where it is.";
+      expect(told).toEqual([{ account: DANA, bot: "fern", state: { kind: "paused", reason: "alone", message } }]);
+      expect(await pool().wake(dana("fern"), ref("fern"), "message", null)).toMatchObject({ kind: "waking" });
+    });
+
+    it("tells of a bot that uses hours fast, as long as it does", async () => {
+      await start(dana("fern"), 4, TEN + 11 * M);
+      await start(dana("moss"), 2);
+      await start(who("garden"), 5);
+      await alarm(TEN + 6 * M);
+      expect(paces).toEqual([]);
+      for (const minute of [9, 12, 15, 18]) await alarm(TEN + minute * M);
+      expect(paces).toEqual([["fern", 4], ["fern", 4], ["fern", 4]]);
     });
 
     it("is looked for again three minutes after Fly or a Ledger failed, and the bots run on", async () => {
