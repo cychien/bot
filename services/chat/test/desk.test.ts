@@ -304,7 +304,7 @@ describe("boxes", () => {
       const columns = (table: string) => sql.exec(`SELECT name FROM pragma_table_info('${table}')`).toArray().map((r) => r.name);
       expect(columns("projects")).not.toContain("chat");
       expect(columns("projects")).not.toContain("topic");
-      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "unattended", "handoff_through", "steer_target", "send_now", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping", "report_to", "tell", "team", "others_at"]);
+      expect(columns("turns")).toEqual(["id", "session", "project", "text", "state", "outcome", "reply", "usage", "queued_at", "started_at", "finished_at", "steps", "timing", "attachments", "artifacts", "reseed", "harness", "unattended", "handoff_through", "steer_target", "send_now", "writer_epoch", "info", "info_told", "reply_to", "silent_completion", "inbox", "alert", "origin", "stalled", "stopping", "retry_at", "report_to", "tell", "team", "others_at"]);
       expect(sql.exec("SELECT id, session, state, silent_completion, alert FROM turns").toArray()).toEqual([{ id: t.turn, session: t.session, state: "sent", silent_completion: 0, alert: null }]);
       expect(sql.exec("SELECT name FROM projects").toArray()).toEqual([{ name: "brew-site" }]);
     });
@@ -1161,6 +1161,155 @@ describe("waking a Sprite", () => {
     await box.leave(1000, "leaving");
     for (let i = 0; i < 17; i++) await tick(4 * MIN);
     expect(await wakes()).toEqual([]);
+  });
+});
+
+describe("recovering the owner's work", () => {
+  const bot = "brew-site";
+  const memory = { kind: "error", reason: "memory", message: "Memory ran low." };
+  const retry = (turn: string) => phone.send({ t: "retry", bot, turn });
+  const finish = (box: Box, turn: string, outcome: unknown, reply = "") =>
+    box.durable({ t: "finished", turn, outcome, reply, usage: null, at: now() });
+
+  async function working() {
+    const box = await project();
+    const { turn, session } = await ask(box, "finish the video");
+    await box.durable({ t: "started", turn, session, at: now() });
+    return { box, turn, session };
+  }
+
+  async function disconnected() {
+    const work = await working();
+    await work.box.leave(1001, "link lost");
+    await gateway().usePool({ wake: { kind: "waking", generation: 2 } });
+    for (let i = 0; i < 5; i++) await tick(15_000);
+    expect(phone.events().some(e => e.kind === "bot" && e.bot.unreachable)).toBe(true);
+    return work;
+  }
+
+  it("keeps Try again through a lost link and continues once if the Box restarted", async () => {
+    const { turn, session } = await disconnected();
+    const before = (await wakes()).length;
+    await retry(turn);
+    await retry(turn);
+    expect(await wakes()).toHaveLength(before + 1);
+    const other = await device();
+    expect(other.frames[0]!.turns).toMatchObject([{ id: turn, retrying: true }]);
+    expect(other.frames[0]!.messages).toContainEqual(expect.objectContaining({ role: "note", connectionNotice: true }));
+    const back = await Box.connect("bot-brew", { resumed: true });
+    expect(back.turns()).toEqual([]);
+    await finish(back, turn, { kind: "interrupted" });
+    await finish(back, turn, { kind: "interrupted" });
+    await other.send({ t: "retry", bot, turn });
+    expect(back.turns()).toHaveLength(1);
+    const [resume] = back.turns();
+    expect(resume!.session).toMatchObject({ id: session, fresh: false });
+    expect(resume!.text).toMatch(/already done/i);
+    await finish(back, resume!.turn, { kind: "done" }, "ready");
+    expect(phone.lines(bot).filter(([who, text]) => who === "owner" || text === "ready")).toEqual([["owner", "finish the video"], ["bot", "ready"]]);
+    expect((await inbox()).items.some(item => item.kind === "error")).toBe(false);
+  });
+
+  it("automatically continues an ordinary chat once with less memory, then waits for a deliberate retry", async () => {
+    const { box, session, turn } = await working();
+    await finish(box, turn, memory);
+    expect(box.turns()).toHaveLength(2);
+    const next = box.turns()[1]!;
+    expect(next.session).toEqual({ id: session, fresh: false });
+    expect(next.text).toMatch(/still running.*one worker.*video/i);
+    expect(next.unattended).toBeUndefined();
+    expect((await inbox()).items.some(item => item.kind === "error")).toBe(false);
+    await finish(box, next.turn, memory);
+    expect(box.turns()).toHaveLength(2);
+    expect((await inbox()).items.filter(item => item.kind === "error")).toHaveLength(1);
+    await retry(turn);
+    expect(box.turns()).toHaveLength(2);
+    await retry(next.turn);
+    await retry(next.turn);
+    expect(box.turns()).toHaveLength(3);
+    expect(box.turns()[2]!.session.id).toBe(session);
+    expect((await inbox()).items.some(item => item.kind === "error")).toBe(false);
+    await finish(box, box.turns()[2]!.turn, memory);
+    expect(box.turns()).toHaveLength(3);
+  });
+
+  it("leaves a surviving run alone when the link returns and its answer wins", async () => {
+    const { turn } = await disconnected();
+    await retry(turn);
+    const back = await Box.connect("bot-brew", { resumed: true });
+    await finish(back, turn, { kind: "done" }, "ready");
+    await retry(turn);
+    expect(back.turns()).toEqual([]);
+    expect(phone.lines(bot).filter(([role]) => role === "bot")).toEqual([["bot", "ready"]]);
+  });
+
+  it("consumes the retry when the same session is still running, even if it crashes later", async () => {
+    const { turn, session } = await disconnected();
+    await retry(turn);
+    const back = await Box.connect("bot-brew", { resumed: true, hot: [session] });
+    expect((await device()).frames[0]!.turns[0].retrying).toBeUndefined();
+    await finish(back, turn, { kind: "interrupted" });
+    expect(back.turns()).toEqual([]);
+    await retry(turn);
+    expect(back.turns()).toHaveLength(1);
+  });
+
+  it("delivers a queued message under its original id without authorizing a second run", async () => {
+    const box = await project();
+    await box.leave(1001, "link lost");
+    const { turn } = await ask(box, "finish the video");
+    await retry(turn);
+    await retry(turn);
+    const back = await Box.connect();
+    expect(back.turns().map(t => t.turn)).toEqual([turn]);
+    await finish(back, turn, { kind: "interrupted" });
+    expect(back.turns()).toHaveLength(1);
+  });
+
+  it("waits for the owner's answer instead of bypassing an open question", async () => {
+    const { box, turn } = await working();
+    await box.durable({ t: "ask", turn, question: "Which version?", options: ["A", "B"], multi: false });
+    await finish(box, turn, memory);
+    await retry(turn);
+    expect(box.turns()).toHaveLength(1);
+  });
+
+  it("honors Stop even after a retry request and never retries a later interruption for that request", async () => {
+    const { turn } = await disconnected();
+    await retry(turn);
+    await phone.send({ t: "stop", bot });
+    const back = await Box.connect("bot-brew", { resumed: true });
+    await finish(back, turn, { kind: "interrupted" });
+    await retry(turn);
+    expect(back.turns()).toEqual([]);
+    const next = await ask(back, "new request");
+    await finish(back, next.turn, { kind: "interrupted" });
+    expect(back.turns()).toHaveLength(1);
+  });
+
+  it("keeps the newer message ahead of any recovery, even on a late or repeated click", async () => {
+    const { box, turn } = await working();
+    const other = await ask(box, "do this instead");
+    await finish(box, turn, memory);
+    await retry(turn);
+    await finish(box, other.turn, { kind: "done" });
+    await retry(turn);
+    expect(box.turns().map(f => f.turn)).toEqual([turn, other.turn]);
+  });
+
+  it("recovers an interrupted turn only by request, including after a fresh snapshot", async () => {
+    const { box, turn } = await working();
+    await finish(box, turn, { kind: "interrupted", lost: true });
+    expect(box.turns()).toHaveLength(1);
+    const device2 = await device();
+    expect(device2.frames[0]!.messages).toContainEqual(expect.objectContaining({ turn, outcome: { kind: "interrupted", lost: true, recovery: "available" } }));
+    await device2.send({ t: "retry", bot: "another", turn });
+    expect(box.turns()).toHaveLength(1);
+    await device2.send({ t: "retry", bot, turn });
+    expect(box.turns()).toHaveLength(2);
+    await finish(box, box.turns()[1]!.turn, { kind: "error", message: "Check login" });
+    await retry(box.turns()[1]!.turn);
+    expect(box.turns()).toHaveLength(2);
   });
 });
 

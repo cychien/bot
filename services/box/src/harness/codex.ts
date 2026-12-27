@@ -16,7 +16,7 @@ import { botHome, codexOverrides } from "../home.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
-import { NativeInteraction, STOP_GRACE_MS, UNSUPPORTED_REQUEST, sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
+import { NativeInteraction, STOP_GRACE_MS, UNSUPPORTED_REQUEST, sessionEnv, type Background, type Catalog, type CloseMode, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
 import { codexMessages, codexModel, codexRollout, readText } from "./transcripts.ts";
 
 export const END_GRACE_MS = 10_000;
@@ -460,12 +460,13 @@ class CodexSession implements HarnessSession {
     return this.active;
   }
 
-  async close(mode: "wait" | "now" | "idle"): Promise<void> {
+  async close(mode: CloseMode): Promise<void> {
     if (this.gone) return;
-    if (mode === "now") {
+    if (mode === "now" || mode === "memory") {
       if (this.inflight !== null) this.finish({ kind: "interrupted" });
       this.ending = "now";
-      this.signal("SIGTERM");
+      if (mode === "memory") signalGroup(this.child, "SIGKILL");
+      else this.signal("SIGTERM");
     } else if (this.ending === null || this.ending === "stop") {
       this.ending = "wait";
       this.child.stdin?.end();

@@ -43,6 +43,7 @@ import { type BuckyAnswer, type BusyReason, type DeskFrame, type HarnessId, type
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
 import { linkShellClis } from "./runtime/shellclis.ts";
 import { mayRestart } from "./processes.ts";
+import { linuxMemory, MemoryGuard } from "./memory.ts";
 import { endConnections, getReady } from "./rest.ts";
 import { busyWhy, sameWhy } from "./sleep.ts";
 import { Companion } from "./companion/companion.ts";
@@ -503,6 +504,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   };
   const timer = setInterval(tick, TICK_MS);
   const wakeWatch = setInterval(noticeWake, WAKE_LOOK_MS);
+  const memory = process.platform === "linux" ? new MemoryGuard(supervisor, linuxMemory()) : null;
+  memory?.start(() => !resting && !retiring && supervisor.sessions().length > 0);
   tick();
   return {
     link,
@@ -511,6 +514,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     journal,
     port,
     async stop() {
+      memory?.close();
       clearInterval(timer);
       clearInterval(wakeWatch);
       if (retire) process.off("message", command);

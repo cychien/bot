@@ -21,6 +21,7 @@ import { Journal } from "../src/journal.ts";
 import { DeskLink } from "../src/link.ts";
 import { ANSWER_MS } from "../src/modelsockets.ts";
 import { type Daemon, start } from "../src/main.ts";
+import { MemoryGuard } from "../src/memory.ts";
 import { DECIDE } from "../src/owner.ts";
 import { type Outbound, Supervisor } from "../src/supervisor.ts";
 import { Desktop } from "../src/desktop/desktop.ts";
@@ -268,7 +269,51 @@ describe("box against a fake Desk", () => {
     }
   });
 
+  test("memory pressure reclaims an idle harness and prewarming resumes when the machine has room", async () => {
+    const { supervisor } = await boot();
+    const session = { id: S1, fresh: true };
+    supervisor.warm(session);
+    await desk.until("warm", () => supervisor.canReuse(session));
+    supervisor.conserve(true);
+    await desk.until("reaped", () => supervisor.sessions().length === 0);
+    supervisor.warm(session);
+    assert.deepEqual(supervisor.sessions(), []);
+    supervisor.conserve(false);
+    supervisor.warm(session);
+    await desk.until("warm again", () => supervisor.canReuse(session));
+  });
+
   for (const harness of ["claude", "codex"] as const) {
+    test(`memory pressure on ${harness} is reported separately from Stop and preserves the next message`, async t => {
+      const { supervisor, port } = await boot();
+      await desk.until("hello", () => desk.connected);
+      const session = { id: S1, fresh: true, harness };
+      desk.send({ t: "turn", turn: "c:big", session, text: "slow:60000" });
+      await desk.until("working", () => desk.of("c:big").some((f) => f.t === "started"));
+      const [pid] = supervisor.runningTurns().keys();
+      assert.ok(pid);
+      const signals = t.mock.method(process, "kill");
+      const guard = new MemoryGuard(supervisor, async () => ({ totalMiB: 8192, availableMiB: 290 }),
+        async (roots) => new Map(roots.map((pid) => [pid, { mib: 3200, groups: [] }])));
+      await guard.check();
+      assert.equal(desk.finished("c:big"), undefined);
+      supervisor.warm({ id: S2, fresh: true, harness });
+      assert.deepEqual(supervisor.sessions(), [S1]);
+      desk.send({ t: "turn", turn: "c:queued", session: { ...session, fresh: false }, text: "hello" });
+      await guard.check();
+      assert.ok(signals.mock.calls.some(({ arguments: [group, signal] }) => group === -pid && signal === "SIGKILL"));
+      assert.equal((await fetch(`http://127.0.0.1:${port}/doorbell`, { method: "POST", body: "{}" })).status, 202);
+      await desk.until("both finished", () => !!desk.finished("c:big") && !!desk.finished("c:queued"));
+      const outcome = desk.finished("c:big")!.outcome;
+      assert.equal(outcome.kind, "error");
+      assert.equal(outcome.reason, "memory");
+      assert.match(outcome.message, /fewer workers/);
+      assert.match(reply("c:queued"), /^echo: hello/);
+      assert.equal(desk.of("c:queued").filter((f) => f.t === "started").length, 1);
+      assert.equal(supervisor.interruptForMemory("c:big", []), false);
+      guard.close();
+    });
+
     test(`a message sent after a Stop runs once the ${harness} turn ended, on a session that knows what was written`, async () => {
       await boot();
       await desk.until("hello", () => desk.connected);

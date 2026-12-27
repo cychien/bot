@@ -1,6 +1,6 @@
 import { HourglassIcon, LeftToRightListBulletIcon, PauseIcon, WifiDisconnected01Icon } from "@hugeicons/core-free-icons";
 import { type ReactNode, type RefObject, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { AttachmentRef, BotMention, Outcome, Process } from "../../src/clientwire";
+import { type AttachmentRef, type BotMention, type MessageView, type Process, RETRY_COOLDOWN_MS } from "../../src/clientwire";
 import { CODEX_SIGN_IN, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
 import { BubbleMotion, type Size, stillness } from "./bubbleMotion";
 import { Attachments } from "./FilePreview";
@@ -87,14 +87,13 @@ function DetailsButton({ onClick }: { onClick: () => void }) {
 }
 
 const HALTED = { paused: PauseIcon, alone: PauseIcon, busy: HourglassIcon, unreachable: WifiDisconnected01Icon, reconnecting: WifiDisconnected01Icon, offline: WifiDisconnected01Icon };
-const TRYING_MS = 3_000;
 const ELAPSED_AFTER_S = 10;
 
 function TryAgain({ onRetry, label = "Try again", tryingLabel = "Trying…" }: { onRetry: () => void; label?: string; tryingLabel?: string }) {
   const [trying, setTrying] = useState(false);
   useEffect(() => {
     if (!trying) return;
-    const timer = window.setTimeout(() => setTrying(false), TRYING_MS);
+    const timer = window.setTimeout(() => setTrying(false), RETRY_COOLDOWN_MS);
     return () => window.clearTimeout(timer);
   }, [trying]);
   return (
@@ -144,7 +143,7 @@ interface Props {
   files?: readonly AttachmentRef[];
   progress?: Progress;
   startedAt?: number;
-  outcome?: Outcome | null;
+  outcome?: MessageView["outcome"];
   /** The turn began while its conversation was on screen. */
   joining?: boolean;
   /** Draws a message that came into the chat during the turn; null when this device does not have it. */
@@ -209,7 +208,12 @@ export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, rep
         </div>
       )}
       {typing && <Typing {...progress} startedAt={startedAt} joining={joins} place={dots} onDetails={details} />}
-      {note && <p className={outcome?.kind === "stopped" || outcome?.kind === "native-required" ? "turn-note text-ink-3" : "turn-note text-bad"}>{note}</p>}
+      {note && outcome?.recovery ? (
+        <div role="status" className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-1 text-14 text-ink-2">
+          <span>{note}</span>
+          {onRetry && <TryAgain onRetry={onRetry} />}
+        </div>
+      ) : note && <p className={outcome?.kind === "stopped" || outcome?.kind === "native-required" ? "turn-note text-ink-3" : "turn-note text-bad"}>{note}</p>}
       {outcome?.nativeUnavailable && <p className="turn-note text-ink-3">This session requested an interaction that chat couldn’t handle.</p>}
       {onContinueNative && <Button size="sm" variant="secondary" onClick={onContinueNative}>Open native terminal</Button>}
       {!progress && !lastWords && details && <DetailsButton onClick={details} />}
@@ -222,7 +226,12 @@ export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, rep
   );
 });
 
-export function outcomeNote(outcome: Outcome | null): string | null {
+export function outcomeNote(outcome: MessageView["outcome"]): string | null {
+  if (outcome?.recovery) {
+    const memory = outcome.kind === "error" && outcome.reason === "memory";
+    if (outcome.recovery === "resumed") return memory ? "Memory ran low. Trying smaller steps." : "Resuming after an interruption.";
+    return memory ? "Paused to free up memory." : "The task was interrupted.";
+  }
   switch (outcome?.kind) {
     case undefined:
     case "done":

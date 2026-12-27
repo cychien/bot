@@ -22,6 +22,7 @@ import { type BotHome, botHome, sessionInstructions, withCurrentSettings, withWo
 import { withSkillCommand } from "./manual.ts";
 import { largeOf, readAhead } from "./readahead.ts";
 import { TurnReply } from "./reply.ts";
+import { attachedGroups, endChildGroups } from "./processes.ts";
 
 /** Where frames go: the link numbers durable ones and journals them before it sends whatever it can. A turn is finished
  * in the journal by its `finished` frame alone. */
@@ -69,7 +70,7 @@ interface Hot {
   unrecorded: boolean;
   /** Why the box is ending it. `switch`: the conversation moves to another harness, whose process opens once this one
    * is gone. */
-  ending: "stop" | "reap" | "shutdown" | "switch" | null;
+  ending: "stop" | "reap" | "shutdown" | "switch" | "memory" | null;
   /** How long the machine slept since the process was last active. */
   slept?: { since: number; ms: number };
   /** Started before the skills or the global AGENTS.md changed, which a harness reads only at start: it ends once idle. */
@@ -105,6 +106,7 @@ const MOST_DECISIONS = 3;
 
 export class Supervisor implements ModelWatch {
   private readonly hot = new Map<SessionId, Hot>();
+  private conserving = false;
   /** Sessions the owner's terminal holds: nothing here opens a process for them until released. */
   private readonly held = new Set<SessionId>();
 
@@ -221,7 +223,7 @@ export class Supervisor implements ModelWatch {
    * process now, so the turn goes to a live one. A process on another harness is closed instead, once idle. Nothing
    * opens a harness that would start the conversation with nothing of it: that waits for the turn and its seed. */
   warm(session: SessionRef): void {
-    if (this.held.has(session.id)) return;
+    if (this.conserving || this.held.has(session.id)) return;
     const target = session.harness ?? "claude";
     const hot = this.hot.get(session.id);
     if (hot) {
@@ -296,6 +298,8 @@ export class Supervisor implements ModelWatch {
   private cut(hot: Hot): void {
     hot.ending = "stop";
     this.closeFiles(hot);
+    const pid = hot.process.pid;
+    if (pid && process.platform === "linux") endChildGroups(pid, attachedGroups(pid));
     hot.process.interrupt();
   }
 
@@ -430,6 +434,31 @@ export class Supervisor implements ModelWatch {
     return [...this.hot.values()].flatMap((h) => h.process.pid ?? []);
   }
 
+  conserve(low: boolean): void {
+    if (this.conserving === low) return;
+    this.conserving = low;
+    if (low) this.reap();
+  }
+
+  runningTurns(): Map<number, TurnId> {
+    const turns = new Map<number, TurnId>();
+    for (const hot of this.hot.values()) {
+      if (hot.inflight && hot.process.pid && hot.ending === null) turns.set(hot.process.pid, hot.inflight);
+    }
+    return turns;
+  }
+
+  interruptForMemory(turn: TurnId, groups: readonly number[]): boolean {
+    for (const hot of this.hot.values()) {
+      if (hot.inflight !== turn || hot.ending !== null || !hot.process.pid) continue;
+      hot.ending = "memory";
+      endChildGroups(hot.process.pid, groups, "SIGKILL");
+      void hot.process.close("memory");
+      return true;
+    }
+    return false;
+  }
+
   /** The files that the harnesses go through a piece at a time. */
   async reads(): Promise<string[]> {
     return (await Promise.all([...this.harnesses.values()].map((harness) => harness.reads()))).flat();
@@ -465,7 +494,7 @@ export class Supervisor implements ModelWatch {
     const resting = new Set([...open.filter((h) => !h.unrecorded).slice(0, RESTING), ...open.filter((h) => h.unrecorded).slice(0, 1)]);
     for (const hot of idle) {
       const graceMs = resting.has(hot) ? this.config.hold.processGraceS * 1000 : SURPLUS_IDLE_MS;
-      if (hot.released || this.now() - hot.process.lastActivity() - this.sleptOf(hot) >= graceMs) this.retire(hot);
+      if (this.conserving || hot.released || this.now() - hot.process.lastActivity() - this.sleptOf(hot) >= graceMs) this.retire(hot);
     }
   }
 
@@ -641,7 +670,10 @@ export class Supervisor implements ModelWatch {
       if (native) this.journal.record({ k: "native", session: hot.session, harness, native, at: event.at, instructionsDigest: hot.settings.digest });
       delete hot.settings;
     }
-    const outcome = event.outcome.kind === "error" && hot.stall === "unreachable" ? { ...event.outcome, message: MODEL_AWAY } : event.outcome;
+    let outcome = event.outcome;
+    if (hot.ending === "memory" && (outcome.kind === "stopped" || outcome.kind === "interrupted")) {
+      outcome = { kind: "error", reason: "memory", message: "The computer was running low on memory. Bucky interrupted this task to keep chat available. Try fewer workers, smaller batches or a computer with more memory." };
+    } else if (outcome.kind === "error" && hot.stall === "unreachable") outcome = { ...outcome, message: MODEL_AWAY };
     const finished = { ...event, outcome, reply: hot.reply.whole(event.reply, outcome.kind !== "done") };
     if (hot.process.closing) hot.ending ??= "reap";
     if (hot.timing && hot.inflight === finished.turn) {

@@ -124,6 +124,7 @@ export interface Turn {
   steps: readonly TurnStep[];
   stalled?: Stall;
   stopping?: true;
+  retryAt?: number;
   /** The running turn it was last offered to. */
   steerTarget?: TurnId;
   /** The owner does not want it to wait for the running turn's next step. */

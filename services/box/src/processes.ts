@@ -1,4 +1,5 @@
 // The programs that run on this machine, as Linux tells of them. Elsewhere there are none to be seen.
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { readFile, readdir, readlink, stat } from "node:fs/promises";
 import { setTimeout } from "node:timers/promises";
 
@@ -13,6 +14,75 @@ export interface Program {
 }
 
 const pids = async () => (await readdir("/proc").catch(() => [])).filter((name) => /^\d+$/.test(name));
+
+export interface Footprint {
+  mib: number;
+  groups: number[];
+}
+
+export function anonymousByRoot(roots: readonly number[], statuses: readonly string[]): Map<number, Footprint> {
+  const programs = new Map<number, { parent: number; mib: number; leader: boolean }>();
+  for (const status of statuses) {
+    const pid = Number(/^Pid:\s+(\d+)/m.exec(status)?.[1]);
+    const parent = Number(/^PPid:\s+(\d+)/m.exec(status)?.[1]);
+    const kib = Number(/^RssAnon:\s+(\d+)/m.exec(status)?.[1] ?? 0);
+    const leader = pid === Number(/^NSpgid:\s+(\d+)/m.exec(status)?.[1]);
+    if (pid && Number.isInteger(parent)) programs.set(pid, { parent, mib: kib / 1024, leader });
+  }
+  const totals = new Map<number, Footprint>(roots.map((pid) => [pid, { mib: 0, groups: [] }]));
+  for (const [pid, { mib, leader }] of programs) {
+    let root = pid;
+    const seen = new Set<number>();
+    while (root && !totals.has(root) && !seen.has(root)) {
+      seen.add(root);
+      root = programs.get(root)?.parent ?? 0;
+    }
+    const tree = totals.get(root);
+    if (!tree) continue;
+    tree.mib += mib;
+    if (leader && pid !== root) tree.groups.push(pid);
+  }
+  return totals;
+}
+
+export async function anonymousMemory(roots: readonly number[]): Promise<Map<number, Footprint>> {
+  const statuses = await Promise.all((await pids()).map((pid) => readFile(`/proc/${pid}/status`, "utf8").catch(() => "")));
+  return anonymousByRoot(roots, statuses);
+}
+
+/** A command that inherited the harness's output keeps it open even after Stop, blocking the next message. */
+export function attachedGroups(root: number): number[] {
+  const output = (pid: number, fd: number) => {
+    try {
+      return readlinkSync(`/proc/${pid}/fd/${fd}`);
+    } catch {
+      return "";
+    }
+  };
+  const streams = new Set([output(root, 1), output(root, 2)].filter(target => /^(socket|pipe):/.test(target)));
+  if (!streams.size) return [];
+  try {
+    return readdirSync("/proc").map(Number).filter(pid => pid > 1 && pid !== root && (streams.has(output(pid, 1)) || streams.has(output(pid, 2))));
+  } catch {
+    return [];
+  }
+}
+
+/** A command can lead a process group of its own. Check its ancestry again before the harness exits and orphans it. */
+export function endChildGroups(root: number, groups: readonly number[], signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): void {
+  const parent = (pid: number) => programOf(readFileSync(`/proc/${pid}/stat`, "utf8"), 0)?.parent;
+  for (const group of groups) {
+    try {
+      const seen = new Set<number>();
+      let pid: number | undefined = group;
+      while (pid && pid > 1 && pid !== root && !seen.has(pid)) {
+        seen.add(pid);
+        pid = parent(pid);
+      }
+      if (pid === root && group > 1 && group !== root && parent(root) === process.pid) process.kill(-group, signal);
+    } catch {}
+  }
+}
 
 /** Null for the kernel's own, and for one that ended and only waits to be reaped. */
 export function programOf(status: string, user: number): Program | null {

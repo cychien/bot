@@ -139,6 +139,42 @@ a migration's proof photographs its preview through a public URL, which only the
    when it says to. From here on, land a pull request that asks for shots from its project Sprite: one landed from the
    laptop reports `no-sprite`, which stands for its head.
 
+## When a bot runs low on memory
+
+On Linux, Box checks available RAM, including memory the VM can reclaim from its balloon, and the headroom
+under each visible cgroup v2 memory limit that applies to Box. It ignores unrelated cgroup mounts. On machines
+with at least 8 GiB it retires idle harnesses and suspends prewarming below 1 GiB. If less than 512 MiB remains
+across successive readings, Box measures active harnesses and their descendants, checks again, then interrupts
+the largest turn if it uses at least 512 MiB of anonymous RAM. These thresholds scale down on smaller machines.
+Box rechecks the ancestry of child process groups, then kills those groups and the harness group so a child
+that ignores SIGTERM cannot keep consuming memory. It waits three seconds before interrupting another turn.
+The owner's Stop still uses the normal interrupt path.
+
+Look for `box.memory_pressure` in the Box log. It records the turn, the limiting capacity, available memory and
+the estimated size of that turn's process tree in MiB. A memory interruption reaches chat as an error with
+`reason: "memory"`. Desk continues the latest owner request once in the same chat, including work left to
+`/auto`. It asks the agent to check completed and still-running work, verify external actions before repeating
+them, and use smaller batches. A second memory interruption waits for the owner to choose **Try again**.
+
+Desk stores the retry on the turn while Box is unreachable. A queued message keeps its original ID. If the
+session is still running when Box reconnects, the retry is cleared. If Box reports an interruption, Desk
+creates one continuation. The owner can also retry an interrupted turn after reconnecting or reloading the
+page. Stop, an unanswered request, or a newer turn prevents recovery of an old request. Look for
+`chat.turn_resumed` and its attempt number. External actions cannot be rolled back or guaranteed to run once.
+
+Deploy Chat before Box so the Desk understands the memory signal. Older boxes still support manual recovery
+after a reported interruption. A machine that stays offline needs operator attention. Retrying never forces
+a reboot or a change to compute limits.
+
+Run a build, a test suite and browser checks in sequence first. Reuse a development server where possible.
+If one step with one worker still exhausts memory, or serialization costs too much time, measure the same job on
+a larger machine. Compare peak memory, completion time and total cost. Schedule any required cold start between
+jobs after checking for unsaved work and independent services.
+
+This is a best-effort safeguard. A burst can outrun polling. Box leaves separately launched services outside
+the harness tree alone. Where the provider supports delegated cgroups, place heavy jobs and their services in
+a bounded workload cgroup and keep Box and its launcher outside it. Leave room for the OS and control processes.
+
 ## Measure a day
 
 After a day of normal use, read each project Sprite's cost in the Sprites dashboard's billing for the organization.

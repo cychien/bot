@@ -6,7 +6,41 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { endProgramsIn, type Program, programFiles, programOf, programsIn, restartable } from "../src/processes.ts";
+import { anonymousMemory, attachedGroups, endChildGroups, endProgramsIn, type Program, programFiles, programOf, programsIn, restartable } from "../src/processes.ts";
+
+test("Stop closes only attached child groups, and a memory cut can end detached workers of the same harness", { skip: !existsSync("/proc/self/status"), timeout: 10_000 }, async t => {
+  const harness = spawn(process.execPath, ["-e", `
+    const { spawn } = require("node:child_process");
+    for (const stdio of ["inherit", "ignore"]) {
+      const worker = spawn("sleep", ["12"], { detached: true, stdio });
+      worker.on("exit", (_, signal) => console.log("ended " + worker.pid + " " + signal));
+      console.log(stdio + " " + worker.pid);
+    }
+  `], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const other = spawn("sleep", ["12"], { detached: true });
+  t.after(() => {
+    harness.kill();
+    other.kill();
+  });
+  let log = "";
+  harness.stdout.on("data", chunk => { log += chunk; });
+  while (!log.includes("ignore ")) await once(harness.stdout, "data");
+  const attached = Number(/inherit (\d+)/.exec(log)?.[1]);
+  const detached = Number(/ignore (\d+)/.exec(log)?.[1]);
+  const root = harness.pid!;
+  const tree = (await anonymousMemory([root])).get(root)!;
+  assert.deepEqual(new Set(tree.groups), new Set([attached, detached]));
+  assert.deepEqual(attachedGroups(root), [attached]);
+  endChildGroups(root, [other.pid!, ...attachedGroups(root)]);
+  while (!log.includes("ended ")) await once(harness.stdout, "data");
+  assert.ok(log.includes(`ended ${attached} SIGTERM`));
+  assert.equal(process.kill(detached, 0), true);
+  const exit = once(harness, "close");
+  endChildGroups(root, [other.pid!, ...tree.groups], "SIGKILL");
+  await exit;
+  assert.ok(log.includes(`ended ${detached} SIGKILL`));
+  assert.equal(process.kill(other.pid!, 0), true);
+});
 
 describe("a restart of the machine", () => {
   const system: Program[] = [{ pid: 1, parent: 0, user: 0, startedAt: 54 }, { pid: 29, parent: 1, user: 997, startedAt: 124 }];

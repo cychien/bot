@@ -55,7 +55,7 @@ import { boxInput, handover, unattendedSkills } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { arranged, type BotMention, type BotTask, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isUrgent, type LibrarySync, type Need, NOTIFICATIONS, type NotificationKind, type NotificationSettings, NEEDS_OWNER, needsOwner, REQUEST_KINDS, type SessionPage, type TabView, tabTitle, type Mark, type MessageRun, type MessageView, type Process, type Role, type TurnStep, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, type WorktreeView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
+import { arranged, type BotMention, type BotTask, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isUrgent, type LibrarySync, type Need, NOTIFICATIONS, type NotificationKind, type NotificationSettings, NEEDS_OWNER, needsOwner, REQUEST_KINDS, type SessionPage, type TabView, tabTitle, type Mark, type MessageRun, type MessageView, type Process, RETRY_COOLDOWN_MS, type Role, type TurnStep, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, type WorktreeView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -110,6 +110,21 @@ const CUT_SHORT: Partial<Record<Outcome["kind"], string>> = { limited: "the usag
 /** How often in a row the bot takes work up again by itself before its owner hears that it keeps being cut short. */
 const TAKES_UP = 3;
 const AGAIN = /^again:(\d+):/;
+
+function interruption(outcome: Outcome | null) {
+  if (outcome?.kind === "interrupted") return "interrupted";
+  if (outcome?.kind === "error" && outcome.reason === "memory") return "memory";
+  return null;
+}
+
+function recoveryText(memory: boolean, unattended: boolean): string {
+  const why = memory ? "low memory" : "a machine interruption";
+  const request = unattended ? "Continue the work the owner left to you with /auto." : "Continue the owner's last request in this chat.";
+  const resume = `Your last turn was cut short by ${why}. ${request} Check what is already done and what is still running first. Read the conversation for missing instructions or attachments. Never repeat an external action such as a payment, push or message if its result is uncertain. Verify it or ask the owner.`;
+  return resume + (memory
+    ? " Reduce memory use before continuing. Run heavy steps one at a time with one worker or smaller batches. For video, bound looping inputs and render in stages. If it still cannot fit, explain what is blocked."
+    : " If memory was a factor, use smaller batches and run heavy steps one at a time.");
+}
 
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
  * with, when it connected, and when the gateway last said that token still names that Sprite. */
@@ -581,7 +596,7 @@ export class Desk extends DurableObject<Env> {
         await this.clientMake(ws, frame.clientId, frame.name, frame.job, frame.specialty ?? null, frame.provider ?? SPRITES, frame.harness ?? "claude", frame.avatar ?? null, now);
         break;
       case "retry":
-        await this.clientRetry(ws, frame.bot, now);
+        await this.clientRetry(ws, frame.bot, now, frame.turn);
         break;
       case "rename":
         this.clientRename(frame.bot, frame.name);
@@ -1282,6 +1297,7 @@ export class Desk extends DurableObject<Env> {
       process: m.process ?? null,
       ...runView(m.run ?? null, tab),
       ...(m.role === "note" && m.via && { spoken: true as const }),
+      ...(m.role === "note" && m.inboxRef === UNREACHABLE && { connectionNotice: true as const }),
       ...(m.mentions?.length && { mentions: m.mentions }),
       ...(m.task && { task: m.task }),
       at: now,
@@ -1607,11 +1623,36 @@ export class Desk extends DurableObject<Env> {
     );
   }
 
-  /** Whether work the owner left to the bot goes on by itself, now that `turn` was cut short. */
-  private takeUp(turn: Turn, outcome: Outcome, now: number): boolean {
-    const by = CUT_SHORT[outcome.kind];
-    if (!turn.unattended || turn.stopping || !by) return false;
+  private canResume(turn: Turn): boolean {
+    if (turn.stopping || turn.team || !turn.origin.startsWith("c:") || (!turn.id.startsWith("c:") && !AGAIN.test(turn.id))) return false;
+    const session = this.session(turn.session);
+    if (!session || session.writer !== "chat") return false;
+    const tab = this.tab(session.tab);
+    if (!tab || tab.current !== session.id || tab.closedAt !== null || this.leftRequest(turn, tab.id)) return false;
+    const last = this.sql.exec("SELECT id FROM turns WHERE session = ? ORDER BY queued_at DESC, rowid DESC LIMIT 1", session.id).toArray()[0];
+    return last?.id === turn.id && !this.openTurnsOf(session.id).length;
+  }
+
+  private resumeTurn(turn: Turn, reason: "memory" | "interrupted", now: number): void {
+    const attempt = Number(AGAIN.exec(turn.id)?.[1] ?? 0) + 1;
+    const id = `again:${attempt}:${crypto.randomUUID()}`;
+    this.carryOn(turn.id, { id, session: turn.session, project: turn.project, text: recoveryText(reason === "memory", !!turn.unattended) }, now);
+    this.turnChanged(id);
+    console.log(JSON.stringify({ event: "chat.turn_resumed", project: turn.project, reason, attempt }));
+  }
+
+  private takeUp(turn: Turn, outcome: Outcome, now: number, resumable: boolean): boolean {
+    if (turn.stopping) return false;
+    const reason = interruption(outcome);
     const before = Number(AGAIN.exec(turn.id)?.[1] ?? 0);
+    const requested = resumable && turn.retryAt !== undefined;
+    const automatic = reason === "memory" && !before && (resumable || (turn.unattended && !turn.origin.startsWith("c:")));
+    if (reason && (requested || automatic)) {
+      this.resumeTurn(turn, reason, now);
+      return true;
+    }
+    const by = CUT_SHORT[outcome.kind];
+    if (reason === "memory" || !turn.unattended || !by) return false;
     const times = outcome.kind === "limited" ? before : before + 1;
     if (times > TAKES_UP) return false;
     const text = `Your last turn was cut short by ${by}. The owner left this work to you with /auto, so go on with it. Check first what is already done, so that nothing that reached others happens twice.`;
@@ -2642,8 +2683,27 @@ export class Desk extends DurableObject<Env> {
     return chosen.available ? null : `${chosen.name} is out of stock right now, so a new bot cannot be made there.`;
   }
 
-  private async clientRetry(ws: WebSocket, bot: string, now: number): Promise<void> {
+  private async clientRetry(ws: WebSocket, bot: string, now: number, id?: TurnId): Promise<void> {
     const project = this.project(bot);
+    if (id !== undefined) {
+      const turn = this.turn(id);
+      if (!project || project.paused || !reachable(project) || !turn || turn.project !== bot || turn.stopping) return;
+      if (turn.state === "finished") {
+        const reason = interruption(turn.outcome);
+        if (!reason || !this.canResume(turn)) return;
+        this.resumeTurn(turn, reason, now);
+        this.settled("turn = ? AND inbox = 'error'", now, id);
+        this.tryAnew(bot);
+        this.dispatch(turn.session, now);
+        return;
+      }
+      if (this.socket(project.sprite) || this.inLine(bot)) return;
+      if (turn.retryAt !== undefined && now - turn.retryAt < RETRY_COOLDOWN_MS) return;
+      this.sql.exec("UPDATE turns SET retry_at = ? WHERE id = ?", now, id);
+      this.turnChanged(id);
+      this.tryAnew(bot);
+      return this.ringForWork(project, now);
+    }
     if (project?.alone) this.unpause(project, now);
     if (project?.unreachable) this.tryAnew(bot);
     if (project?.alone || project?.unreachable) return this.ringForWork(project, now);
@@ -3258,7 +3318,7 @@ export class Desk extends DurableObject<Env> {
       : [];
     if (sentNow.length && next.outcome?.kind === "stopped" && !turn.stopping) next.outcome = { kind: "stopped", by: "message" };
     this.sql.exec(
-      "UPDATE turns SET state = ?, outcome = ?, reply = ?, usage = ?, started_at = ?, finished_at = ?, timing = ? WHERE id = ?",
+      "UPDATE turns SET state = ?, outcome = ?, reply = ?, usage = ?, started_at = ?, finished_at = ?, timing = ?, retry_at = NULL WHERE id = ?",
       next.state,
       next.outcome === null ? null : JSON.stringify(next.outcome),
       next.reply && next.reply.length > MESSAGE_PART ? null : next.reply,
@@ -3276,6 +3336,7 @@ export class Desk extends DurableObject<Env> {
       if (!this.isAutomationRun(next)) this.sql.exec("UPDATE projects SET answered_at = ? WHERE name = ?", now, next.project);
       this.liveness(next.project);
     }
+    delete next.retryAt;
     const tab = this.publishTurn(next);
     for (const { id } of sentNow) this.turnChanged(id);
     if (next.state === "started" && turn.state !== "started") this.mirror(turn.id, "", false, now);
@@ -3293,7 +3354,9 @@ export class Desk extends DurableObject<Env> {
     const files = artifacts ? json<AttachmentRef[]>(artifacts) : [];
     const quiet = turn.silentCompletion || (!next.reply?.trim() && files.length === 0);
     const asked = this.ownerAsked(turn);
-    const goesOn = this.takeUp(turn, next.outcome!, now);
+    const resumable = !!interruption(next.outcome) && this.canResume(turn);
+    const goesOn = this.takeUp(turn, next.outcome!, now, resumable);
+    const outcome: MessageView["outcome"] = resumable ? { ...next.outcome!, recovery: goesOn ? "resumed" : "available" } : next.outcome;
     const failed = !done && !goesOn && next.outcome?.kind !== "stopped" && (automation || asked);
     const alreadyNotified = (automation || failed) && this.sql.exec<{ inbox: InboxItem["kind"] | null; card_id: string | null }>(
       "SELECT inbox, card_id FROM chat_messages WHERE bot = ? AND turn = ? AND (inbox IS NOT NULL OR card_id IS NOT NULL)", turn.project, turn.id,
@@ -3330,7 +3393,7 @@ export class Desk extends DurableObject<Env> {
     let first = true;
     let result: MessageView | null = null;
     for (const text of messageParts(textToPost)) {
-      const said = { bot: turn.project, role: "bot" as const, text, outcome: next.outcome, attachments: first ? files : undefined };
+      const said = { bot: turn.project, role: "bot" as const, text, outcome, attachments: first ? files : undefined };
       const reply = this.post({ ...said, tab, session: turn.session, turn: turn.id, process: first ? process : null, inbox: first && !chat ? inbox : null, run: printed ? run : null }, now);
       if (!printed && (reply.text.trim() !== "" || reply.attachments.length)) this.written(turn.id, turn.session, reply.id, now);
       const told = chat && (!done || text.trim() || files.length)
@@ -3630,6 +3693,12 @@ export class Desk extends DurableObject<Env> {
     ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), recall: !!frame.caps?.includes("recall"), anew: frame.hot.length === 0 });
     if (!attachment(ws).worktrees) this.sql.exec("DELETE FROM worktrees WHERE bot = ?", frame.project);
     this.files.awake(frame.project);
+    const reached = this.sql.exec<{ id: string }>(
+      `UPDATE turns SET retry_at = NULL WHERE project = ? AND retry_at IS NOT NULL
+       AND (state IN ('queued', 'sent') OR session IN (SELECT value FROM json_each(?))) RETURNING id`,
+      frame.project, JSON.stringify(frame.hot),
+    ).toArray();
+    for (const { id } of reached) this.turnChanged(id);
     this.sql.exec("UPDATE projects SET fenced = 0, came_up = 1, box_busy = NULL, box_harnesses = ?, unattended = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), Number(!!frame.caps?.includes("unattended")), frame.project);
     const open = this.sql
       .exec<{ id: string }>("SELECT id FROM turns WHERE project = ? AND state IN ('accepted', 'started') ORDER BY queued_at LIMIT ?", frame.project, OPEN_TURNS_LIMIT)
@@ -5093,6 +5162,7 @@ function toTurn(r: Row): Turn {
     steps: json<TurnStep[]>(r.steps),
     ...(r.stalled ? { stalled: String(r.stalled) as Stall } : {}),
     ...(r.stopping === 1 && { stopping: true }),
+    ...(r.retry_at != null && { retryAt: Number(r.retry_at) }),
     ...(r.steer_target != null && { steerTarget: String(r.steer_target) }),
     ...(r.send_now === 1 && { sendNow: true }),
   };
@@ -5248,13 +5318,14 @@ function toMessageView(r: Row): MessageView {
     role: (note === null ? String(r.role) : "note") as Role,
     text: note ?? String(r.text),
     turn: r.turn === null ? null : String(r.turn),
-    outcome: r.outcome === null ? null : json<Outcome>(r.outcome),
+    outcome: r.outcome === null ? null : json<MessageView["outcome"]>(r.outcome),
     clientId: r.client_id === null ? null : String(r.client_id),
     attachments: r.attachments === null || r.attachments === undefined ? [] : json<AttachmentRef[]>(r.attachments),
     card: card && !("note" in card) ? card : null,
     process: r.process === null || r.process === undefined ? null : json<Process>(r.process),
     ...runView(json<StoredRun | null>(r.run ?? null), tab),
     ...(r.role === "note" && r.via && { spoken: true as const }),
+    ...(r.role === "note" && r.inbox_ref === UNREACHABLE && { connectionNotice: true as const }),
     ...(r.mentions && { mentions: json<BotMention[]>(r.mentions) }),
     ...(r.task && { task: json<BotTask>(r.task) }),
     at: Number(r.at),
@@ -5265,6 +5336,7 @@ function turnView(turn: Turn, tab: TabId): TurnView {
   return {
     id: turn.id, bot: turn.project, tab, state: turn.state, startedAt: turn.startedAt ?? undefined, steps: fold([], turn.steps),
     ...(turn.team && { team: turn.team }),
+    ...(turn.retryAt !== undefined && !turn.stopping && { retrying: true }),
     ...(turn.stalled && { stalled: turn.stalled }), ...(turn.stopping && { stopping: turn.stopping }), ...(turn.sendNow && { sendNow: turn.sendNow }),
   };
 }
