@@ -309,7 +309,8 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   clientMachineOptions(token: string): Promise<MachineOption[] | ClientRefusal>;
   /** The account's plan and compute hours, for its Billing page. */
   plan(token: string, botCreatedAt?: Record<string, number>): Promise<PlanView | ClientRefusal>;
-  /** Polar's checkout for Plus or for add-on hours, coming back to `returnUrl`, or its portal, where the account manages
-   * what it bought. */
+  /** Polar's checkout for Plus, coming back to `returnUrl`, or its portal, where the account manages what it bought. */
   billingLink(token: string, returnUrl: string, what?: PolarPage): Promise<{ url: string } | ClientRefusal>;
+  /** Lets hours past the plan's cost up to `usd` a month, in whole US dollars; 0 has bots stop at the plan's. */
+  setExtraHours(token: string, usd: number): Promise<{ ok: true } | ClientRefusal>;
 }

@@ -1,6 +1,6 @@
 import { FOUNDER, accountId, type AccountId } from "./identity";
 import type { Env } from "./env";
-import { PLANS, type PlanId, type PlanTerms } from "./meter";
+import { EXTRA_MOST_USD, PLANS, type PlanId, type PlanTerms } from "./meter";
 import type { Subscription } from "./polar";
 import { SIGN_IN_REFUSALS } from "./signinText";
 
@@ -18,18 +18,19 @@ export interface AccountPlan extends PlanTerms {
 }
 
 export async function accountPlan(env: Env, account: AccountId): Promise<AccountPlan | null> {
-  const row = await env.DIRECTORY.prepare(`SELECT plan, period_start, period_end, plan_ends_at, payment_due, polar_customer, email, ${BETA} AS beta FROM accounts WHERE id = ?`)
+  const row = await env.DIRECTORY.prepare(`SELECT plan, period_start, period_end, plan_ends_at, renewed, payment_due, polar_customer, email, ${BETA} AS beta FROM accounts WHERE id = ?`)
     .bind(account)
-    .first<{ plan: string; period_start: number | null; period_end: number | null; plan_ends_at: number | null; payment_due: number; polar_customer: string | null; email: string; beta: number }>();
+    .first<{ plan: string; period_start: number | null; period_end: number | null; plan_ends_at: number | null; renewed: number; payment_due: number; polar_customer: string | null; email: string; beta: number }>();
   if (!row) return null;
   const plan = Object.hasOwn(PLANS, row.plan) ? (row.plan as PlanId) : "free";
   const known = { customer: row.polar_customer, email: row.email };
-  if (row.beta && plan === "free") return { ...known, plan: "plus", period: null, endsAt: null, paymentDue: false, beta: true };
+  if (row.beta && plan === "free") return { ...known, plan: "plus", period: null, endsAt: null, extraMostUsd: 0, paymentDue: false, beta: true };
   return {
     ...known,
     plan,
     period: row.period_start !== null && row.period_end !== null ? { start: row.period_start, end: row.period_end } : null,
     endsAt: row.plan_ends_at,
+    extraMostUsd: plan !== "plus" ? 0 : row.renewed ? EXTRA_MOST_USD.renewed : EXTRA_MOST_USD.first,
     paymentDue: row.payment_due === 1,
     beta: false,
   };
@@ -58,16 +59,16 @@ export async function setBeta(env: Env, on: boolean): Promise<AccountId[]> {
 export async function saveSubscription(env: Env, s: Subscription): Promise<boolean> {
   const [saved] = await env.DIRECTORY.batch([
     env.DIRECTORY.prepare(
-      `INSERT INTO subscriptions (id, account, state, period_start, period_end, ends_at, modified_at)
-       SELECT ?1, id, ?3, ?4, ?5, ?6, ?7 FROM accounts WHERE id = ?2
+      `INSERT INTO subscriptions (id, account, state, period_start, period_end, ends_at, modified_at, renewed)
+       SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8 FROM accounts WHERE id = ?2
        ON CONFLICT (id) DO UPDATE SET state = excluded.state, period_start = excluded.period_start, period_end = excluded.period_end,
-         ends_at = excluded.ends_at, modified_at = excluded.modified_at
+         ends_at = excluded.ends_at, modified_at = excluded.modified_at, renewed = excluded.renewed
        WHERE excluded.modified_at >= subscriptions.modified_at`,
-    ).bind(s.id, s.account, s.state, s.period?.start ?? null, s.period?.end ?? null, s.endsAt, s.at),
+    ).bind(s.id, s.account, s.state, s.period?.start ?? null, s.period?.end ?? null, s.endsAt, s.at, Number(s.renewed)),
     env.DIRECTORY.prepare(
       `UPDATE accounts SET plan = iif(best.state = 'active', 'plus', 'free'), payment_due = coalesce(best.state = 'past_due', 0),
          period_start = iif(best.state = 'active', best.period_start, NULL), period_end = iif(best.state = 'active', best.period_end, NULL),
-         plan_ends_at = iif(best.state = 'active', best.ends_at, NULL), polar_customer = coalesce(?2, polar_customer)
+         plan_ends_at = iif(best.state = 'active', best.ends_at, NULL), renewed = iif(best.state = 'active', best.renewed, 0), polar_customer = coalesce(?2, polar_customer)
        FROM (SELECT 1) LEFT JOIN (
          SELECT * FROM subscriptions WHERE account = ?1 AND state != 'ended' ORDER BY state = 'active' DESC, period_end DESC LIMIT 1
        ) AS best ON 1

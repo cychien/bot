@@ -1,15 +1,25 @@
 // What the Billing page says of an account's compute hours, each line written out by hand.
 import { describe, expect, it } from "vitest";
 import type { PlanView } from "../../gateway/src/meter";
-import { botsLine, hours, hoursLine, leftSeconds, onLine, paceLine, partsLine, usedUp } from "../web/src/planText";
+import { botsLine, extraLine, hours, hoursLine, leftSeconds, onLine, paceLine, partsLine, usedUp } from "../web/src/planText";
 import { boughtPlus } from "../web/src/purchase";
 
 const H = 3600;
 const DAY = 24 * 3600_000;
 const now = new Date(2026, 11, 17, 9).getTime();
 const view = (over: Partial<PlanView> = {}): PlanView => ({
-  plan: "plus", name: "Plus", periodEnd: now + 15 * DAY, endsAt: null, paymentDue: false, beta: false, usedSeconds: 48 * H + 20 * 60, includedSeconds: 80 * H,
+  plan: "plus", name: "Plus", periodEnd: now + 15 * DAY, endsAt: null, paymentDue: false, beta: false, usedSeconds: 48 * H + 20 * 60, includedSeconds: 80 * H, extra: null,
   running: 10, bots: 15, byBot: [], offers: { plus: false, manage: true }, ...over,
+});
+
+describe("extra hours", () => {
+  it("say their price and limit before the first, and then what they cost so far", () => {
+    const line = (limitUsd: number, usd: number) => extraLine({ limitUsd, mostUsd: 20, usd, seconds: 0 });
+    expect(line(0, 0)).toBe("Off. Your bots pause once the hours of your plan are used up.");
+    expect(line(10, 0)).toBe("On. Once the hours of your plan are used up, each one more costs $0.20, up to $10 a month.");
+    expect(line(10, 1.25)).toBe("$1.25 of $10 used this month. You pay it with your next bill.");
+    expect(line(0, 3)).toBe("Off. $3 used this month. You pay it with your next bill.");
+  });
 });
 
 describe("the hours", () => {
@@ -33,6 +43,14 @@ describe("the hours", () => {
   it("say that bots are paused once they are used", () => {
     const spent = view({ usedSeconds: 80 * H + 5, forecast: { runsOutAt: now } });
     expect([usedUp(spent), hoursLine(spent, now), paceLine(spent)]).toEqual([true, "All used, so your bots are paused and their work is saved. Resets in 15 days, on Jan 1.", null]);
+  });
+
+  it("say that bots go on while extra hours last, and are paused once those are used too", () => {
+    const extra = { limitUsd: 10, mostUsd: 20, usd: 1, seconds: 50 * H };
+    const on = view({ usedSeconds: 85 * H, extra, forecast: { runsOutAt: now } });
+    expect([usedUp(on), hoursLine(on, now), paceLine(on)]).toEqual([false, "All used, so your bots go on with extra hours. Resets in 15 days, on Jan 1.", null]);
+    expect(hoursLine(view({ extra }), now)).toBe("31h 40m left. Resets in 15 days, on Jan 1.");
+    expect(usedUp(view({ usedSeconds: 130 * H, extra }))).toBe(true);
   });
 
   it("name the day a cancelled plan ends", () => {

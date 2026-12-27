@@ -24,7 +24,7 @@ import { assignment, reports, resolveTeam, SYNTHESIZE } from "./delegation";
 import { BotFiles } from "./botFiles";
 import { OwnerUploads, type UploadAction } from "./ownerUploads";
 import { FileBudget, FILE_TIMEOUT } from "./fileBudget";
-import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason, noMoreBots } from "../../gateway/src/machine";
+import { type Generation, type Hold, type HoursNotice, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason, noMoreBots } from "../../gateway/src/machine";
 import { DAY_MS, HOUR_MS } from "../../gateway/src/meter";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
@@ -86,7 +86,7 @@ import {
   resendOnHello,
   ringEvery,
 } from "./model";
-import { approvalAsked, limitedLine, resumesLine } from "./render";
+import { approvalAsked, hoursUsedLine, limitedLine, resumesLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSION, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
@@ -4397,6 +4397,12 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE projects SET pages_closed_at = ? WHERE name = ?", now, bot);
     if (this.worktrees(bot).length) this.botChanged(bot);
     this.post({ bot, role: "note", inbox: "notice", text }, now);
+  }
+
+  /** From the gateway, through ChatRpc: what the owner should know of the account's compute hours before they run out. */
+  async hoursNotice(bot: string, notice: HoursNotice): Promise<void> {
+    if (!this.project(bot)) return;
+    this.post({ bot, session: this.waitingTurn(bot)?.session, role: "note", inbox: "notice", text: hoursUsedLine(notice, this.timezone) }, Date.now());
   }
 
   /** From the pool, through ChatRpc, again and again while it lasts: said once a day, as its owner knows it then. */

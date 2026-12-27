@@ -2032,7 +2032,8 @@ describe("what machines cost", () => {
       expect(fly.running().toSorted()).toEqual(["bot-fern", "bot-garden", "bot-moss"]);
       await alarm(TEN + 8 * M);
       expect(fly.running()).toEqual(["bot-garden"]);
-      const paused = { kind: "paused", reason: "plan_limit", message: "This month’s 80 compute hours on Plus are used up.", resetsAt: monthOf(TEN).end };
+      const message = "This month’s 80 compute hours on Plus are used up. Turn on extra hours in Billing to go on now.";
+      const paused = { kind: "paused", reason: "plan_limit", message, resetsAt: monthOf(TEN).end };
       expect(told.toSorted((a, b) => a.bot.localeCompare(b.bot))).toEqual(["fern", "moss"].map((bot) => ({ account: DANA, bot, state: paused })));
       expect(await pool().wake(dana("fern"), ref("fern"), "message", null)).toEqual(paused);
     });

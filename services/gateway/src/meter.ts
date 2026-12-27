@@ -43,6 +43,16 @@ export const PROGRAM_DAY_MS = 60_000;
 
 /** What Plus costs a month, for the pages that offer it. */
 export const PLUS_USD = 20;
+/** What each hour costs past those Plus includes, once its owner has bots go on past them, up to a limit a month they
+ * set: at most the first of these while no renewal was paid yet, and then the second. */
+export const EXTRA_HOUR_USD = 0.2;
+export const EXTRA_MOST_USD = { first: 20, renewed: 100 } as const;
+export const extraMsOf = (usd: number) => (usd / EXTRA_HOUR_USD) * HOUR_MS;
+export const extraUsdOf = (ms: number) => Math.round((ms / HOUR_MS) * EXTRA_HOUR_USD * 100) / 100;
+/** Extra time is charged in steps of a ten-thousandth of an hour. */
+export const EXTRA_STEP_MS = HOUR_MS / 10_000;
+/** The account hears once that this part of its time is used. */
+export const MOST_USED = 0.8;
 
 /** The most compute time one permit holds, and how long before its end the pool renews it. */
 export const PERMIT_WINDOW_MS = 15 * 60_000;
@@ -75,6 +85,8 @@ export interface PlanTerms {
   endsAt: number | null;
   /** On Plus for nothing, until the beta ends. */
   beta: boolean;
+  /** The most its owner may let extra hours cost a month, in US dollars; 0 where there are none. */
+  extraMostUsd: number;
 }
 
 /** One allotment of compute time, for what is used between its `start` and `end`; null time is unmetered. */
@@ -143,7 +155,7 @@ function plusPeriod({ period, endsAt }: PlanTerms, now: number): Span | null {
   return { start: period.end, end: period.end + (period.end - period.start) };
 }
 
-const FREE_TERMS: PlanTerms = { plan: "free", period: null, endsAt: null, beta: false };
+const FREE_TERMS: PlanTerms = { plan: "free", period: null, endsAt: null, beta: false, extraMostUsd: 0 };
 
 /** Null terms are those of an account the directory does not know: Free's. */
 export function periodAt(known: PlanTerms | null, now: number): Period {
@@ -154,9 +166,15 @@ export function periodAt(known: PlanTerms | null, now: number): Period {
   return { plan, ...(plus ?? monthOf(now)), includedMs: included === null ? null : included * 1000 };
 }
 
+export function extraMostUsd(terms: PlanTerms | null, now: number): number {
+  return terms && periodAt(terms, now).plan === "plus" ? terms.extraMostUsd : 0;
+}
+
 /** An account's compute time at one moment, in ms. */
 export interface Meter {
   period: Period;
+  /** How much more the period may use than it includes, each hour of it charged. */
+  extraMs: number;
   /** What this period's bots used, what running ones used since the last cost known of them, and the rest of their
    * permits. The last two go by each bot's recent pace. */
   usedMs: number;
@@ -165,8 +183,13 @@ export interface Meter {
 }
 
 /** What may still be promised. */
-export function leftMs({ period, usedMs, runningMs, promisedMs }: Meter): number {
-  return period.includedMs === null ? Number.POSITIVE_INFINITY : Math.max(0, period.includedMs - usedMs - runningMs - promisedMs);
+export function leftMs({ period, extraMs, usedMs, runningMs, promisedMs }: Meter): number {
+  return period.includedMs === null ? Number.POSITIVE_INFINITY : Math.max(0, period.includedMs + extraMs - usedMs - runningMs - promisedMs);
+}
+
+/** How much of the period's extra time is used, going by `usedMs` in all. */
+export function extraUsedMs({ period, extraMs }: Pick<Meter, "period" | "extraMs">, usedMs: number): number {
+  return period.includedMs === null ? 0 : Math.min(extraMs, Math.max(0, usedMs - period.includedMs));
 }
 
 /** Whether `ms` more fit beside what the account has used, whatever its bots' permits still hold. */
@@ -209,10 +232,15 @@ export interface Watched {
 export type PermitAnswer = { ok: true; until: number; running: number | null } | ({ ok: false } & Refusal);
 export type ProgramPermit = { ok: true } | ({ ok: false } & Refusal);
 
-/** `sold.plus`: the account can buy Plus to go on before `resetsAt`. */
-export function refusal({ period }: Meter, sold: { plus: boolean }): Refusal {
-  const used = `This month’s ${Math.round((period.includedMs ?? 0) / HOUR_MS)} compute hours on ${PLANS[period.plan].name} are used up.`;
-  return { reason: "plan_limit", message: sold.plus ? `${used} Upgrade to Plus to go on now.` : used, resetsAt: period.end };
+const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`;
+
+/** `can`: how the account can go on before `resetsAt`, by buying Plus or by letting extra hours cost up to so much. */
+export function refusal({ period, extraMs }: Meter, can: { plus: boolean; extraMostUsd: number }): Refusal {
+  const hours = `This month’s ${Math.round((period.includedMs ?? 0) / HOUR_MS)} compute hours on ${PLANS[period.plan].name}`;
+  const used = extraMs > 0 ? `${hours} and ${dollars(extraUsdOf(extraMs))} of extra hours are used up.` : `${hours} are used up.`;
+  const more = extraMs < extraMsOf(can.extraMostUsd) && (extraMs > 0 ? "Raise your limit in Billing to go on now." : "Turn on extra hours in Billing to go on now.");
+  const next = can.plus ? "Upgrade to Plus to go on now." : more;
+  return { reason: "plan_limit", message: next ? `${used} ${next}` : used, resetsAt: period.end };
 }
 
 /** A period's use, in seconds. */
@@ -221,6 +249,9 @@ export interface MeterState {
   periodStart: number;
   periodEnd: number;
   includedSeconds: number | null;
+  /** How much more the period may use, each hour of it charged, and what its owner lets that cost a month from now on. */
+  extraSeconds: number;
+  extraLimitUsd: number;
   usedSeconds: number;
   /** What running bots used since the last cost known of them; `byBot` includes it. */
   runningSeconds: number;
@@ -256,6 +287,8 @@ export interface PlanView {
   beta: boolean;
   usedSeconds: number;
   includedSeconds: number | null;
+  /** Hours past those, where the account can have them. */
+  extra: ExtraHours | null;
   /** When the time left runs out at the pace of the last days, null when not before it resets; absent while the
    * account has too little use to say. */
   forecast?: { runsOutAt: number | null };
@@ -263,6 +296,16 @@ export interface PlanView {
   bots: number | null;
   byBot: MeterState["byBot"];
   offers: Offers;
+}
+
+/** Hours past the plan's, in US dollars. */
+export interface ExtraHours {
+  /** What its owner lets them cost a month, 0 while they are off, and the most they may pick now. */
+  limitUsd: number;
+  mostUsd: number;
+  /** What this period's cost so far, and how much more time than included the period may use. */
+  usd: number;
+  seconds: number;
 }
 
 /** What the account can do at Polar now. */
@@ -273,16 +316,23 @@ export interface Offers {
 export type PolarPage = keyof Offers;
 
 /** The last second counts as used, because no bot gets it. */
-function shownAsUsed({ includedSeconds, usedSeconds, runningSeconds }: MeterState): number {
+function shownAsUsed({ includedSeconds, extraSeconds, usedSeconds, runningSeconds }: MeterState): number {
   const used = usedSeconds + runningSeconds;
-  return includedSeconds !== null && includedSeconds - used <= LEAST_MS / 1000 ? Math.max(used, includedSeconds) : used;
+  const most = includedSeconds === null ? Infinity : includedSeconds + extraSeconds;
+  return most - used <= LEAST_MS / 1000 ? Math.max(used, most) : used;
 }
 
-export function planView(state: MeterState, account: { endsAt: number | null; paymentDue: boolean; beta: boolean }, offers: Offers, now: number): PlanView {
+function extraHours({ includedSeconds, extraSeconds, extraLimitUsd }: MeterState, usedSeconds: number, mostUsd: number): ExtraHours | null {
+  if (includedSeconds === null || (mostUsd === 0 && extraSeconds === 0)) return null;
+  const used = Math.min(extraSeconds, Math.max(0, usedSeconds - includedSeconds));
+  return { limitUsd: extraLimitUsd, mostUsd, usd: extraUsdOf(used * 1000), seconds: extraSeconds };
+}
+
+export function planView(state: MeterState, account: { endsAt: number | null; paymentDue: boolean; beta: boolean; extraMostUsd: number }, offers: Offers, now: number): PlanView {
   const usedSeconds = shownAsUsed(state);
   const view: PlanView = {
     plan: state.plan, name: PLANS[state.plan].name, periodEnd: state.periodEnd, endsAt: state.plan === "plus" ? account.endsAt : null, paymentDue: account.paymentDue, beta: account.beta,
-    usedSeconds, includedSeconds: state.includedSeconds,
+    usedSeconds, includedSeconds: state.includedSeconds, extra: extraHours(state, usedSeconds, account.extraMostUsd),
     running: PLANS[state.plan].running, bots: PLANS[state.plan].bots, byBot: state.byBot, offers,
   };
   if (state.includedSeconds === null || state.recentSeconds === null) return view;

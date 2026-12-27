@@ -69,9 +69,11 @@ Client calls need a token. The owner's pages require Access and approvals on tho
 
 | Secret | Value |
 |---|---|
-| `POLAR_TOKEN` | An organization access token with the scopes `checkouts:write` and `customer_sessions:write` |
-| `POLAR_PLUS_PRODUCT` | The id of a product that costs $20 every month |
+| `POLAR_TOKEN` | An organization access token with the scopes `checkouts:write`, `customer_sessions:write` and `events:write` |
+| `POLAR_PLUS_PRODUCT` | The id of a product that costs $20 every month, plus a metered price of $0.20 a unit, capped at $100 |
 | `POLAR_WEBHOOK_SECRET` | The secret of a webhook endpoint at `https://gateway.hirebucky.com/hooks/polar`, format Raw, API version 2026-10, with the event `subscription.updated` |
+
+The metered price is for extra hours. Its meter takes the events named `extra_compute` and sums `hours`. An account's owner turns extra hours on and picks the most they may cost a month: up to $20 at first, up to $100 once a renewal was paid. The Ledger stops the bots at that limit, because Polar never does, and sends each settled hour's part once (`extra_uses`), again after ten minutes when Polar did not take it. Polar puts it on the next invoice. What is used in about the last four hours before a cancelled Plus ends comes too late for one and is not charged.
 
 What each plan includes is in `src/meter.ts`, and the price there is only what the client says: change both together. A plan follows its subscription's newest state, whatever order the webhooks arrive in. Keep one subscription per customer in Polar's settings.
 

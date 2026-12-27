@@ -357,7 +357,13 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (!who) return SIGNED_OUT;
     const now = Date.now();
     const [account, state] = await Promise.all([accountPlan(this.env, who.account), ledger(this.env, who.account).meterState(who.account, now, botCreatedAt)]);
-    return planView(state, account ?? { endsAt: null, paymentDue: false, beta: false }, offersTo(this.env, account, now), now);
+    return planView(state, account ?? { endsAt: null, paymentDue: false, beta: false, extraMostUsd: 0 }, offersTo(this.env, account, now), now);
+  }
+
+  async setExtraHours(token: string, usd: number): Promise<{ ok: true } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    return ledger(this.env, who.account).setExtra(who.account, usd, Date.now());
   }
 
   async billingLink(token: string, returnUrl: string, what: PolarPage = "plus"): Promise<{ url: string } | ClientRefusal> {

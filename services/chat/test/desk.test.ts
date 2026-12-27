@@ -1729,6 +1729,15 @@ describe("the machine pool", () => {
     expect(await inInbox()).toEqual([]);
   });
 
+  it("says in the chat and the Inbox, as nothing that waits for its owner, how far the compute hours are used", async () => {
+    await project();
+    const notice = { kind: "most", includedHours: 80, extra: null, resetsAt: Date.UTC(2027, 0, 10, 8) } as const;
+    await runInDurableObject(desk(env), (instance: Desk) => instance.hoursNotice("brew-site", notice));
+    expect(notes()).toEqual([expect.stringContaining("80% of this month’s 80 compute hours")]);
+    const listed = await runInDurableObject(desk(env), (_, state) => state.storage.sql.exec("SELECT inbox FROM chat_messages WHERE inbox IS NOT NULL").toArray());
+    expect(listed).toEqual([{ inbox: "notice" }]);
+  });
+
   it("tries a bot again soon that was stopped because nobody could say whether it has compute time", async () => {
     await pool().usePool({ wake: { kind: "waking", generation: 2 } });
     const box = await current();

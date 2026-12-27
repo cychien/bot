@@ -662,6 +662,11 @@ describe("the plan", () => {
     const asked = (await gateway().bots()).filter((c) => c[0] === "billingLink");
     expect(asked).toEqual(["plus", "manage", "plus", "plus"].map((what) => ["billingLink", "https://app.example.com/billing", what]));
   });
+
+  it("has the gateway set what extra hours may cost a month", async () => {
+    expect(await (await post("/v1/client/plan/extra", { usd: 20 })).json()).toEqual({ ok: true });
+    expect((await gateway().bots()).filter((c) => c[0] === "setExtraHours")).toEqual([["setExtraHours", 20]]);
+  });
 });
 
 describe("model sign-ins", () => {

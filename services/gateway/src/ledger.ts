@@ -1,18 +1,22 @@
-import { BOT_ID, FOUNDER, accountId, type AccountId } from "./identity";
+import { BOT_ID, FOUNDER, accountId, type AccountId, type BotId } from "./identity";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
 import { type AccountPlan, accountPlan } from "./directory";
 import {
-  ALONE_MS, type Alone, type BotCost, type BotUse, DAY_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, type MachineCosts, type Meter, type MeterState, PLANS, PROGRAM_DAY_MS, PROGRAM_RUN_MS,
-  type Period, type PermitAnswer, type PlanTerms, type ProgramPermit, type Refusal, type Watched, type WorkInterval, fastPace, fits, hourOf, leftMs, msOf, paidOf, periodAt, refusal, windowMs,
+  ALONE_MS, type Alone, type BotCost, type BotUse, DAY_MS, EXTRA_HOUR_USD, EXTRA_STEP_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, MOST_USED, type MachineCosts, type Meter, type MeterState, PLANS,
+  PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer, type PlanTerms, type ProgramPermit, type Refusal, type Watched, type WorkInterval, extraMostUsd, extraMsOf, extraUsdOf, extraUsedMs, fastPace, fits,
+  hourOf, leftMs, msOf, paidOf, periodAt, refusal, windowMs,
 } from "./meter";
-import { offersTo } from "./polar";
+import { chargeExtra, offersTo } from "./polar";
+import type { HoursNotice } from "./machine";
 
 const TICKET_TTL_MS = 24 * 3600_000;
 const RESERVATION_TTL_MS = 15 * 60_000;
 const CHALLENGE_TTL_MS = 5 * 60_000;
 const TELL_AGAIN_MS = 60_000;
+const CHARGE_AGAIN_MS = 10 * 60_000;
+const CHARGED_AT_ONCE = 100;
 const HOURLY_PROGRAM_GENERATION = 0;
 /** How long the owner's `/land-setup` lets that bot set the repository up: room to write and try CI before setup runs. */
 export const SETUP_PERMIT_TTL_MS = 60 * 60_000;
@@ -35,6 +39,9 @@ type Clock = {
 /** The part of that time whose cost is known, and the cost in US dollars. */
 type Known = { bot: string; clockMs: number; cpu: number; memory: number; disk: number };
 type BotUsage = { usedMs: number; runningMs: number; onMs: number; cloudMs: number; cpu: number; memory: number; disk: number };
+
+type OpenPeriod = Pick<Period, keyof Period> & { extraMs: number };
+const OPEN_PERIOD = 'p.plan, p.start_ms AS start, p.end_ms AS "end", p.included_ms AS includedMs, p.extra_ms AS extraMs';
 
 export interface Begin {
   token: string;
@@ -199,7 +206,11 @@ export class Ledger extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, day INTEGER NOT NULL);
       -- drawn_ms: only for a gateway from before compute time went by cost, should one be deployed again.
       CREATE TABLE IF NOT EXISTS periods (plan TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, included_ms INTEGER, drawn_ms INTEGER,
-        PRIMARY KEY (plan, start_ms));
+        extra_ms INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (plan, start_ms));
+      -- due_ms: when to send it next; null once it is taken.
+      CREATE TABLE IF NOT EXISTS extra_uses (period_start INTEGER NOT NULL, seq INTEGER NOT NULL, ms INTEGER NOT NULL, due_ms INTEGER, PRIMARY KEY (period_start, seq));
+      CREATE TABLE IF NOT EXISTS notices (plan TEXT NOT NULL, period_start INTEGER NOT NULL, kind TEXT NOT NULL, bot TEXT NOT NULL, due_ms INTEGER,
+        PRIMARY KEY (plan, period_start, kind));
       CREATE TABLE IF NOT EXISTS spans (from_ms INTEGER PRIMARY KEY, plan TEXT NOT NULL, period_start INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS costs (hour_ms INTEGER NOT NULL, bot TEXT NOT NULL, settled INTEGER NOT NULL, clock_ms INTEGER NOT NULL,
         cpu_usd REAL NOT NULL, memory_usd REAL NOT NULL, disk_usd REAL NOT NULL,
@@ -213,6 +224,9 @@ export class Ledger extends DurableObject<Env> {
       this.sql.exec("ALTER TABLE awake ADD COLUMN legacy INTEGER NOT NULL DEFAULT 1");
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS awake_legacy ON awake (to_ms) WHERE legacy = 1");
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(periods)").toArray().some((c) => c.name === "extra_ms")) {
+      this.sql.exec("ALTER TABLE periods ADD COLUMN extra_ms INTEGER NOT NULL DEFAULT 0");
+    }
     if (!this.sql.exec("SELECT 1 FROM pragma_table_info('usage_intervals') WHERE name = 'cloud'").toArray().length) {
       this.sql.exec(`DROP VIEW IF EXISTS usage_intervals;
         CREATE VIEW usage_intervals AS
@@ -709,22 +723,28 @@ export class Ledger extends DurableObject<Env> {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = ?", key).toArray()[0]?.value ?? null;
   }
 
+  private set(key: string, value: string | number): void {
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)", key, String(value));
+  }
+
+  /** What the account's owner lets extra hours cost a month, as far as its plan allows it now. */
+  private extraLimitUsd(terms: PlanTerms | null, now: number): number {
+    return Math.min(Number(this.setting("extra_usd") ?? 0), extraMostUsd(terms, now));
+  }
+
   /** The period `now` counts in, on the terms it opened with; the beta's, which nobody pays for, has what Plus includes
    * now. When the account's plan or period changed, a new span starts where the last one stopped counting, so every
    * moment of use belongs to one period. */
-  private periodNow(terms: PlanTerms | null, now: number): Period {
+  private periodNow(terms: PlanTerms | null, now: number): OpenPeriod {
     const due = periodAt(terms, now);
-    const opened = (where: string, ...values: SqlStorageValue[]) =>
-      this.sql.exec<{ plan: Period["plan"]; start: number; end: number; includedMs: number | null }>(
-        `SELECT p.plan, p.start_ms AS start, p.end_ms AS "end", p.included_ms AS includedMs FROM periods p ${where}`, ...values,
-      ).toArray()[0];
+    const opened = (where: string, ...values: SqlStorageValue[]) => this.sql.exec<OpenPeriod>(`SELECT ${OPEN_PERIOD} FROM periods p ${where}`, ...values).toArray()[0];
     const last = opened("JOIN spans s ON s.plan = p.plan AND s.period_start = p.start_ms ORDER BY s.from_ms DESC LIMIT 1");
     const beta = terms?.beta ?? false;
     if (last?.plan === due.plan && last.start === due.start && last.end === due.end && (!beta || last.includedMs === due.includedMs)) return last;
     this.sql.exec(
-      `INSERT INTO periods (plan, start_ms, end_ms, included_ms) VALUES (?1, ?2, ?3, ?4)
-       ON CONFLICT (plan, start_ms) DO UPDATE SET end_ms = excluded.end_ms, included_ms = iif(?5, excluded.included_ms, included_ms)`,
-      due.plan, due.start, due.end, due.includedMs, Number(beta),
+      `INSERT INTO periods (plan, start_ms, end_ms, included_ms, extra_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+       ON CONFLICT (plan, start_ms) DO UPDATE SET end_ms = excluded.end_ms, included_ms = iif(?6, excluded.included_ms, included_ms)`,
+      due.plan, due.start, due.end, due.includedMs, extraMsOf(this.extraLimitUsd(terms, now)), Number(beta),
     );
     if (last?.plan !== due.plan || last.start !== due.start) {
       const from = last ? Math.max(due.start, Math.min(last.end, now)) : due.start;
@@ -809,7 +829,7 @@ export class Ledger extends DurableObject<Env> {
   private usedIn(period: Period, now: number, botCreatedAt?: Record<string, number>): Map<string | null, BotUsage> {
     const spans = this.sql.exec<{ from: number; to: number }>(
       `SELECT from_ms AS "from", MIN(?3, next_ms) AS "to"
-       FROM (SELECT *, COALESCE(LEAD(from_ms) OVER (ORDER BY from_ms), ?3) AS next_ms FROM spans) WHERE plan = ?1 AND period_start = ?2`,
+       FROM (SELECT *, COALESCE(LEAD(from_ms) OVER (ORDER BY from_ms), ?3) AS next_ms FROM spans) WHERE plan = ?1 AND period_start = ?2 AND from_ms < ?3`,
       period.plan, period.start, period.end,
     ).toArray();
     const bots = new Map<string | null, BotUsage>();
@@ -818,13 +838,13 @@ export class Ledger extends DurableObject<Env> {
   }
 
   private meter(terms: PlanTerms | null, now: number, botCreatedAt?: Record<string, number>): Meter & { bots: Map<string | null, BotUsage> } {
-    const period = this.periodNow(terms, now);
+    const { extraMs, ...period } = this.periodNow(terms, now);
     const bots = this.usedIn(period, now, botCreatedAt);
     const promised = this.sql.exec<{ bot: string; ms: number }>(
       "SELECT bot, MIN(until_ms, ?2) - MAX(from_ms, ?1) AS ms FROM permits WHERE until_ms > ?1 AND from_ms < ?2", now, period.end,
     ).toArray();
     return {
-      period, bots,
+      period, extraMs, bots,
       usedMs: total(bots, "usedMs"),
       runningMs: total(bots, "runningMs"),
       promisedMs: promised.reduce((sum, { bot, ms }) => sum + ms * this.pace(bot, now), 0),
@@ -832,8 +852,9 @@ export class Ledger extends DurableObject<Env> {
   }
 
   async meterState(account: AccountId, now: number, botCreatedAt?: Record<string, number>): Promise<MeterState> {
-    const meter = this.meter(await accountPlan(this.env, account), now, botCreatedAt);
-    const { period, usedMs, runningMs, promisedMs } = meter;
+    const terms = await accountPlan(this.env, account);
+    const meter = this.meter(terms, now, botCreatedAt);
+    const { period, extraMs, usedMs, runningMs, promisedMs } = meter;
     const seconds = (ms: number) => Math.round(ms / 1000);
     const usedSeconds = seconds(usedMs);
     const runningSeconds = seconds(usedMs + runningMs) - usedSeconds;
@@ -843,6 +864,7 @@ export class Ledger extends DurableObject<Env> {
     return {
       plan: period.plan, periodStart: period.start, periodEnd: period.end,
       includedSeconds: period.includedMs === null ? null : seconds(period.includedMs),
+      extraSeconds: seconds(extraMs), extraLimitUsd: this.extraLimitUsd(terms, now),
       usedSeconds, runningSeconds, heldSeconds: runningSeconds + Math.ceil(promisedMs / 1000),
       recentSeconds: recent && seconds(total(recent, "usedMs") + total(recent, "runningMs")),
       byBot: [...meter.bots].map(([bot, used]) => botUse(bot, used)).sort((a, b) => b.seconds - a.seconds || (a.bot ?? "").localeCompare(b.bot ?? "")),
@@ -871,6 +893,7 @@ export class Ledger extends DurableObject<Env> {
     const terms = await accountPlan(this.env, account);
     const meter = this.meter(terms, now);
     const metered = meter.period.includedMs !== null;
+    await this.noteUse(meter, running.map(({ bot }) => bot), now);
     return {
       refusal: fits(meter, LEAST_MS) ? null : await this.refuse(meter, terms),
       alone: running.flatMap(({ bot, since, limitMs = metered ? ALONE_MS : null }) => {
@@ -886,11 +909,41 @@ export class Ledger extends DurableObject<Env> {
     };
   }
 
+  /** Has the Desk hear once a period that most of its time is used, and that its bots now use extra hours. A period whose
+   * time is all used without any says so by itself, as its bots stop. */
+  private async noteUse({ period, extraMs, usedMs, runningMs, bots }: ReturnType<Ledger["meter"]>, running: readonly string[], now: number): Promise<void> {
+    const used = usedMs + runningMs;
+    if (!running.length || period.includedMs === null || used < period.includedMs * MOST_USED || (used >= period.includedMs && extraMs === 0)) return;
+    const usedBy = (bot: string) => (bots.get(bot)?.usedMs ?? 0) + (bots.get(bot)?.runningMs ?? 0);
+    const bot = running.toSorted((a, b) => usedBy(b) - usedBy(a))[0]!;
+    const kind: HoursNotice["kind"] = used >= period.includedMs ? "extra" : "most";
+    if (!this.sql.exec("INSERT OR IGNORE INTO notices (plan, period_start, kind, bot, due_ms) VALUES (?, ?, ?, ?, ?)", period.plan, period.start, kind, bot, now).rowsWritten) return;
+    if (kind === "extra") this.sql.exec("INSERT INTO notices (plan, period_start, kind, bot) VALUES (?, ?, 'most', ?) ON CONFLICT DO UPDATE SET due_ms = NULL", period.plan, period.start, bot);
+    await this.schedule();
+  }
+
+  /** Lets extra hours cost up to `usd` a month from now on, 0 for none. What the period used of them stays charged, and
+   * bots that waited for time go on. */
+  async setExtra(account: AccountId, usd: number, now: number): Promise<{ ok: true } | { error: string }> {
+    const terms = await accountPlan(this.env, account);
+    const most = extraMostUsd(terms, now);
+    if (most === 0 && usd !== 0) return { error: "Extra hours come with a paid Plus." };
+    if (!Number.isInteger(usd) || usd < 0 || usd > most) return { error: `Pick a whole amount of up to $${most} a month.` };
+    this.set("extra_usd", usd);
+    const meter = this.meter(terms, now);
+    const { plan, start } = meter.period;
+    this.sql.exec("UPDATE periods SET extra_ms = MAX(?, ?) WHERE plan = ? AND start_ms = ?", extraMsOf(usd), Math.ceil(extraUsedMs(meter, meter.usedMs + meter.runningMs)), plan, start);
+    await this.resumeSoon(now);
+    return { ok: true };
+  }
+
   /** Notes that someone waits for time, so the alarm tells the Desk once there is some. */
   private async refuse(meter: Meter, account: AccountPlan | null): Promise<Refusal> {
-    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('refused', ?)", crypto.randomUUID());
-    await this.ctx.storage.setAlarm(meter.period.end);
-    return refusal(meter, offersTo(this.env, account, Date.now()));
+    this.set("refused", crypto.randomUUID());
+    this.set("resume_at", meter.period.end);
+    await this.schedule();
+    const now = Date.now();
+    return refusal(meter, { plus: offersTo(this.env, account, now).plus, extraMostUsd: extraMostUsd(account, now) });
   }
 
   /** Gives back what a bot that never started, or no longer waits to, was promised; `until` names that promise, so one
@@ -910,23 +963,71 @@ export class Ledger extends DurableObject<Env> {
 
   /** By the alarm, which tries again until the Desk was told. */
   private async resumeSoon(now: number): Promise<void> {
-    if (this.setting("refused") !== null) await this.ctx.storage.setAlarm(now);
+    if (this.setting("refused") === null) return;
+    this.set("resume_at", now);
+    await this.schedule();
+  }
+
+  /** The alarm at the next thing due, from the rows. */
+  private async schedule(): Promise<void> {
+    const { at } = this.sql.exec<{ at: number | null }>(
+      `SELECT MIN(at) AS at FROM (SELECT MIN(due_ms) AS at FROM extra_uses UNION ALL SELECT MIN(due_ms) FROM notices
+       UNION ALL SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'resume_at'), 0) FROM settings WHERE key = 'refused')`,
+    ).one();
+    if (at === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(Math.max(at, Date.now()));
+  }
+
+  async alarm(): Promise<void> {
+    const account = this.setting("account");
+    if (account === null) return;
+    const now = Date.now();
+    await Promise.all([this.resume(accountId(account), now), this.charge(accountId(account), now), this.tellUse(accountId(account), now)]);
+    await this.schedule();
   }
 
   /** Someone was refused compute time: once there is some again, bought or with a new period, the Desk hears of it. */
-  async alarm(): Promise<void> {
-    const account = this.setting("account");
+  private async resume(account: AccountId, now: number): Promise<void> {
     const refused = this.setting("refused");
-    if (account === null || refused === null) return;
-    const meter = this.meter(await accountPlan(this.env, accountId(account)), Date.now());
-    if (leftMs(meter) < LEAST_MS) return this.ctx.storage.setAlarm(meter.period.end);
+    if (refused === null || Number(this.setting("resume_at") ?? 0) > now) return;
+    const meter = this.meter(await accountPlan(this.env, account), now);
+    if (leftMs(meter) < LEAST_MS) return this.set("resume_at", meter.period.end);
     try {
-      await this.env.NOTICES?.hoursBack?.(accountId(account));
+      await this.env.NOTICES?.hoursBack?.(account);
     } catch (error) {
       console.log(JSON.stringify({ event: "ledger.hours_back_failed", account, message: String(error) }));
-      return this.ctx.storage.setAlarm(Date.now() + TELL_AGAIN_MS);
+      return this.set("resume_at", now + TELL_AGAIN_MS);
     }
     this.sql.exec("DELETE FROM settings WHERE key = 'refused' AND value = ?", refused);
+  }
+
+  private async charge(account: AccountId, now: number): Promise<void> {
+    const due = this.sql.exec<{ period_start: number; seq: number; ms: number }>(
+      "SELECT period_start, seq, ms FROM extra_uses WHERE due_ms <= ? ORDER BY period_start, seq LIMIT ?", now, CHARGED_AT_ONCE,
+    ).toArray();
+    if (!due.length) return;
+    const settle = (at: number | null) => due.forEach(({ period_start, seq }) => this.sql.exec("UPDATE extra_uses SET due_ms = ? WHERE period_start = ? AND seq = ?", at, period_start, seq));
+    try {
+      await chargeExtra(this.env, account, due.map(({ period_start, seq, ms }) => ({ id: `${period_start}:${seq}`, hours: ms / HOUR_MS })));
+      settle(null);
+    } catch (error) {
+      console.log(JSON.stringify({ event: "ledger.extra_not_charged", account, uses: due.length, message: String(error) }));
+      settle(now + CHARGE_AGAIN_MS);
+    }
+  }
+
+  private async tellUse(account: AccountId, now: number): Promise<void> {
+    const due = this.sql.exec<{ kind: HoursNotice["kind"]; bot: string } & OpenPeriod>(
+      `SELECT n.kind, n.bot, ${OPEN_PERIOD} FROM notices n JOIN periods p ON p.plan = n.plan AND p.start_ms = n.period_start WHERE n.due_ms <= ?`, now,
+    ).toArray();
+    for (const { kind, bot, plan, start, end, includedMs, extraMs } of due) {
+      const extra = extraMs > 0 ? { hourUsd: EXTRA_HOUR_USD, limitUsd: extraUsdOf(extraMs) } : null;
+      const told = await Promise.resolve(this.env.NOTICES?.hoursNotice?.(account, bot as BotId, { kind, includedHours: includedMs! / HOUR_MS, extra, resetsAt: end })).then(() => true, (error: unknown) => {
+        console.log(JSON.stringify({ event: "ledger.notice_failed", account, kind, message: String(error) }));
+        return false;
+      });
+      this.sql.exec("UPDATE notices SET due_ms = ? WHERE plan = ? AND period_start = ? AND kind = ?", told ? null : now + TELL_AGAIN_MS, plan, start, kind);
+    }
   }
 
   /** Counts a run of a bot's program in the cloud, or says why no time is left for it, just as a wake would, but never
@@ -955,6 +1056,20 @@ export class Ledger extends DurableObject<Env> {
   /** Takes what the account's machines cost in the hour from `hour`, which no longer changes. */
   async recordCosts(hour: number, machines: readonly MachineCosts[]): Promise<void> {
     this.keepCosts(hour, machines, true);
+    await this.chargeUpTo(hour, Date.now());
+  }
+
+  /** Puts down what is to be charged of the time used until the end of an hour that settled. Hours settle in order, so
+   * each adds what the period used past its plan since the last. */
+  private async chargeUpTo(hour: number, now: number): Promise<void> {
+    const to = hour + HOUR_MS;
+    for (const { extraMs, ...period } of this.sql.exec<OpenPeriod>(`SELECT ${OPEN_PERIOD} FROM periods p WHERE extra_ms > 0 AND start_ms < ? AND end_ms > ?`, to, hour).toArray()) {
+      const bots = this.usedIn({ ...period, end: Math.min(period.end, to) }, now);
+      const { charged, seq } = this.sql.exec<{ charged: number; seq: number }>("SELECT COALESCE(SUM(ms), 0) AS charged, COUNT(*) AS seq FROM extra_uses WHERE period_start = ?", period.start).one();
+      const steps = Math.floor((extraUsedMs({ period, extraMs }, total(bots, "usedMs") + total(bots, "runningMs")) - charged) / EXTRA_STEP_MS);
+      if (steps > 0) this.sql.exec("INSERT INTO extra_uses (period_start, seq, ms, due_ms) VALUES (?, ?, ?, ?)", period.start, seq, steps * EXTRA_STEP_MS, now);
+    }
+    await this.schedule();
   }
 
   /** In place of what it had of that hour, unless that was settled and this is not. */

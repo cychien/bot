@@ -1,4 +1,4 @@
-import type { BotUse, PlanView } from "../../../gateway/src/meter";
+import { type BotUse, EXTRA_HOUR_USD, type ExtraHours, type PlanView } from "../../../gateway/src/meter";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -11,8 +11,13 @@ export function hours(seconds: number): string {
   return [minutes >= 60 && `${Math.floor(minutes / 60)}h`, minutes % 60 > 0 && `${minutes % 60}m`].filter(Boolean).join(" ") || "0h";
 }
 
+export const dollars = (usd: number) => `$${Number.isInteger(usd) ? usd : usd.toFixed(2)}`;
+
+const wholeMinutes = (seconds: number) => Math.floor(seconds / 60) * 60;
+
+/** Of the hours the plan includes. */
 export function leftSeconds({ includedSeconds, usedSeconds }: Pick<PlanView, "includedSeconds" | "usedSeconds">): number {
-  return includedSeconds === null ? Infinity : Math.max(0, includedSeconds - Math.floor(usedSeconds / 60) * 60);
+  return includedSeconds === null ? Infinity : Math.max(0, includedSeconds - wholeMinutes(usedSeconds));
 }
 
 export function botsLine({ bots, running }: Pick<PlanView, "bots" | "running">): string {
@@ -36,7 +41,8 @@ export function partsLine({ parts }: Pick<BotUse, "parts">): string | null {
   return `${text[0]!.toUpperCase()}${text.slice(1)}.`;
 }
 
-export const usedUp = (view: PlanView) => leftSeconds(view) <= 0;
+/** Whether no bot can run: extra hours, where there are any, are used as well. */
+export const usedUp = (view: PlanView) => view.includedSeconds !== null && view.includedSeconds + (view.extra?.seconds ?? 0) <= wholeMinutes(view.usedSeconds);
 
 function comesIn(at: number, now: number): string {
   const left = at - now;
@@ -50,12 +56,20 @@ function comesIn(at: number, now: number): string {
 export function hoursLine(view: PlanView, now: number): string {
   const [what, at] = view.endsAt === null ? ["Resets", view.periodEnd] : [`${view.name} ends`, view.endsAt];
   const next = `${what} ${comesIn(at, now)}, on ${day(at)}.`;
-  return usedUp(view) ? `All used, so your bots are paused and their work is saved. ${next}` : `${hours(leftSeconds(view))} left. ${next}`;
+  if (usedUp(view)) return `All used, so your bots are paused and their work is saved. ${next}`;
+  return `${leftSeconds(view) > 0 ? `${hours(leftSeconds(view))} left.` : "All used, so your bots go on with extra hours."} ${next}`;
+}
+
+/** What hours past the plan's cost, so far and at most. */
+export function extraLine({ limitUsd, usd }: ExtraHours): string {
+  const soFar = `${dollars(usd)}${limitUsd > 0 ? ` of ${dollars(limitUsd)}` : ""} used this month. You pay it with your next bill.`;
+  if (limitUsd === 0) return usd > 0 ? `Off. ${soFar}` : "Off. Your bots pause once the hours of your plan are used up.";
+  return usd > 0 ? soFar : `On. Once the hours of your plan are used up, each one more costs $${EXTRA_HOUR_USD.toFixed(2)}, up to ${dollars(limitUsd)} a month.`;
 }
 
 /** Whether the hours last at the account's recent pace; null while there is nothing to say. */
 export function paceLine(view: PlanView): string | null {
-  if (!view.forecast || usedUp(view)) return null;
+  if (!view.forecast || leftSeconds(view) <= 0) return null;
   const { runsOutAt } = view.forecast;
   return `At the pace of the last 7 days, your hours ${runsOutAt === null ? "last until then" : `run out around ${day(runsOutAt)}`}.`;
 }
