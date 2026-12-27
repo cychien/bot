@@ -146,30 +146,62 @@ export function readConversation(sql: SqlStorage, tab: string, session: string, 
     return attachment ? { ok: true, text: "", attachment } : { ok: false, text: "No such file in this conversation. Read the conversation for file IDs." };
   }
 
-  const cursor = args.cursor === undefined ? `${Number.MAX_SAFE_INTEGER}:0` : args.cursor;
-  const match = typeof cursor === "string" && /^([1-9]\d{0,15}):(\d{1,8})$/.exec(cursor);
-  if (!match) return { ok: false, text: "Use the next cursor returned by read_conversation." };
-  const before = Number(match[1]);
-  const rows = sql.exec<ConversationRow>(`SELECT ${CONVERSATION_COLUMNS} FROM chat_messages WHERE ${visible} AND id <= ? ORDER BY id DESC LIMIT 21`, tab, session, before);
-  const messages = [];
+  const from = args.cursor === undefined ? { id: Number.MAX_SAFE_INTEGER, offset: 0 } : messageCursor(args.cursor);
+  const page = from && conversationPage(sql, tab, session, from, { chars: PAGE_CHARS });
+  return page ? { ok: true, text: JSON.stringify(page) } : { ok: false, text: "Use the next cursor returned by read_conversation." };
+}
+
+export interface MessageCursor {
+  id: number;
+  offset: number;
+}
+
+export function messageCursor(value: unknown): MessageCursor | null {
+  const match = typeof value === "string" && /^([1-9]\d{0,15}):(\d{1,8})$/.exec(value);
+  return match ? { id: Number(match[1]), offset: Number(match[2]) } : null;
+}
+
+export interface PageMessage {
+  id: number;
+  at?: string;
+  role: "owner" | "bot";
+  text: string;
+  offset: number;
+  next?: string;
+}
+
+export function newestMessage(sql: SqlStorage, tab: string, session: string): number {
+  return sql.exec<{ id: number | null }>(`SELECT MAX(id) AS id FROM chat_messages WHERE ${visible}`, tab, session).one().id ?? 0;
+}
+
+export function conversationPage(
+  sql: SqlStorage, tab: string, session: string, from: MessageCursor, limits: { chars: number; perMessage?: number; timezone?: string },
+): { messages: PageMessage[]; next: string | null } | null {
+  const rows = sql.exec<ConversationRow & { at: number }>(
+    `SELECT ${CONVERSATION_COLUMNS}, at FROM chat_messages WHERE ${visible} AND id <= ? ORDER BY id DESC LIMIT 21`, tab, session, from.id,
+  );
+  const messages: PageMessage[] = [];
   let next: string | null = null;
-  let left = PAGE_CHARS;
+  let left = limits.chars;
   for (const row of rows) {
-    const offset = row.id === before ? Number(match[2]) : 0;
+    const offset = row.id === from.id ? from.offset : 0;
     if (messages.length === 20 || left < 2) {
       next = `${row.id}:${offset}`;
       break;
     }
     const { role, text } = conversationMessage(row);
-    if (offset > text.length || /[\uDC00-\uDFFF]/.test(text[offset] ?? "")) return { ok: false, text: "Invalid page cursor." };
-    let end = Math.min(text.length, offset + left);
+    if (offset > text.length || /[\uDC00-\uDFFF]/.test(text[offset] ?? "")) return null;
+    const room = Math.min(left, limits.perMessage ?? left);
+    let end = Math.min(text.length, offset + room);
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
-    messages.push({ id: row.id, role, text: text.slice(offset, end), offset });
-    if (end < text.length) {
-      next = `${row.id}:${end}`;
+    const rest = end < text.length ? `${row.id}:${end}` : null;
+    const full = rest !== null && room === left;
+    messages.push({ id: row.id, ...(limits.timezone ? { at: dateText(row.at, limits.timezone) } : {}), role, text: text.slice(offset, end), offset, ...(rest && !full ? { next: rest } : {}) });
+    if (full) {
+      next = rest;
       break;
     }
     left -= end - offset;
   }
-  return { ok: true, text: JSON.stringify({ messages, next }) };
+  return { messages, next };
 }

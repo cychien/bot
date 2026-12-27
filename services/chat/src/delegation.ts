@@ -22,7 +22,7 @@ export function assignment(bot: Project, team: Project[], text: string) {
     text: "The owner tagged you in another chat. You are the bot with id " + JSON.stringify(bot.name) +
       ". Do only the part assigned to your tag in the request below. Use the roster in mention order. The original bot handles synthesis and final delivery. Only take external actions specifically assigned to you. " +
       "Work within your existing permissions. Return concrete results, evidence, files and any gaps in this chat. " +
-      "Bucky routes them back automatically. You have only this message and its attachments.\n\n" + text,
+      "Bucky routes them back automatically. Of that chat you have only this message and its attachments.\n\n" + text,
     info: [{ source: "Bucky", author: "tagged bot directory", text: JSON.stringify(roster) }],
   };
 }

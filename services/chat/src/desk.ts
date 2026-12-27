@@ -34,7 +34,8 @@ import { cardLine } from "./catalog";
 import { catchUpSearch, forgetMessages } from "./messageSearch";
 import { LISTED, type SessionList, sessionCursor, sessionLine, separateConversations, sessionPage, snapshotTabs } from "./sessions";
 import { CONVERSATION_COLUMNS, type ConversationRow, type StoredRun, chatExcerpt, conversationMessage, readConversation, turnWithFiles, withEarlierReferences } from "./conversation";
-import { ContextIndex, documents, workersEmbed } from "./discovery";
+import { BAD_SEARCH, ContextIndex, documents, EXPIRED, parseSearch, workersEmbed } from "./discovery";
+import { findChats, GONE, NOT_THEIRS, otherChats, placeInOtherChat, readOtherChat } from "./recall";
 import { storage } from "./storage";
 import { plainLine, plainLines } from "./plainLine";
 import { readBatch } from "./readBatch";
@@ -44,7 +45,7 @@ import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { type CodingEvent, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type ReplyTarget, type Triggered } from "../../gateway/src/connector";
-import { type Applied, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
+import { type Applied, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, chatUrl, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
 import { type Automation, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, checkInfo, dateText, dueNow, onComputer, runText, sendsToInbox } from "./automations";
 import { type Answer, Checks, type WaitingCheck, askId } from "./checks";
 import { type CloudAnswer, CloudChecks, type ProgramOwner } from "./cloudChecks";
@@ -135,6 +136,8 @@ interface Attachment {
   companion?: boolean;
   /** The box runs automations' checks (its hello's `check` cap). */
   check?: boolean;
+  /** The box tells its harness how the bot's other chats stand (its hello's `recall` cap). */
+  recall?: boolean;
   /** The box's machine may be frozen the moment it has nothing to do (its hello's `freeze` cap). */
   freeze?: boolean;
   /** The box gives each change to a repository a folder of its own (its hello's `worktrees` cap). */
@@ -1864,7 +1867,12 @@ export class Desk extends DurableObject<Env> {
     if (call.tool === "read_conversation") {
       const session = this.startedFrom(turn) ?? this.session(turn.session);
       if (!session) return { ok: false, text: "This conversation is unavailable." };
-      const answer = readConversation(this.sql, session.tab, session.id, turn.id, args);
+      const place = placeInOtherChat(this.sql, bot, session.tab, args);
+      if (place === "gone") return GONE;
+      if (place && turn.origin.startsWith("e:")) return NOT_THEIRS;
+      if (place && args.file === undefined) return readOtherChat(this.sql, place, args.cursor, chatUrl(this.env.APP_ORIGIN, bot, place.tab), this.ownerTimezone());
+      const { tab, id } = place ? { tab: place.tab, id: place.session } : session;
+      const answer = readConversation(this.sql, tab, id, turn.id, args);
       if (!answer.attachment || !this.uploads.owns(answer.attachment.key)) return answer;
       if (turn.stopping) return { ok: false, text: "This turn is stopping." };
       const fileGrant = this.fileBudget.reserve(turn.id, bot, answer.attachment.key, Date.now());
@@ -1891,6 +1899,15 @@ export class Desk extends DurableObject<Env> {
         }, args);
       }
       if (call.tool === "list_settings") return this.discovery.listOperations(args, active);
+      if (args.kind === "conversation") {
+        const search = parseSearch(args);
+        if (!search) return BAD_SEARCH;
+        if (turn.origin.startsWith("e:")) return NOT_THEIRS;
+        await catchUpSearch(this.ctx.storage);
+        if (!active()) return EXPIRED;
+        const here = this.startedFrom(turn) ?? this.session(turn.session);
+        return findChats(this.sql, bot, here?.tab ?? null, search, this.ownerTimezone(), (tab) => chatUrl(this.env.APP_ORIGIN, bot, tab));
+      }
       return this.discovery.search(bot, args, () => this.searchDocuments(bot), active);
     }
     if (call.tool === "report_condition") return reportCondition(this.sql, turn.id, args.result);
@@ -2018,7 +2035,7 @@ export class Desk extends DurableObject<Env> {
     return (this.session(session)?.project === bot && this.unattendedIn(session)) || null;
   }
 
-  private turnFrame(turn: string, session: Session, text: string): DeskFrame {
+  private turnFrame(ws: WebSocket, turn: string, session: Session, text: string): DeskFrame {
     const row = this.sql.exec("SELECT attachments, reseed, info, handoff_through, unattended, team FROM turns WHERE id = ?", turn).toArray()[0];
     const attachments = row?.attachments ? json<AttachmentRef[]>(row.attachments) : [];
     const info = row?.team === "ready" ? reports(this.sql, turn) : row?.info ? json<Information[]>(row.info) : [];
@@ -2036,22 +2053,31 @@ export class Desk extends DurableObject<Env> {
     const handoff = beside ?? (!session.fresh && (held?.contextVersion ?? 0) < CONTEXT_VERSION
       ? withEarlierReferences(this.sql, session.tab, session.id, reseed ? 0 : held?.through ?? 0, recent)
       : recent);
+    const input = this.boxText(session.project, turn, text);
+    const now = Date.now();
+    const recalls = !!attachment(ws).recall && /^[cd]:/.test(turn);
+    const others = recalls
+      ? otherChats(this.sql, { id: turn, bot: session.project, tab: session.tab, session: session.id, harness, anew: !held || reseed }, now, this.ownerTimezone())
+      : null;
+    // A harness's own command goes out alone, so the next message tells of the other chats again.
+    const told = recalls && !input.startsWith("/") ? now : null;
     const choice = this.choiceOf(session.id);
-    const timing: DispatchTiming = { ...choice, harness, attachments: attachments.length > 0, sent: Date.now() };
+    const timing: DispatchTiming = { ...choice, harness, attachments: attachments.length > 0, sent: now };
     this.sql.exec(
-      `UPDATE turns SET harness = ?, handoff_through = ?, timing =
+      `UPDATE turns SET harness = ?, handoff_through = ?, others_at = coalesce(others_at, ?), timing =
        CASE WHEN timing IS NULL THEN ? ELSE json_set(timing, '$.replayed', 1) END WHERE id = ?`,
-      harness, through, this.env.TELEMETRY && turn.startsWith("c:") ? JSON.stringify(timing) : null, turn,
+      harness, through, told, this.env.TELEMETRY && turn.startsWith("c:") ? JSON.stringify(timing) : null, turn,
     );
     return {
       t: "turn",
       turn,
       ...(rev ? { rev } : {}),
       session: ref,
-      ...turnWithFiles(this.sql, turn, this.boxText(session.project, turn, text) + (row?.team === "ready" ? SYNTHESIZE : ""), attachments),
+      ...turnWithFiles(this.sql, turn, input + (row?.team === "ready" ? SYNTHESIZE : ""), attachments),
       choice,
       ...(handoff ? { handoff } : {}),
       ...(info.length ? { info } : {}),
+      ...(others ? { others } : {}),
       ...(row?.unattended ? { unattended: true } : {}),
     };
   }
@@ -3063,7 +3089,7 @@ export class Desk extends DurableObject<Env> {
       if (row.rev && attachment(socket!).synced !== row.rev) return this.syncConfig(project);
       if (!this.runnable(project, session, now)) return;
       if (!this.infoReady(next.id, socket!, project.name, session.id, now)) return;
-      this.send(socket!, this.turnFrame(next.id, session, next.text));
+      this.send(socket!, this.turnFrame(socket!, next.id, session, next.text));
       this.markSent(next);
     } else if (r.kind === "ring") {
       if (r.ringAgain) this.ringNow(project, this.ref(session), now);
@@ -3517,7 +3543,7 @@ export class Desk extends DurableObject<Env> {
     const t = this.sql.exec("SELECT harness FROM turns WHERE id = ?", turnId).toArray()[0];
     this.sql.exec("UPDATE harness_sessions SET generation = generation + 1, through = 0 WHERE session = ? AND harness = ?", turn.session, t?.harness ?? "claude");
     this.sql.exec("UPDATE turns SET reseed = 1 WHERE id = ?", turnId);
-    this.send(ws, this.turnFrame(turn.id, this.session(turn.session)!, turn.text));
+    this.send(ws, this.turnFrame(ws, turn.id, this.session(turn.session)!, turn.text));
   }
 
   /** The harness a session runs on: the one its first turn went out on, or the bot's while it is fresh. A session
@@ -3607,7 +3633,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), anew: frame.hot.length === 0 });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), recall: !!frame.caps?.includes("recall"), anew: frame.hot.length === 0 });
     if (!attachment(ws).worktrees) this.sql.exec("DELETE FROM worktrees WHERE bot = ?", frame.project);
     this.files.awake(frame.project);
     this.sql.exec("UPDATE projects SET fenced = 0, came_up = 1, box_busy = NULL, box_harnesses = ?, unattended = ? WHERE name = ?", JSON.stringify(frame.harnesses ?? ["claude"]), Number(!!frame.caps?.includes("unattended")), frame.project);
@@ -3713,7 +3739,7 @@ export class Desk extends DurableObject<Env> {
     for (const t of resendOnHello(open)) {
       const session = this.session(t.session)!;
       if (session.writer === "terminal" || (p && !this.runnable(p, session, Date.now())) || !this.infoReady(t.id, ws, project, session.id, Date.now())) continue;
-      this.send(ws, this.turnFrame(t.id, session, t.text));
+      this.send(ws, this.turnFrame(ws, t.id, session, t.text));
       this.markSent(t);
     }
   }

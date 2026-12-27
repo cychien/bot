@@ -9,6 +9,7 @@ import { OperationCatalog, operationHit } from "./operationCatalog";
 import type { BuckyAnswer } from "./wire";
 
 type Kind = typeof SEARCH_KINDS[number];
+const INDEXED = SEARCH_KINDS.filter(kind => kind !== "operation" && kind !== "storage" && kind !== "conversation");
 type Document = { kind: Kind; key: string; title: string; content: string };
 type Chunk = Document & { part: number };
 type Pending = { id: number; key: string; title: string; content: string; version: string | null };
@@ -19,7 +20,8 @@ const MODEL = "@cf/baai/bge-m3";
 const REVISION = MODEL + ":4";
 const GATEWAY = "@gateway";
 const unavailable = { ok: false, text: "Gateway operation catalog unavailable. Use tools.run with codemode.search or codemode.describe. Do not guess or execute a missing method." };
-const expired = { ok: false, text: "This turn is no longer active." };
+export const EXPIRED = { ok: false, text: "This turn is no longer active." };
+export const BAD_SEARCH = { ok: false, text: "Use a query of 1-400 characters, an optional kind and a limit of 1-10." };
 const BATCH = 16;
 const CHUNK = 1200;
 const capabilities = new Map([
@@ -186,9 +188,9 @@ export class ContextIndex {
   }
 
   async listOperations(args: Record<string, unknown>, active: () => boolean): Promise<BuckyAnswer> {
-    if (!active()) return expired;
+    if (!active()) return EXPIRED;
     const menu = await this.catalog();
-    if (!active()) return expired;
+    if (!active()) return EXPIRED;
     return menu ? menu.list(args.key, args.after) : unavailable;
   }
 
@@ -233,7 +235,7 @@ export class ContextIndex {
       return this.sql.exec<Pending>("SELECT rowid AS id, key, '' AS title, substr(value,1,1200) AS content, version FROM bot_storage WHERE bot = ? AND vector IS NULL ORDER BY rowid DESC LIMIT ?", bot, limit).toArray();
     }
     if (!kind && bot !== GATEWAY) {
-      const queues = SEARCH_KINDS.filter(k => k !== "operation" && k !== "storage").map(k => this.pending(bot, k, limit));
+      const queues = INDEXED.map(k => this.pending(bot, k, limit));
       return interleave(queues, limit);
     }
     const select = "SELECT id, key, title, content, null AS version FROM context_documents WHERE bot = ? AND kind = ? AND vector IS NULL ORDER BY id ";
@@ -280,9 +282,9 @@ export class ContextIndex {
   }
 
   async search(bot: string, args: unknown, source: () => Iterable<Document>, active: () => boolean): Promise<BuckyAnswer> {
-    if (!active()) return expired;
+    if (!active()) return EXPIRED;
     const search = parseSearch(args);
-    if (!search) return { ok: false, text: "Use a query of 1-400 characters, an optional kind and a limit of 1-10." };
+    if (!search) return BAD_SEARCH;
     const { query, kind } = search;
     const guide = toolGuide(query);
     if (guide && (!kind || kind === "tool")) {
@@ -293,7 +295,7 @@ export class ContextIndex {
     const settings = !operation && kind !== "storage";
     if (settings) this.prepare(bot, source);
     const menu = this.operations && (operation || !kind) ? await this.catalog() : undefined;
-    if (!active()) return expired;
+    if (!active()) return EXPIRED;
     if (operation && !menu) return unavailable;
     const exact = menu?.exact(query);
     if (exact && (operation || query.includes("."))) {
@@ -314,7 +316,7 @@ export class ContextIndex {
         console.warn("context.query_fallback");
       }
     }
-    if (!active()) return expired;
+    if (!active()) return EXPIRED;
     if (settings) this.prepare(bot, source);
     if (embedding) {
       this.ctx.waitUntil(this.backfill(scope, kind));

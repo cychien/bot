@@ -83,6 +83,14 @@ export interface Information {
 export const INFORMATION_LIMIT = 32_000;
 export const INFORMATION_PER_TURN = 8;
 
+/** `news`: only what was said since the harness last heard of them in this session. */
+export interface OtherChats {
+  text: string;
+  news?: true;
+}
+
+export const OTHER_CHATS_LIMIT = 4_000;
+
 /** A check is a program the bot wrote for one of its automations. The most characters it may be, print, and leave in its
  * state file for the next time. */
 export const CHECK_LIMIT = 16_000;
@@ -119,7 +127,7 @@ export type DeskFrame =
    * is the model the session runs the turn with: the box switches a live process to it before the turn. `handoff` is
    * what the turn's harness has not seen of the conversation, absent in the common case. `unattended`: the owner asked
    * for this work to be finished without them, so nothing in it waits for a decision of theirs. */
-  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; connectors?: string[]; rev?: number; unattended?: true }
+  | { t: "turn"; turn: TurnId; session: SessionRef; text: string; attachments?: AttachmentRef[]; choice?: ModelChoice; handoff?: Handoff; info?: Information[]; others?: OtherChats; connectors?: string[]; rev?: number; unattended?: true }
   /** Offer a waiting message to the running turn. It stays as it is until the box confirms it with steered. `unattended`:
    * once read, the turn goes on without the owner, or no longer does. */
   | { t: "steer"; turn: TurnId; target: TurnId; session: SessionId; text: string; choice: ModelChoice; attachments?: AttachmentRef[]; unattended?: boolean }
@@ -751,6 +759,12 @@ export function information(value: unknown): Information[] | null {
   return out;
 }
 
+function otherChats(value: unknown): OtherChats | null {
+  const v = object(value);
+  if (!v || typeof v.text !== "string" || v.text.length > OTHER_CHATS_LIMIT) return null;
+  return { text: v.text, ...(v.news === true ? { news: true } : {}) };
+}
+
 function handoff(value: unknown): Handoff | null {
   const v = object(value);
   if (!v || (v.kind !== "seed" && v.kind !== "delta") || !count(v.omitted) || !Array.isArray(v.messages)) return null;
@@ -848,6 +862,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       const choice = f.choice === undefined ? undefined : modelChoice(f.choice);
       const passed = f.handoff === undefined ? undefined : handoff(f.handoff);
       const info = f.info === undefined ? [] : information(f.info);
+      const others = otherChats(f.others);
       if (!attachments || choice === null || passed === null || !info || (f.rev !== undefined && !count(f.rev))) return null;
       return {
         t: "turn",
@@ -858,6 +873,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
         ...(choice ? { choice } : {}),
         ...(passed ? { handoff: passed } : {}),
         ...(info.length ? { info } : {}),
+        ...(others ? { others } : {}),
         ...(Array.isArray(f.connectors) && f.connectors.every((c) => typeof c === "string" && /^[a-z0-9-]+(:[a-z0-9-]+)?$/.test(c)) ? { connectors: f.connectors } : {}),
         ...(count(f.rev) ? { rev: f.rev } : {}),
         ...(f.unattended === true ? { unattended: true } : {}),
@@ -940,7 +956,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees" || c === "recall") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),

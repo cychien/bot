@@ -15,6 +15,7 @@ import type { Harness, HarnessEvent, HarnessSession } from "./harness/harness.ts
 import { harnesses } from "./harness/index.ts";
 import { withHandoff } from "./harness/handoff.ts";
 import { withInformation } from "./harness/information.ts";
+import { withOtherChats } from "./harness/otherChats.ts";
 import { route } from "./harness/route.ts";
 import { homedir } from "node:os";
 import { type BotHome, botHome, sessionInstructions, withCurrentSettings, withWorkspace } from "./home.ts";
@@ -555,6 +556,7 @@ export class Supervisor implements ModelWatch {
     const content = frame.turn.startsWith("c:") ? withSkillCommand(message, this.home, hot.process.harness) : message;
     let input = withHandoff(withInformation(content, frame.info ?? []), frame.handoff ?? null);
     if (!(typeof input === "string" && input.startsWith("/"))) {
+      if (frame.others) input = withOtherChats(input, frame.others);
       const workspace = this.out.workspace?.(hot.session, frame.handoff?.kind === "seed");
       if (workspace) input = withWorkspace(input, workspace);
       if (hot.settings) {

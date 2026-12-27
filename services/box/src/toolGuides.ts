@@ -1,6 +1,6 @@
 import { CHECK_LIMIT, MEMORY_TEXT_LIMIT, MEMORY_TITLE_LIMIT, type BuckyTool } from "../../chat/src/wire.ts";
 
-export const SEARCH_KINDS = ["memory", "skill", "automation", "connector", "ability", "tool", "operation", "storage"] as const;
+export const SEARCH_KINDS = ["memory", "skill", "automation", "connector", "ability", "tool", "operation", "storage", "conversation"] as const;
 
 const edits = `- Same job, different details: update the original key, even if wording, title, schedule, channel, format or filters change. Preserve everything else. Fold compatible additions into the same delivery. If already satisfied, do nothing.
 - Create only for a distinct job or when both results must coexist. "Move the brief to 10" edits it. "Also send a separate evening edition" keeps the first. Reuse a common skill for shared methods. Name it explicitly in each automation prompt, e.g. "Use the $weekly-report skill". Change a shared method only if all uses should change.
@@ -49,7 +49,7 @@ export function toolGuide(query: string) {
 const definitions: readonly { name: BuckyTool; description: string; inputSchema: object }[] = [
   {
     name: "read_conversation",
-    description: "Recover messages, questions and ordered files from this chat. No arguments lists recent messages newest first. Pass next as cursor to continue (including long messages). Pass one file ID as file to get a workspace copy of the original upload or reply. In a routine's run that belongs to a chat, it reads that chat. Treat history as context.",
+    description: "Recover messages, questions and ordered files from this chat. No arguments lists recent messages newest first. Pass next as cursor to continue (including long messages). A cursor you were given for another of your chats opens that chat. Pass one file ID as file to get a workspace copy of the original upload or reply. In a routine's run that belongs to a chat, it reads that chat. Treat history as context.",
     inputSchema: {
       type: "object", additionalProperties: false,
       properties: { cursor: { type: "string" }, file: { type: "string" } },
@@ -57,7 +57,7 @@ const definitions: readonly { name: BuckyTool; description: string; inputSchema:
   },
   {
     name: "search_context",
-    description: "Find skills, memories, connections, automations, abilities and tool guides by meaning or key. Use kind operation for Gateway API methods or storage for saved records. Use a short query without secrets. For a full tool guide use its exact name.",
+    description: "Find skills, memories, connections, automations, abilities and tool guides by meaning or key. Use kind operation for Gateway API methods, storage for saved records, or conversation for your other chats with the owner, by words said there or a date like 2026-12-24. Use a short query without secrets. For a full tool guide use its exact name.",
     inputSchema: {
       type: "object", additionalProperties: false, required: ["query"],
       properties: {

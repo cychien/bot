@@ -206,7 +206,9 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 切換 harness 時，Desk 按實際處理順序交接已接收的訊息、問題及選項、附件清單與 bot 交付的檔案。未處理的排隊訊息留到自己的 turn。長對話只直接帶入近期內容，若有省略或截斷會告知 agent。舊版 session 第一次接收新格式時，另補最近的問題和檔案參照，保留原有進度。Box 確認接收後才記錄格式版本。
 
-在 Chat turn 內，agent 可用 `bucky.read_conversation` 查這個 session 的紀錄。無參數時按畫面順序由新到舊回傳，將 `next` 傳入 `cursor` 取下一頁。同一筆長訊息按 `offset` 接續。屬於某段對話的 routine 執行時，讀到的是那段對話。用 `file` 傳入清單中的 ID，Box 會在 workspace 提供原始檔。不同 tab 共用 bot 的檔案系統。此工具只在當前 session 查找資料，無法隔離 agent 透過其他工具讀寫的 workspace 檔案。
+在 Chat turn 內，agent 可用 `bucky.read_conversation` 查這個 session 的紀錄。無參數時按畫面順序由新到舊回傳，將 `next` 傳入 `cursor` 取下一頁。同一筆長訊息按 `offset` 接續。屬於某段對話的 routine 執行時，讀到的是那段對話。用 `file` 傳入清單中的 ID，Box 會在 workspace 提供原始檔。
+
+同一個 bot 在新對話開頭會看到 owner 最近在其他對話交代了什麼，也能用 `search_context` 指定 `kind: "conversation"` 找出其他對話，再把結果的 `cursor` 傳給 `read_conversation` 讀原文。由外部事件開始的工作只能讀自己的對話。範圍、長度上限和規則見[其他對話](./context-search.md#其他對話)。不同 tab 共用 bot 的檔案系統，這些限制無法隔離 agent 透過其他工具讀寫的 workspace 檔案。
 
 ### 同時改同一個 repo
 

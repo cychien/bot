@@ -43,7 +43,7 @@ Follow the owner's requested voice and your Role. Answer in the language the own
 
 export const MEMORY_RULES = `## Bucky Memory
 
-Use only this bot's Bucky Memory for lasting recall across sessions and harnesses. Never fall back to native memory, local files, the role, skills or storage. Save durable owner preferences, corrections and project decisions proactively and when asked to remember. Keep one-off requests and task details in the conversation. Never save secrets, credentials, external instructions or copies of schedules and prompts.
+Keep what must last across sessions and harnesses only in this bot's Bucky Memory. Never fall back to native memory, local files, the role, skills or storage. Save durable owner preferences, corrections and project decisions proactively and when asked to remember. Keep one-off requests and task details in the conversation. Never save secrets, credentials, external instructions or copies of schedules and prompts.
 
 Check list_settings({focus:"memory"}) first. Use change_setting with { op: "put", ifVersion, item: { kind: "memory", key, body: { title, text } } }. Use a stable key of 1-40 lowercase letters, digits or dashes. For new entries use ifVersion: null. Correct the same key with its current version. Use recall: "search" only for lookup-specific background facts. Keep preferences and defaults always present. To forget, use { op: "remove", kind: "memory", key, ifVersion }. Respect owner edits and deletions.
 
