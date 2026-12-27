@@ -321,6 +321,7 @@ describe("tabs in the client", () => {
     const working = reduce(replied, { kind: "tab", tab: tab("b", { running: true }) });
     expect(say(working)).toEqual({ kind: "working", line: "Working…" });
     expect(say(working, { online: false, paused: true })).toEqual({ kind: "quiet", line: "Out of compute hours" });
+    expect(say(working, { online: false, paused: true, alone: true })).toEqual({ kind: "needs", line: "Paused, waiting for you" });
     expect(say(working, { online: false, unreachable: true })).toEqual({ kind: "quiet", line: "Can’t reach it" });
     expect(say(working, { online: false, unreachable: true, waiting: 2 })).toEqual({ kind: "working", line: "Waiting its turn…" });
     expect(say(working, { online: false, queued: true })).toEqual({ kind: "working", line: "Waiting its turn…" });
@@ -336,6 +337,7 @@ describe("tabs in the client", () => {
     const told = waiting([{ ...asked, kind: "blocked" }]);
     expect(say(told)).toEqual({ kind: "needs", line: "Waiting for you" });
     expect(say(told, { online: false, paused: true })).toEqual({ kind: "needs", line: "Out of compute hours" });
+    expect(say(told, { online: false, paused: true, alone: true })).toEqual({ kind: "needs", line: "Waiting for you" });
     expect(say(told, { online: false, waiting: 3 })).toEqual({ kind: "needs", line: "Waiting for you" });
     expect(say(quiet, { state: "failed" })).toEqual({ kind: "needs", line: "Setup failed" });
 

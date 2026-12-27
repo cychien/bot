@@ -7,7 +7,8 @@ import { FORBIDDEN, PERMISSIONS, SETUP_PERMISSIONS, isSpritePreview, pkcs8 } fro
 import type { CallRecord } from "../../telemetry/src/contract";
 import type { CallOutcome, GatewayContract, Notice, OnBehalf } from "../src/contract";
 import type { Env as GatewayEnv } from "../src/env";
-import { grantCovers } from "../src/ledger";
+import { grantCovers, ledger } from "../src/ledger";
+import { machinePool } from "../src/machinepool";
 import { announce } from "../src/notices";
 import { canonical, sha256, unauthorized } from "../src/util";
 import worker from "../src/index";
@@ -15,7 +16,7 @@ import { SoftAuthenticator } from "./authenticator";
 import { FakeHub } from "./fakehub";
 import nacl from "tweetnacl";
 import { blake2b } from "@noble/hashes/blake2.js";
-import type { AccountId } from "../src/identity";
+import { type AccountId, accountId } from "../src/identity";
 
 const ORIGIN = "https://gw.example.com";
 const TEAM = "team.cloudflareaccess.com";
@@ -257,7 +258,7 @@ describe("invites", () => {
   it("ends and starts the beta for the owner alone, and says on /admin what that does", async () => {
     const admin = async () => (await asOwner("/admin")).text();
     await setBeta(env as unknown as GatewayEnv, true);
-    expect(await admin()).toContain("Everyone you invite is on Plus and pays nothing: 120 compute hours a month and 10 bots running at once.");
+    expect(await admin()).toContain("Everyone you invite is on Plus and pays nothing: 80 compute hours a month and up to 15 bots, 10 running at once.");
     expect((await gateway("/admin/beta", form({ beta: "off" }))).status).toBe(401);
     expect((await asOwner("/admin/beta", form({ beta: "maybe" }))).status).toBe(400);
     expect(await betaRuns(env as unknown as GatewayEnv)).toBe(true);
@@ -1391,6 +1392,68 @@ describe("the owner's pages", () => {
     const forged = (await accessJwt()).replace(/\.[^.]+$/, ".AAAA");
     expect((await gateway("/admin", { headers: { "cf-access-jwt-assertion": forged } })).status).toBe(401);
     expect((await asOwner("/admin")).status).toBe(200);
+  });
+
+  it("show what each account's machines cost in a month, beside the hours it was charged", async () => {
+    const H = 3_600_000;
+    const last = Date.UTC(2026, 10, 30, 23);
+    const costs = async (query = "") => {
+      const response = await asOwner(`/admin/costs${query}`);
+      expect(response.status).toBe(200);
+      return (await response.text()).replace(/<style>.*?<\/style>/s, "").replace(/<\/t[dh]>/g, " ").replace(/<(?!a )(?!\/a)[^>]+>/g, "\n").replace(/ \n+/g, " ").replace(/\s*\n\s*/g, "\n");
+    };
+    expect(await (await asOwner("/admin")).text()).toContain('<a href="/admin/costs">');
+    expect((await gateway("/admin/costs")).status).toBe(401);
+    expect((await asOwner("/admin/costs", {}, { email: "someone@example.com" })).status).toBe(403);
+    expect(await costs()).toContain("Nothing is recorded for this month.");
+
+    const dana = accountId("aaaaaaaaaaaaaaaa");
+    const minute = (at: number, cpu: number, memory: number, disk: number) => [{ at, cpu, memory, disk, storedBytes: 0 }];
+    await env.DIRECTORY.prepare("INSERT OR REPLACE INTO accounts (id, email, name, created_at) VALUES (?, 'dana&co@example.com', 'Dana', 1)").bind(dana).run();
+    await ledger(env, dana).recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: last, toMs: last + H / 2 });
+    await ledger(env, dana).recordCosts(last, [
+      { bot: "garden", upSince: null, minutes: [...minute(last, 0.06, 0.17, 0.01), ...minute(last + 40 * 60_000, 0, 0, 0.002)] },
+      { bot: "fern", upSince: null, minutes: minute(last, 0, 0, 0.03) },
+    ]);
+    await ledger(env, dana).recordCosts(last + H, [{ bot: "fern", upSince: null, minutes: minute(last + H, 0, 0, 0.004) }]);
+    await runInDurableObject(machinePool(env), (_, state) => {
+      for (const hour of [last, last + H]) state.storage.sql.exec("INSERT INTO cost_hours (provider, cell, hour_ms, unowned_usd) VALUES ('sprites', 'org', ?, 0.05)", hour);
+    });
+
+    const november = await costs("?month=2026-11");
+    expect(november).toContain("Machine costs in November 2026\nFrom 2026-11-30 23:00 UTC to 2026-12-01 00:00 UTC.\n$0.32\nOf that, $0.05 was for machines that belong to no bot.\n");
+    expect(november).toContain("Account On, by the clock Compute hours Cost CPU Memory Disk Not counted dana&amp;co@example.com 0.5 2.0 $0.27 $0.06 $0.17 $0.04 $0.03 ");
+    expect(november).toContain("dana&amp;co@example.com, 2 bots\n");
+    expect(november).toContain("garden 0.5 2.0 $0.24 $0.06 $0.17 $0.01 &lt;$0.01 fern 0.0 0.0 $0.03 $0.00 $0.00 $0.03 $0.03 ");
+    expect(november).toContain('<a href="/admin/costs?month=2026-12">December 2026</a>');
+    expect(november).not.toContain("month=2026-10");
+
+    expect(november).not.toContain("-0.00");
+
+    const december = await costs("?month=2026-12");
+    expect(december).toContain("From 2026-12-01 00:00 UTC to 2026-12-01 01:00 UTC.");
+    expect(december).toContain('<a href="/admin/costs?month=2026-11">November 2026</a>');
+    expect(december).not.toContain("month=2027-01");
+  });
+
+  it("show the cost of a month in which no bot had a machine, and never less than nothing as not counted", async () => {
+    const H = 3_600_000;
+    const text = async (month: string) => (await (await asOwner(`/admin/costs?month=${month}`)).text()).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    const january = Date.UTC(2025, 0, 1);
+    const february = Date.UTC(2025, 1, 1);
+    await runInDurableObject(machinePool(env), (_, state) => {
+      for (const hour of [january, february]) state.storage.sql.exec("INSERT INTO cost_hours (provider, cell, hour_ms, unowned_usd) VALUES ('sprites', 'org', ?, 0.02)", hour);
+    });
+    expect(await text("2024-12")).toMatch(/Nothing is recorded for this month\. .* three hours after it ends\. January 2025 /);
+    expect(await text("2025-01")).toContain("$0.02 Of that, $0.02 was for machines that belong to no bot. Accounts No bot had a machine.");
+
+    const eva = accountId("abbbbbbbbbbbbbbb");
+    await env.DIRECTORY.prepare("INSERT OR REPLACE INTO accounts (id, email, name, created_at) VALUES (?, 'eva@example.com', 'Eva', 1)").bind(eva).run();
+    await ledger(env, eva).recordWork({ bot: "reed", generation: 1, seq: 1, fromMs: february, toMs: february + H });
+    // Added up in another order, these come to a hair less than what was counted.
+    const minutes = [{ at: february, cpu: 0.01, memory: 0.08, disk: 0.01, storedBytes: 0 }, { at: february + 60_000, cpu: 0.08, memory: 0.001, disk: 0.02, storedBytes: 0 }];
+    await ledger(env, eva).recordCosts(february, [{ bot: "reed", upSince: null, minutes }]);
+    expect(await text("2025-02")).toMatch(/reed 1\.0 [\d.]+ (?:\$\d\.\d\d ){4}\$0\.00 /);
   });
 
   it("add a passkey only with an existing one, so whatever drives the browser cannot add its own", async () => {

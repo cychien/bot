@@ -15,8 +15,6 @@ export interface AccountPlan extends PlanTerms {
   customer: string | null;
   /** A renewal's payment failed: Plus waits for it, on Free's terms. */
   paymentDue: boolean;
-  /** On Plus for nothing, until the beta ends. */
-  beta: boolean;
 }
 
 export async function accountPlan(env: Env, account: AccountId): Promise<AccountPlan | null> {
@@ -35,6 +33,11 @@ export async function accountPlan(env: Env, account: AccountId): Promise<Account
     paymentDue: row.payment_due === 1,
     beta: false,
   };
+}
+
+export async function allAccounts(env: Env): Promise<{ id: AccountId; name: string }[]> {
+  const { results } = await env.DIRECTORY.prepare("SELECT id, email, name FROM accounts ORDER BY created_at, id").all<{ id: string; email: string; name: string }>();
+  return results.map(({ id, email, name }) => ({ id: accountId(id), name: email || name }));
 }
 
 export async function betaRuns(env: Env): Promise<boolean> {

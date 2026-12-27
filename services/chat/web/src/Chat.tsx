@@ -45,7 +45,7 @@ import { BUILT_IN } from "../../src/abilityFormat";
 import type { ComposerOffers } from "../../src/abilities";
 import type { CardHost, CardProps } from "./Cards";
 import type { LinkState } from "./socket";
-import { LOST_AFTER_MS, progressOf } from "./progress";
+import { isHeld, progressOf } from "./progress";
 import { stoneLife } from "./stoneLife";
 import { timeline } from "./timeline";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
@@ -65,6 +65,7 @@ import { Spinner } from "./ui/spinner";
 import { TextAction } from "./ui/textAction";
 import { type Live, type Pending, conversationStarted, visibleInChat } from "./store";
 import { type Upload, fileSize, newUpload, uploadFile } from "./uploads";
+import { useLinkLost } from "./useLinkLost";
 import { WorktreeLine } from "./Worktrees";
 
 interface SessionProps {
@@ -472,11 +473,10 @@ function Conversation(props: Props) {
   const skills = useMemo(() => inlineSkills(actions), [actions]);
   const [picking, setPicking] = useState(false);
   const offline = link !== "open";
-  const lost = useLasting(!bot.online, LOST_AFTER_MS);
+  const lost = useLinkLost(bot);
   const canContinueNative = !offline && !busy && !tab.running && !tab.queued && !tab.view && bot.state === "ready";
   const continueNative = useCallback(() => props.onView("terminal"), [props.onView]);
   const making = bot.state === "making";
-  const waits = bot.paused || bot.waiting !== undefined || bot.queued === true;
   const unloaded = bot.state === "ready" && messages.length === 0 && !props.complete && pending.length === 0 && !busy;
   const empty = !unloaded && bot.state !== "failed" && !props.targetMessage && !conversationStarted(messages) && pending.length === 0 && !busy;
 
@@ -640,7 +640,7 @@ function Conversation(props: Props) {
         startedAt={turn.startedAt}
         message={within}
         unsent={unsent}
-        onRetry={progress.halted === "unreachable" && !offline ? props.onRetry : undefined}
+        onRetry={(progress.halted === "unreachable" || progress.halted === "alone") && !offline ? props.onRetry : undefined}
         onBilling={progress.halted === "paused" ? props.onBilling : undefined}
       />,
     );
@@ -722,7 +722,7 @@ function Conversation(props: Props) {
           onCommand={command}
           onCompose={composing}
           offline={offline}
-          placeholder={making ? (waits ? `${bot.name} has not started yet` : `${bot.name} is setting up…`) : link === "offline" ? "Offline. Reconnecting…" : teammates.length ? "Ask anything, @ for bots, / for commands" : "Ask anything, / for commands"}
+          placeholder={making ? (isHeld(bot) ? `${bot.name} has not started yet` : `${bot.name} is setting up…`) : link === "offline" ? "Offline. Reconnecting…" : teammates.length ? "Ask anything, @ for bots, / for commands" : "Ask anything, / for commands"}
           locked={making || bot.state === "deleting"}
           busy={busy}
           sending={pending.some((p) => !p.failed)}

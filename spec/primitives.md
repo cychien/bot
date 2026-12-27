@@ -114,7 +114,7 @@ async ({ state }) => {
 - 帳號的 compute hours 用完時，檢查暫停，下個週期或調高上限後繼續。這時也無法試跑，所以存不了新的 JavaScript。
 - Box 版本還不支援 script 時，Desk 拒絕儲存並告知 bot，其他設定照常可用。
 
-一個月會用掉 1 小時以上的排程，routine 的設定和 bot 的回覆都先說明大約執行幾次、用多少 compute hours。
+一個月會用掉 1 小時以上的排程，routine 的設定和 bot 的回覆都先說明大約執行幾次，以及電腦會開多久。在雲端執行的則說明用多少 compute hours。
 
 ### Dependency tracking
 

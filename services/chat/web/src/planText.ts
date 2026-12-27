@@ -1,4 +1,4 @@
-import type { PlanView } from "../../../gateway/src/meter";
+import type { BotUse, PlanView } from "../../../gateway/src/meter";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -15,7 +15,28 @@ export function leftSeconds({ includedSeconds, usedSeconds }: Pick<PlanView, "in
   return includedSeconds === null ? Infinity : Math.max(0, includedSeconds - Math.floor(usedSeconds / 60) * 60);
 }
 
-export const usedUp = (view: PlanView) => leftSeconds(view) + view.addOnSeconds <= 0;
+export function botsLine({ bots, running }: Pick<PlanView, "bots" | "running">): string {
+  const most = bots === null ? "Unlimited bots" : `Up to ${bots} bots`;
+  return running === null ? most : `${most}, ${running} running at once`;
+}
+
+/** How long a bot's computer was on, and how many compute hours each of those hours took. */
+export function onLine({ seconds, onSeconds, cloudSeconds }: Pick<BotUse, "seconds" | "onSeconds" | "cloudSeconds">): string {
+  const cloud = cloudSeconds >= 60 ? `${hours(cloudSeconds)} in the cloud` : null;
+  if (onSeconds < 60) return cloud ? `${cloud}.` : "On for less than a minute.";
+  const speed = (seconds - cloudSeconds) / onSeconds;
+  return `On for ${hours(onSeconds)} at ${speed < 0.1 ? "under 0.1" : speed.toFixed(1)}x${cloud ? `, and ${cloud}` : ""}.`;
+}
+
+/** What the time a bot's computer was on went to, the largest first. */
+export function partsLine({ parts }: Pick<BotUse, "parts">): string | null {
+  if (!parts) return null;
+  const named = ([["Memory", parts.memory], ["processor", parts.cpu], ["disk", parts.disk]] as const).toSorted((a, b) => b[1] - a[1]);
+  const text = named.map(([name, share]) => `${name.toLowerCase()} ${Math.round(share * 100)}%`).join(", ");
+  return `${text[0]!.toUpperCase()}${text.slice(1)}.`;
+}
+
+export const usedUp = (view: PlanView) => leftSeconds(view) <= 0;
 
 function comesIn(at: number, now: number): string {
   const left = at - now;
@@ -29,9 +50,7 @@ function comesIn(at: number, now: number): string {
 export function hoursLine(view: PlanView, now: number): string {
   const [what, at] = view.endsAt === null ? ["Resets", view.periodEnd] : [`${view.name} ends`, view.endsAt];
   const next = `${what} ${comesIn(at, now)}, on ${day(at)}.`;
-  const left = leftSeconds(view);
-  if (left > 0) return `${hours(left)} left. ${next}`;
-  return usedUp(view) ? `All used, so your bots are paused and their work is saved. ${next}` : `All used, so your add-on hours count now. ${next}`;
+  return usedUp(view) ? `All used, so your bots are paused and their work is saved. ${next}` : `${hours(leftSeconds(view))} left. ${next}`;
 }
 
 /** Whether the hours last at the account's recent pace; null while there is nothing to say. */

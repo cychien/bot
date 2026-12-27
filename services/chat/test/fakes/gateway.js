@@ -263,8 +263,8 @@ export class GatewayRpc extends WorkerEntrypoint {
     if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
     poolCalls.push({ op: "plan", account: accountOf(token), botCreatedAt });
     return {
-      plan: "free", name: "Free", periodEnd: 1, endsAt: null, paymentDue: false, beta: false, usedSeconds: 3600, includedSeconds: 54000, addOnSeconds: 0,
-      running: 3, byBot: [], credited: [], offers: { plus: true, hours: false, manage: false },
+      plan: "free", name: "Free", periodEnd: 1, endsAt: null, paymentDue: false, beta: false, usedSeconds: 3600, includedSeconds: 54000,
+      running: 3, bots: null, byBot: [], offers: { plus: true, manage: false },
     };
   }
 

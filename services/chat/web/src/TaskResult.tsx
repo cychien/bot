@@ -24,6 +24,7 @@ export function TaskResult({ message, mention, bot, needs, onOpen }: {
     if (error) return <>{recipient} couldn’t finish</>;
     if (needs) return <>{recipient} needs your input</>;
     if (bot?.unreachable) return <>Reconnecting to {recipient}</>;
+    if (bot?.alone) return <>{recipient} is paused and waits for you</>;
     if (bot?.paused) return <>{recipient} is out of compute hours</>;
     if (bot?.queued || bot?.waiting) return <>Waiting for {recipient}</>;
     return null;

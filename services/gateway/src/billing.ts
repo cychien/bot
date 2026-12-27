@@ -1,12 +1,12 @@
-// What a payment changes: Polar's webhooks settle an account's subscription and add-on orders, and what waited for
-// compute time goes on.
+// What a payment changes: Polar's webhooks settle an account's subscription, and what waited for compute time goes on.
 import { type AccountPlan, accountPlan, saveSubscription, setBeta } from "./directory";
 import type { Env } from "./env";
 import type { AccountId } from "./identity";
 import { ledger } from "./ledger";
 import { machinePool } from "./machinepool";
 import type { PolarPage } from "./meter";
-import { checkoutUrl, offersTo, packOrderOf, portalUrl, sells, subscriptionOf, verifiedWebhook } from "./polar";
+import { checkoutUrl, offersTo, portalUrl, sells, subscriptionOf, verifiedWebhook } from "./polar";
+import { eachOf } from "./util";
 
 const log = (event: string, fields: object) => console.log(JSON.stringify({ event, ...fields }));
 
@@ -34,16 +34,10 @@ export async function polarWebhook(env: Env, request: Request): Promise<Response
 
 async function settle(env: Env, event: unknown): Promise<void> {
   const subscription = subscriptionOf(env, event);
-  if (subscription) {
-    const applied = await saveSubscription(env, subscription);
-    log("gateway.subscription_settled", { account: subscription.account, state: subscription.state, applied });
-    if (applied) await planChanged(env, subscription.account);
-  }
-  const order = packOrderOf(env, event);
-  if (order && (await accountPlan(env, order.account))) {
-    const applied = await ledger(env, order.account).settleOrder(order.account, order, Date.now());
-    log("gateway.order_settled", { account: order.account, order: order.id, seconds: order.seconds, applied });
-  }
+  if (!subscription) return;
+  const applied = await saveSubscription(env, subscription);
+  log("gateway.subscription_settled", { account: subscription.account, state: subscription.state, applied });
+  if (applied) await planChanged(env, subscription.account);
 }
 
 async function planChanged(env: Env, account: AccountId): Promise<void> {
@@ -51,28 +45,22 @@ async function planChanged(env: Env, account: AccountId): Promise<void> {
   await machinePool(env).setShare(account, running);
 }
 
-const AT_ONCE = 20;
-
 /** Starts or ends the beta for everyone at once. An account that could not be told goes by it from its next permit, at
  * most one permit's time later. */
 export async function switchBeta(env: Env, on: boolean): Promise<void> {
   const accounts = await setBeta(env, on);
-  for (let i = 0; i < accounts.length; i += AT_ONCE) {
-    await Promise.all(accounts.slice(i, i + AT_ONCE).map((account) =>
-      planChanged(env, account).catch((error: unknown) => log("gateway.beta_not_told", { account, message: String(error) }))));
-  }
+  await eachOf(accounts, (account) => planChanged(env, account).catch((error: unknown) => log("gateway.beta_not_told", { account, message: String(error) })));
   log("gateway.beta_switched", { on, accounts: accounts.length });
 }
 
-/** Where to go at Polar to buy Plus or add-on hours, or to manage what the account has there. */
+/** Where to go at Polar to buy Plus, or to manage what the account has there. */
 export async function polarPage(env: Env, account: AccountId, what: PolarPage, returnUrl: string): Promise<{ url: string } | { error: string }> {
   const holder = await accountPlan(env, account);
   if (!holder || holder.plan === "founder") return { error: "This account is not billed." };
-  if (!sells(env, "plus")) return { error: "Billing is not set up yet." };
+  if (!sells(env)) return { error: "Billing is not set up yet." };
   const offers = offersTo(env, holder, Date.now());
   try {
-    if (what !== "manage" && offers[what]) return { url: await checkoutUrl(env, what, account, holder.email, returnUrl) };
-    if (what === "hours") return { error: "This account cannot add hours right now." };
+    if (what === "plus" && offers.plus) return { url: await checkoutUrl(env, account, holder.email, returnUrl) };
     return offers.manage ? { url: await portalUrl(env, account, returnUrl) } : { error: "This account has nothing to manage yet." };
   } catch (error) {
     log("gateway.polar_page_failed", { message: String(error) });

@@ -79,12 +79,10 @@ export interface Env {
   ACCESS_TEAM_DOMAIN?: string;
   ACCESS_AUD?: string;
   ADMIN_EMAILS?: string;
-  /** Polar: an organization token (checkouts and customer sessions), the Plus subscription and the 60-hour add-on it
-   * sells, the secret its webhooks are signed with, and its API's base URL, unset in production. Without the token,
-   * the secret and a product, that product is not offered. */
+  /** Polar: an organization token (checkouts and customer sessions), the Plus subscription it sells, the secret its
+   * webhooks are signed with, and its API's base URL, unset in production. Without the first three, Plus is not offered. */
   POLAR_TOKEN?: string;
   POLAR_PLUS_PRODUCT?: string;
-  POLAR_PACK_PRODUCT?: string;
   POLAR_WEBHOOK_SECRET?: string;
   POLAR_API?: string;
   /** HMAC key for the sign-in state Google carries back. */

@@ -29,6 +29,10 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, Machin
     await deskOf(this.env, account).pagesClosed(bot, why);
   }
 
+  async usesFast(account: AccountId, bot: BotId, pace: number): Promise<void> {
+    await deskOf(this.env, account).usesFast(bot, pace);
+  }
+
   async landWork(repos: string[], account: AccountId = FOUNDER): Promise<void> {
     await deskOf(this.env, account).landWork(repos);
   }

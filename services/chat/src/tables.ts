@@ -96,6 +96,8 @@ const COLUMNS = [
   ["projects", "limited_until", "INTEGER"],
   ["projects", "position", "INTEGER"],
   ["projects", "pages_closed_at", "INTEGER"],
+  ["projects", "alone_hours", "INTEGER"],
+  ["projects", "fast_told_at", "INTEGER"],
   ["sessions", "harness", "TEXT NOT NULL DEFAULT 'claude'"],
   ["sessions", "context_seq", "INTEGER NOT NULL DEFAULT 0"],
   ["sessions", "writer", "TEXT NOT NULL DEFAULT 'chat'"],

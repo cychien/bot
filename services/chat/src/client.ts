@@ -356,7 +356,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   if (path === "/v1/client/plan" && method === "GET") return answered(await env.GATEWAY.plan(token, await desk().botCreatedAt()));
   if (path === "/v1/client/plan/billing" && method === "POST") {
     const { what } = await body(request);
-    return answered(await env.GATEWAY.billingLink(token, `${site.origin}/billing`, what === "hours" || what === "manage" ? what : "plus"));
+    return answered(await env.GATEWAY.billingLink(token, `${site.origin}/billing`, what === "manage" ? what : "plus"));
   }
   const setup = /^\/v1\/client\/bots\/([^/]+)\/abilities\/([a-z0-9-]+)\/setup$/.exec(path);
   if (setup && method === "POST") {

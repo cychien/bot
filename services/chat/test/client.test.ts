@@ -655,12 +655,12 @@ describe("the plan", () => {
   it("reads the plan, and asks for the page of Polar's it names, coming back to Billing, for a signed-in device only", async () => {
     expect((await call("/v1/client/plan")).status).toBe(401);
     expect(await (await call("/v1/client/plan", { session: "cs_phone" })).json()).toMatchObject({ plan: "free", usedSeconds: 3600, offers: { plus: true } });
-    for (const what of ["plus", "hours", "manage", "anything else", undefined]) {
+    for (const what of ["plus", "manage", "anything else", undefined]) {
       expect(await (await post("/v1/client/plan/billing", { what })).json()).toEqual({ url: "https://polar.test/checkout/ch_1" });
     }
     expect((await call("/v1/client/plan/billing", { method: "POST", session: "cs_phone", origin: "https://evil.example.net", body: "{}" })).status).toBe(403);
     const asked = (await gateway().bots()).filter((c) => c[0] === "billingLink");
-    expect(asked).toEqual(["plus", "hours", "manage", "plus", "plus"].map((what) => ["billingLink", "https://app.example.com/billing", what]));
+    expect(asked).toEqual(["plus", "manage", "plus", "plus"].map((what) => ["billingLink", "https://app.example.com/billing", what]));
   });
 });
 

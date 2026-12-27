@@ -4,10 +4,10 @@ import type { Env } from "./env";
 import { dayIn, randomToken, sha256 } from "./util";
 import { type AccountPlan, accountPlan } from "./directory";
 import {
-  DAY_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, type Meter, type MeterState, PLANS, PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer,
-  type PlanTerms, type ProgramPermit, type Refusal, type WorkInterval, addOnLeftMs, creditFor, fits, leftMs, periodAt, refusal, windowMs,
+  ALONE_MS, type Alone, type BotCost, type BotUse, DAY_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, type MachineCosts, type Meter, type MeterState, PLANS, PROGRAM_DAY_MS, PROGRAM_RUN_MS,
+  type Period, type PermitAnswer, type PlanTerms, type ProgramPermit, type Refusal, type Watched, type WorkInterval, fastPace, fits, hourOf, leftMs, msOf, paidOf, periodAt, refusal, windowMs,
 } from "./meter";
-import { type PackOrder, offersTo } from "./polar";
+import { offersTo } from "./polar";
 
 const TICKET_TTL_MS = 24 * 3600_000;
 const RESERVATION_TTL_MS = 15 * 60_000;
@@ -18,7 +18,23 @@ const HOURLY_PROGRAM_GENERATION = 0;
 export const SETUP_PERMIT_TTL_MS = 60 * 60_000;
 export const CLIENT_SESSION_IDLE_MS = 30 * 24 * 3600_000;
 
-type BotUsage = { bot: string | null; closed: number; live: number };
+/** How long the pace of a bot looks back over the time whose cost is known, and at most how far. */
+const PACE_MS = 10 * 60_000;
+const PACE_BACK_MS = 7 * DAY_MS;
+
+/** By the clock: how long a bot's machine was on for its account in stretches that ended, and in one that runs. */
+type Clock = {
+  bot: string;
+  ended: number;
+  running: number;
+  /** What its programs in the cloud counted, which have no machine. */
+  cloud: number;
+  /** The part of it all from before the bot that has the name now. */
+  earlier: number;
+};
+/** The part of that time whose cost is known, and the cost in US dollars. */
+type Known = { bot: string; clockMs: number; cpu: number; memory: number; disk: number };
+type BotUsage = { usedMs: number; runningMs: number; onMs: number; cloudMs: number; cpu: number; memory: number; disk: number };
 
 export interface Begin {
   token: string;
@@ -123,6 +139,23 @@ export function grantRequestProblem(capUsd: unknown, basis: unknown, commands: u
   return null;
 }
 
+function add(bots: Map<string | null, BotUsage>, bot: string | null, used: BotUsage, share: number): void {
+  const sum = bots.get(bot);
+  bots.set(bot, Object.fromEntries(Object.entries(used).map(([key, value]) => [key, (sum?.[key as keyof BotUsage] ?? 0) + value * share])) as BotUsage);
+}
+
+function total(bots: ReadonlyMap<string | null, BotUsage>, what: "usedMs" | "runningMs"): number {
+  return [...bots.values()].reduce((sum, used) => sum + used[what], 0);
+}
+
+function botUse(bot: string | null, { usedMs, runningMs, onMs, cloudMs, cpu, memory, disk }: BotUsage): BotUse {
+  const usd = cpu + memory + disk;
+  return {
+    bot, seconds: Math.round((usedMs + runningMs) / 1000), onSeconds: Math.round(onMs / 1000), cloudSeconds: Math.round(cloudMs / 1000),
+    parts: usd > 0 ? { cpu: cpu / usd, memory: memory / usd, disk: disk / usd } : null,
+  };
+}
+
 export function ledgerName(account: AccountId): string {
   return account === FOUNDER ? "ledger" : `ledger:${accountId(account)}`;
 }
@@ -164,10 +197,14 @@ export class Ledger extends DurableObject<Env> {
       CREATE INDEX IF NOT EXISTS work_end ON work (to_ms);
       CREATE TABLE IF NOT EXISTS permits (bot TEXT PRIMARY KEY, from_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS programs (id TEXT PRIMARY KEY, day INTEGER NOT NULL);
+      -- drawn_ms: only for a gateway from before compute time went by cost, should one be deployed again.
       CREATE TABLE IF NOT EXISTS periods (plan TEXT NOT NULL, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL, included_ms INTEGER, drawn_ms INTEGER,
         PRIMARY KEY (plan, start_ms));
       CREATE TABLE IF NOT EXISTS spans (from_ms INTEGER PRIMARY KEY, plan TEXT NOT NULL, period_start INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS orders (id TEXT PRIMARY KEY, checkout TEXT, at INTEGER NOT NULL, step INTEGER NOT NULL, paid_ms INTEGER NOT NULL, credit_ms INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS costs (hour_ms INTEGER NOT NULL, bot TEXT NOT NULL, settled INTEGER NOT NULL, clock_ms INTEGER NOT NULL,
+        cpu_usd REAL NOT NULL, memory_usd REAL NOT NULL, disk_usd REAL NOT NULL,
+        paid_cpu_usd REAL NOT NULL, paid_memory_usd REAL NOT NULL, paid_disk_usd REAL NOT NULL, stored_bytes REAL NOT NULL,
+        PRIMARY KEY (hour_ms, bot)) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS charges_day ON charges (day);
       CREATE INDEX IF NOT EXISTS tickets_request ON tickets (request_hash, status);
       CREATE INDEX IF NOT EXISTS tickets_machine_request ON tickets (token, request_hash, status);
@@ -176,11 +213,12 @@ export class Ledger extends DurableObject<Env> {
       this.sql.exec("ALTER TABLE awake ADD COLUMN legacy INTEGER NOT NULL DEFAULT 1");
     }
     this.sql.exec("CREATE INDEX IF NOT EXISTS awake_legacy ON awake (to_ms) WHERE legacy = 1");
-    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('usage_intervals') WHERE name = 'latest_start_ms'").toArray().length) {
+    if (!this.sql.exec("SELECT 1 FROM pragma_table_info('usage_intervals') WHERE name = 'cloud'").toArray().length) {
       this.sql.exec(`DROP VIEW IF EXISTS usage_intervals;
         CREATE VIEW usage_intervals AS
-          SELECT bot, from_ms, to_ms, from_ms AS latest_start_ms FROM awake WHERE legacy = 1
-          UNION ALL SELECT bot, from_ms, to_ms, CASE WHEN generation = ${HOURLY_PROGRAM_GENERATION} THEN from_ms + ${HOUR_MS} - 1 ELSE from_ms END
+          SELECT bot, from_ms, to_ms, from_ms AS latest_start_ms, 0 AS cloud FROM awake WHERE legacy = 1
+          UNION ALL SELECT bot, from_ms, to_ms, CASE WHEN generation = ${HOURLY_PROGRAM_GENERATION} THEN from_ms + ${HOUR_MS} - 1 ELSE from_ms END,
+            generation = ${HOURLY_PROGRAM_GENERATION}
           FROM work WHERE to_ms IS NOT NULL`);
     }
     if (!this.sql.exec<{ name: string }>("PRAGMA table_info(passkeys)").toArray().some((c) => c.name === "rp_id")) {
@@ -665,15 +703,15 @@ export class Ledger extends DurableObject<Env> {
        ON CONFLICT (bot, generation, seq) DO UPDATE SET to_ms = excluded.to_ms WHERE work.to_ms IS NULL`,
       bot, generation, seq, fromMs, toMs,
     );
-    if (toMs !== null) this.sql.exec("UPDATE periods SET drawn_ms = NULL WHERE start_ms < ? AND end_ms > ?", toMs, fromMs);
   }
 
   private setting(key: string): string | null {
     return this.sql.exec<{ value: string }>("SELECT value FROM settings WHERE key = ?", key).toArray()[0]?.value ?? null;
   }
 
-  /** The period `now` counts in, on the terms it opened with. When the account's plan or period changed, a new span
-   * starts where the last one stopped counting, so every moment of use belongs to one period. */
+  /** The period `now` counts in, on the terms it opened with; the beta's, which nobody pays for, has what Plus includes
+   * now. When the account's plan or period changed, a new span starts where the last one stopped counting, so every
+   * moment of use belongs to one period. */
   private periodNow(terms: PlanTerms | null, now: number): Period {
     const due = periodAt(terms, now);
     const opened = (where: string, ...values: SqlStorageValue[]) =>
@@ -681,11 +719,12 @@ export class Ledger extends DurableObject<Env> {
         `SELECT p.plan, p.start_ms AS start, p.end_ms AS "end", p.included_ms AS includedMs FROM periods p ${where}`, ...values,
       ).toArray()[0];
     const last = opened("JOIN spans s ON s.plan = p.plan AND s.period_start = p.start_ms ORDER BY s.from_ms DESC LIMIT 1");
-    if (last?.plan === due.plan && last.start === due.start && last.end === due.end) return last;
+    const beta = terms?.beta ?? false;
+    if (last?.plan === due.plan && last.start === due.start && last.end === due.end && (!beta || last.includedMs === due.includedMs)) return last;
     this.sql.exec(
-      `INSERT INTO periods (plan, start_ms, end_ms, included_ms) VALUES (?, ?, ?, ?)
-       ON CONFLICT (plan, start_ms) DO UPDATE SET end_ms = excluded.end_ms, drawn_ms = NULL`,
-      due.plan, due.start, due.end, due.includedMs,
+      `INSERT INTO periods (plan, start_ms, end_ms, included_ms) VALUES (?1, ?2, ?3, ?4)
+       ON CONFLICT (plan, start_ms) DO UPDATE SET end_ms = excluded.end_ms, included_ms = iif(?5, excluded.included_ms, included_ms)`,
+      due.plan, due.start, due.end, due.includedMs, Number(beta),
     );
     if (last?.plan !== due.plan || last.start !== due.start) {
       const from = last ? Math.max(due.start, Math.min(last.end, now)) : due.start;
@@ -694,65 +733,101 @@ export class Ledger extends DurableObject<Env> {
     return opened("WHERE p.plan = ? AND p.start_ms = ?", due.plan, due.start)!;
   }
 
-  /** What each bot used between two moments, in ms: the stretches that ended, and what running bots have used by `now`,
-   * never past their permits. */
-  private workBetween(from: number, to: number, now: number, starts: string | null = null): BotUsage[] {
-    return this.sql.exec<BotUsage>(
-      `WITH usage AS (
-         SELECT bot, latest_start_ms, MIN(to_ms, ?2) - MAX(from_ms, ?1) AS closed, 0 AS live
+  private clock(from: number, to: number, now: number, starts: string | null = null): Clock[] {
+    return this.sql.exec<Clock>(
+      `WITH used AS (
+         SELECT bot, latest_start_ms, cloud, MIN(to_ms, ?2) - MAX(from_ms, ?1) AS ended, 0 AS running
          FROM usage_intervals WHERE to_ms > ?1 AND from_ms < ?2
          UNION ALL
-         SELECT w.bot, w.from_ms, 0, MAX(0, MIN(?2, ?3, p.until_ms) - MAX(w.from_ms, ?1))
+         SELECT w.bot, w.from_ms, 0, 0, MAX(0, MIN(?2, ?3, p.until_ms) - MAX(w.from_ms, ?1))
          FROM work w JOIN permits p ON w.bot = p.bot WHERE w.to_ms IS NULL
        )
-       SELECT CASE WHEN ?4 IS NULL OR latest_start_ms >= json_extract(?4, '$.' || bot) THEN bot END AS bot,
-              SUM(closed) AS closed, SUM(live) AS live
-       FROM usage GROUP BY 1`, from, to, now, starts,
+       SELECT bot, SUM(iif(cloud, 0, ended)) AS ended, SUM(running) AS running, SUM(iif(cloud, ended, 0)) AS cloud,
+              SUM(iif(?4 IS NULL OR latest_start_ms >= json_extract(?4, '$.' || bot), 0, ended + running)) AS earlier
+       FROM used GROUP BY bot`, from, to, now, starts,
     ).toArray();
   }
 
+  /** What is known of the cost of each bot's machine between two moments. An hour that either cuts gives the share of
+   * its time that lies between them. */
+  private known(from: number, to: number, now: number): Map<string, Known> {
+    const read = (where: string, ...values: number[]) => this.sql.exec<Known>(
+      `SELECT bot, SUM(clock_ms) AS clockMs, SUM(paid_cpu_usd) AS cpu, SUM(paid_memory_usd) AS memory, SUM(paid_disk_usd) AS disk
+       FROM costs WHERE ${where} GROUP BY bot HAVING clockMs > 0`, ...values,
+    ).toArray();
+    const bots = new Map(read("hour_ms >= ? AND hour_ms <= ?", from, to - HOUR_MS).map((known) => [known.bot, known]));
+    const cut = [from, to].map(hourOf).filter((hour, i, all) => all.indexOf(hour) === i && hour < to && (hour < from || hour + HOUR_MS > to));
+    for (const hour of cut) {
+      const on = (start: number, end: number) => new Map(this.clock(start, end, now).map(({ bot, ended, running }) => [bot, ended + running]));
+      const [part, whole] = [on(Math.max(hour, from), Math.min(hour + HOUR_MS, to)), on(hour, hour + HOUR_MS)];
+      for (const { bot, clockMs, cpu, memory, disk } of read("hour_ms = ?", hour)) {
+        const share = (part.get(bot) ?? 0) / (whole.get(bot) || 1);
+        const sum = bots.get(bot);
+        bots.set(bot, {
+          bot, clockMs: (sum?.clockMs ?? 0) + clockMs * share,
+          cpu: (sum?.cpu ?? 0) + cpu * share, memory: (sum?.memory ?? 0) + memory * share, disk: (sum?.disk ?? 0) + disk * share,
+        });
+      }
+    }
+    return bots;
+  }
+
+  /** How much compute time a bot takes for each hour by the clock, from its latest time whose cost is known. */
+  private pace(bot: string, now: number): number {
+    let usd = 0;
+    let clockMs = 0;
+    for (const row of this.sql.exec<{ usd: number; ms: number }>(
+      `SELECT paid_cpu_usd + paid_memory_usd + paid_disk_usd AS usd, clock_ms AS ms FROM costs
+       WHERE bot = ? AND clock_ms > 0 AND hour_ms > ? ORDER BY hour_ms DESC`, bot, now - PACE_BACK_MS,
+    )) {
+      usd += row.usd;
+      clockMs += row.ms;
+      if (clockMs >= PACE_MS) return msOf(usd) / clockMs;
+    }
+    return 1;
+  }
+
+  /** What each bot used between two moments: what its machine cost in the time that counts toward the account, and for
+   * the time whose cost nobody knows yet, that time at the bot's pace. A null bot groups those not in `botCreatedAt`. */
+  private usedBetween(from: number, to: number, now: number, botCreatedAt?: Record<string, number>): Map<string | null, BotUsage> {
+    const known = this.known(from, to, now);
+    const bots = new Map<string | null, BotUsage>();
+    for (const { bot, ended, running, cloud, earlier } of this.clock(from, to, now, botCreatedAt ? JSON.stringify(botCreatedAt) : null)) {
+      const { clockMs = 0, cpu = 0, memory = 0, disk = 0 } = known.get(bot) ?? {};
+      const unknown = Math.max(0, ended + running - clockMs);
+      const still = Math.min(running, unknown);
+      const pace = unknown > 0 ? this.pace(bot, now) : 1;
+      const used: BotUsage = { usedMs: msOf(cpu + memory + disk) + (unknown - still) * pace + cloud, runningMs: still * pace, onMs: ended + running, cloudMs: cloud, cpu, memory, disk };
+      const gone = earlier / (ended + running + cloud || 1);
+      if (gone < 1) add(bots, bot, used, 1 - gone);
+      if (gone > 0) add(bots, null, used, gone);
+    }
+    return bots;
+  }
+
   /** What each bot used in a period, which counts in more than one span when another plan ran in between. */
-  private workIn(period: Period, now: number, botCreatedAt?: Record<string, number>): BotUsage[] {
+  private usedIn(period: Period, now: number, botCreatedAt?: Record<string, number>): Map<string | null, BotUsage> {
     const spans = this.sql.exec<{ from: number; to: number }>(
       `SELECT from_ms AS "from", MIN(?3, next_ms) AS "to"
        FROM (SELECT *, COALESCE(LEAD(from_ms) OVER (ORDER BY from_ms), ?3) AS next_ms FROM spans) WHERE plan = ?1 AND period_start = ?2`,
       period.plan, period.start, period.end,
     ).toArray();
-    const starts = botCreatedAt ? JSON.stringify(botCreatedAt) : null;
     const bots = new Map<string | null, BotUsage>();
-    for (const { bot, closed, live } of spans.flatMap(({ from, to }) => this.workBetween(from, to, now, starts))) {
-      const sum = bots.get(bot);
-      bots.set(bot, { bot, closed: (sum?.closed ?? 0) + closed, live: (sum?.live ?? 0) + live });
-    }
-    return [...bots.values()];
+    for (const { from, to } of spans) for (const [bot, used] of this.usedBetween(from, to, now, botCreatedAt)) add(bots, bot, used, 1);
+    return bots;
   }
 
-  /** What every period but the current one took from the add-on time. Each is summed once it is over, and again only
-   * after use recorded late fell in it. */
-  private drawnBefore(current: Period, now: number): number {
-    const unsummed = this.sql.exec<{ plan: Period["plan"]; start: number; end: number; includedMs: number }>(
-      `SELECT plan, start_ms AS start, end_ms AS "end", included_ms AS includedMs FROM periods
-       WHERE included_ms IS NOT NULL AND drawn_ms IS NULL AND NOT (plan = ? AND start_ms = ?)`, current.plan, current.start,
-    ).toArray();
-    for (const period of unsummed) {
-      const worked = this.workIn(period, now).reduce((sum, b) => sum + b.closed + b.live, 0);
-      this.sql.exec("UPDATE periods SET drawn_ms = ? WHERE plan = ? AND start_ms = ?", Math.max(0, worked - period.includedMs), period.plan, period.start);
-    }
-    return this.sql.exec<{ ms: number }>("SELECT COALESCE(SUM(drawn_ms), 0) AS ms FROM periods WHERE NOT (plan = ? AND start_ms = ?)", current.plan, current.start).one().ms;
-  }
-
-  private meter(terms: PlanTerms | null, now: number, botCreatedAt?: Record<string, number>): Meter & { bots: BotUsage[] } {
+  private meter(terms: PlanTerms | null, now: number, botCreatedAt?: Record<string, number>): Meter & { bots: Map<string | null, BotUsage> } {
     const period = this.periodNow(terms, now);
-    const bots = this.workIn(period, now, botCreatedAt);
-    const promisedMs = this.sql.exec<{ ms: number }>(
-      "SELECT COALESCE(SUM(MAX(0, MIN(until_ms, ?2) - MAX(from_ms, ?1))), 0) AS ms FROM permits", now, period.end,
-    ).one().ms;
+    const bots = this.usedIn(period, now, botCreatedAt);
+    const promised = this.sql.exec<{ bot: string; ms: number }>(
+      "SELECT bot, MIN(until_ms, ?2) - MAX(from_ms, ?1) AS ms FROM permits WHERE until_ms > ?1 AND from_ms < ?2", now, period.end,
+    ).toArray();
     return {
-      period, bots, promisedMs,
-      usedMs: bots.reduce((sum, b) => sum + b.closed, 0),
-      runningMs: bots.reduce((sum, b) => sum + b.live, 0),
-      creditMs: this.sql.exec<{ ms: number }>("SELECT COALESCE(SUM(credit_ms), 0) AS ms FROM orders").one().ms,
-      drawnMs: this.drawnBefore(period, now),
+      period, bots,
+      usedMs: total(bots, "usedMs"),
+      runningMs: total(bots, "runningMs"),
+      promisedMs: promised.reduce((sum, { bot, ms }) => sum + ms * this.pace(bot, now), 0),
     };
   }
 
@@ -764,14 +839,13 @@ export class Ledger extends DurableObject<Env> {
     const runningSeconds = seconds(usedMs + runningMs) - usedSeconds;
     const recentFrom = now - FORECAST_DAYS * 24 * HOUR_MS;
     const goesBack = this.sql.exec("SELECT 1 FROM usage_intervals WHERE to_ms <= ? LIMIT 1", recentFrom).toArray().length > 0;
+    const recent = goesBack ? this.usedBetween(recentFrom, now, now) : null;
     return {
       plan: period.plan, periodStart: period.start, periodEnd: period.end,
       includedSeconds: period.includedMs === null ? null : seconds(period.includedMs),
       usedSeconds, runningSeconds, heldSeconds: runningSeconds + Math.ceil(promisedMs / 1000),
-      addOnSeconds: seconds(addOnLeftMs(meter)),
-      recentSeconds: goesBack ? seconds(this.workBetween(recentFrom, now, now).reduce((sum, b) => sum + b.closed + b.live, 0)) : null,
-      credited: this.sql.exec<{ checkout: string }>("SELECT checkout FROM orders WHERE checkout IS NOT NULL AND paid_ms > 0 ORDER BY at DESC LIMIT 5").toArray().map((o) => o.checkout),
-      byBot: meter.bots.map((b) => ({ bot: b.bot, seconds: seconds(b.closed + b.live) })).sort((a, b) => b.seconds - a.seconds || (a.bot ?? "").localeCompare(b.bot ?? "")),
+      recentSeconds: recent && seconds(total(recent, "usedMs") + total(recent, "runningMs")),
+      byBot: [...meter.bots].map(([bot, used]) => botUse(bot, used)).sort((a, b) => b.seconds - a.seconds || (a.bot ?? "").localeCompare(b.bot ?? "")),
     };
   }
 
@@ -784,9 +858,32 @@ export class Ledger extends DurableObject<Env> {
     const left = leftMs(meter);
     if (left < LEAST_MS) return { ok: false, ...(await this.refuse(meter, terms)) };
     const held = this.sql.exec<{ until_ms: number }>("SELECT until_ms FROM permits WHERE bot = ?", bot).toArray()[0]?.until_ms ?? now;
-    const until = Math.max(held, now + windowMs(left + Math.max(0, held - now)));
+    const until = Math.max(held, now + windowMs(left / this.pace(bot, now) + Math.max(0, held - now)));
     this.sql.exec("INSERT INTO permits (bot, from_ms, until_ms) VALUES (?, ?, ?) ON CONFLICT (bot) DO UPDATE SET until_ms = excluded.until_ms", bot, now, until);
     return { ok: true, until, running: PLANS[meter.period.plan].running };
+  }
+
+  /** Takes what the account's machines cost lately, from the start of an hour on, which can still change a little.
+   * `running`: those of its bots that run. */
+  async watch(account: AccountId, machines: readonly MachineCosts[], running: readonly Alone[], now: number): Promise<Watched> {
+    this.sql.exec("INSERT OR IGNORE INTO settings (key, value) VALUES ('account', ?)", account);
+    for (const hour of new Set(machines.flatMap(({ minutes }) => minutes.map(({ at }) => hourOf(at))))) this.keepCosts(hour, machines, false);
+    const terms = await accountPlan(this.env, account);
+    const meter = this.meter(terms, now);
+    const metered = meter.period.includedMs !== null;
+    return {
+      refusal: fits(meter, LEAST_MS) ? null : await this.refuse(meter, terms),
+      alone: running.flatMap(({ bot, since, limitMs = metered ? ALONE_MS : null }) => {
+        if (limitMs === null) return [];
+        const { usedMs = 0, runningMs = 0 } = this.usedBetween(since, now, now).get(bot) ?? {};
+        return usedMs + runningMs >= limitMs ? [{ bot, limitMs }] : [];
+      }),
+      fast: metered ? running.flatMap(({ bot }) => {
+        const { upSince = null, minutes = [] } = machines.find((m) => m.bot === bot && m.upSince !== null) ?? {};
+        const pace = fastPace(minutes.filter(({ at }) => at >= upSince!));
+        return pace === null ? [] : [{ bot, pace }];
+      }) : [],
+    };
   }
 
   /** Notes that someone waits for time, so the alarm tells the Desk once there is some. */
@@ -809,25 +906,6 @@ export class Ledger extends DurableObject<Env> {
     const { plan } = this.periodNow(terms, now);
     await this.resumeSoon(now);
     return PLANS[plan].running;
-  }
-
-  /** Settles an order of add-on time at its newest state. The add-on time left moves by what the order pays for now
-   * less what it paid for before, and never below none: a refund takes back only time still unused, and leaves no debt
-   * for the next order. */
-  async settleOrder(account: AccountId, order: Omit<PackOrder, "account">, now: number): Promise<boolean> {
-    const terms = await accountPlan(this.env, account);
-    const known = this.sql.exec<{ at: number; step: number; paid_ms: number; credit_ms: number }>("SELECT at, step, paid_ms, credit_ms FROM orders WHERE id = ?", order.id).toArray()[0];
-    if (known && (order.at < known.at || (order.at === known.at && order.step <= known.step))) return false;
-    const paidMs = order.seconds * 1000;
-    const moved = paidMs - (known?.paid_ms ?? 0);
-    const creditMs = (known?.credit_ms ?? 0) + (moved === 0 ? 0 : creditFor(this.meter(terms, now), moved));
-    this.sql.exec(
-      `INSERT INTO orders (id, checkout, at, step, paid_ms, credit_ms) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET at = excluded.at, step = excluded.step, paid_ms = excluded.paid_ms, credit_ms = excluded.credit_ms`,
-      order.id, order.checkout, order.at, order.step, paidMs, creditMs,
-    );
-    if (moved > 0) await this.resumeSoon(now);
-    return true;
   }
 
   /** By the alarm, which tries again until the Desk was told. */
@@ -872,6 +950,73 @@ export class Ledger extends DurableObject<Env> {
       bot, hour, hour * HOUR_MS, ms,
     );
     return { ok: true };
+  }
+
+  /** Takes what the account's machines cost in the hour from `hour`, which no longer changes. */
+  async recordCosts(hour: number, machines: readonly MachineCosts[]): Promise<void> {
+    this.keepCosts(hour, machines, true);
+  }
+
+  /** In place of what it had of that hour, unless that was settled and this is not. */
+  private keepCosts(hour: number, machines: readonly MachineCosts[], settled: boolean): void {
+    type Stretch = { bot: string; start: number; end: number };
+    const paid = this.sql.exec<Stretch>(
+      `SELECT bot, from_ms AS start, to_ms AS "end" FROM awake WHERE legacy = 1 AND to_ms > ?1 AND from_ms < ?2
+       UNION ALL SELECT bot, from_ms, to_ms FROM work WHERE generation != ${HOURLY_PROGRAM_GENERATION} AND to_ms > ?1 AND from_ms < ?2
+       UNION ALL SELECT w.bot, w.from_ms, p.until_ms FROM work w JOIN permits p ON w.bot = p.bot WHERE w.to_ms IS NULL AND p.until_ms > ?1 AND w.from_ms < ?2`,
+      hour, hour + HOUR_MS,
+    ).toArray();
+    const up = this.sql.exec<Stretch>('SELECT bot, from_ms AS start, to_ms AS "end" FROM awake WHERE to_ms > ? AND from_ms < ?', hour, hour + HOUR_MS).toArray();
+    const bots = new Map<string, { all: [number, number, number]; paid: [number, number, number]; clock: Map<number, number>; storedBytes: number }>();
+    for (const { bot, upSince, ...costs } of machines) {
+      const minutes = costs.minutes.filter(({ at }) => hourOf(at) === hour);
+      if (!minutes.length) continue;
+      const paidBy = paid.filter((s) => s.bot === bot);
+      const upOf = up.filter((s) => s.bot === bot);
+      if (upSince !== null && !upOf.some((s) => s.start === upSince)) upOf.push({ bot, start: upSince, end: Infinity });
+      const sum = bots.get(bot) ?? { all: [0, 0, 0], paid: [0, 0, 0], clock: new Map(), storedBytes: 0 };
+      for (const { at, cpu, memory, disk } of minutes) {
+        const { ms, share } = paidOf(at, paidBy, upOf);
+        [cpu, memory, disk].forEach((usd, i) => {
+          sum.all[i]! += usd;
+          sum.paid[i]! += usd * share;
+        });
+        sum.clock.set(at, ms);
+      }
+      sum.storedBytes = minutes.reduce((latest, minute) => (minute.at > latest.at ? minute : latest)).storedBytes;
+      bots.set(bot, sum);
+    }
+    for (const [bot, sum] of bots) {
+      const clockMs = [...sum.clock.values()].reduce((ms, minute) => ms + minute, 0);
+      this.sql.exec(
+        `INSERT INTO costs (hour_ms, bot, settled, clock_ms, cpu_usd, memory_usd, disk_usd, paid_cpu_usd, paid_memory_usd, paid_disk_usd, stored_bytes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (hour_ms, bot) DO UPDATE SET settled = excluded.settled, clock_ms = excluded.clock_ms, cpu_usd = excluded.cpu_usd, memory_usd = excluded.memory_usd,
+           disk_usd = excluded.disk_usd, paid_cpu_usd = excluded.paid_cpu_usd, paid_memory_usd = excluded.paid_memory_usd, paid_disk_usd = excluded.paid_disk_usd,
+           stored_bytes = excluded.stored_bytes
+         WHERE excluded.settled >= costs.settled`,
+        hour, bot, Number(settled), clockMs, ...sum.all, ...sum.paid, sum.storedBytes,
+      );
+    }
+  }
+
+  /** What each bot's machine cost between two whole hours that settled. */
+  async costs(from: number, to: number): Promise<BotCost[]> {
+    const bots = new Map<string, BotCost>();
+    const of = (bot: string) => {
+      const found = bots.get(bot) ?? { bot, cpu: 0, memory: 0, disk: 0, paid: 0, clockMs: 0, costMs: 0 };
+      bots.set(bot, found);
+      return found;
+    };
+    for (const { bot, ended, running, cloud } of this.clock(from, to, Date.now())) Object.assign(of(bot), { clockMs: ended + running + cloud, costMs: cloud });
+    for (const { bot, ...usd } of this.sql.exec<{ bot: string; cpu: number; memory: number; disk: number; paid: number }>(
+      `SELECT bot, SUM(cpu_usd) AS cpu, SUM(memory_usd) AS memory, SUM(disk_usd) AS disk, SUM(paid_cpu_usd + paid_memory_usd + paid_disk_usd) AS paid
+       FROM costs WHERE hour_ms >= ? AND hour_ms < ? AND settled = 1 GROUP BY bot`, from, to,
+    )) {
+      const cost = of(bot);
+      Object.assign(cost, usd, { costMs: cost.costMs + msOf(usd.paid) });
+    }
+    return [...bots.values()];
   }
 
   /** Awake seconds per bot within [fromMs, toMs), each stretch clipped to it. */

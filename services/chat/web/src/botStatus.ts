@@ -46,6 +46,7 @@ function needLine({ kind }: Need, bot: BotView): string {
 /** Why its work does not go on, or null. */
 function halted(bot: BotView): BotStatus | null {
   if (bot.online) return null;
+  if (bot.alone) return { kind: "needs", line: "Paused, waiting for you" };
   if (bot.paused) return { kind: "quiet", line: "Out of compute hours" };
   if (bot.waiting !== undefined || bot.queued) return { kind: "working", line: "Waiting its turn…" };
   return bot.unreachable ? { kind: "quiet", line: "Can’t reach it" } : null;

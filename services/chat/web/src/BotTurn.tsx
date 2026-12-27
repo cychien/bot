@@ -86,11 +86,11 @@ function DetailsButton({ onClick }: { onClick: () => void }) {
   return <IconButton icon={LeftToRightListBulletIcon} label="Show details" size="sm" className="turn-details self-end pointer-coarse:hidden" onClick={onClick} />;
 }
 
-const HALTED = { paused: PauseIcon, busy: HourglassIcon, unreachable: WifiDisconnected01Icon, reconnecting: WifiDisconnected01Icon, offline: WifiDisconnected01Icon };
+const HALTED = { paused: PauseIcon, alone: PauseIcon, busy: HourglassIcon, unreachable: WifiDisconnected01Icon, reconnecting: WifiDisconnected01Icon, offline: WifiDisconnected01Icon };
 const TRYING_MS = 3_000;
 const ELAPSED_AFTER_S = 10;
 
-function TryAgain({ onRetry }: { onRetry: () => void }) {
+function TryAgain({ onRetry, label = "Try again", tryingLabel = "Trying…" }: { onRetry: () => void; label?: string; tryingLabel?: string }) {
   const [trying, setTrying] = useState(false);
   useEffect(() => {
     if (!trying) return;
@@ -99,7 +99,7 @@ function TryAgain({ onRetry }: { onRetry: () => void }) {
   }, [trying]);
   return (
     <TextAction
-      label={trying ? "Trying…" : "Try again"}
+      label={trying ? tryingLabel : label}
       disabled={trying}
       onClick={() => {
         setTrying(true);
@@ -204,7 +204,7 @@ export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, rep
       {progress?.halted && (
         <div role="status" className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-1 text-14 text-ink-2">
           <span className="flex min-w-0 items-center gap-1.75"><Icon icon={HALTED[progress.halted]} size={16} />{progress.status}</span>
-          {onRetry && <TryAgain onRetry={onRetry} />}
+          {onRetry && (progress.halted === "alone" ? <TryAgain onRetry={onRetry} label="Go on" tryingLabel="Going on…" /> : <TryAgain onRetry={onRetry} />)}
           {onBilling && <TextAction label="Go to Billing" onClick={onBilling} />}
         </div>
       )}

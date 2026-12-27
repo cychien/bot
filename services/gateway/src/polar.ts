@@ -1,35 +1,27 @@
-// Polar, the merchant of record: checkouts for Plus and for add-on hours, the customer portal, and the signed webhooks
-// that say what was paid for. Until its credentials are set nothing is offered.
+// Polar, the merchant of record: the checkout for Plus, the customer portal, and the signed webhooks that say what was
+// paid for. Until its credentials are set nothing is offered.
 import type { Env } from "./env";
 import { type AccountId, accountId } from "./identity";
 import type { AccountPlan } from "./directory";
-import { type Offers, PACK_SECONDS, type Span, periodAt } from "./meter";
+import { type Offers, type Span, periodAt } from "./meter";
 
 const POLAR_API = "https://api.polar.sh";
 const POLAR_VERSION = "2026-10";
 const TIMEOUT_MS = 10_000;
 const SIGNATURE_TOLERANCE_S = 5 * 60;
 
-export type Product = "plus" | "hours";
-
-/** The product to sell, if it can be: without the webhook secret a payment would never arrive. */
-function productOf(env: Env, what: Product): string | null {
-  if (!env.POLAR_TOKEN || !env.POLAR_WEBHOOK_SECRET) return null;
-  return (what === "plus" ? env.POLAR_PLUS_PRODUCT : env.POLAR_PACK_PRODUCT) || null;
-}
-
-export function sells(env: Env, what: Product): boolean {
-  return productOf(env, what) !== null;
+/** Whether Plus is for sale: without the webhook secret a payment would never arrive. */
+export function sells(env: Env): boolean {
+  return Boolean(env.POLAR_TOKEN && env.POLAR_WEBHOOK_SECRET && env.POLAR_PLUS_PRODUCT);
 }
 
 /** What the account can do at Polar now. Nobody pays for anything during the beta. */
 export function offersTo(env: Env, account: AccountPlan | null, now: number): Offers {
-  if (!account) return { plus: false, hours: false, manage: false };
+  if (!account) return { plus: false, manage: false };
   const { plan } = periodAt(account, now);
   return {
-    plus: plan === "free" && !account.paymentDue && sells(env, "plus"),
-    hours: plan === "plus" && !account.beta && sells(env, "hours"),
-    manage: account.customer !== null && account.plan !== "founder" && sells(env, "plus"),
+    plus: plan === "free" && !account.paymentDue && sells(env),
+    manage: account.customer !== null && account.plan !== "founder" && sells(env),
   };
 }
 
@@ -44,16 +36,16 @@ async function polar<T>(env: Env, path: string, body: unknown): Promise<T> {
   return (await response.json()) as T;
 }
 
-/** A checkout whose customer is the account itself, so every webhook names it. Paid, it comes back to `returnUrl` with
- * what was bought and the checkout's id, which Polar writes over the braces. */
-export async function checkoutUrl(env: Env, what: Product, account: AccountId, email: string, returnUrl: string): Promise<string> {
+/** Plus's checkout, whose customer is the account itself, so every webhook names it. Paid, it comes back to `returnUrl`,
+ * which then says so. */
+export async function checkoutUrl(env: Env, account: AccountId, email: string, returnUrl: string): Promise<string> {
   const paid = new URL(returnUrl);
-  paid.searchParams.set("bought", what);
+  paid.searchParams.set("bought", "plus");
   const made = await polar<{ url: string }>(env, "/v1/checkouts/", {
-    products: [productOf(env, what)],
+    products: [env.POLAR_PLUS_PRODUCT],
     external_customer_id: account,
     ...(email ? { customer_email: email } : {}),
-    success_url: `${paid}&checkout={CHECKOUT_ID}`,
+    success_url: String(paid),
     return_url: returnUrl,
   });
   return made.url;
@@ -158,30 +150,4 @@ export function subscriptionOf(env: Env, body: unknown): Subscription | null {
     period: start !== null && end !== null && end > start ? { start, end } : null,
     endsAt: d.cancel_at_period_end === true ? (time(d.ends_at) ?? end) : null,
   };
-}
-
-/** An order's statuses in the order it goes through them. */
-const ORDER_STATUSES = ["draft", "pending", "void", "paid", "partially_refunded", "refunded"];
-
-export interface PackOrder {
-  id: string;
-  account: AccountId;
-  checkout: string | null;
-  /** How far along ORDER_STATUSES it is, which settles two states of the same moment. */
-  step: number;
-  /** The add-on time it pays for now: a whole pack, less the share refunded, and none until it is paid. */
-  seconds: number;
-  at: number;
-}
-
-/** What a webhook says an order of add-on hours now is; null for any other event. */
-export function packOrderOf(env: Env, body: unknown): PackOrder | null {
-  const event = polarEvent(body);
-  if (!event?.type.startsWith("order.") || !env.POLAR_PACK_PRODUCT || event.data.product_id !== env.POLAR_PACK_PRODUCT) return null;
-  const { data: d, account, at } = event;
-  const step = ORDER_STATUSES.indexOf(String(d.status));
-  if (step < 0) return null;
-  const net = Number(d.net_amount) || 0;
-  const kept = d.status === "paid" ? 1 : d.status === "partially_refunded" && net > 0 ? Math.max(0, 1 - Number(d.refunded_amount) / net) : 0;
-  return { id: d.id as string, account, checkout: typeof d.checkout_id === "string" ? d.checkout_id : null, step, seconds: Math.round(PACK_SECONDS * kept), at };
 }

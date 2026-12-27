@@ -8,7 +8,7 @@ export interface Progress {
   /** The status only says what three dots do, so it is for those who cannot see them. */
   quiet?: true;
   /** Why nothing goes on, so nothing on screen moves either. */
-  halted?: "paused" | "unreachable" | "reconnecting" | "busy" | "offline";
+  halted?: "paused" | "alone" | "unreachable" | "reconnecting" | "busy" | "offline";
 }
 
 export interface Down {
@@ -38,8 +38,20 @@ export function progressOf(bot: BotView, { turn, steps }: Pick<Live, "turn" | "s
   return { status: "Thinking", quiet: true };
 }
 
+/** Whether a bot waits for hours, for its owner, or for its turn. */
+export function isHeld(bot: BotView): boolean {
+  return bot.paused || bot.waiting !== undefined || bot.queued === true;
+}
+
+/** Whether an offline bot was held back and not cut off, from the moment it is held until it is back: once it may go on,
+ * its machine starts like for any other message. */
+export function startsAgain(before: boolean, bot: BotView): boolean {
+  return !bot.online && (before || isHeld(bot));
+}
+
 /** What keeps an offline bot from its work, or null. */
 function heldBy(bot: BotView): Progress | null {
+  if (bot.alone) return { status: "Paused", halted: "alone" };
   if (bot.paused) return { status: "Out of compute hours", halted: "paused" };
   if (bot.waiting !== undefined) return { status: bot.waiting === 1 ? "Waiting for your other bot" : `Waiting for ${bot.waiting} other bots` };
   if (bot.queued) return { status: "Waiting for a free computer" };

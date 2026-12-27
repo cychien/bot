@@ -10,7 +10,7 @@ import { FOUNDER, accountId, sessionAccount, type AccountId, type BotId, type Si
 import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
 import { boundCaller, identify, issueBotToken, machineLocator, revokeBot, runtimeIdentity } from "./tokens";
 import { accountPlan, betaRuns } from "./directory";
-import { PLANS, type PlanView, type PolarPage, type ProgramPermit, periodAt, planView } from "./meter";
+import { PLANS, type PlanLimits, type PlanView, type PolarPage, type ProgramPermit, periodAt, planView } from "./meter";
 import { polarPage } from "./billing";
 import { offersTo } from "./polar";
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -290,12 +290,15 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
       return machine ? { machine } : { error: "Invalid machine." };
     }
     if (isTemplateSprite(this.env, name) || (account !== FOUNDER && !/^bot-[a-z2-7]{12}$/.test(name))) return { error: "Invalid machine." };
-    return machinePool(this.env).placeMachine({ account, bot }, name, provider);
+    return machinePool(this.env).placeMachine({ account, bot }, name, provider, (await this.#planOf(account)).bots);
   }
 
   async machineOptions(account: AccountId): Promise<MachineOption[]> {
-    const { plan } = periodAt(await accountPlan(this.env, account), Date.now());
-    return machinePool(this.env).options(PLANS[plan].running);
+    return machinePool(this.env).options(account, await this.#planOf(account));
+  }
+
+  async #planOf(account: AccountId): Promise<PlanLimits> {
+    return PLANS[periodAt(await accountPlan(this.env, account), Date.now()).plan];
   }
 
   async clientMachineOptions(token: string): Promise<MachineOption[] | ClientRefusal> {
@@ -360,7 +363,7 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   async billingLink(token: string, returnUrl: string, what: PolarPage = "plus"): Promise<{ url: string } | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
-    if (!["plus", "hours", "manage"].includes(what)) return { error: "Nothing like that is for sale." };
+    if (!["plus", "manage"].includes(what)) return { error: "Nothing like that is for sale." };
     if (!/^https?:\/\//.test(String(returnUrl))) return { error: "No page to come back to." };
     return polarPage(this.env, who.account, what, returnUrl);
   }

@@ -658,6 +658,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               onOpenSession={chat!.onOpenSession}
               onOpenTab={chat!.onOpenTab}
               onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) ?? false}
+              onAloneHours={(hours) => linkRef.current?.send({ t: "alone", bot: bot.id, hours }) ?? false}
               onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image }) ?? false}
               onDeleteWorktree={(id) => linkRef.current?.send({ t: "worktree-remove", bot: bot.id, id })}
               onSay={tab ? (words) => {

@@ -77,6 +77,16 @@ export interface Occupancy {
   runningLimit: number;
 }
 
+/** What a machine cost in the minute from `at`, in US dollars. One that sleeps still costs some disk. */
+export interface MinuteCost {
+  at: number;
+  cpu: number;
+  memory: number;
+  disk: number;
+  /** How many bytes its own disk held. */
+  storedBytes: number;
+}
+
 /** One machine provider. Every verb is safe to repeat: a wake of a running machine is a no-op, a suspend or destroy of
  * one already there succeeds. One contract suite proves an implementation. */
 export interface MachineProvider {
@@ -109,6 +119,9 @@ export interface MachineProvider {
   /** Every machine of the cell and the provider's own count: what the pool's count is reconciled against, and the
    * meter's evidence. */
   occupancy(cell: CellId): Promise<Occupancy>;
+  /** What each machine of the cell cost between two whole minutes, deleted ones included. Wakes none. Final once `to`
+   * is three hours past. */
+  costs(cell: CellId, from: number, to: number): Promise<Map<MachineName, MinuteCost[]>>;
 }
 
 /** A provider as the Create form offers it to one account. */
@@ -117,8 +130,10 @@ export interface MachineOption {
   name: string;
   /** How many of the account's bots there run at once. */
   perAccount: number;
-  /** False when no cell of the provider takes new bots: out of stock. */
+  /** False when no cell of the provider takes new bots, out of stock, or when the account has all its plan allows. */
   available: boolean;
+  /** How many bots that is, once it has them. */
+  botLimit?: number;
 }
 
 /** Fly Sprites, the first machine provider. */
@@ -133,6 +148,8 @@ export class MachineNameTaken extends Error {
 
 /** A create refused because no cell of the provider takes new bots. */
 export const OUT_OF_STOCK = "out_of_stock";
+
+export const noMoreBots = (limit: number) => `Your plan has room for ${limit} bots. Delete one to make another.`;
 
 /** Where a new bot's machine went, or why it went nowhere. */
 export type Placed = { machine: MachineRef } | { error: string; code?: typeof OUT_OF_STOCK };
@@ -158,9 +175,10 @@ export type WakeAnswer =
   | Paused
   | { kind: "failed"; message: string };
 
-/** The account has no compute time left to promise, so the bot stays asleep. `resetsAt`: when its plan gives it time
- * again; absent from an older pool. */
-export type Paused = { kind: "paused"; reason: "plan_limit"; message: string; resetsAt?: number };
+/** The bot stays asleep: its account has no compute time left to promise, or (`alone`) it used all it may in one go
+ * with nobody there, and someone has to say that it goes on. `resetsAt`: when the plan gives time again; absent from an
+ * older pool. */
+export type Paused = { kind: "paused"; reason: "plan_limit"; message: string; resetsAt?: number } | { kind: "paused"; reason: "alone"; message: string; resetsAt?: undefined };
 
 /** The Desk's facts about one awake bot, sent on every change and only then. The Desk is the one reporter per bot;
  * the pool turns these into busy, watched, or idle with its own runtime settings, so the watch window and the idle
@@ -187,6 +205,8 @@ export interface LivenessReport {
   /** The machine may be frozen the moment it has nothing to do. A box from before this keeps a connection open for a few
    * seconds that a freeze would break. */
   freezable?: boolean;
+  /** The most compute time it may use in one go with nobody there, in ms, or null for any; absent for the default. */
+  aloneMs?: number | null;
 }
 
 /** What the pool answers a report with: whether it now holds the machine's keep-awake lease. The Desk writes a turn
@@ -256,4 +276,6 @@ export interface MachineSink {
   hoursBack(account: AccountId): Promise<void>;
   /** Nobody can open the pages a bot showed to anyone any more, until it shares them again. */
   pagesClosed(account: AccountId, bot: BotId, why: PagesClosed): Promise<void>;
+  /** The bot's work takes `pace` compute hours for each hour right now, far more than everyday work. */
+  usesFast(account: AccountId, bot: BotId, pace: number): Promise<void>;
 }

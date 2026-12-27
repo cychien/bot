@@ -1,7 +1,7 @@
 // What an unfinished turn's row says in each state of its bot, each line written out by hand.
 import { describe, expect, it } from "vitest";
 import type { BotView, TurnView } from "../src/clientwire";
-import { progressOf } from "../web/src/progress";
+import { progressOf, startsAgain } from "../web/src/progress";
 
 const bot = { id: "brew", name: "Brew", state: "ready", online: false, paused: false } as BotView;
 const step = { kind: "tool", id: "s1", name: "Read" } as unknown as TurnView["steps"][number];
@@ -41,6 +41,15 @@ describe("an unfinished turn's row", () => {
     expect(says({}, "sent", { lost: true })).toEqual(THINKING);
   });
 
+  it("takes a bot that may go on after a pause or a wait in line for one that starts, until it is back", () => {
+    for (const held of [{ paused: true }, { paused: true, alone: true }, { waiting: 2 }, { queued: true }] as Partial<BotView>[]) {
+      expect(startsAgain(false, { ...bot, ...held })).toBe(true);
+    }
+    expect(startsAgain(true, bot)).toBe(true);
+    expect(startsAgain(true, { ...bot, online: true })).toBe(false);
+    expect(startsAgain(false, bot)).toBe(false);
+  });
+
   it("tells a device without a network that the work goes on without it, if any does", () => {
     expect(says({ online: true }, "started", { offline: true, writing: true })).toEqual({ status: "You’re offline. Brew keeps working", halted: "offline" });
     expect(says({ unreachable: true }, "queued", { offline: true })).toEqual({ status: "You’re offline", halted: "offline" });
@@ -57,6 +66,7 @@ describe("an unfinished turn's row", () => {
     expect(says({ paused: true })).toEqual(paused);
     expect(says({ paused: true, unreachable: true }, "started", { steps: true, writing: true })).toEqual(paused);
     expect(says({ paused: true, online: true }, "started", { steps: true })).toEqual({ status: "Looking through files" });
+    expect(says({ paused: true, alone: true }, "started", { steps: true })).toEqual({ status: "Paused", halted: "alone" });
     expect(says({ queued: true })).toEqual({ status: "Waiting for a free computer" });
     expect(says({ waiting: 3 }, "started", { steps: true })).toEqual({ status: "Waiting for 3 other bots" });
     expect(says({ online: true }, "queued", { running: 4 })).toEqual({ status: "Waiting for 4 running sessions" });

@@ -22,6 +22,8 @@ export interface DeskFacts {
   /** The bot's next scheduled work; none before automations. */
   workDueAt: number | null;
   freezable: boolean;
+  /** The most compute time it may use in one go with nobody there, or null for any; absent for the pool's default. */
+  aloneMs?: number | null;
 }
 
 export function busyReasons(facts: DeskFacts): string[] {
@@ -38,12 +40,13 @@ export function livenessReport(facts: DeskFacts, generation: Generation, last: L
     last.interactedAt === facts.interactedAt &&
     (last.answeredAt ?? null) === facts.answeredAt &&
     last.workDueAt === facts.workDueAt &&
+    last.aloneMs === facts.aloneMs &&
     last.busy.length === busy.length &&
     last.busy.every((b, i) => b === busy[i])
   ) {
     return null;
   }
-  return { generation, seq: (last?.seq ?? 0) + 1, busy, interactedAt: facts.interactedAt, answeredAt: facts.answeredAt, workDueAt: facts.workDueAt, ...(facts.freezable ? { freezable: true } : {}) };
+  return { generation, seq: (last?.seq ?? 0) + 1, busy, interactedAt: facts.interactedAt, answeredAt: facts.answeredAt, workDueAt: facts.workDueAt, ...(facts.freezable ? { freezable: true } : {}), ...(facts.aloneMs !== undefined && { aloneMs: facts.aloneMs }) };
 }
 
 /** The pool's question before it suspends the bot: still idle as last reported, for the generation it means? Fenced

@@ -5,12 +5,11 @@ import { CSS } from "@dnd-kit/utilities";
 import { type KeyboardEvent, useState } from "react";
 import type { BotView } from "../../src/clientwire";
 import { botStatus } from "./botStatus";
-import { LOST_AFTER_MS } from "./progress";
 import { stoneLife } from "./stoneLife";
 import { type MessageTarget, newestUnread, type State } from "./store";
 import { BotFace } from "./ui/avatar";
 import { cx } from "./ui/cx";
-import { useLasting } from "./ui/motion";
+import { useLinkLost } from "./useLinkLost";
 
 interface Props {
   state: State;
@@ -79,7 +78,7 @@ function BotRow({ bot, state, selected, disabled, fixed, onOpen, onMove }: {
   onMove: (by: 1 | -1) => void;
 }) {
   const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({ id: bot.id });
-  const status = botStatus(state, bot, useLasting(!bot.online, LOST_AFTER_MS));
+  const status = botStatus(state, bot, useLinkLost(bot));
   const unread = newestUnread(state, bot.id);
   const separate = unread && status?.kind === "needs";
 
