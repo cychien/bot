@@ -1409,7 +1409,6 @@ class RemoteSteps(unittest.TestCase):
             ["useradd", "--system", "--user-group", "--home-dir", "/srv/preview", "--no-create-home", "--shell",
              "/usr/sbin/nologin", "preview"]])
         self.assertIn(["install", "-d", "-m", "750", "-o", "preview", "-g", "preview", "/srv/preview"], calls)
-        self.assertIn(["install", "-d", "-m", "755", "-o", "root", "-g", "root", "/run/preview-runtime"], calls)
         self.assertEqual((self.sprite.home / ".agents" / "preview").stat().st_mode & 0o777, 0o700)
         tools = "/opt/preview/tools"
         env = ["env", "PATH=/usr/local/share/mise/installs/node/26/bin:/usr/bin:/bin", f"PLAYWRIGHT_BROWSERS_PATH={tools}/browsers",

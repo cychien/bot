@@ -19,7 +19,8 @@ else
   spec="$OWNER_HOME/.agents/preview/launch/$service.json"
 fi
 [ "$(id -u)" = 0 ] || exit 77
-[ -d "$RUNTIME_MOUNT" ] && [ -x "$NODE_BIN/node" ] || exit 70
+# Made at every start, because a cold start empties /run.
+[ -x "$NODE_BIN/node" ] && install -d -m 755 "$RUNTIME_MOUNT" || exit 70
 exec 3<"$spec"
 
 exec unshare --mount --pid --fork --mount-proc --propagation private sh -c '
