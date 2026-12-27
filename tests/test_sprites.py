@@ -36,7 +36,7 @@ CONTROL = [*SSH, "acme@sprites.dev"]
 GUEST = [*SSH, "project-blog--default--acme@sprites.dev"]
 SCP = ["scp", "-q", "-o", "BatchMode=yes"]
 IDLE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":300000}}'
-TEMPLATE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":30000,"max_cpus":8,"max_ram_gb":8,"max_disk_gb":100}}'
+TEMPLATE_JSON = '{"config":{"auto_idle":"suspend","idle_timeout_ms":30000,"max_cpus":8,"max_ram_gb":16,"max_disk_gb":100}}'
 NOT_FOUND = '{"error":{"code":"not_found","details":{"id":"x"},"message":"Resource not found.","request_id":null},"type":"error"}\n'
 
 
@@ -857,11 +857,11 @@ class Template(Harness):
         for name, options in (("bot-template", []), ("bot-template-dev", ["--dev"])):
             with self.subTest(name=name):
                 expected = {**json.loads(TEMPLATE_JSON)["config"], "ephemeral_disk": False}
-                plane = TemplatePlane(existing={name}, config={**expected, "max_ram_gb": 4})
+                plane = TemplatePlane(existing={name}, config={**expected, "max_ram_gb": 8})
                 code, _, err = self.build(plane, options=options)
                 self.assertEqual((code, err), (0, ""))
                 self.assertEqual(plane.sprites[name]["config"], expected)
-                update = '{"config":{"max_ram_gb":8}}'
+                update = '{"config":{"max_ram_gb":16}}'
                 self.assertIn((control(f"sprite update {name} --input-json '{update}'"), None), plane.calls)
                 plane.calls.clear()
                 code, _, err = self.build(plane, options=options)
@@ -869,7 +869,7 @@ class Template(Harness):
                 self.assertFalse(any("sprite update" in argv[-1] for argv, _ in plane.calls))
 
     def test_a_template_with_unapplied_settings_is_never_checkpointed(self):
-        plane = TemplatePlane(existing={"bot-template"}, config={**json.loads(TEMPLATE_JSON)["config"], "max_ram_gb": 4})
+        plane = TemplatePlane(existing={"bot-template"}, config={**json.loads(TEMPLATE_JSON)["config"], "max_ram_gb": 8})
         control_plane = plane.control
         plane.control = lambda words: (0, '{"type":"ok"}\n') if words[1] == "update" else control_plane(words)
         code, _, err = self.build(plane)
