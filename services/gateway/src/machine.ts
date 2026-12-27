@@ -128,8 +128,10 @@ export interface MachineOption {
   name: string;
   /** How many of the account's bots there run at once. */
   perAccount: number;
-  /** False when no cell of the provider takes new bots: out of stock. */
+  /** False when no cell of the provider takes new bots, out of stock, or when the account has all its plan allows. */
   available: boolean;
+  /** How many bots that is, once it has them. */
+  botLimit?: number;
 }
 
 /** Fly Sprites, the first machine provider. */
@@ -144,6 +146,8 @@ export class MachineNameTaken extends Error {
 
 /** A create refused because no cell of the provider takes new bots. */
 export const OUT_OF_STOCK = "out_of_stock";
+
+export const noMoreBots = (limit: number) => `Your plan has room for ${limit} bots. Delete one to make another.`;
 
 /** Where a new bot's machine went, or why it went nowhere. */
 export type Placed = { machine: MachineRef } | { error: string; code?: typeof OUT_OF_STOCK };

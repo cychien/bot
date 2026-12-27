@@ -1,5 +1,5 @@
-// Billing through Polar (A20): webhooks settle an account's plan and add-on hours, its Ledger counts work against them,
-// and its Billing page reads its use and opens Polar's checkout or portal.
+// Billing through Polar (A20): webhooks settle an account's plan, its Ledger counts work against it, and its Billing
+// page reads its use and opens Polar's checkout or portal.
 import { applyD1Migrations, createExecutionContext, env, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,7 +15,7 @@ import type { PlanView } from "../src/meter";
 
 const DANA = accountId("aaaaaaaaaaaaaaaa");
 const KEY = "a-test-signing-key-of-32-bytes!!";
-const POLAR = { POLAR_TOKEN: "polar_oat_test", POLAR_PLUS_PRODUCT: "prod_plus", POLAR_PACK_PRODUCT: "prod_pack", POLAR_WEBHOOK_SECRET: `whsec_${btoa(KEY)}`, POLAR_API: "https://polar.test" };
+const POLAR = { POLAR_TOKEN: "polar_oat_test", POLAR_PLUS_PRODUCT: "prod_plus", POLAR_WEBHOOK_SECRET: `whsec_${btoa(KEY)}`, POLAR_API: "https://polar.test" };
 const M = 60_000;
 const H = 60 * M;
 const DAY = 24 * H;
@@ -59,14 +59,6 @@ function subscription(status: string, at: number, over: Record<string, unknown> 
   return post(JSON.stringify({ type: "subscription.updated", timestamp: iso(at), data }), `msg_${status}_${at}`);
 }
 
-function order(status: string, at: number, over: Record<string, unknown> = {}): Promise<number> {
-  const data = {
-    id: "ord_1", status, product_id: "prod_pack", checkout_id: "chk_1", created_at: iso(BOUGHT), modified_at: iso(at), customer: customer(DANA),
-    net_amount: 1000, refunded_amount: 0, ...over,
-  };
-  return post(JSON.stringify({ type: "order.updated", timestamp: iso(at), data }), `msg_${status}_${at}`);
-}
-
 const row = () => env.DIRECTORY.prepare("SELECT plan, period_start, period_end, plan_ends_at, payment_due, polar_customer FROM accounts WHERE id = ?").bind(DANA).first();
 let seq = 0;
 const work = (bot: string, fromMs: number, toMs: number | null, as = ++seq) => book().recordWork({ bot, generation: 1, seq: as, fromMs, toMs });
@@ -92,7 +84,7 @@ beforeEach(async () => {
   polarDown = deskDown = false;
   hoursBack = [];
   await runInDurableObject(book(), async (instance, state) => {
-    for (const table of ["awake", "work", "permits", "periods", "spans", "orders", "settings"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+    for (const table of ["awake", "work", "permits", "periods", "spans", "costs", "settings"]) state.storage.sql.exec(`DELETE FROM ${table}`);
     await state.storage.deleteAlarm();
     Object.assign((instance as unknown as { env: object }).env, POLAR, {
       NOTICES: {
@@ -127,7 +119,7 @@ describe("a subscription's webhooks", () => {
   it("give Plus with the period paid for, drop an event that comes late, and go back to Free once it ended", async () => {
     expect(await subscription("active", BOUGHT)).toBe(202);
     expect(await row()).toEqual(onPlus);
-    expect(await plan()).toMatchObject({ plan: "plus", includedSeconds: 120 * 3600, usedSeconds: 0, running: 10, periodEnd: RENEWS });
+    expect(await plan()).toMatchObject({ plan: "plus", includedSeconds: 80 * 3600, usedSeconds: 0, running: 10, bots: 15, periodEnd: RENEWS });
     expect(await subscription("canceled", BOUGHT + 5 * DAY)).toBe(202);
     expect(await subscription("active", BOUGHT + 4 * DAY)).toBe(202);
     expect(await row()).toEqual(onFree);
@@ -156,7 +148,7 @@ describe("a subscription's webhooks", () => {
     at(RENEWS + 2 * H);
     await work("garden", RENEWS, RENEWS + H);
     await subscription("past_due", RENEWS + 2 * H, next);
-    expect(await plan()).toMatchObject({ plan: "free", paymentDue: true, usedSeconds: 0, offers: { plus: false, hours: false, manage: true } });
+    expect(await plan()).toMatchObject({ plan: "free", paymentDue: true, usedSeconds: 0, offers: { plus: false, manage: true } });
     at(RENEWS + 4 * H);
     await work("garden", RENEWS + 2 * H, RENEWS + 3 * H);
     await subscription("active", RENEWS + 4 * H, next);
@@ -173,11 +165,10 @@ describe("a subscription's webhooks", () => {
   });
 
   it("ask Polar to send an event again when it could not be settled, and settle it then", async () => {
-    vi.spyOn(Ledger.prototype, "settleOrder").mockRejectedValueOnce(new Error("Ledger unavailable"));
-    await subscription("active", BOUGHT);
-    expect(await order("paid", BOUGHT)).toBe(500);
-    expect(await order("paid", BOUGHT)).toBe(202);
-    expect((await plan()).addOnSeconds).toBe(60 * 3600);
+    vi.spyOn(Ledger.prototype, "planChanged").mockRejectedValueOnce(new Error("Ledger unavailable"));
+    expect(await subscription("active", BOUGHT)).toBe(500);
+    expect(await subscription("active", BOUGHT)).toBe(202);
+    expect(await plan()).toMatchObject({ plan: "plus" });
   });
 });
 
@@ -308,55 +299,6 @@ describe("compute hours", () => {
   });
 });
 
-describe("add-on hours", () => {
-  it("arrive once a payment succeeded, once however often Polar says so, and outlast the period they were bought in", async () => {
-    await subscription("active", BOUGHT);
-    at(BOUGHT + 10 * DAY);
-    await work("garden", BOUGHT, BOUGHT + 120 * H);
-    expect(await book().permit(DANA, "garden", Date.now())).toMatchObject({ ok: false, message: "This month’s 120 compute hours on Plus are used up. Add 60 hours to go on now.", resetsAt: RENEWS });
-    await order("pending", BOUGHT + 10 * DAY);
-    expect(await plan()).toMatchObject({ addOnSeconds: 0, credited: [] });
-    for (const status of ["paid", "paid", "pending"]) await order(status, BOUGHT + 10 * DAY + 1000);
-    expect(await plan()).toMatchObject({ usedSeconds: 120 * 3600, addOnSeconds: 60 * 3600, credited: ["chk_1"] });
-    expect(await book().permit(DANA, "garden", Date.now())).toMatchObject({ ok: true });
-
-    at(BOUGHT + 12 * DAY);
-    await work("garden", BOUGHT + 10 * DAY, BOUGHT + 10 * DAY + 20 * H);
-    await book().releasePermit("garden", BOUGHT + 10 * DAY + 15 * M);
-    expect(await plan()).toMatchObject({ usedSeconds: 140 * 3600, addOnSeconds: 40 * 3600 });
-    at(RENEWS + H);
-    await subscription("active", RENEWS, { current_period_start: iso(RENEWS), current_period_end: iso(RENEWS + 31 * DAY) });
-    expect(await plan()).toMatchObject({ usedSeconds: 0, includedSeconds: 120 * 3600, addOnSeconds: 40 * 3600, periodEnd: RENEWS + 31 * DAY });
-    await work("notes", RENEWS - 2 * H, RENEWS - H);
-    expect((await plan()).addOnSeconds).toBe(39 * 3600);
-  });
-
-  it("follow refunds in any order, take back only what is unused, and leave no debt for the next order", async () => {
-    await subscription("active", BOUGHT);
-    await order("refunded", BOUGHT + 2000, { refunded_amount: 1000 });
-    await order("paid", BOUGHT + 1000);
-    expect((await plan()).addOnSeconds).toBe(0);
-    await order("paid", BOUGHT, { id: "ord_2", checkout_id: "chk_2" });
-    await order("partially_refunded", BOUGHT + 1000, { id: "ord_2", checkout_id: "chk_2", refunded_amount: 500 });
-    expect((await plan()).addOnSeconds).toBe(30 * 3600);
-    at(BOUGHT + 10 * DAY);
-    await work("garden", BOUGHT, BOUGHT + 140 * H);
-    expect((await plan()).addOnSeconds).toBe(10 * 3600);
-    await order("refunded", BOUGHT + 10 * DAY, { id: "ord_2", checkout_id: "chk_2", refunded_amount: 1000 });
-    expect((await plan()).addOnSeconds).toBe(0);
-    await order("paid", BOUGHT + 10 * DAY, { id: "ord_3", checkout_id: "chk_3" });
-    expect((await plan()).addOnSeconds).toBe(60 * 3600);
-  });
-
-  it("stay the account's own when Plus ends", async () => {
-    await subscription("active", BOUGHT);
-    await order("paid", BOUGHT);
-    await subscription("canceled", BOUGHT + DAY);
-    at(BOUGHT + DAY);
-    expect(await plan()).toMatchObject({ plan: "free", addOnSeconds: 60 * 3600, offers: { plus: true, hours: false } });
-  });
-});
-
 describe("going on after a pause", () => {
   const refuse = async () => {
     await work("garden", BOUGHT - 15 * H, BOUGHT);
@@ -375,8 +317,6 @@ describe("going on after a pause", () => {
     deskDown = false;
     await runDurableObjectAlarm(book());
     expect(hoursBack).toEqual([DANA]);
-    expect(await alarmAt()).toBeNull();
-    await order("paid", BOUGHT);
     expect(await alarmAt()).toBeNull();
   });
 
@@ -413,14 +353,14 @@ describe("the beta", () => {
     expect(env.TEST_MIGRATIONS.flatMap((m) => m.queries).join()).toContain("VALUES ('beta', 'on')");
     await beta(true);
     expect(await plan()).toEqual({
-      plan: "plus", name: "Plus", periodEnd: RESET, endsAt: null, paymentDue: false, beta: true, usedSeconds: 0, includedSeconds: 120 * 3600, addOnSeconds: 0,
-      running: 10, byBot: [], credited: [], offers: { plus: false, hours: false, manage: false },
+      plan: "plus", name: "Plus", periodEnd: RESET, endsAt: null, paymentDue: false, beta: true, usedSeconds: 0, includedSeconds: 80 * 3600,
+      running: 10, bots: 15, byBot: [], offers: { plus: false, manage: false },
     });
     expect(await share()).toBe(10);
-    for (const what of ["plus", "hours", "manage"] as const) expect(await rpc().billingLink(await session(), "https://app.example.com/", what)).toHaveProperty("error");
+    for (const what of ["plus", "manage"] as const) expect(await rpc().billingLink(await session(), "https://app.example.com/", what)).toHaveProperty("error");
     expect(sent).toEqual([]);
-    await work("garden", BOUGHT - 120 * H, BOUGHT);
-    expect(await book().permit(DANA, "garden", Date.now())).toMatchObject({ ok: false, message: "This month’s 120 compute hours on Plus are used up." });
+    await work("garden", BOUGHT - 80 * H, BOUGHT);
+    expect(await book().permit(DANA, "garden", Date.now())).toMatchObject({ ok: false, message: "This month’s 80 compute hours on Plus are used up." });
   });
 
   it("puts them back on Free the moment it ends, with a whole month of Free however much they used", async () => {
@@ -429,7 +369,7 @@ describe("the beta", () => {
     await work("garden", BOUGHT, BOUGHT + 40 * H);
     expect(await plan()).toMatchObject({ plan: "plus", usedSeconds: 40 * 3600 });
     await beta(false);
-    expect(await plan()).toMatchObject({ plan: "free", name: "Free", beta: false, usedSeconds: 0, includedSeconds: 15 * 3600, running: 3, offers: { plus: true, hours: false, manage: false } });
+    expect(await plan()).toMatchObject({ plan: "free", name: "Free", beta: false, usedSeconds: 0, includedSeconds: 15 * 3600, running: 3, offers: { plus: true, manage: false } });
     expect(await share()).toBe(3);
     expect(await book().permit(DANA, "garden", Date.now())).toMatchObject({ ok: true, running: 3 });
     at(BOUGHT + 56 * H);
@@ -441,7 +381,7 @@ describe("the beta", () => {
     await subscription("active", BOUGHT);
     for (const on of [true, false]) {
       await beta(on);
-      expect(await plan()).toMatchObject({ plan: "plus", beta: false, periodEnd: RENEWS, offers: { plus: false, hours: true, manage: true } });
+      expect(await plan()).toMatchObject({ plan: "plus", beta: false, periodEnd: RENEWS, offers: { plus: false, manage: true } });
       expect(await accountPlan(env as unknown as Env, FOUNDER)).toMatchObject({ plan: "founder", beta: false });
     }
   });
@@ -468,26 +408,23 @@ describe("the Billing page", () => {
   it("shows Free's use and opens the checkout for Plus, with the account as the customer", async () => {
     const token = await session();
     expect(await plan()).toEqual({
-      plan: "free", name: "Free", periodEnd: RESET, endsAt: null, paymentDue: false, beta: false, usedSeconds: 0, includedSeconds: 15 * 3600, addOnSeconds: 0,
-      running: 3, byBot: [], credited: [], offers: { plus: true, hours: false, manage: false },
+      plan: "free", name: "Free", periodEnd: RESET, endsAt: null, paymentDue: false, beta: false, usedSeconds: 0, includedSeconds: 15 * 3600,
+      running: 3, bots: null, byBot: [], offers: { plus: true, manage: false },
     });
     expect(await rpc().billingLink(token, PAGE)).toEqual({ url: "https://polar.test/checkout/ch_1" });
     expect(sent).toEqual([{
       url: "https://polar.test/v1/checkouts/", auth: "Bearer polar_oat_test",
-      body: { products: ["prod_plus"], external_customer_id: DANA, customer_email: "dana@example.com", success_url: `${PAGE}?bought=plus&checkout={CHECKOUT_ID}`, return_url: PAGE },
+      body: { products: ["prod_plus"], external_customer_id: DANA, customer_email: "dana@example.com", success_url: `${PAGE}?bought=plus`, return_url: PAGE },
     }]);
-    expect(await rpc().billingLink(token, PAGE, "hours")).toEqual({ error: "This account cannot add hours right now." });
     expect(await rpc().billingLink(token, PAGE, "manage")).toEqual({ error: "This account has nothing to manage yet." });
     expect(await rpc().billingLink(token, "javascript:alert(1)")).toEqual({ error: "No page to come back to." });
     expect(sent).toHaveLength(1);
   });
 
-  it("on Plus sells add-on hours, and opens the portal rather than a second subscription", async () => {
+  it("on Plus opens the portal rather than a second subscription", async () => {
     await subscription("active", BOUGHT);
     const token = await session();
-    expect((await plan()).offers).toEqual({ plus: false, hours: true, manage: true });
-    expect(await rpc().billingLink(token, PAGE, "hours")).toEqual({ url: "https://polar.test/checkout/ch_1" });
-    expect(sent.at(-1)!.body).toMatchObject({ products: ["prod_pack"], external_customer_id: DANA, success_url: `${PAGE}?bought=hours&checkout={CHECKOUT_ID}` });
+    expect((await plan()).offers).toEqual({ plus: false, manage: true });
     for (const what of ["plus", "manage"] as const) expect(await rpc().billingLink(token, PAGE, what)).toEqual({ url: "https://polar.test/portal/cs_1" });
     expect(sent.at(-1)!.body).toEqual({ external_customer_id: DANA, return_url: PAGE });
   });
@@ -497,7 +434,7 @@ describe("the Billing page", () => {
     polarDown = true;
     expect(await rpc().billingLink(token, PAGE)).toEqual({ error: "Polar did not answer. Try again in a minute." });
     Object.assign(env, { POLAR_TOKEN: undefined });
-    expect((await plan()).offers).toEqual({ plus: false, hours: false, manage: false });
+    expect((await plan()).offers).toEqual({ plus: false, manage: false });
     expect(await rpc().billingLink(token, PAGE)).toEqual({ error: "Billing is not set up yet." });
   });
 

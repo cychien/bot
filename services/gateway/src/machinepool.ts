@@ -7,8 +7,8 @@ import type { Env } from "./env";
 import type { Report } from "../../box/src/runtime/release";
 import { FOUNDER, legacyIdentity, type AccountId, type BotId, type Identity } from "./identity";
 import { ledger } from "./ledger";
-import { DAY_MS, HOUR_MS, type MachineHour, RENEW_BEFORE_MS, type Refusal, type Span, type WorkInterval, totalUsd } from "./meter";
-import { type CellFull, type CellId, type Generation, type Hold, type IdleAnswer, type LivenessReport, MachineNameTaken, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, OUT_OF_STOCK, type PagesClosed, type Placed, type ProviderId, type WakeAnswer, type WakeReason } from "./machine";
+import { DAY_MS, HOUR_MS, MINUTE_MS, type MachineCosts, type PlanLimits, RENEW_BEFORE_MS, type Refusal, type Span, type WorkInterval, hourOf, totalUsd } from "./meter";
+import { type CellFull, type CellId, type Generation, type Hold, type IdleAnswer, type LivenessReport, MachineNameTaken, type MachineName, type MachineOption, type MachineProvider, type MachineRef, type MachineSink, type MachineSpec, type MadeMachine, type MinuteCost, OUT_OF_STOCK, type PagesClosed, type Placed, type ProviderId, type WakeAnswer, type WakeReason, noMoreBots } from "./machine";
 import { provider, providerName } from "./machines";
 import { SPRITES, spriteUrl } from "./machines/sprites";
 import { parseUrlAuth, setUrlAuth, type UrlAuthRequest } from "./sprites";
@@ -108,6 +108,11 @@ const COST_SETTLES_MS = 3 * HOUR_MS;
 const COST_RETRY_MS = 10 * 60_000;
 /** How far back a cell's first hour lies, at most. */
 const COST_BACK_MS = 7 * DAY_MS;
+/** While machines run, their cost is read this often too, up to this long ago, when it changes only a little yet. */
+const LOOK_EVERY_MS = 3 * MINUTE_MS;
+const LOOK_BEHIND_MS = 4 * MINUTE_MS;
+/** The last part of what a look read, still changing then, is read again by the next. */
+const LOOK_AGAIN_MS = 10 * MINUTE_MS;
 
 interface Cell {
   provider: ProviderId;
@@ -118,6 +123,9 @@ interface Cell {
   /** The first hour whose cost is not recorded yet, and when to read it. */
   costHour: number;
   costAt: number;
+  /** Up to when the last look read, and the earliest time for the next. */
+  lookedTo: number;
+  lookAt: number;
 }
 
 /** How a provider's machine starts the box: the command, the environment besides the token, and how long. */
@@ -283,7 +291,7 @@ export class MachinePool extends DurableObject<Env> {
     const last = this.sql.exec<{ at: number | null }>("SELECT MAX(hour_ms) AS at FROM cost_hours WHERE provider = ? AND cell = ?", provider, cell).one().at;
     const { registered_at } = this.sql.exec<{ registered_at: number }>("SELECT registered_at FROM cells WHERE provider = ? AND cell = ?", provider, cell).one();
     const costHour = last === null ? Math.floor(Math.max(registered_at, Date.now() - COST_BACK_MS) / HOUR_MS) * HOUR_MS : last + HOUR_MS;
-    const added: Cell = { provider, cell, state, reconciledAt: 0, costHour, costAt: costHour + HOUR_MS + COST_SETTLES_MS };
+    const added: Cell = { provider, cell, state, reconciledAt: 0, costHour, costAt: costHour + HOUR_MS + COST_SETTLES_MS, lookedTo: 0, lookAt: 0 };
     this.cells.set(key(provider, cell), added);
     return added;
   }
@@ -485,16 +493,26 @@ export class MachinePool extends DurableObject<Env> {
     };
   }
 
-  /** The providers a new bot can go to, each out of stock when no cell of it takes bots. A cell whose provider never
-   * answered is read first, since its limit decides. `running`: how many bots the account's plan runs at once. */
-  async options(running: number | null): Promise<MachineOption[]> {
+  /** The providers a new bot of the account can go to, each out of stock when no cell of it takes bots. A cell whose
+   * provider never answered is read first, since its limit decides. */
+  async options(account: AccountId, plan: Pick<PlanLimits, "running" | "bots">): Promise<MachineOption[]> {
     this.founderCell();
     await this.readLimits(null);
     const ids = [...new Set([...Object.keys(this.config.providers), ...[...this.cells.values()].map((c) => c.provider)])].filter((id) =>
       [...this.cells.values()].some((c) => c.provider === id && c.state.settings.state !== "retired"),
     );
     const loads = this.loads(null);
-    return ids.map((id) => ({ provider: id, name: providerName(id), perAccount: Math.min(perAccount(this.config, id), running ?? Infinity), available: loads.some((l) => l.provider === id && takesBots(l)) }));
+    const botLimit = this.fullAt(account, plan.bots);
+    return ids.map((id) => ({
+      provider: id, name: providerName(id), perAccount: Math.min(perAccount(this.config, id), plan.running ?? Infinity),
+      available: botLimit === null && loads.some((l) => l.provider === id && takesBots(l)), ...(botLimit === null ? {} : { botLimit }),
+    }));
+  }
+
+  /** How many bots the account's plan allows, once it has them. */
+  private fullAt(account: AccountId, bots: number | null): number | null {
+    const has = [...this.cells.values()].reduce((sum, { state }) => sum + [...state.residents.values()].filter((r) => r.owner?.account === account).length, 0);
+    return bots !== null && has >= bots ? bots : null;
   }
 
   /** The admin page's edit, refused with `settingsProblems`. Placement and admission read it on their next decision. */
@@ -697,8 +715,9 @@ export class MachinePool extends DurableObject<Env> {
 
   /** Where a new bot's machine goes: a spare claimed in the chosen cell, else a fork named `preferred` (or a fresh name
    * beside it when another machine has it), of the provider the account chose. It takes no running slot. Answered before
-   * its box starts, so the Desk records the machine's name before the box can say hello. Idempotent on `who`. */
-  async placeMachine(who: Identity, preferred: MachineName, providerId: ProviderId = SPRITES): Promise<Placed> {
+   * its box starts, so the Desk records the machine's name before the box can say hello. Idempotent on `who`. `bots`:
+   * how many the account's plan allows. */
+  async placeMachine(who: Identity, preferred: MachineName, providerId: ProviderId = SPRITES, bots: number | null = null): Promise<Placed> {
     this.founderCell();
     await this.readLimits(providerId);
     for (const c of this.cells.values()) {
@@ -707,6 +726,8 @@ export class MachinePool extends DurableObject<Env> {
         return this.forking(r.machine) ? { error: "The machine is still being created." } : { machine: this.refs.get(r.machine)! };
       }
     }
+    const botLimit = this.fullAt(who.account, bots);
+    if (botLimit !== null) return { error: noMoreBots(botLimit) };
     const chosen = place(this.loads(who.account).filter((l) => l.provider === providerId));
     if (chosen === null) return { error: `${providerName(providerId)} is out of stock right now, so this bot cannot be made there.`, code: OUT_OF_STOCK };
     const cell = this.cells.get(key(chosen.provider, chosen.cell))!;
@@ -935,7 +956,10 @@ export class MachinePool extends DurableObject<Env> {
         console.log(JSON.stringify({ event: "pool.alarm_failed", cell: cell.cell, message: (error as Error).message }));
       }
     }));
-    for (const cell of this.cells.values()) if (this.costDue(cell)) this.ctx.waitUntil(this.costPass(cell).then(() => this.schedule()));
+    for (const cell of this.cells.values()) {
+      if (this.costDue(cell)) this.ctx.waitUntil(this.costPass(cell).then(() => this.schedule()));
+      if ((this.looksAt(cell) ?? Infinity) <= Date.now()) this.ctx.waitUntil(this.lookPass(cell).then(() => this.schedule()));
+    }
     if (Date.now() >= this.sparesRetryAt) {
       await this.makeSpares().catch((error: unknown) => {
         this.sparesRetryAt = Date.now() + SPARE_RETRY_MS;
@@ -1040,22 +1064,59 @@ export class MachinePool extends DurableObject<Env> {
   /** The hour counts as recorded only once every account has its part, so one that failed is read again whole. */
   private async recordHour(cell: Cell, hour: number): Promise<void> {
     const machines = await this.provider(cell).costs(cell.cell, hour, hour + HOUR_MS);
-    const byAccount = new Map<AccountId, MachineHour[]>();
-    let owned = 0;
-    let unowned = 0;
-    for (const [machine, minutes] of machines) {
-      const usd = totalUsd(minutes);
-      const owner = cell.state.residents.get(machine)?.owner ?? this.lastOwner(machine);
-      if (!owner) {
-        unowned += usd;
-        continue;
-      }
-      owned += usd;
-      byAccount.set(owner.account, [...(byAccount.get(owner.account) ?? []), { bot: owner.bot, upSince: this.awakeFrom.get(machine) ?? null, minutes }]);
-    }
+    const { byAccount, unowned } = this.byAccount(cell, machines);
     for (const [account, costs] of byAccount) await ledger(this.env, account).recordCosts(hour, costs);
-    this.sql.exec("INSERT OR REPLACE INTO cost_hours (provider, cell, hour_ms, unowned_usd) VALUES (?, ?, ?, ?)", cell.provider, cell.cell, hour, unowned);
-    console.log(JSON.stringify({ event: "pool.costs_recorded", cell: cell.cell, hour: new Date(hour).toISOString(), machines: machines.size, owned_usd: owned, unowned_usd: unowned }));
+    const usd = { owned: totalUsd([...byAccount.values()].flat().flatMap((m) => m.minutes)), unowned: totalUsd(unowned) };
+    this.sql.exec("INSERT OR REPLACE INTO cost_hours (provider, cell, hour_ms, unowned_usd) VALUES (?, ?, ?, ?)", cell.provider, cell.cell, hour, usd.unowned);
+    console.log(JSON.stringify({ event: "pool.costs_recorded", cell: cell.cell, hour: new Date(hour).toISOString(), machines: machines.size, owned_usd: usd.owned, unowned_usd: usd.unowned }));
+  }
+
+  /** What the machines of each account cost, and those with no bot. */
+  private byAccount(cell: Cell, machines: ReadonlyMap<MachineName, MinuteCost[]>): { byAccount: Map<AccountId, MachineCosts[]>; unowned: MinuteCost[] } {
+    const byAccount = new Map<AccountId, MachineCosts[]>();
+    const unowned: MinuteCost[] = [];
+    for (const [machine, minutes] of machines) {
+      const owner = cell.state.residents.get(machine)?.owner ?? this.lastOwner(machine);
+      if (!owner) unowned.push(...minutes);
+      else byAccount.set(owner.account, [...(byAccount.get(owner.account) ?? []), { bot: owner.bot, upSince: this.awakeFrom.get(machine) ?? null, minutes }]);
+    }
+    return { byAccount, unowned };
+  }
+
+  /** When to look at what the cell's machines cost lately: while one runs, and once after the last fell asleep. */
+  private looksAt(cell: Cell): number | null {
+    const ran = [...cell.state.residents.values()].filter((r) => r.owner !== null && r.generation > 0);
+    if (ran.some((r) => r.phase !== "asleep")) return cell.lookAt;
+    const sleptAt = Math.max(0, ...ran.map((r) => r.since));
+    return sleptAt > cell.lookedTo ? Math.max(cell.lookAt, sleptAt + LOOK_BEHIND_MS + MINUTE_MS) : null;
+  }
+
+  /** Tells each account what its machines that ran cost lately, before that is final, and stops those of an account
+   * whose time is used up by that. Never awaited, like `costPass`. */
+  private async lookPass(cell: Cell): Promise<void> {
+    const now = Date.now();
+    cell.lookAt = now + LOOK_EVERY_MS;
+    const to = Math.floor((now - LOOK_BEHIND_MS) / MINUTE_MS) * MINUTE_MS;
+    const from = hourOf(Math.max(cell.lookedTo - LOOK_AGAIN_MS, to - HOUR_MS));
+    const failed = (error: unknown) => console.log(JSON.stringify({ event: "pool.look_failed", cell: cell.cell, message: String(error) }));
+    try {
+      const machines = await this.provider(cell).costs(cell.cell, from, to);
+      cell.lookedTo = to;
+      const ran = new Map([...machines].filter(([, minutes]) => minutes.some((m) => m.memory > 0)));
+      await Promise.all([...this.byAccount(cell, ran).byAccount].map(([account, costs]) => this.watch(account, costs).catch(failed)));
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  private async watch(account: AccountId, costs: readonly MachineCosts[]): Promise<void> {
+    const refusal = await ledger(this.env, account).watch(account, costs, Date.now());
+    if (!refusal) return;
+    await Promise.all([...this.cells.values()].flatMap((cell) =>
+      [...cell.state.residents.values()]
+        .filter((r) => r.owner?.account === account && r.phase === "running" && this.permits.has(r.machine))
+        .map((r) => this.pause(cell, r, refusal)),
+    ));
   }
 
   private lastOwner(machine: MachineName): Identity | null {
@@ -1413,7 +1474,11 @@ export class MachinePool extends DurableObject<Env> {
       }
     }
     if (this.loads(null).some((load) => sparesToMake(load) > 0)) due.push(Math.max(now, this.sparesRetryAt));
-    for (const cell of this.cells.values()) if (this.stillCosts(cell)) due.push(cell.costAt);
+    for (const cell of this.cells.values()) {
+      if (this.stillCosts(cell)) due.push(cell.costAt);
+      const looks = this.looksAt(cell);
+      if (looks !== null) due.push(looks);
+    }
     if (due.length) await this.ctx.storage.setAlarm(Math.max(now + 1_000, Math.min(...due)));
     else await this.ctx.storage.deleteAlarm();
   }

@@ -239,7 +239,10 @@ function mailStatus(i: Invite): string {
   return `<br><span class="failed">${i.mailResult === null ? "Not emailed yet" : `Email not sent: ${e(i.mailResult)}`}</span>`;
 }
 
-const terms = (id: PlanId) => `${PLANS[id].includedSeconds! / 3600} compute hours a month and ${PLANS[id].running} bots running at once`;
+function terms(id: PlanId): string {
+  const { includedSeconds, bots, running } = PLANS[id];
+  return `${includedSeconds! / 3600} compute hours a month and ${bots === null ? `${running} bots` : `up to ${bots} bots, ${running}`} running at once`;
+}
 
 function betaSection({ beta, places: { accounts } }: Signups): string {
   const who = counted(accounts, "account");
@@ -363,7 +366,7 @@ function machinesSection(pool: PoolView): string {
        </div>
        <button>Save machine settings</button>
      </form>
-     <p class="muted">An account may make any number of bots. Its plan says how many run at once, up to the number above; the rest wait behind them. Bots run in a cell's running limit less its reserve. While none of those slots is free, a wake waits in line until a bot there sleeps. The running limit is the provider's own, read at every reconcile; ask the provider to raise it. A retired cell takes no new bots and keeps the ones it has; it is retired for good once its last bot is deleted, and Reopen undoes it.</p>
+     <p class="muted">An account’s plan says how many bots it may have, and how many run at once, up to the number above; the rest wait behind them. Bots run in a cell's running limit less its reserve. While none of those slots is free, a wake waits in line until a bot there sleeps. The running limit is the provider's own, read at every reconcile; ask the provider to raise it. A retired cell takes no new bots and keeps the ones it has; it is retired for good once its last bot is deleted, and Reopen undoes it.</p>
      <form method="post" action="/admin/machines/cells" class="inline" style="margin-top:12px">
        <input name="cell" placeholder="Fly organization slug" required pattern="[a-z0-9-]{1,40}">
        <input name="token" type="password" placeholder="its Sprites token" required autocomplete="off">
@@ -390,7 +393,7 @@ function together(name: string, costs: BotCost[]): BotCost {
 
 function costsTable(what: "Account" | "Bot", costs: BotCost[]): string {
   const rows = costs.map((c) => [e(c.bot), hours(c.clockMs), hours(c.costMs), cents(costUsd(c)), cents(c.cpu), cents(c.memory), cents(c.disk), cents(costUsd(c) - c.paid)]);
-  return `<div class="costs">${table([what, "Clock hours", "Cost hours", "Cost", "CPU", "Memory", "Disk", "Not counted"], rows, "No bot had a machine.")}</div>`;
+  return `<div class="costs">${table([what, "On, by the clock", "Compute hours", "Cost", "CPU", "Memory", "Disk", "Not counted"], rows, "No bot had a machine.")}</div>`;
 }
 
 export function costsPage({ month, earlier, later, recorded, unownedUsd, accounts }: CostReport): Response {
@@ -403,7 +406,7 @@ export function costsPage({ month, earlier, later, recorded, unownedUsd, account
        <p class="price">${cents(costUsd(together("", totals)) + unownedUsd)}</p>
        <p>Of that, ${cents(unownedUsd)} was for machines that belong to no bot.</p>
        <h2>Accounts</h2>${costsTable("Account", totals)}
-       <p class="muted">Accounts are charged by the clock. Cost hours are the same time counted by what it cost, ${usd(HOUR_USD)} to the hour; nobody is charged by them. Not counted is the cost of a machine that sleeps, and of time that Bucky pays for.</p>
+       <p class="muted">Accounts are charged compute hours: what their bots’ machines cost while they are on, ${usd(HOUR_USD)} to the hour, and what programs in the cloud count. Not counted is the cost of a machine that sleeps, and of time that Bucky pays for.</p>
        ${groups.map(({ total, bots }) => `<details><summary>${e(total.bot)}, ${counted(bots.length, "bot")}</summary>${costsTable("Bot", bots)}</details>`).join("")}`
     : `<p class="muted">Nothing is recorded for this month. An hour’s cost is recorded three hours after it ends.</p>`;
   const others = months.map((at) => `<a href="/admin/costs?month=${new Date(at).toISOString().slice(0, 7)}">${monthName(at)}</a>`).join("");

@@ -65,16 +65,15 @@ Client calls need a token. The owner's pages require Access and approvals on tho
 
 **Email.** The gateway sends through [Cloudflare Email Sending](https://developers.cloudflare.com/email-service/) (the `EMAIL` binding), from `EMAIL_FROM` in `wrangler.jsonc`. Set it up once: in the Cloudflare dashboard, open Compute, Email Service, Email Sending, choose Onboard Domain and `hirebucky.com`, and let it add its DNS records. Writing to people outside the Cloudflare account needs the Workers Paid plan. Until both are in place, `/admin` shows Cloudflare's refusal on each invite. The domain takes no mail, so nobody reads a reply. A local run sends nothing: wrangler prints each email and keeps it in a file.
 
-**Billing.** Polar sells Plus and the 60-hour add-on, and is the merchant of record. While these are unset, or the beta runs, nothing is for sale: every account stays on Free, or on the beta's Plus (the founder's is unmetered), and a bot that runs out of compute hours waits for the next month.
+**Billing.** Polar sells Plus, and is the merchant of record. While these are unset, or the beta runs, nothing is for sale: every account stays on Free, or on the beta's Plus (the founder's is unmetered), and a bot that runs out of compute hours waits for the next month.
 
 | Secret | Value |
 |---|---|
 | `POLAR_TOKEN` | An organization access token with the scopes `checkouts:write` and `customer_sessions:write` |
 | `POLAR_PLUS_PRODUCT` | The id of a product that costs $20 every month |
-| `POLAR_PACK_PRODUCT` | The id of a one-time product that costs $10 |
-| `POLAR_WEBHOOK_SECRET` | The secret of a webhook endpoint at `https://gateway.hirebucky.com/hooks/polar`, format Raw, API version 2026-10, with the events `subscription.updated`, `order.created`, `order.updated`, `order.paid` and `order.refunded` |
+| `POLAR_WEBHOOK_SECRET` | The secret of a webhook endpoint at `https://gateway.hirebucky.com/hooks/polar`, format Raw, API version 2026-10, with the event `subscription.updated` |
 
-What each plan includes is in `src/meter.ts`, and the prices there are only what the client says: change both together. A plan follows its subscription's newest state, whatever order the webhooks arrive in; add-on hours arrive once per paid order, and a refund takes back what is left of them. Keep one subscription per customer in Polar's settings.
+What each plan includes is in `src/meter.ts`, and the price there is only what the client says: change both together. A plan follows its subscription's newest state, whatever order the webhooks arrive in. Keep one subscription per customer in Polar's settings.
 
 ## Telemetry
 
@@ -107,8 +106,11 @@ Add the Workspace product, field checks and target to `src/operations.ts`. The G
 
 ## What machines cost
 
-The pool records what every machine cost, one hour at a time and three hours after the hour ended, when Fly no longer changes its usage. Each account's Ledger keeps the part of its bots, and `/admin/costs` shows it by month beside the hours the account was charged. It is only a record: plans count time by the clock.
+Compute hours go by what a bot's machine costs: `HOUR_USD` of it is an hour (`src/meter.ts`). The pool reads the cost of every machine from Fly by the minute, and each account's Ledger keeps the part of its bots, from the time that counts toward the account.
 
+- While machines run, the pool reads the last hour every three minutes, up to four minutes ago. An account whose time is used up by that has its bots stopped at once. Three hours after an hour ended, when Fly no longer changes its usage, its cost is read once more, for good.
+- Until its cost is known, time counts at the pace of the bot's latest ten minutes or more, and for a new bot by the clock. Permits go by the same pace, so near the end of a plan a bot that uses hours fast gets short ones.
+- `/admin/costs` shows by month what is final.
 - A cell starts with the last seven days. An hour that could not be read or stored is tried again after ten minutes (`pool.costs_failed`), and later hours wait for it, so none is missing.
 - Bots deleted before their machines were first recorded count as machines that belong to no bot.
 - The prices are `RATES` in `src/machines/sprites.ts`. Change them there when [Fly's](https://fly.io/pricing) change; hours already recorded keep the price of their time.

@@ -24,7 +24,7 @@ import { assignment, reports, resolveTeam, SYNTHESIZE } from "./delegation";
 import { BotFiles } from "./botFiles";
 import { OwnerUploads, type UploadAction } from "./ownerUploads";
 import { FileBudget, FILE_TIMEOUT } from "./fileBudget";
-import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason } from "../../gateway/src/machine";
+import { type Generation, type Hold, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason, noMoreBots } from "../../gateway/src/machine";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
 import { DEFAULT_SKILLS } from "./defaultSkills";
@@ -2634,6 +2634,7 @@ export class Desk extends DurableObject<Env> {
     if (options === null) return null;
     const chosen = options.find((o) => o.provider === provider);
     if (!chosen) return "That computer is not offered here. Reload the page and pick another.";
+    if (chosen.botLimit !== undefined) return noMoreBots(chosen.botLimit);
     return chosen.available ? null : `${chosen.name} is out of stock right now, so a new bot cannot be made there.`;
   }
 

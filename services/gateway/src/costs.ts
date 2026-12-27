@@ -1,5 +1,4 @@
-// What the machines of each account cost in a month, beside the compute time it was charged: the owner's evidence when
-// setting prices. Nobody is charged by it.
+// What the machines of each account cost in a month, and the compute time that is.
 import { allAccounts } from "./directory";
 import type { Env } from "./env";
 import { ledger } from "./ledger";

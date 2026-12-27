@@ -1,6 +1,6 @@
 import { CursorInWindowIcon } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { type MachineOption, SPRITES } from "../../../gateway/src/machine";
+import { type MachineOption, SPRITES, noMoreBots } from "../../../gateway/src/machine";
 import { BOT_NAME_LIMIT } from "../../src/clientwire";
 import type { HarnessId } from "../../src/wire";
 import { machineOptions } from "./api";
@@ -83,6 +83,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
   }, [open]);
 
   const soldOut = computers.kind === "known" && !computers.options.some((o) => o.available);
+  const botLimit = computers.kind === "known" ? computers.options.find((o) => o.botLimit)?.botLimit : undefined;
   const blocked = computers.kind === "loading" || soldOut || agent.blocked;
   const chosen = computers.kind === "known" ? computers.options.find((o) => o.provider === computer) : undefined;
 
@@ -110,7 +111,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
             Cancel
           </Button>
           <Button variant="primary" type="submit" form={`${id}-form`} loading={busy} disabled={!name.trim() || offline || blocked}>
-            {offline ? "Offline" : soldOut ? "Out of stock" : "Create bot"}
+            {offline ? "Offline" : botLimit ? "No room" : soldOut ? "Out of stock" : "Create bot"}
           </Button>
         </>
       }
@@ -149,6 +150,8 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
           hint={
             computers.kind === "unknown"
               ? "Could not check which computers have room. Create tries the default one."
+              : botLimit
+                ? noMoreBots(botLimit)
               : soldOut
                 ? "No computer has room for a new bot right now. Try again later."
                 : chosen
@@ -170,7 +173,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
                     value: o.provider,
                     label: o.name,
                     mark: o.provider === SPRITES ? flyMark : <Icon icon={CursorInWindowIcon} size={16} className="text-ink-2" />,
-                    hint: o.available ? "In stock" : "Out of stock",
+                    hint: o.available ? "In stock" : o.botLimit ? "No room" : "Out of stock",
                     disabled: !o.available,
                   }))
                 : []

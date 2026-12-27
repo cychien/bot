@@ -230,7 +230,7 @@ beforeEach(async () => {
   });
   for (const account of [FOUNDER, DANA]) {
     await runInDurableObject(ledger(env as unknown as Env, account), async (_, state) => {
-      for (const table of ["awake", "work", "permits", "programs", "periods", "spans", "orders", "costs"]) state.storage.sql.exec(`DELETE FROM ${table}`);
+      for (const table of ["awake", "work", "permits", "programs", "periods", "spans", "costs"]) state.storage.sql.exec(`DELETE FROM ${table}`);
       state.storage.sql.exec("DELETE FROM settings WHERE key IN ('account', 'refused')");
       await state.storage.deleteAlarm();
     });
@@ -1100,7 +1100,7 @@ describe("the machine pool against Sprites", () => {
     const start = monthOf(Date.now()).end + 8 * 24 * 3600_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
     fly.limit = 10;
-    await danaOn("plus", 120 * 3600 - 120);
+    await danaOn("plus", 80 * 3600 - 120);
     const bots = ["a", "b", "c", "d"];
     expect(await pool().wake(dana("a"), ref("a"), "message", null)).toMatchObject({ kind: "waking" });
     await pool().report(dana("a"), ref("a"), report(1, 1, { busy: ["turn"] }));
@@ -1110,7 +1110,7 @@ describe("the machine pool against Sprites", () => {
     await reload();
     await runDurableObjectAlarm(pool());
     const book = ledger(env as unknown as Env, DANA);
-    expect(await book.meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 120 * 3600 - 60, heldSeconds: 0 });
+    expect(await book.meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 80 * 3600 - 60, heldSeconds: 0 });
 
     const answers = await Promise.all(bots.map((bot) => pool().wake(dana(bot), ref(bot), "message", null)));
     const running = bots.filter((_, i) => answers[i]!.kind === "waking");
@@ -1125,10 +1125,10 @@ describe("the machine pool against Sprites", () => {
     await reload();
     await runDurableObjectAlarm(pool());
     expect(fly.running()).toEqual([]);
-    expect(await book.meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 120 * 3600 - 60, runningSeconds: 60 });
+    expect(await book.meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 80 * 3600 - 60, runningSeconds: 60 });
     clock.mockReturnValue(start + 140_000);
     await runDurableObjectAlarm(pool());
-    expect(await book.meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 120 * 3600, runningSeconds: 0, heldSeconds: 0, addOnSeconds: 0 });
+    expect(await book.meterState(DANA, Date.now())).toMatchObject({ usedSeconds: 80 * 3600, runningSeconds: 0, heldSeconds: 0 });
   });
 
   it("starts nothing, and stops a running bot at the end of its permit, while the Ledger cannot say there is time", async () => {
@@ -1663,7 +1663,7 @@ describe("how many of an account's bots run at once", () => {
     await sellAll();
   });
 
-  it.each([["free", 3], ["plus", 10]])("lets %s make any number of bots and runs %i, the next one waiting at no cost until a slot frees", async (plan, running) => {
+  it.each([["free", 3], ["plus", 10]])("lets %s run %i, the next one waiting at no cost until a slot frees", async (plan, running) => {
     await danaOn(plan, 0);
     const bots = names(running + 1);
     for (const bot of bots) expect(await pool().placeMachine(dana(bot), `bot-${bot}`)).toEqual({ machine: ref(bot) });
@@ -1772,15 +1772,33 @@ describe("where a new bot goes", () => {
     expect(fly.status.has("bot-a")).toBe(false);
     expect((await pool().view()).alerts).toEqual(["bot-979 keeps all 1 of its slots in reserve, so no bot can run there."]);
     fly.limit = 2;
-    expect(await pool().options(3)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 3, available: false }]);
+    expect(await pool().options(DANA, { running: 3, bots: null })).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 3, available: false }]);
     await stale();
-    expect(await pool().options(3)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 3, available: true }]);
+    expect(await pool().options(DANA, { running: 3, bots: null })).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 3, available: true }]);
     expect(await pool().placeMachine(dana("a"), "bot-a")).toEqual({ machine: ref("a") });
+  });
+
+  it("makes no more than the account's plan allows, says so before, and has room again once one is deleted", async () => {
+    await danaOn("plus", 0);
+    const session = await ledger(env as unknown as Env, DANA).createClientSession("phone", `cs2.${DANA}.`);
+    const rpc = exports.GatewayRpc;
+    const name = (n: number) => `bot-${String.fromCharCode(97 + n).repeat(12)}`;
+    const make = (n: number) => rpc.placeMachine(DANA, `n${n}` as BotId, name(n), "sprites", session);
+    fly.limit = 40;
+    for (let n = 0; n < 14; n++) expect(await make(n)).toMatchObject({ machine: { name: name(n) } });
+    expect(await rpc.machineOptions(DANA)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 10, available: true }]);
+    expect((await Promise.all([make(14), make(15)])).map((placed) => "machine" in placed)).toEqual([true, false]);
+    expect(await make(15)).toEqual({ error: "Your plan has room for 15 bots. Delete one to make another." });
+    expect(await rpc.machineOptions(DANA)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 10, available: false, botLimit: 15 }]);
+    expect(await make(3)).toMatchObject({ machine: { name: name(3) } });
+    expect(await rpc.machineOptions(FOUNDER)).toMatchObject([{ available: true }]);
+    await pool().destroyOwned(dana("n0"), name(0));
+    expect(await make(15)).toMatchObject({ machine: { name: name(15) } });
   });
 
   it("reads the cell's limit from the provider before it says what is in stock, and keeps it across a restart", async () => {
     fly.limit = 3;
-    expect(await pool().options(null)).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 10, available: true }]);
+    expect(await pool().options(DANA, { running: null, bots: null })).toEqual([{ provider: "sprites", name: "Fly Sprites", perAccount: 10, available: true }]);
     await reload();
     expect((await pool().view()).cells[0]).toMatchObject({ providerLimit: 3, slots: 1, free: 1 });
   });
@@ -1826,10 +1844,12 @@ describe("what machines cost", () => {
   /** The alarm at `now`, and all that it started. */
   async function alarm(now: number): Promise<void> {
     clock.mockReturnValue(now);
-    const passes = vi.spyOn(MachinePool.prototype as unknown as { costPass(cell: unknown): Promise<void> }, "costPass");
+    const passes = (["costPass", "lookPass"] as const).map((pass) => vi.spyOn(MachinePool.prototype as unknown as Record<typeof pass, (cell: unknown) => Promise<void>>, pass));
     await runDurableObjectAlarm(pool());
-    await Promise.all(passes.mock.results.map((r) => r.value));
-    passes.mockRestore();
+    for (const pass of passes) {
+      await Promise.all(pass.mock.results.map((r) => r.value));
+      pass.mockRestore();
+    }
     await runInDurableObject(pool(), (instance) => (instance as unknown as { schedule(): Promise<void> }).schedule());
   }
 
@@ -1942,7 +1962,7 @@ describe("what machines cost", () => {
     expect(fly.log.at(-1)).toBe("doorbell bot-garden");
     clock.mockReturnValue(TEN + 4 * H + M);
     await runDurableObjectAlarm(pool());
-    expect(fly.usageReads).toHaveLength(1);
+    expect(fly.usageReads).toEqual([`${ORG} 10:00`, `${ORG} 12:00`]);
     answer();
     await vi.waitFor(async () => expect(await recorded()).toMatchObject({ end: TEN + H }));
   });
@@ -1962,5 +1982,71 @@ describe("what machines cost", () => {
     expect(fly.usageReads.toSorted()).toEqual([`${ORG} 10:00`, `${ORG} 11:00`, `${ORG} 12:00`, "other-org 10:00", "other-org 11:00"]);
     expect(await costs(DANA, TEN, TEN + 3 * H)).toMatchObject([{ bot: "fern", disk: dollars(0.012) }]);
     expect(await recorded()).toMatchObject({ start: TEN, end: TEN + 3 * H });
+  });
+
+  describe("while they run", () => {
+    /** What Fly bills in a minute of a machine that costs `times` $0.12 an hour. */
+    const running = (times: number) => ({ reserved_memory_byte_sec: (0.001 / 0.021875) * 3600 * 2 ** 30, cpu_time_sec: ((times * 0.002 - 0.001) / 0.0385) * 3600 });
+    const start = async (who: Identity, times: number, until = Infinity) => {
+      fly.uses.set(`bot-${who.bot}`, (at) => (at >= TEN && at < until ? running(times) : asleep));
+      expect(await pool().wake(who, ref(who.bot), "message", null)).toMatchObject({ kind: "waking" });
+      await pool().report(who, ref(who.bot), report(1, 1, { busy: ["turn"] }));
+    };
+    const used = async (account = DANA) => {
+      const state = await ledger(env as unknown as Env, account).meterState(account, Date.now());
+      return (state.usedSeconds + state.runningSeconds) / 60;
+    };
+
+    beforeEach(() => void (fly.limit = 10));
+
+    it("reaches their account every three minutes, and once more after the last fell asleep", async () => {
+      await start(dana("fern"), 3, TEN + 20 * M);
+      await alarm(TEN + 10 * M);
+      expect(fly.usageReads).toEqual([`${ORG} 09:00`]);
+      expect(await used()).toBeCloseTo(6 * 3 + 4, 5);
+      await alarm(TEN + 12 * M);
+      expect(fly.usageReads).toHaveLength(1);
+      await alarm(TEN + 14 * M);
+      expect(await used()).toBeCloseTo(14 * 3, 5);
+
+      clock.mockReturnValue(TEN + 20 * M);
+      await pool().report(dana("fern"), ref("fern"), report(1, 2, { interactedAt: TEN }));
+      await alarm(TEN + 21 * M);
+      expect(fly.running()).toEqual([]);
+      expect(await alarmAt()).toBe(TEN + 26 * M);
+      await alarm(TEN + 26 * M);
+      expect(await used()).toBeCloseTo(20 * 3, 1);
+      const reads = fly.usageReads.length;
+      await alarm(TEN + 40 * M);
+      expect(fly.usageReads).toHaveLength(reads);
+      expect(await alarmAt()).toBe(TEN + 4 * H);
+    });
+
+    it("stops all of an account's bots once it used up its hours, and nobody else's", async () => {
+      await ledger(env as unknown as Env, DANA).recordWork({ bot: "earlier", generation: 1, seq: 2, fromMs: monthOf(TEN).start, toMs: monthOf(TEN).start + 79.5 * H });
+      for (const bot of [dana("fern"), dana("moss"), who("garden")]) await start(bot, 5.5);
+      await alarm(TEN + 5 * M);
+      expect(fly.running().toSorted()).toEqual(["bot-fern", "bot-garden", "bot-moss"]);
+      await alarm(TEN + 8 * M);
+      expect(fly.running()).toEqual(["bot-garden"]);
+      const paused = { kind: "paused", reason: "plan_limit", message: "This month’s 80 compute hours on Plus are used up.", resetsAt: monthOf(TEN).end };
+      expect(told.toSorted((a, b) => a.bot.localeCompare(b.bot))).toEqual(["fern", "moss"].map((bot) => ({ account: DANA, bot, state: paused })));
+      expect(await pool().wake(dana("fern"), ref("fern"), "message", null)).toEqual(paused);
+    });
+
+    it("is looked for again three minutes after Fly or a Ledger failed, and the bots run on", async () => {
+      await start(dana("fern"), 3);
+      fly.refusesUsage = true;
+      await alarm(TEN + 10 * M);
+      expect(logged.at(-1)).toMatchObject({ event: "pool.look_failed", cell: ORG, message: expect.stringContaining("503") });
+      fly.refusesUsage = false;
+      vi.spyOn(Ledger.prototype, "watch").mockRejectedValueOnce(new Error("Ledger unavailable"));
+      await alarm(TEN + 13 * M);
+      expect(logged.at(-1)).toMatchObject({ event: "pool.look_failed", message: "Error: Ledger unavailable" });
+      expect(await used()).toBeCloseTo(13, 5);
+      await alarm(TEN + 16 * M);
+      expect(await used()).toBeCloseTo(16 * 3, 5);
+      expect(fly.running()).toEqual(["bot-fern"]);
+    });
   });
 });

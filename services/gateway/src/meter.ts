@@ -17,33 +17,31 @@ export interface PlanLimits {
   includedSeconds: number | null;
   /** How many of the account's bots may run at once; null leaves it to the machine provider. */
   running: number | null;
+  /** How many bots it may have; null sets no number. */
+  bots: number | null;
 }
 
 export const MINUTE_MS = 60_000;
 export const HOUR_MS = 3_600_000;
 export const DAY_MS = 24 * HOUR_MS;
-/** The machine cost, in US dollars, that an hour stands for when compute time is counted by cost. */
+/** What an hour of compute time stands for: this much of what a bot's machine costs, in US dollars. */
 export const HOUR_USD = 0.12;
 
 /** A period keeps the time it opened with, so a new number here reaches an account at its next period. */
 export const PLANS: Readonly<Record<PlanId, PlanLimits>> = {
-  free: { plan: "free", name: "Free", includedSeconds: 15 * 3600, running: 3 },
-  plus: { plan: "plus", name: "Plus", includedSeconds: 120 * 3600, running: 10 },
-  founder: { plan: "founder", name: "Founder", includedSeconds: null, running: null },
+  free: { plan: "free", name: "Free", includedSeconds: 15 * 3600, running: 3, bots: null },
+  plus: { plan: "plus", name: "Plus", includedSeconds: 80 * 3600, running: 10, bots: 15 },
+  founder: { plan: "founder", name: "Founder", includedSeconds: null, running: null, bots: null },
 };
-
-/** Add-on time, sold on Plus by the pack. */
-export const PACK_SECONDS = 60 * 3600;
 
 /** What a program that runs in the cloud counts each time, unless the bot's computer is on, which counts already. */
 export const PROGRAM_RUN_MS = 1_000;
-/** And once a day for each different program: Cloudflare charges $0.002 for its isolate that day, less than a minute
- * sells for. */
+/** And once a day for each different program: Cloudflare charges $0.002 for its isolate that day, as much as a minute
+ * stands for. */
 export const PROGRAM_DAY_MS = 60_000;
 
-/** What Polar's products cost, for the pages that offer them. */
+/** What Plus costs a month, for the pages that offer it. */
 export const PLUS_USD = 20;
-export const PACK_USD = 10;
 
 /** The most compute time one permit holds, and how long before its end the pool renews it. */
 export const PERMIT_WINDOW_MS = 15 * 60_000;
@@ -75,8 +73,8 @@ export interface Period extends Span {
   includedMs: number | null;
 }
 
-/** One bot's machine over an hour. `upSince`: when the stretch it is still up in began. */
-export interface MachineHour {
+/** What one bot's machine cost by the minute. `upSince`: when the stretch it is still up in began. */
+export interface MachineCosts {
   bot: string;
   upSince: number | null;
   minutes: readonly MinuteCost[];
@@ -86,15 +84,22 @@ export function totalUsd(minutes: readonly MinuteCost[]): number {
   return minutes.reduce((usd, { cpu, memory, disk }) => usd + cpu + memory + disk, 0);
 }
 
-/** How much of the minute from `at` counts toward the account, of the time its machine was up. The rest is Bucky's. */
-export function paidShare(at: number, paid: readonly Span[], up: readonly Span[]): number {
+/** How much compute time a machine's cost is. */
+export const msOf = (usd: number) => (usd / HOUR_USD) * HOUR_MS;
+
+/** The start of the hour that `at` lies in. */
+export const hourOf = (at: number) => Math.floor(at / HOUR_MS) * HOUR_MS;
+
+/** How much of the minute from `at` the account pays for, by the clock, and which share of the minute's cost that is:
+ * the rest of the time its machine was up is Bucky's to pay. */
+export function paidOf(at: number, paid: readonly Span[], up: readonly Span[]): { ms: number; share: number } {
   const within = (spans: readonly Span[]) => spans.reduce((ms, { start, end }) => ms + Math.max(0, Math.min(end, at + MINUTE_MS) - Math.max(start, at)), 0);
-  const paidMs = within(paid);
-  return paidMs === 0 ? 0 : paidMs / Math.max(paidMs, within(up));
+  const ms = within(paid);
+  return { ms, share: ms === 0 ? 0 : ms / Math.max(ms, within(up)) };
 }
 
 /** A bot's machine over some time: what it cost in US dollars, `paid` of it in time that counts toward the account,
- * and how much compute time that is by the clock, as accounts are charged, and by cost. */
+ * and how much time that is by the clock, and as compute time. */
 export interface BotCost {
   bot: string;
   cpu: number;
@@ -135,21 +140,16 @@ export function periodAt(known: PlanTerms | null, now: number): Period {
 /** An account's compute time at one moment, in ms. */
 export interface Meter {
   period: Period;
-  /** This period's stretches that ended, what running bots have used since, and the rest of their permits. */
+  /** What this period's bots used, what running ones used since the last cost known of them, and the rest of their
+   * permits. The last two go by each bot's recent pace. */
   usedMs: number;
   runningMs: number;
   promisedMs: number;
-  /** Add-on time paid for, and how much of it earlier periods took. */
-  creditMs: number;
-  drawnMs: number;
 }
 
-/** The add-on time this period began with. */
-const addOnMs = ({ creditMs, drawnMs }: Meter) => Math.max(0, creditMs - drawnMs);
-
-/** What may still be promised: the period's own time, then the add-on time. */
-export function leftMs(m: Meter): number {
-  return m.period.includedMs === null ? Number.POSITIVE_INFINITY : Math.max(0, m.period.includedMs + addOnMs(m) - m.usedMs - m.runningMs - m.promisedMs);
+/** What may still be promised. */
+export function leftMs({ period, usedMs, runningMs, promisedMs }: Meter): number {
+  return period.includedMs === null ? Number.POSITIVE_INFINITY : Math.max(0, period.includedMs - usedMs - runningMs - promisedMs);
 }
 
 /** Whether `ms` more fit beside what the account has used, whatever its bots' permits still hold. */
@@ -157,24 +157,10 @@ export function fits(m: Meter, ms: number): boolean {
   return leftMs({ ...m, promisedMs: 0 }) >= ms;
 }
 
-/** How much of it one permit takes: near the end only half, so the account's other bots can go on with the rest. */
+/** How long a permit is for a bot that has `left`, by the clock: near the end only half of it, so the account's other
+ * bots can go on with the rest. */
 export function windowMs(left: number): number {
   return Math.min(left, PERMIT_WINDOW_MS, Math.max(SHORT_WINDOW_MS, Math.floor(left / 2)));
-}
-
-/** The period's use past its own time, which add-on time covers. */
-function pastMs({ period, usedMs, runningMs }: Meter): number {
-  return period.includedMs === null ? 0 : Math.max(0, usedMs + runningMs - period.includedMs);
-}
-
-export function addOnLeftMs(m: Meter): number {
-  return Math.max(0, addOnMs(m) - pastMs(m));
-}
-
-/** What to add to the add-on time paid for, so that what is left of it moves by `moved`, never below none. Use past
- * every hour paid for is forgiven, so a new order gives all of its time. */
-export function creditFor(m: Meter, moved: number): number {
-  return m.drawnMs + pastMs(m) + Math.max(0, addOnLeftMs(m) + moved) - m.creditMs;
 }
 
 export type Refusal = { reason: "plan_limit"; message: string; resetsAt: number };
@@ -183,12 +169,10 @@ export type Refusal = { reason: "plan_limit"; message: string; resetsAt: number 
 export type PermitAnswer = { ok: true; until: number; running: number | null } | ({ ok: false } & Refusal);
 export type ProgramPermit = { ok: true } | ({ ok: false } & Refusal);
 
-/** `next`: what the account can buy to go on before `resetsAt`, once billing is set up. */
-export function refusal(m: Meter, sold: { plus: boolean; hours: boolean }): Refusal {
-  const { period } = m;
-  const used = `This month’s ${Math.round((period.includedMs ?? 0) / HOUR_MS)} compute hours on ${PLANS[period.plan].name}${addOnMs(m) > 0 ? " and your add-on hours" : ""} are used up.`;
-  const next = period.plan === "free" ? sold.plus && " Upgrade to Plus to go on now." : sold.hours && ` Add ${PACK_SECONDS / 3600} hours to go on now.`;
-  return { reason: "plan_limit", message: used + (next || ""), resetsAt: period.end };
+/** `sold.plus`: the account can buy Plus to go on before `resetsAt`. */
+export function refusal({ period }: Meter, sold: { plus: boolean }): Refusal {
+  const used = `This month’s ${Math.round((period.includedMs ?? 0) / HOUR_MS)} compute hours on ${PLANS[period.plan].name} are used up.`;
+  return { reason: "plan_limit", message: sold.plus ? `${used} Upgrade to Plus to go on now.` : used, resetsAt: period.end };
 }
 
 /** A period's use, in seconds. */
@@ -198,18 +182,24 @@ export interface MeterState {
   periodEnd: number;
   includedSeconds: number | null;
   usedSeconds: number;
-  /** What running bots used so far in their stretches, recorded only once they end; `byBot` includes it. */
+  /** What running bots used since the last cost known of them; `byBot` includes it. */
   runningSeconds: number;
-  /** Unfinished stretches plus the unused part of each permit. */
+  /** That, plus the unused part of each permit. */
   heldSeconds: number;
-  /** Add-on time left. */
-  addOnSeconds: number;
   /** Used in the last FORECAST_DAYS days; null for an account whose use does not go back that far. */
   recentSeconds: number | null;
-  /** The latest checkouts whose add-on time arrived. */
-  credited: string[];
   /** A null bot groups deleted bots, including earlier users of a current id. */
-  byBot: { bot: string | null; seconds: number }[];
+  byBot: BotUse[];
+}
+
+/** What a bot used in a period, `cloudSeconds` of it by its programs in the cloud. `onSeconds`: how long its computer
+ * was on, by the clock. `parts`: the shares that processor, memory and disk had in what that used, once known. */
+export interface BotUse {
+  bot: string | null;
+  seconds: number;
+  onSeconds: number;
+  cloudSeconds: number;
+  parts: { cpu: number; memory: number; disk: number } | null;
 }
 
 /** The account's plan and compute time, as its Billing page shows them. */
@@ -226,20 +216,18 @@ export interface PlanView {
   beta: boolean;
   usedSeconds: number;
   includedSeconds: number | null;
-  addOnSeconds: number;
   /** When the time left runs out at the pace of the last days, null when not before it resets; absent while the
    * account has too little use to say. */
   forecast?: { runsOutAt: number | null };
   running: number | null;
+  bots: number | null;
   byBot: MeterState["byBot"];
-  credited: string[];
   offers: Offers;
 }
 
 /** What the account can do at Polar now. */
 export interface Offers {
   plus: boolean;
-  hours: boolean;
   manage: boolean;
 }
 export type PolarPage = keyof Offers;
@@ -254,11 +242,11 @@ export function planView(state: MeterState, account: { endsAt: number | null; pa
   const usedSeconds = shownAsUsed(state);
   const view: PlanView = {
     plan: state.plan, name: PLANS[state.plan].name, periodEnd: state.periodEnd, endsAt: state.plan === "plus" ? account.endsAt : null, paymentDue: account.paymentDue, beta: account.beta,
-    usedSeconds, includedSeconds: state.includedSeconds, addOnSeconds: state.addOnSeconds,
-    running: PLANS[state.plan].running, byBot: state.byBot, credited: state.credited, offers,
+    usedSeconds, includedSeconds: state.includedSeconds,
+    running: PLANS[state.plan].running, bots: PLANS[state.plan].bots, byBot: state.byBot, offers,
   };
   if (state.includedSeconds === null || state.recentSeconds === null) return view;
-  const left = Math.max(0, state.includedSeconds - usedSeconds) + state.addOnSeconds;
+  const left = Math.max(0, state.includedSeconds - usedSeconds);
   return { ...view, forecast: forecast(left, state.recentSeconds, state.periodEnd, now) };
 }
 

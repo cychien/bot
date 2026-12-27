@@ -258,7 +258,7 @@ describe("invites", () => {
   it("ends and starts the beta for the owner alone, and says on /admin what that does", async () => {
     const admin = async () => (await asOwner("/admin")).text();
     await setBeta(env as unknown as GatewayEnv, true);
-    expect(await admin()).toContain("Everyone you invite is on Plus and pays nothing: 120 compute hours a month and 10 bots running at once.");
+    expect(await admin()).toContain("Everyone you invite is on Plus and pays nothing: 80 compute hours a month and up to 15 bots, 10 running at once.");
     expect((await gateway("/admin/beta", form({ beta: "off" }))).status).toBe(401);
     expect((await asOwner("/admin/beta", form({ beta: "maybe" }))).status).toBe(400);
     expect(await betaRuns(env as unknown as GatewayEnv)).toBe(true);
@@ -1422,7 +1422,7 @@ describe("the owner's pages", () => {
 
     const november = await costs("?month=2026-11");
     expect(november).toContain("Machine costs in November 2026\nFrom 2026-11-30 23:00 UTC to 2026-12-01 00:00 UTC.\n$0.32\nOf that, $0.05 was for machines that belong to no bot.\n");
-    expect(november).toContain("Account Clock hours Cost hours Cost CPU Memory Disk Not counted dana&amp;co@example.com 0.5 2.0 $0.27 $0.06 $0.17 $0.04 $0.03 ");
+    expect(november).toContain("Account On, by the clock Compute hours Cost CPU Memory Disk Not counted dana&amp;co@example.com 0.5 2.0 $0.27 $0.06 $0.17 $0.04 $0.03 ");
     expect(november).toContain("dana&amp;co@example.com, 2 bots\n");
     expect(november).toContain("garden 0.5 2.0 $0.24 $0.06 $0.17 $0.01 &lt;$0.01 fern 0.0 0.0 $0.03 $0.00 $0.00 $0.03 $0.03 ");
     expect(november).toContain('<a href="/admin/costs?month=2026-12">December 2026</a>');

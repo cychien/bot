@@ -205,6 +205,13 @@ describe("a computer out of stock", () => {
     expect(await runInDurableObject(deskOf(env, B), (_, state) => state.storage.sql.exec("SELECT COUNT(*) AS n FROM projects").one().n)).toBe(0);
   });
 
+  it("refuses a bot past those the plan has room for, saying so", async () => {
+    await fake().usePool({ options: [{ ...SOLD_OUT, botLimit: 15 }] });
+    const phone = await device(B_PHONE);
+    await phone.send({ t: "make", clientId: "k1", name: "garden", job: "", provider: "sprites" });
+    await vi.waitFor(() => expect(phone.frames.at(-1)).toEqual({ t: "refused", clientId: "k1", reason: "Your plan has room for 15 bots. Delete one to make another." }));
+  });
+
   it("refuses a computer it does not offer", async () => {
     await fake().usePool({});
     const phone = await device(B_PHONE);
