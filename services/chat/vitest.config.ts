@@ -15,6 +15,7 @@ export default defineConfig({
   // scripts/ holds node tools with their own node:test specs, which run outside the Workers runtime.
   test: {
     include: ["test/**/*.test.ts", "web/test/**/*.test.ts"],
+    setupFiles: ["./test/patience.ts"],
     testTimeout: 20_000,
     hookTimeout: 20_000,
     // Its parser imports files without their extension, which the Workers runtime does not resolve.

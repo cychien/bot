@@ -29,6 +29,8 @@ export default { fetch: () => new Response(null, { status: 404 }) };
 `;
 
 export default defineConfig({
+  // Above the 10 s of test/patience.ts, so a wait that fails says what it waited for.
+  test: { setupFiles: ["./test/patience.ts"], testTimeout: 20_000 },
   plugins: [
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
