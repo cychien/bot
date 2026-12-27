@@ -139,6 +139,7 @@ export async function tick(ms: number): Promise<void> {
 
 /** The fake gateway's spec controls. */
 export function gateway(): {
+  usePool(answers: unknown): Promise<void>;
   revoke(token: string): Promise<void>;
   addSession(token: string, device: string): Promise<void>;
   restore(): Promise<void>;

@@ -26,6 +26,7 @@ export function progressOf(bot: BotView, { turn, steps }: Pick<Live, "turn" | "s
   if (offline) return { status: taken(turn) ? `You’re offline. ${bot.name} keeps working` : "You’re offline", halted: "offline" };
   const held = bot.online ? null : heldBy(bot);
   if (turn.stopping) return bot.online ? { status: "Stopping" } : { status: `Stopping once ${bot.name} is back`, halted: held?.halted ?? "reconnecting" };
+  if (turn.retrying && !bot.online && (!held || held.halted === "unreachable")) return { status: `Trying to reach ${bot.name}`, halted: "reconnecting" };
   if (held) return held;
   if (taken(turn)) {
     if (lost || turn.stalled === "unreachable") return { status: "Reconnecting", halted: "reconnecting" };

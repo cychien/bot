@@ -183,9 +183,6 @@ Date.now = () => clock() + (existsSync(${JSON.stringify(slept)}) ? ${NAP_MS} : 0
   const bin = join(home, "bin");
   const asRoot = join(home, "sudo.log");
   mkdirSync(bin);
-  writeFileSync(join(bin, "ss"), `#!/bin/sh
-echo "0 0 10.0.0.2:5555 1.1.1.1:443 users:((\\"node\\",pid=$(ps -o ppid= -p $PPID | tr -d ' '),fd=9)) lastsnd:1780 lastrcv:1728 lastack:1728"
-`, { mode: 0o755 });
   writeFileSync(join(bin, "sudo"), `#!/bin/sh
 printf '%s\\n' "$*" >> ${JSON.stringify(asRoot)}
 `, { mode: 0o755 });
@@ -206,6 +203,9 @@ printf '%s\\n' "$*" >> ${JSON.stringify(asRoot)}
   };
   const direct = mode === "harness";
   const child = fork(join(root, direct ? MAIN : "services/box/src/runtime/launcher.ts"), direct ? ["run"] : [], { env, silent: true });
+  writeFileSync(join(bin, "ss"), `#!/bin/sh
+echo '0 0 10.0.0.2:5555 1.1.1.1:443 users:(("node",pid=${child.pid},fd=9)) lastsnd:1780 lastrcv:1728 lastack:1728'
+`, { mode: 0o755 });
   let log = "";
   child.stderr!.on("data", (buf) => { log += buf; });
   t.after(async () => {

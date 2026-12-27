@@ -8,12 +8,22 @@ const step = { kind: "tool", id: "s1", name: "Read" } as unknown as TurnView["st
 
 const THINKING = { status: "Thinking", quiet: true };
 
-function says(over: Partial<BotView>, state: TurnView["state"] = "queued", { running = 0, steps = false, writing = false, offline = false, lost = false, ...more }: { running?: number; steps?: boolean; writing?: boolean; offline?: boolean; lost?: boolean } & Pick<Partial<TurnView>, "stalled" | "stopping"> = {}) {
+function says(over: Partial<BotView>, state: TurnView["state"] = "queued", { running = 0, steps = false, writing = false, offline = false, lost = false, ...more }: { running?: number; steps?: boolean; writing?: boolean; offline?: boolean; lost?: boolean } & Pick<Partial<TurnView>, "stalled" | "stopping" | "retrying"> = {}) {
   const turn = { id: "c:1", bot: "brew", tab: "t", state, ...more, steps: [] } as TurnView;
   return progressOf({ ...bot, ...over }, { turn, steps: steps ? [step] : [] }, running, writing, { offline, lost });
 }
 
 describe("an unfinished turn's row", () => {
+  it("shows a requested retry until the bot reconnects without hiding Stop or limits", () => {
+    const retrying = { retrying: true } as const;
+    expect(says({ unreachable: true }, "started", retrying)).toEqual({ status: "Trying to reach Brew", halted: "reconnecting" });
+    expect(says({ online: true }, "started", retrying)).toEqual(THINKING);
+    expect(says({}, "started", { ...retrying, stopping: true }).status).toMatch(/Stopping/);
+    expect(says({ paused: true }, "started", retrying).halted).toBe("paused");
+    expect(says({ queued: true }, "started", retrying).status).toBe("Waiting for a free computer");
+    expect(says({}, "started", { ...retrying, offline: true }).halted).toBe("offline");
+  });
+
   it("says what the bot does once it has the message, and only Thinking while it wakes", () => {
     expect(says({})).toEqual(THINKING);
     expect(says({ online: true }, "started")).toEqual(THINKING);

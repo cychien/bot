@@ -96,6 +96,8 @@ export interface Background {
   holds: boolean;
 }
 
+export type CloseMode = "wait" | "now" | "idle" | "memory";
+
 /** One session's live process on one harness. */
 export interface HarnessSession {
   readonly harness: HarnessId;
@@ -118,9 +120,8 @@ export interface HarnessSession {
   background(stuckMs: number): Background;
   /** When it last said anything, for the reap. */
   lastActivity(): number;
-  /** End the process, leaving the session resumable: `wait` lets it finish cleanly, `now` signals at once. A turn in
-   * flight under `now` finishes `interrupted`. Resolves once the process is gone. */
-  close(mode: "wait" | "now" | "idle"): Promise<void>;
+  /** `memory` cannot wait for workers that ignore SIGTERM. Both it and `now` interrupt the current turn. */
+  close(mode: CloseMode): Promise<void>;
 }
 
 export interface Harness {

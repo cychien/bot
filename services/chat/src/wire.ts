@@ -290,12 +290,11 @@ export const DETAIL_LIMIT = 2000;
 
 export type Outcome = { nativeUnavailable?: true } & (
   | { kind: "done" }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: string; reason?: "memory" }
   | { kind: "native-required" }
   /** Ended by the owner's Stop, or, as only the Desk knows, `by` a message to make room for one they sent now. */
   | { kind: "stopped"; by?: "message" }
-  /** The box restarted or the process died mid-turn. Not retried by anyone: the turn may have had effects. `lost`: the
-   * bot's machine no longer knew the turn at all (its Sprite replaced, or its disk lost). */
+  /** The box restarted or the process died mid-turn. `lost` means the machine no longer knows the turn. */
   | { kind: "interrupted"; lost?: true }
   /** Claude Code refused the session because it is open elsewhere on this Sprite (the owner's terminal). */
   | { kind: "in-terminal" }
@@ -817,7 +816,7 @@ function outcome(value: unknown): Outcome | null {
     case "native-required":
       return { kind: v.kind };
     case "error":
-      return typeof v.message === "string" ? { kind: "error", message: cut(v.message, TEXT_LIMIT), ...notice } : null;
+      return typeof v.message === "string" ? { kind: "error", message: cut(v.message, TEXT_LIMIT), ...(v.reason === "memory" ? { reason: v.reason } : {}), ...notice } : null;
     case "limited":
       return v.until === null || finite(v.until) ? { kind: "limited", until: v.until } : null;
     default:

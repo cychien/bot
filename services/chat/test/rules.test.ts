@@ -552,6 +552,13 @@ describe("wire", () => {
     for (const bad of ['{"t":"worktree-remove","bot":"b"}', '{"t":"worktree-remove","id":"a"}']) expect(parseClientFrame(bad)).toBeNull();
   });
 
+  it("keeps setup retries distinct from requests to resume a particular turn", () => {
+    const retry = { t: "retry", bot: "b" };
+    expect(parseClientFrame(JSON.stringify(retry))).toEqual(retry);
+    expect(parseClientFrame(JSON.stringify({ ...retry, turn: "c:1" }))).toEqual({ ...retry, turn: "c:1" });
+    for (const turn of [null, "", 1, {}, "a".repeat(201)]) expect(parseClientFrame(JSON.stringify({ ...retry, turn }))).toBeNull();
+  });
+
   it("a box's stalled turns parse whole, or not at all", () => {
     for (const turns of [{}, { "c:1": "unreachable", "c:2": "busy" }]) expect(parseBoxFrame(JSON.stringify({ t: "stalled", turns }))).toEqual({ t: "stalled", turns });
     for (const turns of [undefined, null, [], { "c:1": "asleep" }, { "": "busy" }]) expect(parseBoxFrame(JSON.stringify({ t: "stalled", turns })), String(turns)).toBeNull();

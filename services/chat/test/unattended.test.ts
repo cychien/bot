@@ -187,6 +187,21 @@ describe("which work the owner leaves to the bot", () => {
 });
 
 describe("work that something cut short", () => {
+  it("takes up a low-memory turn once with a smaller workload and reports a second failure", async () => {
+    await connect();
+    const asked = await say("/auto test the changes");
+    const failure = { kind: "error", reason: "memory", message: "The computer was running low on memory." };
+    await begin(asked);
+    await end(asked, "", failure);
+    const [next] = await taken();
+    expect(frame(next!.id).text).toMatch(/low memory.*still running.*one worker/);
+    expect(await pushed()).toEqual([]);
+    await begin(next!.id);
+    await end(next!.id, "", failure);
+    expect(await taken()).toHaveLength(1);
+    expect(await pushed()).toHaveLength(1);
+  });
+
   it("goes on by itself once the usage limit is over, and tells the owner only its end", async () => {
     await connect();
     const asked = await say("/auto make the hero blue");

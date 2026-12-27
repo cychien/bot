@@ -18,6 +18,7 @@ export function attachmentProblem(files: { name: string; size: number }[]): stri
   return files.reduce((total, f) => total + f.size, 0) > FILE_MAX_BYTES ? "A message holds up to 1 GB of files." : null;
 }
 
+export const RETRY_COOLDOWN_MS = 3_000;
 export const MENTION_LIMIT = 5;
 
 export interface BotMention {
@@ -401,7 +402,7 @@ export interface MessageView {
   text: string;
   turn: string | null;
   /** A bot message's outcome; null for every other role. */
-  outcome: Outcome | null;
+  outcome: (Outcome & { recovery?: "available" | "resumed" }) | null;
   /** The owner's own id for a message they sent, so the sending device matches it to its pending copy. */
   clientId: string | null;
   attachments: MessageAttachment[];
@@ -411,6 +412,7 @@ export interface MessageView {
   run?: MessageRun;
   /** A note in the bot's own words, which reads as a message of its own. */
   spoken?: true;
+  connectionNotice?: true;
   task?: BotTask;
   mentions?: BotMention[];
   at: number;
@@ -435,6 +437,7 @@ export interface TurnView {
   steps: ProcessStep[];
   stalled?: Stall;
   stopping?: true;
+  retrying?: true;
   /** Its message is on its way into the running turn, or that one is ending for it. */
   sendNow?: true;
 }
@@ -520,7 +523,7 @@ export type ClientFrame =
    * `harness`: the agent its conversations start on; absent means Claude Code. */
   | { t: "make"; clientId: string; name: string; job: string; specialty?: string; provider?: string; harness?: HarnessId; avatar?: string }
   /** Set up again a bot whose setup failed, or ring at once for one that is `unreachable`. */
-  | { t: "retry"; bot: string }
+  | { t: "retry"; bot: string; turn?: string }
   | { t: "rename"; bot: string; name: string }
   /** The owner arranged the bot list: every bot, the first on top. */
   | { t: "order"; bots: string[] }
@@ -706,8 +709,12 @@ export function parseClientFrame(data: string): ClientFrame | null {
         ...(frame.avatar === undefined ? {} : { avatar: frame.avatar as string }),
       };
     }
-    case "retry":
-      return bot ? { t: "retry", bot } : null;
+    case "retry": {
+      if (!bot) return null;
+      if (frame.turn === undefined) return { t: "retry", bot };
+      const turn = text(frame.turn, 200);
+      return turn ? { t: "retry", bot, turn } : null;
+    }
     case "rename": {
       const name = text(frame.name, BOT_NAME_LIMIT)?.trim();
       return bot && name ? { t: "rename", bot, name } : null;

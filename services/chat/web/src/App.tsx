@@ -621,7 +621,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                   onSend={sendHere}
                   onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.mentions, p.clientId)}
                   onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}
-                  onRetry={() => linkRef.current?.send({ t: "retry", bot: bot.id })}
+                  onRetry={(turn) => linkRef.current?.send({ t: "retry", bot: bot.id, turn })}
                   onStop={stopHere}
                   onSendNow={() => linkRef.current?.send({ t: "send-now", bot: bot.id, tab: tab.id })}
                   onOlder={() => older(bot.id, tab.id)}

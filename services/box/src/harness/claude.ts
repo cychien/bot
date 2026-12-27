@@ -14,7 +14,7 @@ import { claudeMessages, claudeModel, claudeTranscript, readText } from "./trans
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
-import { NativeInteraction, STOP_GRACE_MS, UNSUPPORTED_REQUEST, sessionEnv, type Background, type Catalog, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
+import { NativeInteraction, STOP_GRACE_MS, UNSUPPORTED_REQUEST, sessionEnv, type Background, type Catalog, type CloseMode, type Harness, type HarnessEvent, type HarnessSession, type OpenSpec, type TerminalOpen, type TerminalSpec, type TurnInput } from "./harness.ts";
 
 export const END_GRACE_MS = 10_000;
 /** A command moved to the background gives the turn back within a second, which then reads what it was offered. */
@@ -229,12 +229,13 @@ class ClaudeSession implements HarnessSession {
     return this.active;
   }
 
-  close(mode: "wait" | "now" | "idle"): Promise<void> {
+  close(mode: CloseMode): Promise<void> {
     if (this.gone) return Promise.resolve();
-    if (mode === "now") {
+    if (mode === "now" || mode === "memory") {
       if (this.inflight !== null) this.finish(this.inflight, { kind: "interrupted" });
       this.ending = "now";
-      this.signal("SIGTERM");
+      if (mode === "memory") signalGroup(this.child, "SIGKILL");
+      else this.signal("SIGTERM");
     } else if (this.ending === null) {
       this.ending = "wait";
       this.child.stdin?.end();

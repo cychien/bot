@@ -7,6 +7,7 @@ import { open, readFile, readdir, unlink } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { balloonMiB } from "./memory.ts";
 import { programFiles } from "./processes.ts";
 import { readAhead } from "./readahead.ts";
 
@@ -47,9 +48,9 @@ const table = (text: string) => new Map(text.split("\n").map((line) => line.spli
 
 /** In MB, or null where no balloon lends the machine its memory. */
 export function memoryOf(meminfo: string, vmstat: string): Memory | null {
-  const [info, stat] = [table(meminfo), table(vmstat)];
+  const info = table(meminfo);
   const mb = (name: string) => info.get(name)! / 1024;
-  const lentOut = ((stat.get("balloon_inflate")! - stat.get("balloon_deflate")!) * 4) / 1024;
+  const lentOut = balloonMiB(vmstat);
   const [free, available] = [mb("MemFree"), mb("MemAvailable")];
   const used = mb("MemTotal") - lentOut - free;
   const [files, mapped] = [mb("Active(file)") + mb("Inactive(file)"), mb("Mapped")];

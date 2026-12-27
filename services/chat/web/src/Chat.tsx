@@ -125,7 +125,7 @@ interface Props extends SessionProps {
   onStop: () => void;
   /** The running turn reads what it has not read now, or ends for it. */
   onSendNow: () => void;
-  onRetry: () => void;
+  onRetry: (turn?: string) => void;
   onOlder: () => Promise<void>;
 }
 
@@ -474,7 +474,7 @@ function Conversation(props: Props) {
   const [picking, setPicking] = useState(false);
   const offline = link !== "open";
   const lost = useLinkLost(bot);
-  const canContinueNative = !offline && !busy && !tab.running && !tab.queued && !tab.view && bot.state === "ready";
+  const canContinue = !offline && !busy && !tab.running && !tab.queued && !tab.view && bot.state === "ready";
   const continueNative = useCallback(() => props.onView("terminal"), [props.onView]);
   const making = bot.state === "making";
   const unloaded = bot.state === "ready" && messages.length === 0 && !props.complete && pending.length === 0 && !busy;
@@ -584,11 +584,16 @@ function Conversation(props: Props) {
     return m && row(m, undefined, true);
   };
   function row(m: MessageView, before?: MessageView, inTurn = false) {
+    if (m.connectionNotice && m.id !== props.targetMessage && (!bot.unreachable || m.id !== latest?.id)) return null;
     const turn = m.role === "bot" && m.turn && !drawn.has(m.turn) ? m.turn : null;
     if (turn) drawn.add(turn);
     const key = turn ? `turn:${turn}` : m.clientId ?? m.id;
     const mentions = m.turn ? mentionsByTurn.get(m.turn) : undefined;
     const task = m.task;
+    const lastReply = m.id === latestConversationMessage?.id;
+    const current = canContinue && lastReply;
+    const retry = current && m.outcome?.recovery === "available" && !bot.paused && !pending.length ? m.turn : null;
+    const outcome = m.outcome?.recovery && (!lastReply || (busy && m.outcome.recovery === "available")) ? null : m.outcome;
     const drawnRow =
       task ? (
         <TaskResult
@@ -600,7 +605,13 @@ function Conversation(props: Props) {
           onOpen={props.onOpenTask}
         />
       ) : m.role === "bot" ? (
-        <BotTurn key={key} joining={joins(m)} turn={m.turn} mentions={mentions} bot={bot.name} process={m.process} reply={m.text} files={m.attachments} outcome={m.outcome} message={m.process?.steps.some((step) => step.kind === "message") ? within : undefined} onContinueNative={canContinueNative && m.id === latestConversationMessage?.id && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined} />
+        <BotTurn
+          key={key} joining={joins(m)} turn={m.turn} mentions={mentions} bot={bot.name} process={m.process}
+          reply={m.text} files={m.attachments} outcome={outcome}
+          message={m.process?.steps.some((step) => step.kind === "message") ? within : undefined}
+          onRetry={retry ? () => props.onRetry(retry) : undefined}
+          onContinueNative={current && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined}
+        />
       ) : m.role === "owner" ? (
         <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} mentions={m.mentions} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
       ) : (
@@ -640,7 +651,7 @@ function Conversation(props: Props) {
         startedAt={turn.startedAt}
         message={within}
         unsent={unsent}
-        onRetry={(progress.halted === "unreachable" || progress.halted === "alone") && !offline ? props.onRetry : undefined}
+        onRetry={!offline && progress.halted === "alone" ? () => props.onRetry() : !offline && !turn.stopping && !bot.online && (progress.halted === "unreachable" || progress.halted === "reconnecting") ? () => props.onRetry(turn.id) : undefined}
         onBilling={progress.halted === "paused" ? props.onBilling : undefined}
       />,
     );
@@ -694,7 +705,7 @@ function Conversation(props: Props) {
         )}
       </div>
       {bot.state === "failed" && (
-        <Banner tone="bad" action={<Button size="sm" onClick={props.onRetry}>Try again</Button>}>
+        <Banner tone="bad" action={<Button size="sm" onClick={() => props.onRetry()}>Try again</Button>}>
           Its computer could not be set up.
         </Banner>
       )}
