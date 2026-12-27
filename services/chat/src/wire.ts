@@ -137,7 +137,7 @@ export type DeskFrame =
   | { t: "warm"; session: SessionRef }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
-  | { t: "stop"; session: SessionId; turn?: TurnId }
+  | { t: "stop"; session: SessionId }
   /** The owner closed the session's tab: end its process once it has nothing left to do. The session resumes on its next
    * turn. Sent only to a box with the `release` cap. */
   | { t: "release"; session: SessionId }
@@ -572,6 +572,8 @@ export interface BuckyCall {
   args: unknown;
 }
 
+/** Lets the turn that asked read one of the owner's large files. `deadline`: only a box from before large files had no
+ * time limit goes by it, and refuses a grant without one. */
 export type FileGrant = { token: string; deadline: number };
 
 export interface BuckyAnswer {
@@ -882,8 +884,7 @@ export function parseDeskFrame(data: string): DeskFrame | null {
     case "sync":
       return count(f.rev) ? { t: "sync", rev: f.rev } : null;
     case "stop":
-      return id(f.session) && (f.turn === undefined || id(f.turn))
-        ? { t: "stop", session: f.session, ...(f.turn !== undefined && { turn: f.turn }) } : null;
+      return id(f.session) ? { t: "stop", session: f.session } : null;
     case "release":
       return id(f.session) ? { t: "release", session: f.session } : null;
     case "rest":

@@ -352,11 +352,15 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return ledger(this.env, account).meteredBotIds();
   }
 
-  async plan(token: string, botCreatedAt?: Record<string, number>): Promise<PlanView | ClientRefusal> {
+  async largeFiles(account: AccountId): Promise<boolean> {
+    return (await this.#planOf(account)).largeFiles;
+  }
+
+  async plan(token: string, botCreatedAt?: Record<string, number>, filesBytes = 0): Promise<PlanView | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     const now = Date.now();
-    const [account, state] = await Promise.all([accountPlan(this.env, who.account), ledger(this.env, who.account).meterState(who.account, now, botCreatedAt)]);
+    const [account, state] = await Promise.all([accountPlan(this.env, who.account), ledger(this.env, who.account).meterState(who.account, now, botCreatedAt, filesBytes)]);
     return planView(state, account ?? { endsAt: null, paymentDue: false, beta: false, extraMostUsd: 0 }, offersTo(this.env, account, now), now);
   }
 

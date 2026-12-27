@@ -1,9 +1,9 @@
-import { CheckIcon } from "@hugeicons/core-free-icons";
+import { CheckIcon, HardDriveIcon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { type BotUse, EXTRA_HOUR_USD, EXTRA_MOST_USD, type ExtraHours, PLANS, PLUS_USD, type PlanView, type PolarPage } from "../../../gateway/src/meter";
+import { type BotUse, EXTRA_HOUR_USD, EXTRA_MOST_USD, type ExtraHours, PLANS, PLUS_USD, type PlanView, type PolarPage, type SpaceUse } from "../../../gateway/src/meter";
 import type { BotView } from "../../src/clientwire";
 import { ApiError, billingLink, plan as readPlan, setExtraHours } from "./api";
-import { botsLine, day, dollars, extraLine, hours, hoursLine, onLine, paceLine, partsLine, usedUp } from "./planText";
+import { botsLine, day, dollars, extraLine, hours, hoursLine, onLine, overLine, paceLine, partsLine, size, usedUp } from "./planText";
 import { boughtPlus } from "./purchase";
 import { BotFace } from "./ui/avatar";
 import { Button } from "./ui/button";
@@ -93,7 +93,7 @@ export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
           {view.extra && <Extra extra={view.extra} included={view.includedSeconds!} disabled={offline} onChanged={reload} />}
           {view.beta && (
             <Offer>
-              Plus is free during the beta. When it ends, your account moves to Free: {PLANS.free.includedSeconds! / 3600} compute hours a month and {PLANS.free.running} bots running at once. Your bots and their files stay.
+              Plus is free during the beta. When it ends, your account moves to Free: {PLANS.free.includedSeconds! / 3600} compute hours a month, {PLANS.free.running}&nbsp;bots running at once, and attachments up to 25&nbsp;MB. Your bots and their files stay.
             </Offer>
           )}
           {view.paymentDue && (
@@ -103,10 +103,11 @@ export function Plan({ offline, bots }: { offline: boolean; bots: BotView[] }) {
           )}
           {view.offers.plus && (
             <Offer action={<Button variant="primary" size="sm" loading={leaving === "plus"} {...polar("plus")}>Upgrade to Plus</Button>}>
-              Plus has {PLUS_HOURS} compute hours a month and up to {PLANS.plus.bots} bots, {PLANS.plus.running} running at once, for ${PLUS_USD} a month plus tax. More hours cost ${EXTRA_HOUR_USD.toFixed(2)} each, and only if you turn them on.
+              Plus has {PLUS_HOURS} compute hours a month, up to {PLANS.plus.bots} bots with {PLANS.plus.running} running at once, <span className="whitespace-nowrap">{size(PLANS.plus.spaceBytes!)}</span> of space, and attachments up to 1&nbsp;GB, for ${PLUS_USD} a month plus tax. More hours cost ${EXTRA_HOUR_USD.toFixed(2)} each, and only if you turn them on.
             </Offer>
           )}
-          <Usage byBot={view.byBot} bots={bots} />
+          <Usage byBot={view.byBot} space={view.space} bots={bots} />
+          {view.space && <Space space={view.space} />}
         </List>
       )}
     </Group>
@@ -146,10 +147,8 @@ function Hours({ view }: { view: PlanView }) {
           >
             <div className={cx("h-full rounded-full", used / included >= 0.9 && !goesOn ? "bg-bad" : "bg-ink")} style={{ width: `${(used / included) * 100}%` }} />
           </div>
-          <p className="m-0 mt-2.5 text-13 text-pretty text-ink-2">
-            {hoursLine(view, Date.now())}
-            {pace && ` ${pace}`}
-          </p>
+          <p className="m-0 mt-2.5 text-13 text-pretty text-ink-2">{hoursLine(view, Date.now())}</p>
+          {pace && <p className="m-0 text-13 text-pretty text-ink-2">{pace}</p>}
         </>
       )}
     </div>
@@ -224,6 +223,38 @@ function Extra({ extra, included, disabled, onChanged }: { extra: ExtraHours; in
   );
 }
 
+/** What the bots' disks and the files in the chats take. */
+function Space({ space }: { space: SpaceUse }) {
+  const { bytes, includedBytes } = space;
+  const over = overLine(space, Date.now());
+  return (
+    <div className="px-4 py-3 text-13">
+      <div className="flex items-center justify-between gap-4">
+        <span className="flex items-center gap-1 font-medium text-ink-2">
+          Space
+          <InfoTip label="What takes space">
+            <p>The disks of your bots and the files in your chats. Files leave a chat after 30 days. Attachments over 25&nbsp;MB leave after 7.</p>
+            <p>To make room, ask a bot to clean up its disk, or delete a bot you no longer need.</p>
+          </InfoTip>
+        </span>
+        <span className="text-ink tabular-nums">{size(bytes)} <span className="text-ink-3">/ {size(includedBytes)}</span></span>
+      </div>
+      <div
+        role="meter"
+        aria-label="Space used"
+        aria-valuemin={0}
+        aria-valuemax={includedBytes}
+        aria-valuenow={Math.min(bytes, includedBytes)}
+        aria-valuetext={`${size(bytes)} of ${size(includedBytes)}`}
+        className="mt-2 h-1 overflow-hidden rounded-full bg-subtle"
+      >
+        <div className="h-full rounded-full bg-ink" style={{ width: `${Math.min(1, bytes / includedBytes) * 100}%` }} />
+      </div>
+      {over && <p className="m-0 mt-2 text-balance text-ink-2">{over}</p>}
+    </div>
+  );
+}
+
 function Offer({ title, action, children }: { title?: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4 px-4 py-3 @max-md:flex-col @max-md:items-start @max-md:gap-2.5">
@@ -236,15 +267,17 @@ function Offer({ title, action, children }: { title?: string; action?: ReactNode
   );
 }
 
-function Usage({ byBot, bots }: { byBot: PlanView["byBot"]; bots: BotView[] }) {
+function Usage({ byBot, space, bots }: { byBot: PlanView["byBot"]; space: SpaceUse | null; bots: BotView[] }) {
   const used = byBot.filter((use) => use.seconds > 0).map((use) => ({ use, bot: bots.find((b) => b.id === use.bot) }));
   const deleted = used.filter(({ bot }) => !bot);
   const sum = (of: "seconds" | "onSeconds" | "cloudSeconds") => deleted.reduce((total, { use }) => total + use[of], 0);
-  if (!used.length) return null;
+  const stored = space?.seconds ?? 0;
+  if (!used.length && !stored) return null;
   return (
-    <ul aria-label="Compute hours by bot" className="m-0 grid list-none gap-3 px-4 py-3.5">
+    <ul aria-label="What used compute hours" className="m-0 grid list-none gap-3 px-4 py-3.5">
       {used.map(({ use, bot }) => bot && <Use key={bot.id} name={bot.name} use={use} mark={<BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" />} />)}
       {deleted.length > 0 && <Use name="Deleted bots" use={{ seconds: sum("seconds"), onSeconds: sum("onSeconds"), cloudSeconds: sum("cloudSeconds"), parts: null }} mark={<GhostRiverStone />} />}
+      {stored > 0 && <Used name="Space past your plan" seconds={stored} mark={<Icon icon={HardDriveIcon} size={18} />} />}
     </ul>
   );
 }
@@ -252,16 +285,22 @@ function Usage({ byBot, bots }: { byBot: PlanView["byBot"]; bots: BotView[] }) {
 function Use({ name, use, mark }: { name: string; use: Omit<BotUse, "bot">; mark: ReactNode }) {
   const parts = partsLine(use);
   return (
+    <Used name={name} seconds={use.seconds} mark={mark}>
+      {onLine(use)}
+      {parts && <span className="@max-md:block"> {parts}</span>}
+    </Used>
+  );
+}
+
+function Used({ name, seconds, mark, children }: { name: string; seconds: number; mark: ReactNode; children?: ReactNode }) {
+  return (
     <li className="flex items-center gap-2.5">
       <span className="grid size-7 shrink-0 place-items-center text-ink-3 [&>img]:outline-none">{mark}</span>
       <div className="min-w-0 flex-1">
         <p className="m-0 truncate text-13 leading-4.5 text-ink">{name}</p>
-        <p className="m-0 text-12 leading-4 text-pretty text-ink-3 tabular-nums">
-          {onLine(use)}
-          {parts && <span className="@max-md:block"> {parts}</span>}
-        </p>
+        {children && <p className="m-0 text-12 leading-4 text-pretty text-ink-3 tabular-nums">{children}</p>}
       </div>
-      <span className="shrink-0 text-13 text-ink tabular-nums">{hours(use.seconds)}</span>
+      <span className="shrink-0 text-13 text-ink tabular-nums">{hours(seconds)}</span>
     </li>
   );
 }

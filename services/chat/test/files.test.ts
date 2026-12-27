@@ -2,6 +2,7 @@
 // machine sleeps.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HAS_ATTACHMENTS } from "../src/attachments";
 import { BotFiles, LARGE_FILES_KEPT_BYTES } from "../src/botFiles";
 import { type Desk, desk } from "../src/desk";
 import { UPLOAD_PART_BYTES } from "../src/wire";
@@ -121,6 +122,32 @@ describe("a file too large for one upload", () => {
       await files.keep({ ...ref("small"), size: MB }, 32 * DAY);
       expect(storage.sql.exec("SELECT SUM(size) AS n FROM large_files").one().n).toBe(LARGE_FILES_KEPT_BYTES);
     });
+  });
+});
+
+it("counts what the files in the chats take, each once and only while it can still be opened", async () => {
+  const DAY = 24 * 60 * 60_000;
+  await runInDurableObject(desk(env), async (_, { storage: { sql } }) => {
+    const files = new BotFiles(sql, env.FILES);
+    const say = (at: number, ...sent: [string, number][]) => sql.exec("INSERT INTO chat_messages (bot, role, text, attachments, at) VALUES ('brew-site', 'bot', '', ?, ?)",
+      JSON.stringify(sent.map(([key, size]) => ({ key, name: "a.mp4", mime: "video/mp4", size }))), at);
+    const upload = (key: string, state: string) => sql.exec("INSERT INTO owner_uploads (id, key, mime, size, state, at, due) VALUES (?, ?, 'video/mp4', ?, ?, 0, 0)", key, key, 30 * MB, state);
+    expect(files.storedBytes(40 * DAY)).toBe(0);
+
+    say(9 * DAY, ["small-old", MB]);
+    say(20 * DAY, ["small", 2 * MB], ["small-too", 3 * MB]);
+    say(39 * DAY, ["small", 2 * MB], ["small-old", MB]);
+    expect(files.storedBytes(40 * DAY)).toBe(5 * MB);
+
+    say(39 * DAY, ["made", 40 * MB], ["made-gone", 40 * MB], ["sent", 30 * MB], ["sent-gone", 30 * MB], ["never-kept", 50 * MB]);
+    await files.keep({ key: "made", name: "a.mp4", mime: "video/mp4", size: 40 * MB }, 39 * DAY);
+    await files.keep({ key: "in-no-chat", name: "a.mp4", mime: "video/mp4", size: 60 * MB }, 39 * DAY);
+    upload("sent", "stored");
+    upload("sent-gone", "quota_only");
+    expect(files.storedBytes(40 * DAY)).toBe(5 * MB + 40 * MB + 30 * MB);
+
+    const plan = sql.exec<{ detail: string }>("EXPLAIN QUERY PLAN SELECT 1 FROM chat_messages m, json_each(m.attachments) file WHERE " + HAS_ATTACHMENTS).toArray();
+    expect(plan.map((step) => step.detail)).toContainEqual(expect.stringContaining("chat_files"));
   });
 });
 

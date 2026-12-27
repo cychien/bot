@@ -1,6 +1,6 @@
 // The lines the Desk writes into a bot's chat itself, as pure functions, so each is tested as a string.
 import type { Notice } from "../../gateway/src/contract";
-import type { HoursNotice } from "../../gateway/src/machine";
+import type { HoursNotice, SpaceNotice } from "../../gateway/src/machine";
 import { cut } from "./wire";
 
 export function dollars(usd: number): string {
@@ -37,6 +37,13 @@ export function hoursUsedLine({ kind, includedHours, extra, resetsAt }: HoursNot
   if (kind === "extra") return `This month’s ${includedHours} compute hours are used up. Each hour until they reset on ${reset} ${price}.`;
   const then = price ? `Each hour after them ${price}.` : `Once they are used up, your bots pause until they reset on ${reset}.`;
   return `Your bots used 80% of this month’s ${includedHours} compute hours. ${then}`;
+}
+
+/** Said once a month while the account stores more than its plan includes. */
+export function spaceLine({ bytes, includedBytes, countsFrom, gbDaySeconds }: SpaceNotice, timezone: string, now: number): string {
+  const gb = (size: number) => `${Math.round(size / 1024 ** 3)} GB`;
+  const from = countsFrom > now ? `From ${dayOf(countsFrom, timezone)}, each` : "Each";
+  return `Your bots’ disks and the files in your chats take ${gb(bytes)}, and your plan includes ${gb(includedBytes)}. ${from} GB past that uses ${gbDaySeconds} seconds of compute time a day. Nothing is deleted.`;
 }
 
 /** When a paused bot goes on if its owner does nothing. */

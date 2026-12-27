@@ -15,7 +15,7 @@ export interface CostReport {
   recorded: Span | null;
   /** What machines that belong to no bot cost in the month. */
   unownedUsd: number;
-  accounts: { name: string; bots: BotCost[] }[];
+  accounts: { name: string; bots: BotCost[]; spaceMs: number }[];
 }
 
 /** The month that `YYYY-MM` names, or the one that holds `now`. */
@@ -28,6 +28,6 @@ export async function costReport(env: Env, month: Span): Promise<CostReport> {
   const recorded = { start: Math.max(month.start, start), end: Math.min(month.end, end) };
   const around = { month, earlier: start < month.start, later: end > month.end };
   if (recorded.start >= recorded.end) return { ...around, recorded: null, unownedUsd: 0, accounts: [] };
-  const accounts = await eachOf(await allAccounts(env), async ({ id, name }) => ({ name, bots: await ledger(env, id).costs(recorded.start, recorded.end) }));
+  const accounts = await eachOf(await allAccounts(env), async ({ id, name }) => ({ name, ...(await ledger(env, id).costs(recorded.start, recorded.end)) }));
   return { ...around, recorded, unownedUsd, accounts: accounts.filter(({ bots }) => bots.length > 0) };
 }

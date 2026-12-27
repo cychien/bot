@@ -280,7 +280,6 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
       }
       else if (frame.t === "companion") companion.told(frame);
       else if (frame.t === "companion-link") companion.linked(frame);
-      else if (frame.t === "stop" && frame.turn) supervisor.stopFile(frame.turn);
       else if (frame.t === "stop") {
         supervisor.stop(frame.session);
         // A turn that came before it may not have reached the supervisor yet.
@@ -376,7 +375,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     (call) => track(call.tool === "setup"
       ? setupTool((call.args ?? {}) as Record<string, unknown>)
       : forward(config.desk, config.botToken, call, freshFetch).then(answer => {
-          const signal = answer.fileGrant && call.turn ? supervisor.protectFile(call.turn, answer.fileGrant.deadline) : undefined;
+          const signal = answer.fileGrant && call.turn ? supervisor.whileRuns(call.turn) : undefined;
           return openReplyFile(config, answer, freshFetch, downloads, signal);
         })),
     (turn, path) => track(attachFile(config, turn, path)),

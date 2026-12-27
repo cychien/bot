@@ -8,10 +8,7 @@ export type { AttachmentRef, BotState, Command, ModelOption, Outcome, Step, Turn
 export type { LibraryChange, LibraryEntry, LibraryFile, LibraryTree } from "../../gateway/src/contract";
 export { ATTACHMENTS_PER_MESSAGE, SMALL_FILE_MAX_BYTES, FILE_MAX_BYTES, UPLOAD_PART_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT };
 
-export const LARGE_UPLOADS = {
-  allowanceGB: 10, retainedGB: 2, days: 7, draftHours: 24,
-  processingMinutes: 40, processingDays: 30, turnMinutes: 10,
-} as const;
+export const LARGE_UPLOADS = { allowanceGB: 10, retainedGB: 2, days: 7, draftHours: 24 } as const;
 
 /** Why these files cannot go with one message, said before any is uploaded, or null when they can. */
 export function attachmentProblem(files: { name: string; size: number }[]): string | null {

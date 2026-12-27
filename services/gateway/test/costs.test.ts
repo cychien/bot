@@ -18,6 +18,7 @@ const book = () => ledger(env, LEE);
 const awake = (at: number): MinuteCost => ({ at, cpu: 0.002, memory: 0.007, disk: 0.001, storedBytes: 2e9 });
 const asleep = (at: number): MinuteCost => ({ at, cpu: 0, memory: 0, disk: 0.0001, storedBytes: 1e9 });
 const minutes = (from: number, count: number, cost: (at: number) => MinuteCost) => Array.from({ length: count }, (_, i) => cost(from + i * M));
+const costs = async (from: number, to: number) => (await book().costs(from, to)).bots;
 const close = (cost: Partial<BotCost>) => Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, typeof v === "number" ? expect.closeTo(v, 6) : v]));
 
 beforeEach(async () => {
@@ -33,7 +34,7 @@ describe("an account's machine costs", () => {
     await book().observed("garden", 1, TEN, TEN + 30 * M);
     await book().recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: TEN, toMs: TEN + 20 * M });
     await book().recordCosts(TEN, [{ bot: "garden", upSince: null, minutes: [...minutes(TEN, 30, awake), ...minutes(TEN + 30 * M, 30, asleep)] }]);
-    expect(await book().costs(TEN, TEN + H)).toEqual([
+    expect(await costs(TEN, TEN + H)).toEqual([
       close({ bot: "garden", cpu: 0.06, memory: 0.21, disk: 0.033, paid: 0.2, clockMs: 20 * M, costMs: (0.2 / HOUR_USD) * H }),
     ]);
   });
@@ -45,10 +46,10 @@ describe("an account's machine costs", () => {
       state.storage.sql.exec("INSERT INTO permits (bot, from_ms, until_ms) VALUES ('garden', ?, ?)", start, TEN + 5 * H);
     });
     await book().recordCosts(TEN, [{ bot: "garden", upSince: start, minutes: minutes(TEN + 10 * M, 50, awake) }]);
-    expect((await book().costs(TEN, TEN + H))[0]).toMatchObject(close({ paid: 0.49 + 0.01 * 0.75 }));
+    expect((await costs(TEN, TEN + H))[0]).toMatchObject(close({ paid: 0.49 + 0.01 * 0.75 }));
     await book().observed("garden", 1, start, TEN + 5 * H);
     await book().recordCosts(TEN, [{ bot: "garden", upSince: start, minutes: minutes(TEN + 10 * M, 50, awake) }]);
-    expect((await book().costs(TEN, TEN + H))[0]).toMatchObject(close({ paid: 0.49 + 0.01 * 0.75 }));
+    expect((await costs(TEN, TEN + H))[0]).toMatchObject(close({ paid: 0.49 + 0.01 * 0.75 }));
   });
 
   it("add up the machines a bot had in one hour, and take a repeated hour in place of the first", async () => {
@@ -56,23 +57,23 @@ describe("an account's machine costs", () => {
     await book().recordCosts(TEN, [{ bot: "fern", upSince: null, minutes: minutes(TEN, 60, awake) }]);
     await book().recordCosts(TEN, hour);
     await book().recordCosts(TEN + H, [{ bot: "fern", upSince: null, minutes: minutes(TEN + H, 60, asleep) }]);
-    expect(await book().costs(TEN, TEN + H)).toEqual([close({ bot: "fern", cpu: 0.01, memory: 0.035, disk: 0.006, paid: 0, clockMs: 0, costMs: 0 })]);
-    expect((await book().costs(TEN, TEN + 2 * H))[0]).toMatchObject(close({ disk: 0.012 }));
-    expect(await book().costs(TEN - H, TEN)).toEqual([]);
+    expect(await costs(TEN, TEN + H)).toEqual([close({ bot: "fern", cpu: 0.01, memory: 0.035, disk: 0.006, paid: 0, clockMs: 0, costMs: 0 })]);
+    expect((await costs(TEN, TEN + 2 * H))[0]).toMatchObject(close({ disk: 0.012 }));
+    expect(await costs(TEN - H, TEN)).toEqual([]);
   });
 
   it("count a program in the cloud alike by the clock and by cost, and not as time its machine was up", async () => {
     await book().program(LEE, "garden", "isolate", TEN + 40 * M);
     await book().recordCosts(TEN, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 60, asleep) }]);
-    expect(await book().costs(TEN, TEN + H)).toEqual([close({ bot: "garden", cpu: 0, memory: 0, disk: 0.006, paid: 0, clockMs: 61 * S, costMs: 61 * S })]);
+    expect(await costs(TEN, TEN + H)).toEqual([close({ bot: "garden", cpu: 0, memory: 0, disk: 0.006, paid: 0, clockMs: 61 * S, costMs: 61 * S })]);
   });
 
   it("are shown once they are final", async () => {
     await book().recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: TEN, toMs: TEN + H });
     await book().watch(LEE, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 60, awake) }], [], TEN + 2 * H);
-    expect(await book().costs(TEN, TEN + H)).toEqual([close({ bot: "garden", cpu: 0, memory: 0, disk: 0, paid: 0, clockMs: H, costMs: 0 })]);
+    expect(await costs(TEN, TEN + H)).toEqual([close({ bot: "garden", cpu: 0, memory: 0, disk: 0, paid: 0, clockMs: H, costMs: 0 })]);
     await book().recordCosts(TEN, [{ bot: "garden", upSince: null, minutes: minutes(TEN, 60, awake) }]);
-    expect(await book().costs(TEN, TEN + H)).toMatchObject([close({ paid: 0.6 })]);
+    expect(await costs(TEN, TEN + H)).toMatchObject([close({ paid: 0.6 })]);
   });
 });
 

@@ -1838,7 +1838,7 @@ describe("what machines cost", () => {
   const awake = { cpu_time_sec: (0.01 / 0.0385) * 3600 };
   const asleep = { storage_write_requests: 0.0001 / (0.005 / 1000) };
   const dollars = (usd: number) => expect.closeTo(usd, 6);
-  const costs = (account = FOUNDER, from = TEN, to = from + H) => ledger(env as unknown as Env, account).costs(from, to);
+  const costs = async (account = FOUNDER, from = TEN, to = from + H) => (await ledger(env as unknown as Env, account).costs(from, to)).bots;
   const recorded = () => pool().recordedCosts(TEN - 40 * 24 * H, TEN + 40 * 24 * H);
   const alarmAt = () => runInDurableObject(pool(), (_, state) => state.storage.getAlarm());
   let clock: { mockReturnValue(at: number): unknown };

@@ -1136,7 +1136,6 @@ function Composer(props: {
               Files over 25&nbsp;MB share {LARGE_UPLOADS.allowanceGB}&nbsp;GB every {LARGE_UPLOADS.days}&nbsp;days.
               We keep the newest {LARGE_UPLOADS.retainedGB}&nbsp;GB for up to {LARGE_UPLOADS.days}&nbsp;days and delete older files.
               Drafts expire in {LARGE_UPLOADS.draftHours}&nbsp;hours.
-              Processing allows {LARGE_UPLOADS.turnMinutes}&nbsp;min per turn and {LARGE_UPLOADS.processingMinutes}&nbsp;min per account over {LARGE_UPLOADS.processingDays}&nbsp;days.
             </p>
           )}
         </div>

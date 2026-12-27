@@ -2,7 +2,7 @@
 // the Billing page shows.
 import { describe, expect, it } from "vitest";
 import {
-  type Meter, type MeterState, PLANS, type PlanId, type PlanTerms,
+  GB, type Meter, type MeterState, PLANS, type PlanId, type PlanTerms,
   fits, forecast, leftMs, monthOf, paidOf, periodAt, planView, refusal, windowMs,
 } from "../src/meter";
 
@@ -128,16 +128,17 @@ describe("the Billing page's view", () => {
   const now = Date.UTC(2026, 11, 17);
   const state = (over: Partial<MeterState> = {}): MeterState => ({
     plan: "plus", periodStart: now - 15 * DAY, periodEnd: now + 15 * DAY, includedSeconds: 80 * H_S, extraSeconds: 0, extraLimitUsd: 0, usedSeconds: 48 * H_S, runningSeconds: 20 * 60, heldSeconds: 0,
-    recentSeconds: 14 * H_S, byBot: [garden], ...over,
+    recentSeconds: 14 * H_S, byBot: [garden], space, ...over,
   });
   const garden = { bot: "garden", seconds: 48 * H_S + 20 * 60, onSeconds: 50 * H_S, cloudSeconds: 0, parts: { cpu: 0.2, memory: 0.7, disk: 0.1 } };
+  const space = { bytes: 6 * GB, includedBytes: 25 * GB, countsFrom: null, seconds: 0 };
   const account = { endsAt: null, paymentDue: false, beta: false, extraMostUsd: 0 };
   const offers = { plus: false, manage: true };
 
   it("shows 48h 20m of 80h used with 15 days to go, enough at this week's pace", () => {
     expect(planView(state(), account, offers, now)).toEqual({
       plan: "plus", name: "Plus", periodEnd: now + 15 * DAY, endsAt: null, paymentDue: false, beta: false, usedSeconds: 48 * H_S + 20 * 60, includedSeconds: 80 * H_S, extra: null,
-      forecast: { runsOutAt: null }, running: 10, bots: 15, byBot: [garden], offers,
+      forecast: { runsOutAt: null }, running: 10, bots: 15, byBot: [garden], space, offers,
     });
   });
 

@@ -1,7 +1,7 @@
 // What the Billing page says of an account's compute hours, each line written out by hand.
 import { describe, expect, it } from "vitest";
-import type { PlanView } from "../../gateway/src/meter";
-import { botsLine, extraLine, hours, hoursLine, leftSeconds, onLine, paceLine, partsLine, usedUp } from "../web/src/planText";
+import { GB, type PlanView } from "../../gateway/src/meter";
+import { botsLine, extraLine, hours, hoursLine, leftSeconds, onLine, overLine, paceLine, partsLine, size, usedUp } from "../web/src/planText";
 import { boughtPlus } from "../web/src/purchase";
 
 const H = 3600;
@@ -9,7 +9,7 @@ const DAY = 24 * 3600_000;
 const now = new Date(2026, 11, 17, 9).getTime();
 const view = (over: Partial<PlanView> = {}): PlanView => ({
   plan: "plus", name: "Plus", periodEnd: now + 15 * DAY, endsAt: null, paymentDue: false, beta: false, usedSeconds: 48 * H + 20 * 60, includedSeconds: 80 * H, extra: null,
-  running: 10, bots: 15, byBot: [], offers: { plus: false, manage: true }, ...over,
+  running: 10, bots: 15, byBot: [], space: null, offers: { plus: false, manage: true }, ...over,
 });
 
 describe("extra hours", () => {
@@ -55,6 +55,19 @@ describe("the hours", () => {
 
   it("name the day a cancelled plan ends", () => {
     expect(hoursLine(view({ endsAt: now + 15 * DAY }), now)).toBe("31h 40m left. Plus ends in 15 days, on Jan 1.");
+  });
+});
+
+describe("the space", () => {
+  it("is told in as few digits as say something", () => {
+    expect([0, 0.02, 0.3, 1, 6.24, 9.97, 25, 31.4].map((gb) => size(gb * GB))).toEqual(["0 GB", "under 0.1 GB", "0.3 GB", "1 GB", "6.2 GB", "10 GB", "25 GB", "31 GB"]);
+  });
+
+  it("past the plan's says how much time it uses, and from when", () => {
+    const line = (gb: number, countsFrom: number | null) => overLine({ bytes: gb * GB, includedBytes: 25 * GB, countsFrom, seconds: 0 }, now);
+    expect(line(25, null)).toBeNull();
+    expect(line(31.4, now + 3 * DAY)).toBe("You store 6.4 GB more than your plan includes. From Dec 20, it uses 2m of compute time a day. Nothing is deleted.");
+    expect(line(26, now)).toBe("You store 1 GB more than your plan includes, which uses 20s of compute time a day. Nothing is deleted.");
   });
 });
 

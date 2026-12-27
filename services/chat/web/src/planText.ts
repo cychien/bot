@@ -1,4 +1,4 @@
-import { type BotUse, EXTRA_HOUR_USD, type ExtraHours, type PlanView } from "../../../gateway/src/meter";
+import { type BotUse, EXTRA_HOUR_USD, type ExtraHours, GB, type PlanView, SPACE_GB_DAY_MS, type SpaceUse } from "../../../gateway/src/meter";
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -65,6 +65,22 @@ export function extraLine({ limitUsd, usd }: ExtraHours): string {
   const soFar = `${dollars(usd)}${limitUsd > 0 ? ` of ${dollars(limitUsd)}` : ""} used this month. You pay it with your next bill.`;
   if (limitUsd === 0) return usd > 0 ? `Off. ${soFar}` : "Off. Your bots pause once the hours of your plan are used up.";
   return usd > 0 ? soFar : `On. Once the hours of your plan are used up, each one more costs $${EXTRA_HOUR_USD.toFixed(2)}, up to ${dollars(limitUsd)} a month.`;
+}
+
+export function size(bytes: number): string {
+  const gb = bytes / GB;
+  if (gb > 0 && gb < 0.05) return "under 0.1 GB";
+  return `${gb.toFixed(gb < 9.95 ? 1 : 0).replace(/\.0$/, "")} GB`;
+}
+
+/** What storing more than the plan includes means; null while it fits. */
+export function overLine({ bytes, includedBytes, countsFrom }: SpaceUse, now: number): string | null {
+  const over = bytes - includedBytes;
+  if (over <= 0) return null;
+  const seconds = Math.ceil((over / GB) * (SPACE_GB_DAY_MS / 1000));
+  const uses = `${seconds < 60 ? `${seconds}s` : hours(seconds)} of compute time a day`;
+  const more = `You store ${size(over)} more than your plan includes`;
+  return `${countsFrom !== null && countsFrom > now ? `${more}. From ${day(countsFrom)}, it uses ${uses}.` : `${more}, which uses ${uses}.`} Nothing is deleted.`;
 }
 
 /** Whether the hours last at the account's recent pace; null while there is nothing to say. */

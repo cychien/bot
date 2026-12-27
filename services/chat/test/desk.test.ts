@@ -5,6 +5,7 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Desk, decisionPrompt, desk } from "../src/desk";
 import type { Env } from "../src/env";
+import { type BotId, FOUNDER } from "../../gateway/src/identity";
 import type { IdleAnswer, MachineSink } from "../../gateway/src/machine";
 import { mainTab } from "../src/model";
 import type { DeskFrame } from "../src/wire";
@@ -236,6 +237,7 @@ describe("boxes", () => {
         "automations_event",
         "avatars",
         "bot_storage",
+        "chat_files",
         "chat_messages",
         "chat_messages_blockers",
         "chat_messages_bot",
@@ -262,8 +264,7 @@ describe("boxes", () => {
         "deleted_event_runs",
         "events",
         "file_copies",
-        "file_time",
-        "file_time_due",
+        "file_grants",
         "harness_sessions",
         "land_events",
         "large_files",
@@ -1734,6 +1735,20 @@ describe("the machine pool", () => {
     const notice = { kind: "most", includedHours: 80, extra: null, resetsAt: Date.UTC(2027, 0, 10, 8) } as const;
     await runInDurableObject(desk(env), (instance: Desk) => instance.hoursNotice("brew-site", notice));
     expect(notes()).toEqual([expect.stringContaining("80% of this month’s 80 compute hours")]);
+    const listed = await runInDurableObject(desk(env), (_, state) => state.storage.sql.exec("SELECT inbox FROM chat_messages WHERE inbox IS NOT NULL").toArray());
+    expect(listed).toEqual([{ inbox: "notice" }]);
+  });
+
+  it("tells the pool which bots there are and what their chats' files take, and its owner once that is more than the plan includes", async () => {
+    await project();
+    const file = (size: number) => JSON.stringify([{ key: `att/brew-site/${crypto.randomUUID()}/a.png`, name: "a.png", size, mime: "image/png" }]);
+    await runInDurableObject(desk(env), (_, state) => {
+      for (const size of [3 * 1024 ** 2, 5 * 1024 ** 2]) state.storage.sql.exec("INSERT INTO chat_messages (bot, role, text, attachments, at) VALUES ('brew-site', 'owner', '', ?, ?)", file(size), now());
+    });
+    expect(await exports.ChatRpc.accountData(FOUNDER)).toEqual({ bots: ["brew-site"], filesBytes: 8 * 1024 ** 2 });
+    const notice = { bytes: 31.4 * 1024 ** 3, includedBytes: 25 * 1024 ** 3, countsFrom: now() + 3 * 24 * 3_600_000, gbDaySeconds: 20 };
+    for (const bot of ["brew-site", "deleted"]) await exports.ChatRpc.spaceNotice(FOUNDER, bot as BotId, notice);
+    expect(notes()).toEqual([expect.stringContaining("take 31 GB, and your plan includes 25 GB")]);
     const listed = await runInDurableObject(desk(env), (_, state) => state.storage.sql.exec("SELECT inbox FROM chat_messages WHERE inbox IS NOT NULL").toArray());
     expect(listed).toEqual([{ inbox: "notice" }]);
   });

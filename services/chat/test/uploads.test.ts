@@ -1,7 +1,8 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { FOUNDER } from "../../gateway/src/identity";
 import { desk } from "../src/desk";
-import { FileBudget } from "../src/fileBudget";
+import { FileGrants } from "../src/fileGrants";
 import { type AttachmentRef, FILE_MAX_BYTES, UPLOAD_PART_BYTES } from "../src/wire";
 import { Box, bucky, call, device, fakeWorld, gateway, now, reset, rows, setNow, tick } from "./harness";
 
@@ -232,109 +233,82 @@ async function uploadMovie() {
   return (await finish(id, await sendParts(id))).json<AttachmentRef>();
 }
 
-it("starts the file timer only on demand and stops only that turn even on repeated reads", async () => {
-  const ref = await uploadMovie();
-  const phone = await device();
-  await phone.send({ t: "send", bot: "brew-site", clientId: "work", text: "", attachments: [ref] });
-  const { turn, text, session } = box.turns()[0]!;
-  await box.durable({ t: "accepted", turn });
-  await box.durable({ t: "started", turn, at: now() });
-  const file = /"file":"([\d.]+)"/.exec(text)![1];
-  const running = async (ms: number) => {
-    setNow(now() + ms);
-    await box.send({ t: "busy", why: ["session"] });
-    await tick(0);
-  };
-  await running(11 * 60_000);
-  expect(box.received.some(f => f.t === "stop")).toBe(false);
-  const first = await bucky(turn, "read_conversation", { file });
-  expect(first.attachment).toEqual(ref);
-  expect(first.fileGrant?.deadline).toBe(now() + 10 * 60_000);
-  await running(10 * 60_000 - 1);
-  expect(await bucky(turn, "read_conversation", { file })).toEqual(first);
-  expect(box.received.some(f => f.t === "stop")).toBe(false);
-  await running(1);
-  expect(box.received.filter(f => f.t === "stop")).toEqual([{ t: "stop", session: session.id, turn }]);
-  expect((await bucky(turn, "read_conversation", { file })).ok).toBe(false);
-  await box.durable({ t: "finished", turn, at: now(), outcome: { kind: "stopped" }, reply: "", usage: null });
-  expect(phone.frames.findLast(f => f.kind === "message")!.message.outcome).toMatchObject({ kind: "error", message: expect.stringContaining("large file") });
+it("comes with the plan, which the gateway knows, and stays open while the gateway cannot say", async () => {
+  const pool = env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void> };
+  await pool.usePool({ largeFiles: { [FOUNDER]: false } });
+  const refused = await start(crypto.randomUUID());
+  expect([refused.status, await refused.json()]).toEqual([403, { error: "Files over 25 MB come with Plus." }]);
+  expect((await call("/v1/client/uploads?bot=brew-site&name=x", { session, method: "PUT", body: "hello" })).status).toBe(200);
+  expect(await rows("SELECT id FROM owner_uploads")).toEqual([]);
+  await pool.usePool({ largeFiles: "unknown" });
+  expect((await start(crypto.randomUUID())).status).toBe(200);
 });
 
-it("does not allow an owner upload to reach the box outside a budgeted read", async () => {
+it("can be read by the turn that asks for it, for as long as that turn runs", async () => {
   const ref = await uploadMovie();
-  const download = (token?: string) => call("/v1/box/attachments/" + encodeURIComponent(ref.key), {
-    origin: null, headers: { authorization: "Bearer bot-brew", ...(token && { "x-bucky-file-grant": token }) },
-  });
-  const unapproved = await download();
-  await unapproved.body?.cancel();
-  expect(unapproved.status).toBe(403);
+  const download = async (token?: string) => {
+    const response = await call("/v1/box/attachments/" + encodeURIComponent(ref.key), {
+      origin: null, headers: { authorization: "Bearer bot-brew", ...(token && { "x-bucky-file-grant": token }) },
+    });
+    return [response.status, (await response.arrayBuffer()).byteLength];
+  };
+  expect((await download())[0]).toBe(403);
   const phone = await device();
   await phone.send({ t: "send", bot: "brew-site", clientId: "large", text: "", attachments: [ref] });
   const { turn, text } = box.turns()[0]!;
   await box.durable({ t: "accepted", turn });
+  await box.durable({ t: "started", turn, at: now() });
   const file = /"file":"([\d.]+)"/.exec(text)![1];
-  const grant = (await bucky(turn, "read_conversation", { file })).fileGrant!;
-  expect((await download("wrong")).status).toBe(403);
-  const ok = await download(grant.token);
-  expect(ok.status).toBe(200);
-  expect((await ok.arrayBuffer()).byteLength).toBe(size);
-  await tick(90_000);
+  const grant = async (id: string) => (await bucky(id, "read_conversation", { file })).fileGrant!;
+  const first = await grant(turn);
+  expect((await download("wrong"))[0]).toBe(403);
+  expect(await download(first.token)).toEqual([200, size]);
+
+  setNow(now() + 5 * 60 * 60_000);
+  await box.send({ t: "busy", why: ["session"] });
+  await tick(0);
+  expect(box.received.some((f) => f.t === "stop")).toBe(false);
+  expect(await download(first.token)).toEqual([200, size]);
+  expect((await grant(turn)).token).toBe(first.token);
+
   await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "ok", at: now(), usage: null });
-  expect((await download(grant.token)).status).toBe(403);
-  expect(await rows("SELECT deadline - started AS ms FROM file_time")).toEqual([{ ms: 90_000 }]);
+  expect((await download(first.token))[0]).toBe(403);
   await phone.send({ t: "send", bot: "brew-site", clientId: "history", text: "open it again" });
   const later = box.turns()[1]!;
   await box.durable({ t: "accepted", turn: later.turn });
-  const again = (await bucky(later.turn, "read_conversation", { file })).fileGrant!;
-  expect(again.token).not.toBe(grant.token);
-  expect(again.deadline).toBe(now() + 10 * 60_000);
-  expect((await download(grant.token)).status).toBe(403);
+  const again = await grant(later.turn);
+  expect(again.token).not.toBe(first.token);
+  expect(await rows("SELECT turn FROM file_grants")).toEqual([{ turn: later.turn }]);
+  expect([(await download(first.token))[0], (await download(again.token))[0]]).toEqual([403, 200]);
   await phone.send({ t: "stop", bot: "brew-site", tab: null });
-  const stopped = await download(again.token);
-  await stopped.body?.cancel();
-  expect(stopped.status).toBe(403);
+  expect((await download(again.token))[0]).toBe(403);
 });
 
-it("shares reservations across concurrent bots, refunds unused time and replenishes only the time outside the rolling window", async () => {
+it("is open only to the turn's own bot, and to no other file than the ones it asked for", async () => {
   await runInDurableObject(desk(env), (_, state) => {
-    const budget = new FileBudget(state.storage.sql);
-    const start = now();
-    const minute = 60_000;
-    for (let i = 0; i < 4; i++) {
-      expect(budget.reserve("t" + i, "bot" + i, "movie", start)).toMatchObject({ deadline: start + 10 * minute });
-    }
-    expect(budget.reserve("t4", "new", "movie", start)).toMatch(/40 minutes/);
-    expect(budget.finish("t0", start + 7 * minute)).toBe(false);
-    const resumed = new FileBudget(state.storage.sql);
-    const partial = resumed.reserve("t4", "new", "movie", start + 7 * minute);
-    if (typeof partial === "string") throw new Error(partial);
-    expect(partial.deadline).toBe(start + 10 * minute);
-    state.storage.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps) VALUES ('t4', 's', 'new', '', 'started', ?, '[]')", start);
-    expect(resumed.permits(partial.token, "new", "other", start + 7 * minute)).toBe(false);
-    expect(resumed.permits(partial.token, "bot1", "movie", start + 7 * minute)).toBe(false);
-    expect(resumed.reserve("t4", "new", "other", start + 8 * minute)).toEqual(partial);
-    expect(resumed.permits(partial.token, "new", "other", start + 8 * minute)).toBe(true);
-    expect(resumed.permits(partial.token, "new", "movie", partial.deadline)).toBe(false);
-    expect(resumed.expired(partial.deadline).sort()).toEqual(["t1", "t2", "t3", "t4"]);
-    expect(resumed.nextDue()).toBeNull();
-    const cutoff = start + 30 * DAY;
-    expect(resumed.reserve("t5", "new", "movie", cutoff)).toMatch(/40 minutes/);
-    expect(resumed.reserve("t5", "new", "movie", cutoff + minute)).toMatchObject({ deadline: cutoff + 5 * minute });
+    const grants = new FileGrants(state.storage.sql);
+    for (const id of ["t1", "t2"]) state.storage.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps) VALUES (?, 's', 'new', '', 'started', ?, '[]')", id, now());
+    const { token } = grants.grant("t1", "new", "movie", now());
+    const permitted = () => [["new", "movie"], ["new", "song"], ["other", "movie"]].map(([bot, key]) => grants.permits(token, bot!, key!));
+    expect(permitted()).toEqual([true, false, false]);
+    expect(grants.grant("t2", "new", "song", now()).token).not.toBe(token);
+    expect(permitted()).toEqual([true, false, false]);
+    for (const key of ["song", "movie", "song"]) expect(grants.grant("t1", "new", key, now()).token).toBe(token);
+    expect(permitted()).toEqual([true, true, false]);
+    expect(grants.permits(null, "new", "movie")).toBe(false);
   });
 });
 
-it("still opens small files after the large file time is exhausted", async () => {
+it("leaves small files as open as they were", async () => {
   const ref = await uploadMovie();
   const small = { key: `att/brew-site/${crypto.randomUUID()}/ok.txt`, name: "ok.txt", size: 2, mime: "text/plain" };
   await env.FILES!.put(small.key, "ok", { httpMetadata: { contentType: small.mime } });
-  await rows("INSERT INTO file_time VALUES ('other', 'old-bot', ?, ?, 'expired', '[]', 1)", now() - 40 * 60_000, now());
   const phone = await device();
   await phone.send({ t: "send", bot: "brew-site", clientId: "new", text: "", attachments: [ref, small] });
   const { turn, text, attachments } = box.turns()[0]!;
   expect(attachments).toEqual([small]);
   await box.durable({ t: "accepted", turn });
   const file = /"file":"(\d+)\.1"/.exec(text)![1];
-  expect(await bucky(turn, "read_conversation", { file: file + ".1" })).toMatchObject({ ok: false, text: expect.stringContaining("40 minutes") });
   expect(await bucky(turn, "read_conversation", { file: file + ".2" })).toEqual({ ok: true, text: "", attachment: small });
   const response = await call("/v1/box/attachments/" + encodeURIComponent(small.key), {
     origin: null, headers: { authorization: "Bearer bot-brew" },

@@ -1,6 +1,6 @@
 // The lines the Desk writes into a bot's chat itself, each written out by hand.
 import { describe, expect, it } from "vitest";
-import { approvalAsked, clock, dollars, hoursUsedLine, limitedLine } from "../src/render";
+import { approvalAsked, clock, dollars, hoursUsedLine, limitedLine, spaceLine } from "../src/render";
 
 const TPE = "Asia/Taipei";
 
@@ -25,6 +25,13 @@ describe("the Desk's own lines", () => {
     expect(line("most", null)).toBe("Your bots used 80% of this month’s 80 compute hours. Once they are used up, your bots pause until they reset on Jan 10.");
     expect(line("most", { hourUsd: 0.2, limitUsd: 20 })).toBe("Your bots used 80% of this month’s 80 compute hours. Each hour after them costs $0.20, up to your limit of $20 this month.");
     expect(line("extra", { hourUsd: 0.2, limitUsd: 1.25 })).toBe("This month’s 80 compute hours are used up. Each hour until they reset on Jan 10 costs $0.20, up to your limit of $1.25 this month.");
+  });
+
+  it("the line about space says what is stored, what more of it costs, and from when", () => {
+    const now = Date.UTC(2027, 0, 8, 20);
+    const line = (countsFrom: number) => spaceLine({ bytes: 31.4 * 1024 ** 3, includedBytes: 25 * 1024 ** 3, countsFrom, gbDaySeconds: 20 }, TPE, now);
+    expect(line(now + 3 * 24 * 3_600_000)).toBe("Your bots’ disks and the files in your chats take 31 GB, and your plan includes 25 GB. From Jan 12, each GB past that uses 20 seconds of compute time a day. Nothing is deleted.");
+    expect(line(now)).toBe("Your bots’ disks and the files in your chats take 31 GB, and your plan includes 25 GB. Each GB past that uses 20 seconds of compute time a day. Nothing is deleted.");
   });
 
   it("the usage limit's line names when it ends", () => {

@@ -23,8 +23,8 @@ import { isAccountAttachment, isBotAttachment, SHARED_ATTACHMENTS } from "./atta
 import { assignment, reports, resolveTeam, SYNTHESIZE } from "./delegation";
 import { BotFiles } from "./botFiles";
 import { OwnerUploads, type UploadAction } from "./ownerUploads";
-import { FileBudget, FILE_TIMEOUT } from "./fileBudget";
-import { type Generation, type Hold, type HoursNotice, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type WakeAnswer, type WakeReason, noMoreBots } from "../../gateway/src/machine";
+import { FileGrants } from "./fileGrants";
+import { type Generation, type Hold, type HoursNotice, type IdleAnswer, type LivenessReport, type MachineRef, type MachineSink, type PagesClosed, type Paused, SPRITES, type SpaceNotice, type WakeAnswer, type WakeReason, noMoreBots } from "../../gateway/src/machine";
 import { DAY_MS, HOUR_MS } from "../../gateway/src/meter";
 import { type DeskFacts, confirmIdle, interacted, livenessReport } from "./liveness";
 import { type ConfigOutcome, type ConfigSource, Versions } from "./versions";
@@ -86,7 +86,7 @@ import {
   resendOnHello,
   ringEvery,
 } from "./model";
-import { approvalAsked, hoursUsedLine, limitedLine, resumesLine } from "./render";
+import { approvalAsked, hoursUsedLine, limitedLine, resumesLine, spaceLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
 import { type PushSubscription, type Vapid, sendPush } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSION, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
@@ -329,7 +329,7 @@ const CONSUMED = `session IS NOT NULL AND role IN ('owner', 'bot') AND card IS N
   AND NOT EXISTS (SELECT 1 FROM turns WHERE turns.id = turn AND turns.state IN ('queued', 'sent'))`;
 
 /** What Telegram left in an object made before it retired: its tables, and the columns it needed. */
-const RETIRED_TABLES = ["updates", "messages", "cards", "notes", "schedules", "budget"];
+const RETIRED_TABLES = ["updates", "messages", "cards", "notes", "schedules", "budget", "file_time"];
 const RETIRED_COLUMNS = [
   ["turns", "message"],
   ["turns", "shown"],
@@ -369,7 +369,7 @@ export class Desk extends DurableObject<Env> {
   private readonly looks = new Map<string, FileLook>();
   private readonly files: BotFiles;
   private readonly uploads: OwnerUploads;
-  private readonly fileBudget: FileBudget;
+  private readonly fileGrants: FileGrants;
   /** Bots leaving the pool's line. Their next wake waits for that, or it would be the one called off. */
   private readonly leaving = new Map<string, Promise<void>>();
   /** What each running turn writes now, as a device draws it. */
@@ -393,7 +393,7 @@ export class Desk extends DurableObject<Env> {
     migrateDesk(this.sql);
     this.files = new BotFiles(this.sql, env.FILES);
     this.uploads = new OwnerUploads(this.sql, env.FILES);
-    this.fileBudget = new FileBudget(this.sql);
+    this.fileGrants = new FileGrants(this.sql);
     if (this.setting("context_positions") === null) this.giveContextPositions();
     this.checks = new Checks(this.sql);
     this.cloudChecks = new CloudChecks(env.READ_LOADER);
@@ -1687,7 +1687,7 @@ export class Desk extends DurableObject<Env> {
       SHARED_ATTACHMENTS + " AND json_extract(file.value, '$.key') = ? LIMIT 1",
       bot, key,
     ).toArray().length) return 403;
-    if (this.uploads.owns(key) && !this.fileBudget.permits(token, bot, key, Date.now())) return 403;
+    if (this.uploads.owns(key) && !this.fileGrants.permits(token, bot, key)) return 403;
     return 200;
   }
 
@@ -1880,10 +1880,7 @@ export class Desk extends DurableObject<Env> {
       const answer = readConversation(this.sql, tab, id, turn.id, args);
       if (!answer.attachment || !this.uploads.owns(answer.attachment.key)) return answer;
       if (turn.stopping) return { ok: false, text: "This turn is stopping." };
-      const fileGrant = this.fileBudget.reserve(turn.id, bot, answer.attachment.key, Date.now());
-      if (typeof fileGrant === "string") return { ok: false, text: fileGrant };
-      await this.reschedule();
-      return { ...answer, fileGrant };
+      return { ...answer, fileGrant: this.fileGrants.grant(turn.id, bot, answer.attachment.key, Date.now()) };
     }
     if (call.tool === "search_context" || call.tool === "list_settings" || call.tool === "batch_read") {
       const active = () => {
@@ -2428,6 +2425,7 @@ export class Desk extends DurableObject<Env> {
 
   async changeUpload(id: string, action: UploadAction): Promise<Response> {
     if (action.op === "start" && !this.hasBot(action.bot)) return Response.json({ error: `There is no bot named ${action.bot}.` }, { status: 404 });
+    if (action.op === "start" && !(await this.env.GATEWAY.largeFiles(this.account()).catch(() => true))) return Response.json({ error: "Files over 25 MB come with Plus." }, { status: 403 });
     try {
       const result = await this.uploads.change(this.account(), id, action);
       return Response.json(result, { status: "status" in result ? result.status : 200 });
@@ -2555,9 +2553,10 @@ export class Desk extends DurableObject<Env> {
     if (project) this.event(name, { kind: "bot", bot: this.botView(project, this.socket(project.sprite, closing) !== null) }, Date.now());
   }
 
-  botCreatedAt(): Record<string, number> {
+  /** When each bot the account has was made, and what the files in its chats take. */
+  accountData(): { createdAt: Record<string, number>; filesBytes: number } {
     const bots = this.sql.exec<{ name: string; created_at: number }>("SELECT name, created_at FROM projects");
-    return Object.fromEntries(bots.toArray().map(({ name, created_at }) => [name, created_at]));
+    return { createdAt: Object.fromEntries(bots.toArray().map(({ name, created_at }) => [name, created_at])), filesBytes: this.files.storedBytes(Date.now()) };
   }
 
   private async rememberMeteredBots(): Promise<void> {
@@ -2966,15 +2965,6 @@ export class Desk extends DurableObject<Env> {
     this.dropSilent(Date.now());
     if (this.computers.dropSilent(Date.now())) this.lentChanged();
     const now = Date.now();
-    for (const id of this.fileBudget.expired(now)) {
-      const turn = this.turn(id);
-      if (!turn || turn.state === "finished") continue;
-      this.sql.exec("UPDATE turns SET stopping = 1 WHERE id = ?", id);
-      this.turnChanged(id);
-      const project = this.project(turn.project);
-      const socket = project && this.socket(project.sprite);
-      if (socket) this.send(socket, { t: "stop", session: turn.session, turn: id });
-    }
     this.runRoutines(now);
     this.tellUnseen(now);
     await this.flushReplies();
@@ -3261,7 +3251,6 @@ export class Desk extends DurableObject<Env> {
   private advanceTurn(turn: Turn, frame: TurnFrame, now: number, printed = false): void {
     const next = advance(turn, frame);
     if (next === turn) return;
-    if (next.state === "finished" && this.fileBudget.finish(turn.id, now)) next.outcome = { kind: "error", message: FILE_TIMEOUT };
     if (next.timing && (next.state === "accepted" || next.state === "started")) next.timing = { ...next.timing, [next.state]: now };
     // What waited for this turn to read it, or to end for it, runs next in any case.
     const sentNow = next.state === "finished" && turn.state !== "queued"
@@ -3732,8 +3721,7 @@ export class Desk extends DurableObject<Env> {
     if (p) this.deliverTerminals(p, ws, Date.now());
     const openTurns = () => this.sql.exec("SELECT * FROM turns WHERE project = ? AND state != 'finished' ORDER BY queued_at, rowid", project).toArray().map(toTurn);
     for (const t of openTurns().filter((t) => t.stopping)) {
-      const timedOut = this.fileBudget.timedOut(t.id);
-      this.send(ws, { t: "stop", session: t.session, ...(timedOut && { turn: t.id }) });
+      this.send(ws, { t: "stop", session: t.session });
       if (t.state === "sent") this.stopTurn(t, Date.now());
     }
     const open = openTurns();
@@ -4405,6 +4393,13 @@ export class Desk extends DurableObject<Env> {
     this.post({ bot, session: this.waitingTurn(bot)?.session, role: "note", inbox: "notice", text: hoursUsedLine(notice, this.timezone) }, Date.now());
   }
 
+  /** From the gateway, through ChatRpc: the account stores more than its plan includes. */
+  async spaceNotice(bot: string, notice: SpaceNotice): Promise<void> {
+    if (!this.project(bot)) return;
+    const now = Date.now();
+    this.post({ bot, session: this.waitingTurn(bot)?.session, role: "note", inbox: "notice", text: spaceLine(notice, this.timezone, now) }, now);
+  }
+
   /** From the pool, through ChatRpc, again and again while it lasts: said once a day, as its owner knows it then. */
   async usesFast(bot: string, pace: number): Promise<void> {
     const project = this.project(bot);
@@ -4598,8 +4593,6 @@ export class Desk extends DurableObject<Env> {
     if (reply !== null) due.push(reply);
     const upload = this.uploads.nextDue();
     if (upload !== null) due.push(upload);
-    const file = this.fileBudget.nextDue();
-    if (file !== null) due.push(file);
     const untold = this.untold.nextDue();
     if (untold !== null) due.push(untold);
     for (const project of this.projects()) {

@@ -148,7 +148,7 @@ button.typing-label { cursor: pointer; }
 button.typing-label:hover { color: var(--color-ink-2); }
 .typing-label > .tabular-nums::before { content: "·"; margin-right: 7px; }
 .link.inline { padding: 0; font-size: inherit; }
-.note { align-self: center; text-align: center; color: var(--muted); font-size: var(--text-14); margin: 4px 0; max-width: 90%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.note { align-self: center; text-align: center; color: var(--muted); font-size: var(--text-14); margin: 4px 0; max-width: 90%; white-space: pre-wrap; text-wrap: balance; overflow-wrap: anywhere; }
 .note a { color: var(--accent); }
 .tools-head {
   display: flex;
