@@ -533,7 +533,7 @@ button.file-body { cursor: pointer; }
 .reply li::marker { color: var(--muted); font-variant-numeric: tabular-nums; }
 .reply ul > .task-list-item { list-style: none; }
 .reply ul > .task-list-item > span:has(> input), .reply ul > .task-list-item > p > span:has(> input) { margin: 0 3px 0 -23px; }
-.reply blockquote { margin: 12px 0; border-left: 3px solid var(--color-line-2); padding-left: 14px; color: var(--color-ink-2); }
+:is(.reply, .jr-markdown) blockquote { margin: 12px 0; border-left: 3px solid var(--color-line-2); padding-left: 14px; color: var(--color-ink-2); }
 :is(.reply, .jr-markdown) code { padding: 2px 5px; border-radius: 5px; background: rgb(28 28 28 / 0.06); font-size: 0.87em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 /* A bot that stops in the middle of a message leaves a dot where it will go on. */
 .growing:not([data-revealing]) > :is(p, h1, h2, h3, h4, h5, h6, span):last-child::after,
