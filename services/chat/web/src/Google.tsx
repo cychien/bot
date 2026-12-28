@@ -17,6 +17,7 @@ export function Google(props: AppProps) {
   const [chosen, setChosen] = useState<GoogleProduct[]>();
   const [subject, setSubject] = useState(returned);
   const [problem, setProblem] = useState("");
+  const [atGoogle, setAtGoogle] = useState(false);
 
   useEffect(() => {
     if (offline) return;
@@ -35,6 +36,7 @@ export function Google(props: AppProps) {
 
   async function consent(reconnect = false) {
     setProblem("");
+    setAtGoogle(true);
     const { returned: id } = await authorize({
       provider: "google",
       url: async () => {
@@ -42,7 +44,7 @@ export function Google(props: AppProps) {
         if (!connectUrl) throw new Error("This Bucky cannot reach Google yet.");
         return connectUrl;
       },
-    });
+    }).finally(() => setAtGoogle(false));
     const next = await googleSettings(bot);
     setSettings(next);
     const granted = next.links.find(l => l.subject === id);
@@ -87,13 +89,13 @@ export function Google(props: AppProps) {
           </label>
         ))}
       </List>
-      {needsConsent ? (
+      {needsConsent || atGoogle ? (
         <div className="grid gap-2 text-13 text-ink-2">
           <p className="m-0">
             Your bot uses these only for the work you give it. What it reads goes to the AI model it runs on, through your own account there.{" "}
             <a className="text-ink underline underline-offset-3" href="/privacy#google" target="_blank" rel="noreferrer">Privacy policy</a>
           </p>
-          <p className="m-0">Google opens in a new tab. It hasn’t verified Bucky yet, so it shows a warning first. To go on, choose <b className="font-medium text-ink">Advanced</b>, then the link that starts with <b className="font-medium text-ink">Go to</b>.</p>
+          <p className="m-0">Google opens in a new tab. It hasn’t verified Bucky yet, so it shows a warning first. To go on, choose the link that starts with <b className="font-medium text-ink">Go to</b>. It may be under <b className="font-medium text-ink">Advanced</b>.</p>
         </div>
       ) : settings?.connectUrl && (
         <button type="button" className="cursor-pointer justify-self-start border-0 bg-transparent p-0 font-sans text-13 text-ink underline underline-offset-3 disabled:cursor-default disabled:opacity-45" disabled={offline || busy || !picks.length} onClick={() => props.run(() => consent(true))}>
