@@ -7,7 +7,7 @@
 //               bot of a verified `Identity`, so a bot cannot name another bot's connection (A10).
 //
 // Secret values never appear in these types.
-import type { AccountId, BotId } from "./identity";
+import type { AccountId, BotId } from "./identity.ts";
 
 export type ConnectorId = "slack" | "github" | "google";
 export type ConnectionId = string;
