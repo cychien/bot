@@ -34,7 +34,7 @@ const catalog = defineCatalog(schema, {
     Row: { props: z.object({ gap, align: z.enum(["start", "end", "between"]).nullish() }), slots: ["default"], description: "Children side by side" },
     PullRequest: { props: z.object({ title: text, repo: text, number: z.number(), additions: z.number().nullish(), deletions: z.number().nullish(), preview: text, open: z.boolean() }), description: "GitHub pull request and optional preview" },
     Question: { props: z.object({ question: text, context: text, options: z.array(z.string()).nullish(), multi: z.boolean().nullish(), screen: z.boolean().nullish(), chrome: z.boolean().nullish(), value: z.unknown() }), description: "Bucky's question; emits choose, dismiss, screen and chrome" },
-    Connect: { props: z.object({ id: text, title: text, reason: text }), description: "Bucky's request for a connection; emits dismiss" },
+    Connect: { props: z.object({ id: text, title: text, reason: text, address: text }), description: "Bucky's request for a connection; emits dismiss" },
     Approval: { props: z.object({ title: text, detail: text, machine: text, url: text }), description: "Bucky's request for the owner's approval" },
     Heading: { props: z.object({ text }), description: "A heading" },
     Text: { props: z.object({ text, tone }), description: "A line of text" },
@@ -118,7 +118,7 @@ const { registry } = defineRegistry(catalog, {
     },
     Connect: ({ props, emit }) => {
       const { open, outcome, offline } = useStateValue<CardState>("/card")!;
-      return <ConnectCard id={shown(props.id)} title={shown(props.title)} reason={shown(props.reason)} open={open} outcome={outcome} offline={offline} onDismiss={() => emit("dismiss")} />;
+      return <ConnectCard id={shown(props.id)} title={shown(props.title)} reason={shown(props.reason)} address={shown(props.address)} open={open} outcome={outcome} offline={offline} onDismiss={() => emit("dismiss")} />;
     },
     Approval: ({ props }) => {
       const { open, outcome } = useStateValue<CardState>("/card")!;

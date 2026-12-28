@@ -117,6 +117,8 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
     setDraft(draftOf(r));
   }
 
+  const inWords = (t: Extract<Trigger, { on: "event" }>) => describeRule(t, info.connections?.find((c) => c.id === t.connection && c.address)?.label);
+  const awaited = (t: Trigger) => (t.on === "event" ? inWords(t) : t.on === "schedule" ? describeSchedule(t.cron) : "");
   const toggle = (r: Routine, on: boolean) => onToggle({ op: "put", item: { kind: "automation", key: r.key, body: { ...r.body, enabled: on } } });
 
   return (
@@ -190,7 +192,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
                 lead={<RowIcon kind="trigger" />}
                 title={r.body.title}
                 trail={<AlertIndicator rule={r.body.alert} />}
-                {...detailOf(r, describeRule(r.body.trigger), runOf(r.key))}
+                {...detailOf(r, inWords(r.body.trigger), runOf(r.key))}
                 onClick={() => {
                   setProblem(null);
                   setRule(r);
@@ -215,8 +217,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         footer={
           <>
             <Button variant="danger-ghost" className="mr-auto" loading={busy} disabled={offline} onClick={() => void act({ op: "remove", kind: "automation", key: wait!.key }, () => setWaitOpen(false))}>Stop waiting</Button>
-            {waitChat && <Button variant="ghost" onClick={() => { setWaitOpen(false); onOpenTab(waitChat); }}>Open chat</Button>}
-            <Button onClick={() => setWaitOpen(false)}>Close</Button>
+            {waitChat && <Button onClick={() => { setWaitOpen(false); onOpenTab(waitChat); }}>Open chat</Button>}
           </>
         }
       >
@@ -228,7 +229,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         open={ruleOpen}
         onOpenChange={(open) => !open && setRule(null)}
         title={rule?.body.title}
-        description={ruleOpen && <span className="mt-1.5 block">{describeRule(trigger)}</span>}
+        description={ruleOpen && <span className="mt-1.5 block">{inWords(trigger)}</span>}
         width={520}
         footer={
           ruleOpen && (
@@ -397,8 +398,6 @@ function HowItWorks({ body, run }: { body: AutomationBody; run: AutomationRun | 
     </div>
   );
 }
-
-const awaited = (trigger: Trigger) => (trigger.on === "event" ? describeRule(trigger) : trigger.on === "schedule" ? describeSchedule(trigger.cron) : "");
 
 function detailOf({ body }: Routine, detail: string, run: AutomationRun | undefined): { detail: string; warn?: boolean } {
   return body.enabled && body.check && run?.check?.error ? { detail: `Check failed · ${detail}`, warn: true } : { detail };

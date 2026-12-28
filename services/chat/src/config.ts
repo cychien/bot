@@ -72,6 +72,12 @@ export interface ConnectionInfo {
   provider: string;
   label: string;
   canAsk: { id: string; name: string }[];
+  /** For an address of the bot's own: the address as the service needs it, why the bot asked, how the owner enters it
+   * there while the bot waits for that, and when something last came. */
+  address?: string;
+  reason?: string;
+  steps?: string;
+  heardAt?: number;
 }
 
 export interface BotBundle {

@@ -38,10 +38,14 @@ export function directAsk(event: ConnectorEvent, who: Standing): { run: boolean;
   return who === "stranger" ? { run: false, privateNote: STRANGER_NOTE } : { run: true, privateNote: null };
 }
 
+/** A notification's other fields only repeat its body, for filters to match. */
+const BESIDE_THE_BODY = /^(header|query)\./;
+
 /** What a run's turn says. Only the owner's own message, or a rule's prompt, instructs; anything else anyone wrote is
  * information, so an allowed person's ask runs under a standing instruction that names who asked and where. */
 export function runInput(event: ConnectorEvent, rule: Automation | null, who: Standing, check: CheckResult | null = null): { text: string; info: Information[] } {
-  const written = [...Object.entries(event.fields).map(([k, v]) => `${k}: ${v}`), ...(event.text ? [event.text] : [])].join("\n");
+  const facts = Object.entries(event.fields).filter(([k]) => event.kind !== "webhook.received" || BESIDE_THE_BODY.test(k));
+  const written = [...facts.map(([k, v]) => `${k}: ${v}`), ...(event.text ? [event.text] : [])].join("\n");
   const info: Information[] = written ? [{ source: event.source, author: event.actor.name, text: cut(written, INFORMATION_LIMIT) }] : [];
   if (rule) {
     const waits = waitText(rule.trigger);
@@ -64,7 +68,8 @@ export function runInput(event: ConnectorEvent, rule: Automation | null, who: St
         ],
       };
     }
-    return { text: `${named}, set off by ${event.actor.name} in ${event.source}. What happened is attached as information.${told}`, info: [...info, ...printed] };
+    const by = event.actor.name === event.source ? event.source : `${event.actor.name} in ${event.source}`;
+    return { text: `${named}, set off by ${by}. What happened is attached as information.${told}`, info: [...info, ...printed] };
   }
   if (who === "owner") return { text: event.text, info: [] };
   return {

@@ -46,14 +46,14 @@
     },
     "connect": {
       "title": "Connection",
-      "data": { "id": { "type": "text" }, "title": { "type": "text" }, "reason": { "type": "longtext" } },
+      "data": { "id": { "type": "text" }, "title": { "type": "text" }, "reason": { "type": "longtext" }, "address": { "type": "text", "required": false } },
       "outcomes": ["dismissed"],
       "view": {
         "root": "connect",
         "elements": {
           "connect": {
             "type": "Connect",
-            "props": { "id": { "$state": "/data/id" }, "title": { "$state": "/data/title" }, "reason": { "$state": "/data/reason" } },
+            "props": { "id": { "$state": "/data/id" }, "title": { "$state": "/data/title" }, "reason": { "$state": "/data/reason" }, "address": { "$state": "/data/address" } },
             "on": { "dismiss": { "action": "bucky.resolve", "params": { "resolve": "dismissed" } } }
           }
         }

@@ -258,6 +258,7 @@ describe("boxes", () => {
         "config_current",
         "config_versions",
         "connections",
+        "connections_address",
         "context_catalog",
         "context_documents",
         "context_missing_kind",

@@ -72,6 +72,7 @@ import {
   woken,
 } from "./pool";
 import { kek, seal, unseal } from "./seal";
+import { randomBase32 } from "./util";
 
 const SPARE_RETRY_MS = 10 * 60_000;
 const LIMIT_RECHECK_MS = 60_000;
@@ -158,8 +159,7 @@ const key = (provider: ProviderId, cell: CellId) => `${provider}:${cell}`;
 
 /** The doorbell's body: `warm` is the Desk's session reference as JSON, passed through to the box unread. */
 function renamed(preferred: MachineName): MachineName {
-  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
-  return `${preferred}-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => alphabet[b & 31]).join("")}`;
+  return `${preferred}-${randomBase32(6)}`;
 }
 
 const leaseFailed = (machine: MachineName) => (error: unknown): false => {

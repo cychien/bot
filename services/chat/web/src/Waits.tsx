@@ -43,8 +43,10 @@ export function WaitLine({ bot, waits, offline }: { bot: string; waits: readonly
             className="reach -mx-1 flex min-w-0 cursor-pointer items-center gap-1.5 rounded-sm border-0 bg-transparent px-1 py-0 font-sans text-inherit outline-none [--reach:10px] hover:text-ink-2 focus-visible:shadow-focus"
           >
             <Icon icon={HourglassIcon} size={14} />
-            <span className="truncate">Waiting: {first.title}</span>
-            <span className="shrink-0">{more.length ? `and ${more.length} more` : `· ${ends(first)}`}</span>
+            <span className="flex min-w-0 whitespace-pre">
+              <span className="truncate">Waiting: {first.title}</span>
+              {more.length ? <span className="shrink-0">{` and ${more.length} more`}</span> : <span className="shrink-0 @max-[540px]/chat:hidden">{` · ${ends(first)}`}</span>}
+            </span>
           </button>
         </div>
       )}

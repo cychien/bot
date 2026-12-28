@@ -184,6 +184,7 @@ export const removeAutomation = (bot: string, key: string): Promise<void> => cha
 export type ConnectorChange =
   | { op: "toggle"; enabled: boolean }
   | { op: "remove" }
+  | { op: "connect"; provider?: undefined }
   | { op: "approve" | "decline"; definition: ApiAccess; expansion: ApiProposal; secret?: Credential }
   | { op: "revoke"; definition: ApiAccess; key: string }
   | { op: "connect"; provider: string; operations: string[]; definition?: ApiAccess; secret: Credential };

@@ -7,8 +7,8 @@ import type { TabView, TabWait } from "../src/clientwire";
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
 import { expectedUsage } from "../src/usage";
-import type { BuckyAnswer, DeskFrame } from "../src/wire";
-import { Box, T0, call, device, fakeWorld, gateway, inbox, now, reset, rows, tick, watched } from "./harness";
+import type { DeskFrame } from "../src/wire";
+import { Box, T0, bucky, call, device, fakeWorld, finishSilently, gateway, inbox, now, reset, rows, tick, watched } from "./harness";
 
 const MINUTE = 60_000;
 const DAY = 86_400_000;
@@ -112,22 +112,16 @@ type Phone = Awaited<ReturnType<typeof device>>;
 const info = async (): Promise<Settings> => (await call(infoPath, { session: "cs_phone" })).json();
 const waitsLeft = async () => (await info()).items.filter((i) => i.kind === "automation").map((i) => i.key);
 
-async function owner(change: unknown): Promise<Settings & { error?: string }> {
-  const { rev: base } = await info();
+async function pressed(change: unknown, base?: number): Promise<Settings & { error?: string }> {
   return (await call(infoPath, { session: "cs_phone", method: "POST", body: JSON.stringify({ request: crypto.randomUUID(), base, change }) })).json();
 }
-
-async function bucky(turn: Turn, tool: string, args: unknown = {}): Promise<BuckyAnswer> {
-  return (await call("/v1/box/change", {
-    method: "POST", origin: null, headers: { authorization: "Bearer bot-brew" }, body: JSON.stringify({ id: crypto.randomUUID(), turn: turn.turn, tool, args }),
-  })).json();
-}
+const owner = async (change: unknown) => pressed(change, (await info()).rev);
 
 const wait = (extra: Record<string, unknown> = {}, trigger: Record<string, unknown> = {}, key = "reply") => ({
   op: "put", ifVersion: null, item: { kind: "automation", key, body: { title: "Ana's reply", prompt: "Sum it up here", trigger: mailWait({ timezone: "UTC", ...trigger }), ...extra } },
 });
-const matched = (turn: Turn) => bucky(turn, "report_condition", { result: "matched" });
-const silently = (turn: Turn) => bucky(turn, "finish_silently");
+const matched = (turn: Turn) => bucky(turn.turn, "report_condition", { result: "matched" });
+const silently = (turn: Turn) => finishSilently(turn.turn);
 
 const mail = (id: string, extra: Partial<ConnectorEvent> = {}): ConnectorEvent => ({
   id, kind: "google.mail", bot: "brew-site" as BotId, connection: "google", actor: { id: "ana@example.com", name: "Ana", isOwner: false }, place: "me@example.com",
@@ -162,7 +156,7 @@ async function waiting(change: unknown = wait()) {
   await connect("slack");
   await phone.send({ t: "send", bot: "brew-site", clientId: "ask", text: "Ask Ana when she can come." });
   const asking = await start(box);
-  const answer = await bucky(asking, "change_setting", { change });
+  const answer = await bucky(asking.turn, "change_setting", { change });
   await watched(phone, () => finish(box, asking, "I asked her."));
   const { rev, synced } = await info();
   if (!synced) await box.send({ t: "synced", rev, ok: true, detail: null });
@@ -277,7 +271,7 @@ describe("a chat that waits", () => {
     const { box, phone } = await waiting();
     await arrive(mail("Friday works"), mail("Or Saturday"));
     const first = await start(box);
-    const { history } = await owner({ op: "remove", kind: "automation", key: "reply" });
+    const { history } = await pressed({ op: "remove", kind: "automation", key: "reply" });
     expect(shown(phone)).toBeUndefined();
     expect((await silently(first)).ok).toBe(true);
     await finish(box, first, "Not it.");
@@ -285,7 +279,7 @@ describe("a chat that waits", () => {
     expect(box.turns()).toHaveLength(2);
     expect(await lines()).toEqual(BEFORE);
 
-    await owner({ op: "undo", id: history[0]!.id });
+    await pressed({ op: "undo", id: history[0]!.id });
     expect(shown(phone)).toHaveLength(1);
     expect(await arrive(mail("Friday it is"))).toEqual([1]);
     expect(await rows("SELECT COUNT(*) AS n FROM tabs")).toEqual([{ n: 1 }]);
@@ -295,9 +289,9 @@ describe("a chat that waits", () => {
     const { box } = await waiting();
     await arrive(mail("Friday works"));
     const run = await start(box);
-    const version = JSON.parse((await bucky(run, "list_settings", { kind: "automation", key: "reply" })).text)[0].version;
+    const version = JSON.parse((await bucky(run.turn, "list_settings", { kind: "automation", key: "reply" })).text)[0].version;
     const change = { op: "put", ifVersion: version, item: { kind: "automation", key: "reply", body: { trigger: { until: "2093-12-20T18:00" } } } };
-    expect((await bucky(run, "change_setting", { change })).ok).toBe(true);
+    expect((await bucky(run.turn, "change_setting", { change })).ok).toBe(true);
     expect((await matched(run)).text).toContain("You changed the trigger since this run began");
     await finish(box, run, "I asked Ana which hour.");
     expect(await waitsLeft()).toEqual(["reply"]);
@@ -309,7 +303,7 @@ describe("a chat that waits", () => {
     await phone.send({ t: "send", bot: "brew-site", clientId: "more", text: "Ask Bea too." });
     const turn = await start(box);
     expect(turn.session.id).toBe(asking.session.id);
-    const other = (id: string, thread: string, until = "2093-12-08T18:00") => bucky(turn, "change_setting", { change: wait({ title: "Bea's reply" }, { filter: { thread_id: thread }, until }, id) });
+    const other = (id: string, thread: string, until = "2093-12-08T18:00") => bucky(turn.turn, "change_setting", { change: wait({ title: "Bea's reply" }, { filter: { thread_id: thread }, until }, id) });
     expect((await other("again", "t1")).text).toContain("Similar automation settings exist: reply.");
     expect((await other("bea", "t9")).ok).toBe(true);
     expect(shown(phone)!.map((w) => w.id)).toEqual(["bea", "reply"]);
@@ -331,7 +325,7 @@ describe("a chat that waits", () => {
 
     await phone.send({ t: "send", bot: "brew-site", clientId: "next", text: "And the next parcel." });
     const turn = await start(box);
-    expect((await bucky(turn, "change_setting", { change: wait({ prompt: "", check }, { filter: {} }) })).ok).toBe(true);
+    expect((await bucky(turn.turn, "change_setting", { change: wait({ prompt: "", check }, { filter: {} }) })).ok).toBe(true);
     await finish(box, turn, "I will.");
     await tick(ENDS + 8 * 60 * MINUTE + 2_000 - T0);
     expect(box.turns()).toHaveLength(2);
@@ -376,7 +370,7 @@ describe("a chat that waits", () => {
     await arrive(mail("Friday works"));
     const run = await start(box);
     const definition = { host: "api.garden.example", auth: "bearer" };
-    expect((await bucky(run, "request_connector", { id: "garden", provider: "api", reason: "Read the calendar.", definition })).ok).toBe(true);
+    expect((await bucky(run.turn, "request_connector", { id: "garden", provider: "api", reason: "Read the calendar.", definition })).ok).toBe(true);
     await finish(box, run, "I need the calendar.");
     const connect = { op: "connect", provider: "api", definition, operations: ["request"], secret: "garden-key-1" };
     expect((await call("/v1/client/bots/brew-site/connectors/garden", { session: "cs_phone", method: "POST", body: JSON.stringify(connect) })).ok).toBe(true);
@@ -391,7 +385,7 @@ describe("a chat that waits", () => {
     await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "side" });
     await phone.send({ t: "send", bot: "brew-site", tab: "side", clientId: "side", text: "Ask Ana again." });
     const asking = await start(box);
-    expect((await bucky(asking, "change_setting", { change: wait() })).ok).toBe(true);
+    expect((await bucky(asking.turn, "change_setting", { change: wait() })).ok).toBe(true);
     await finish(box, asking, "I asked her.");
     expect(shown(phone, "side")).toHaveLength(1);
     await phone.send({ t: "tab", op: "delete", bot: "brew-site", tab: "side" });
@@ -406,7 +400,7 @@ describe("a chat that waits", () => {
   it("reads no other chat in a run that someone else set off", async () => {
     const { box } = await waiting();
     await arrive(mail("Friday works"));
-    expect((await bucky(await start(box), "search_context", { kind: "conversation", query: "Ana" })).ok).toBe(false);
+    expect((await bucky((await start(box)).turn, "search_context", { kind: "conversation", query: "Ana" })).ok).toBe(false);
   });
 
   it("stays a chat that the bot's others can find", async () => {
@@ -418,7 +412,7 @@ describe("a chat that waits", () => {
     await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "side" });
     await phone.send({ t: "send", bot: "brew-site", tab: "side", clientId: "side", text: "When can she come?" });
     const turn = await start(box);
-    expect((await bucky(turn, "search_context", { kind: "conversation", query: "Ana" })).text).toContain("Ask Ana when she can come.");
+    expect((await bucky(turn.turn, "search_context", { kind: "conversation", query: "Ana" })).text).toContain("Ask Ana when she can come.");
   });
 });
 

@@ -100,7 +100,7 @@ const SheetPopup = memo(function SheetPopup({ initialFocus, children }: { open: 
   );
 }, (_, next) => !next.open);
 
-const FIELDS = ":is(input:not([type=file], [type=checkbox], [type=radio]), textarea):enabled";
+const FIELDS = ":is(input:not([type=file], [type=checkbox], [type=radio], [readonly]), textarea):enabled";
 
 const Popup = memo(function Popup({ width, initialFocus, children }: { open: boolean; width: number; initialFocus: RefObject<HTMLElement | null> | undefined; children: ReactNode }) {
   const popup = useRef<HTMLDivElement>(null);

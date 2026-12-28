@@ -5,6 +5,7 @@ import { botInfo, detachSlack, editConnector, explain, removeGithub, removeGoogl
 import { CodingRepositories } from "./CodingRepositories";
 import { type AccountStatus, type Authorization, connectionState } from "./connectionState";
 import { authorizeInTab } from "./connectionWindow";
+import { Addresses } from "./Addresses";
 import { ApiConnections, type ConnectionApp, type ConnectionProps, ConnectorToggle } from "./ConnectorAccess";
 import { GitHub, githubAccount } from "./GitHub";
 import { Google } from "./Google";
@@ -248,6 +249,7 @@ export function Connections({ link, ...props }: Props) {
             );
           })}
           {hasConnections && <ApiConnections {...props} review={link?.review ?? null} />}
+          <Addresses {...props} review={link?.review ?? null} />
         </List>
         {!app && !browsing && setup.feedback}
       </Group>

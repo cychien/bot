@@ -3,6 +3,7 @@
 // which it is gone; a rule's is an event from one of the bot's connections. Either can have a check, a program that
 // decides whether there is anything to run for, and either can wait for one thing (`once`) and then be gone. One table,
 // one run path, one idempotency rule. Pure; the Desk's alarm calls these.
+import { isAddress } from "../../gateway/src/connector.ts";
 import { CHECK_LIMIT, HARNESSES, type HarnessId, type Information, type TurnId } from "./wire.ts";
 
 /** With `once` it waits for one thing. The match that is it ends the wait, and so does `until`, a wall-clock time in
@@ -199,11 +200,11 @@ function parseTrigger(input: unknown, clock: Clock): Trigger | string {
     const filter = input.filter ?? {};
     if (!object(filter) || Object.keys(filter).length > 10 || !Object.values(filter).every((v) => short(v, 200))) return "A filter is up to 10 fields, each a text.";
     if (input.reply !== undefined && input.reply !== "silent" && input.reply !== "thread") return "Choose silent or thread for reply.";
-    const from = input.from ?? "owner";
+    const from = input.from ?? (isAddress(input.event.split(".")[0]) ? "anyone" : "owner");
     if (from !== "owner" && from !== "allowed" && from !== "anyone") return 'Say whose events start it: "owner", "allowed", or "anyone".';
     const wait = parseWait(input, clock);
     if (typeof wait === "string") return wait;
-    if (wait.once && input.from === undefined) return 'Say whose events can be what it waits for: from "anyone" for a reply from someone else, "owner" or "allowed".';
+    if (wait.once && input.from === undefined && from === "owner") return 'Say whose events can be what it waits for: from "anyone" for a reply from someone else, "owner" or "allowed".';
     if (wait.once && input.reply === "thread") return "A one-time trigger goes on in its chat, so it answers nothing at the source. Leave reply out.";
     return { on: "event", event: input.event, connection: input.connection, place: (input.place as string | null | undefined) ?? null, filter: filter as Record<string, string>, from, ...(input.reply ? { reply: input.reply } : {}), ...wait };
   }
@@ -286,6 +287,9 @@ export function automationProblems(automation: Automation, connections: readonly
     if (!connection) problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Connect it in Bot info > Connections first.`);
     else if (!connection.events.includes(trigger.event)) {
       problems.push(`${capitalized(connection.provider)} has no event "${trigger.event}". Use one of: ${connection.events.join(", ")}.`);
+    } else if (isAddress(connection.provider)) {
+      if (trigger.from !== "anyone") problems.push('Nothing proves who sends to an address, so say from: "anyone".');
+      if (trigger.place !== null) problems.push("An address is one place already. Leave place out.");
     } else if (trigger.once && trigger.from === "anyone" && !automation.check && !narrowed(trigger)) {
       problems.push("A run would start for everything that comes. Narrow it with filter, such as a thread or a sender, or give it a check that reads the event.");
     }
@@ -330,9 +334,14 @@ export function describeTrigger(trigger: Trigger): string {
 export const dateText = (at: number, timezone: string) =>
   new Intl.DateTimeFormat("en-US", { timeZone: timezone, dateStyle: "medium", timeStyle: "short", hourCycle: "h23" }).format(at);
 
-export function describeRule(t: Extract<Trigger, { on: "event" }>): string {
-  const [one, many] = DOES[t.event] ?? [`sets off ${t.event}`, `set off ${t.event}`];
+export function describeRule(t: Extract<Trigger, { on: "event" }>, connection = capitalized(t.connection)): string {
   const fields = { ...t.filter };
+  const only = () => {
+    const filter = Object.entries(fields).map(([k, v]) => `${k} is ${v}`);
+    return filter.length ? `, where ${filter.join(" and ")}` : "";
+  };
+  if (t.event === "webhook.received") return `${connection} sends a notification${only()}`;
+  const [one, many] = DOES[t.event] ?? [`sets off ${t.event}`, `set off ${t.event}`];
   let channel = "";
   let messages = "";
   if (t.event === "google.mail" && fields.thread_id) {
@@ -350,8 +359,7 @@ export function describeRule(t: Extract<Trigger, { on: "event" }>): string {
     }
   }
   const where = t.place === null ? "" : `, in ${t.place}`;
-  const filter = Object.entries(fields).map(([k, v]) => `${k} is ${v}`);
-  return `${WHO[t.from]} ${t.from === "anyone" ? one : many}${channel}${where}${filter.length ? `, where ${filter.join(" and ")}` : ""}${messages}${t.reply === "silent" ? " · No reply to source" : ""}`;
+  return `${WHO[t.from]} ${t.from === "anyone" ? one : many}${channel}${where}${only()}${messages}${t.reply === "silent" ? " · No reply to source" : ""}`;
 }
 
 /** Why a schedule cannot run: a cron that does not parse, an unknown zone, one more often than every 5 minutes, or

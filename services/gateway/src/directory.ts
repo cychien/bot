@@ -3,10 +3,10 @@ import type { Env } from "./env";
 import { EXTRA_MOST_USD, PLANS, type PlanId, type PlanTerms } from "./meter";
 import type { Subscription } from "./polar";
 import { SIGN_IN_REFUSALS } from "./signinText";
+import { randomBase32 } from "./util";
 
 export const INVITE_TTL_MS = 14 * 24 * 3600_000;
 
-const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 const BETA = "EXISTS (SELECT 1 FROM settings WHERE key = 'beta')";
 
 /** An account's plan with the terms its meter needs, and what Polar knows it by. */
@@ -34,6 +34,10 @@ export async function accountPlan(env: Env, account: AccountId): Promise<Account
     paymentDue: row.payment_due === 1,
     beta: false,
   };
+}
+
+export async function accountExists(env: Env, account: AccountId): Promise<boolean> {
+  return (await env.DIRECTORY.prepare("SELECT 1 AS here FROM accounts WHERE id = ?").bind(account).first("here")) === 1;
 }
 
 export async function allAccounts(env: Env): Promise<{ id: AccountId; name: string }[]> {
@@ -86,10 +90,6 @@ export interface GoogleProfile {
 }
 
 export type SignUpRefusal = { reason: "waitlisted" | "invite_unknown" | "invite_used" | "invite_expired" | "invite_other"; message: string };
-
-function randomBase32(length: number): string {
-  return [...crypto.getRandomValues(new Uint8Array(length))].map((b) => BASE32[b & 31]).join("");
-}
 
 export function newAccountId(): AccountId {
   return accountId(`a${randomBase32(15)}`);

@@ -3,7 +3,7 @@ import { FOUNDER, type AccountId, type BotId } from "../../gateway/src/identity"
 import type { AccountData, Generation, HoursNotice, IdleAnswer, MachineSink, PagesClosed, SpaceNotice } from "../../gateway/src/machine";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
-import type { CodingEvent, ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, ConnectorId, EventSink, Triggered } from "../../gateway/src/connector";
+import type { AddressKind, Arrival, CodingEvent, ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, ConnectorId, EventSink, Received, Triggered } from "../../gateway/src/connector";
 import type { LandReview, LandWorkSink } from "../../relay/src/env";
 import type { Env } from "./env";
 import { deskOf } from "./desk";
@@ -64,6 +64,10 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, Machin
 
   async trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]> {
     return deskOf(this.env, account).trigger(events);
+  }
+
+  async received(account: AccountId, kind: AddressKind, address: string, arrival: Arrival | null): Promise<Received> {
+    return deskOf(this.env, account).received(kind, address, arrival);
   }
 
   async connectionChanged(account: AccountId, bot: BotId, connection: ConnectionView | null, id: ConnectionId): Promise<void> {

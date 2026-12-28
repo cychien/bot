@@ -38,6 +38,42 @@ export function randomToken(prefix: string, bytes = 24): string {
   return prefix + base64url(raw);
 }
 
+/** Lowercase letters and digits that survive being read aloud, typed, or put in a mail address. */
+export function randomBase32(length: number): string {
+  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+  return Array.from(crypto.getRandomValues(new Uint8Array(length)), (b) => alphabet[b & 31]).join("");
+}
+
+/** The bytes of a body, or null when there are more than `limit`. */
+export async function boundedBytes(body: ReadableStream<Uint8Array> | null, limit: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = body?.getReader();
+  try {
+    for (;;) {
+      const { done, value } = (await reader?.read()) ?? { done: true };
+      if (done) break;
+      size += value!.byteLength;
+      if (size > limit) return null;
+      chunks.push(value!);
+    }
+  } finally {
+    await reader?.cancel();
+  }
+  const bytes = new Uint8Array(size);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes;
+}
+
+/** An answer in words, or with what a stranger sent in it, that no browser runs as a page. */
+export function plainText(text: string): Response {
+  return new Response(text, { headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } });
+}
+
 export function base64url(bytes: Uint8Array | string): string {
   const raw = typeof bytes === "string" ? new TextEncoder().encode(bytes) : bytes;
   return btoa(String.fromCharCode(...raw)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

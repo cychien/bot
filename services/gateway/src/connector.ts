@@ -18,10 +18,15 @@ export interface Principal {
   name: string;
 }
 
-/** What a rule can be triggered by. A connector's `receive` produces only these. */
-export type EventKind = "slack.mention" | "slack.message" | "github.issue" | "github.pull_request" | "google.mail" | "google.event_soon";
+/** A connection that is an address of the bot's own, which any service can send to: `webhook` is a URL. */
+export type AddressKind = "webhook";
 
-export const EVENT_KINDS: readonly EventKind[] = ["slack.mention", "slack.message", "github.issue", "github.pull_request", "google.mail", "google.event_soon"];
+export const isAddress = (provider: unknown): provider is AddressKind => provider === "webhook";
+
+/** What a rule can be triggered by. A connector's `receive` produces only these. */
+export type EventKind = "slack.mention" | "slack.message" | "github.issue" | "github.pull_request" | "google.mail" | "google.event_soon" | `${AddressKind}.received`;
+
+export const EVENT_KINDS: readonly EventKind[] = ["slack.mention", "slack.message", "github.issue", "github.pull_request", "google.mail", "google.event_soon", "webhook.received"];
 
 /** The events that ask the bot directly, so they run without a rule for the owner and the people they allow. */
 export const DIRECT_ASKS: readonly EventKind[] = ["slack.mention"];
@@ -51,6 +56,20 @@ export interface ConnectorEvent {
   reply: ReplyTarget | null;
   at: number;
 }
+
+/** What came to one of a bot's own addresses, before the Desk says whose it is. */
+export interface Arrival {
+  /** The sender's id of it, where it gives one that stays the same when it sends it again. */
+  id: string;
+  /** Who it says it is from; null where nothing says that. */
+  from: { id: string; name: string } | null;
+  text: string;
+  fields: Record<string, string>;
+  at: number;
+}
+
+/** `busy`: so much came at once that this has to be sent again later. */
+export type Received = "taken" | "busy" | "unknown";
 
 /** What the Desk did with an event, so the gateway can tell a person who may not ask (A16's private note). */
 export interface Triggered {
@@ -82,6 +101,8 @@ export interface EventSink {
   /** The owner's message that asked for `/auto` in what `session` last worked on, or null. */
   unattended(account: AccountId, bot: BotId, session: string): Promise<string | null>;
   trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]>;
+  /** `arrival` is null when the sender only showed that it has the address. */
+  received(account: AccountId, kind: AddressKind, address: string, arrival: Arrival | null): Promise<Received>;
 }
 
 /** A bot's connection as the Desk records it once the provider finished attaching it. */

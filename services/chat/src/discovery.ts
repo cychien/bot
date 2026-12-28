@@ -28,6 +28,7 @@ const capabilities = new Map([
   ["slack", "Monitor new channel posts, mentions and thread replies"],
   ["google", "Gmail inbox mail, Calendar meetings, Drive files"],
   ["github", "Track repository issues, code changes, pull requests, review approvals and merge status"],
+  ["webhook", "A URL of your own that any service can notify at once: forms, payments, orders, deployments, bookings, project tools, home automation. Event triggers without polling"],
   ["api", "The owner's account on any other service, by API key or token: tasks, notes, tables, time tracking, orders, customers, analytics"],
 ]);
 

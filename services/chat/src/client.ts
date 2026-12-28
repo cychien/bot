@@ -382,6 +382,11 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const b = await body(request);
     const invalid = () => json({ error: "Check this connector’s settings and try again." }, 400);
     const changed = () => json({ error: "This connection changed. Reopen it and try again." }, 409);
+    if (c.address) {
+      if (b.op !== "connect" && b.op !== "remove" && !(b.op === "toggle" && typeof b.enabled === "boolean")) return invalid();
+      await object.connectorEdited(bot, id, b.op, b.op === "connect" || b.enabled === true);
+      return json(await object.info(bot));
+    }
     const active = c.proposal;
     if (b.op === "approve" || b.op === "decline" || b.op === "revoke") {
       if (active?.provider !== "api" || c.pending || JSON.stringify(b.definition) !== JSON.stringify(active.definition)) return changed();
@@ -434,8 +439,9 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const object = desk();
     if (method === "POST") {
       const b = await body(request);
-      const undo = typeof b.change === "object" && b.change !== null && (b.change as { op?: unknown }).op === "undo";
-      if (typeof b.request !== "string" || (typeof b.base !== "number" && !(undo && b.base === undefined))) return json({ error: "Missing request or revision." }, 400);
+      const op = (b.change as { op?: unknown } | null | undefined)?.op;
+      const namesOne = op === "undo" || op === "remove";
+      if (typeof b.request !== "string" || (typeof b.base !== "number" && !(namesOne && b.base === undefined))) return json({ error: "Missing request or revision." }, 400);
       const result = await object.save(scope, b.request, b.change, b.base);
       if (result.error) return json({ error: result.error }, 400);
     }

@@ -41,11 +41,13 @@ import { storage } from "./storage";
 import { plainLine, plainLines } from "./plainLine";
 import { readBatch } from "./readBatch";
 import { API_PROVIDERS, builtIn, extendAccess, plainReason, proposal, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
+import { randomBase32 } from "../../gateway/src/util";
+import { Crowds, addressAskedText, addressRequest, addressSetText, addressText, arrivalEvent, newAddress, reachedAt } from "./addresses";
 import { selectBindings } from "../../gateway/src/connectors/credentials";
 import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
-import { type CodingEvent, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type ReplyTarget, type Triggered } from "../../gateway/src/connector";
+import { type AddressKind, type Arrival, type CodingEvent, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type Received, type ReplyTarget, type Triggered, isAddress } from "../../gateway/src/connector";
 import { type Applied, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, chatUrl, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
 import { type Automation, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, checkInfo, dateText, dueNow, isTimeUp, nothingCame, onceAt, onComputer, oneTime, runText, sendsToInbox, timeUpText, waitEnd } from "./automations";
 import { type Answer, Checks, type WaitingCheck, askId } from "./checks";
@@ -110,6 +112,8 @@ const OWN_TURN_TEXT = "(a background task ended)";
 const CUT_SHORT: Partial<Record<Outcome["kind"], string>> = { limited: "the usage limit, which is over now", interrupted: "its machine", error: "an error" };
 /** How often in a row the bot takes work up again by itself before its owner hears that it keeps being cut short. */
 const TAKES_UP = 3;
+const MOST_CONNECTIONS = 64;
+const TOO_MANY_CONNECTIONS = { ok: false, text: "Remove an unused connection first." };
 const AGAIN = /^again:(\d+):/;
 
 function interruption(outcome: Outcome | null) {
@@ -378,6 +382,7 @@ export class Desk extends DurableObject<Env> {
   private readonly looking = new Set<string>();
   private readonly computers: Computers;
   private readonly untold: Finished;
+  private readonly crowds = new Crowds();
   private readonly discovery: ContextIndex;
   /** One gateway check per socket at a time, so the frames that wait on it are taken in the order they came. */
   private readonly rechecks = new Map<WebSocket, Promise<boolean>>();
@@ -1499,7 +1504,7 @@ export class Desk extends DurableObject<Env> {
   /** The connections a bot has, with who besides the owner may ask through each. */
   private connections(bot: string): (BotConnection & ConnectionInfo)[] {
     return this.sql.exec(
-      `SELECT id, provider, label, can_ask, enabled, pending, proposal, expansion,
+      `SELECT id, provider, label, can_ask, enabled, pending, proposal, expansion, address, reason, steps, json_extract(arrival, '$.at') AS heard_at,
          EXISTS (SELECT 1 FROM chat_messages m WHERE m.bot = connections.bot AND m.inbox = 'connection' AND m.inbox_ref = connections.id) AS waiting
        FROM connections WHERE bot = ? ORDER BY id`, bot,
     ).toArray().map((r) => ({
@@ -1512,8 +1517,17 @@ export class Desk extends DurableObject<Env> {
       ...(r.pending ? { pending: true } : {}),
       ...(r.waiting ? { waiting: true } : {}),
       ...(r.expansion ? { expansion: json<ApiProposal>(r.expansion) } : {}),
+      ...(isAddress(r.provider) && {
+        address: reachedAt(r.provider, String(r.address), this.account(), this.env) ?? undefined, reason: String(r.reason),
+        ...(r.waiting && r.steps ? { steps: String(r.steps) } : {}), ...(r.heard_at !== null && { heardAt: Number(r.heard_at) }),
+      }),
       ...(r.proposal ? { proposal: json<NonNullable<ConnectionInfo["proposal"]>>(r.proposal) } : {}),
     }));
+  }
+
+  private lastArrival(bot: string, id: string): Arrival | undefined {
+    const [row] = this.sql.exec<{ arrival: string }>("SELECT arrival FROM connections WHERE bot = ? AND id = ? AND arrival IS NOT NULL", bot, id).toArray();
+    return row && (JSON.parse(row.arrival) as Arrival);
   }
 
   private requestConnector(bot: string, turn: Turn, args: Record<string, unknown>): BuckyAnswer {
@@ -1524,6 +1538,7 @@ export class Desk extends DurableObject<Env> {
       const reason = plainReason(args.reason);
       return reason ? this.awaitConnection(bot, turn, args.provider, `Connect ${item.body.label}`, reason) : { ok: false, text: "Give a short reason." };
     }
+    if (isAddress(args.provider)) return this.requestAddress(bot, turn, args);
     const { separate = false, replace = false, ...request } = args;
     if (replace) {
       const saved = this.connections(bot).find((c) => c.id === args.id && c.proposal && !c.pending && c.enabled !== false);
@@ -1562,16 +1577,53 @@ export class Desk extends DurableObject<Env> {
     if (existing && (!existing.pending || JSON.stringify(existing.proposal) !== JSON.stringify(asked))) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
     const name = asked.definition ? asked.definition.host : API_PROVIDERS[asked.provider].name;
     if (!existing) {
-      if (connections.length >= 64) return { ok: false, text: "Remove an unused connection first." };
+      if (connections.length >= MOST_CONNECTIONS) return TOO_MANY_CONNECTIONS;
       this.sql.exec("INSERT INTO connections (bot, id, provider, label, proposal, pending, enabled, at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)", bot, id, asked.provider, name, JSON.stringify(asked), Date.now());
     }
     return this.awaitConnection(bot, turn, id, `Connect ${name}`, asked.reason);
   }
 
+  /** An address of the bot's own. Asked for again it stays the same, as services may have it already. */
+  private requestAddress(bot: string, turn: Turn, args: Record<string, unknown>): BuckyAnswer {
+    const asked = addressRequest(args);
+    if (typeof asked === "string") return { ok: false, text: asked };
+    const connections = this.connections(bot);
+    const existing = connections.find((c) => c.id === asked.id);
+    if (existing && existing.provider !== asked.provider) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
+    if (!existing && connections.length >= MOST_CONNECTIONS) return TOO_MANY_CONNECTIONS;
+    const token = newAddress();
+    const address = existing?.address ?? reachedAt(asked.provider, token, this.account(), this.env);
+    if (!address) return { ok: false, text: "Services cannot reach this Bucky at an address of your own." };
+    if (!existing) {
+      this.sql.exec("INSERT INTO connections (bot, id, provider, label, address, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?)", bot, asked.id, asked.provider, asked.name, token, asked.reason, Date.now());
+      this.discovery.invalidate(bot, asked.id);
+    }
+    if (asked.steps) {
+      this.sql.exec("UPDATE connections SET reason = ?, steps = ? WHERE bot = ? AND id = ?", asked.reason, asked.steps, bot, asked.id);
+      return this.awaitConnection(bot, turn, asked.id, `Connect ${asked.name}`, asked.reason, asked.provider, addressAskedText(asked, connectionUrl(this.env.APP_ORIGIN, bot, asked.id)));
+    }
+    this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, Date.now());
+    return { ok: true, text: addressText(asked, address) };
+  }
+
+  /** Something came to one of the bots' own addresses, or its sender only showed that it has it. */
+  async received(kind: AddressKind, address: string, arrival: Arrival | null): Promise<Received> {
+    const [row] = this.sql.exec<{ bot: string; id: string; label: string; arrival: string | null }>("SELECT bot, id, label, arrival FROM connections WHERE provider = ? AND address = ?", kind, address).toArray();
+    if (!row) return "unknown";
+    const now = Date.now();
+    if (arrival && this.crowds.tooMany(address, now)) return "busy";
+    const { bot, id, label } = row;
+    if (arrival) this.sql.exec("UPDATE connections SET arrival = ? WHERE bot = ? AND id = ?", JSON.stringify(arrival), bot, id);
+    const awaited = this.connectionReviewed(bot, id, true);
+    if (awaited || (arrival && !row.arrival)) this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
+    if (arrival) await this.trigger([arrivalEvent(kind, arrival, { bot, connection: id, label })]);
+    return "taken";
+  }
+
   /** A request that still waits moves to the conversation that asks again, so the bot carries on where the owner is. A
    * routine leaves it where it is, or each run would notify the owner. */
-  private awaitConnection(bot: string, turn: Turn, id: string, title: string, reason: string): BuckyAnswer {
-    const answer = { ok: true, text: requestedText(id, connectionUrl(this.env.APP_ORIGIN, bot, id)) };
+  private awaitConnection(bot: string, turn: Turn, id: string, title: string, reason: string, address?: AddressKind, told = requestedText(id, connectionUrl(this.env.APP_ORIGIN, bot, id))): BuckyAnswer {
+    const answer = { ok: true, text: told };
     const open = this.sql.exec<{ turn: string }>("SELECT turn FROM chat_messages WHERE bot = ? AND inbox = 'connection' AND inbox_ref = ?", bot, id).toArray()[0];
     if (open && (open.turn === turn.id || this.isAutomationRun(turn))) return answer;
     const now = Date.now();
@@ -1581,7 +1633,7 @@ export class Desk extends DurableObject<Env> {
       if (session) this.returnTask(session.tab, { kind: "error", message: "The connection request moved to another chat." }, now);
     }
     this.discovery.invalidate(bot, id);
-    const card: CardView = { id: `c:${crypto.randomUUID()}`, ability: BUILT_IN, card: "connect", data: { id, title, reason }, state: "open", outcome: null };
+    const card: CardView = { id: `c:${crypto.randomUUID()}`, ability: BUILT_IN, card: "connect", data: { id, title, reason, ...(address && { address }) }, state: "open", outcome: null };
     this.post({ bot, session: turn.session, turn: turn.id, role: "card", card, inboxRef: id }, now);
     this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
     return answer;
@@ -1610,7 +1662,8 @@ export class Desk extends DurableObject<Env> {
     }
     const connection = this.connections(bot).find((c) => c.id === id);
     if (!session || !connection) return true;
-    this.carryOn(request.turn, { id: `connected:${request.message}`, session: session.id, project: bot, text: connectedText(id, connection.label) }, now);
+    const text = connection.address ? addressSetText(id, connection.label, connection.heardAt !== undefined) : connectedText(id, connection.label);
+    this.carryOn(request.turn, { id: `connected:${request.message}`, session: session.id, project: bot, text }, now);
     this.dispatch(session.id, now);
     return true;
   }
@@ -1717,7 +1770,7 @@ export class Desk extends DurableObject<Env> {
 
   connectorEdited(bot: string, id: string, op: ConnectorEdit["op"], enabled: boolean): void {
     this.discovery.invalidate(bot, id);
-    if (op === "remove") this.sql.exec("DELETE FROM connections WHERE bot = ? AND id = ? AND proposal IS NOT NULL", bot, id);
+    if (op === "remove") this.sql.exec("DELETE FROM connections WHERE bot = ? AND id = ? AND coalesce(proposal, address) IS NOT NULL", bot, id);
     else if (op === "connect") this.sql.exec("UPDATE connections SET enabled = 1, pending = 0 WHERE bot = ? AND id = ? AND pending = 1", bot, id);
     else this.sql.exec("UPDATE connections SET enabled = ? WHERE bot = ? AND id = ?", enabled ? 1 : 0, bot, id);
     if (op === "remove" || op === "connect") this.connectionReviewed(bot, id, op === "connect");
@@ -1952,7 +2005,8 @@ export class Desk extends DurableObject<Env> {
       const githubGrants = github ? await this.env.GATEWAY.githubGrants(this.account(), bot as BotId).catch(() => null) : undefined;
       if (github && this.botForBox(who) !== bot) return null;
       const compact = args.summary === true || args.focus !== undefined || typeof args.key === "string" || args.kind === "skill";
-      return listing({ ...this.versions.forAgent(bot, compact), connections: this.connections(bot) }, args, { bot, origin: this.env.APP_ORIGIN, githubGrants });
+      const arrival = args.kind === "connector" && typeof args.key === "string" ? this.lastArrival(bot, args.key) : undefined;
+      return listing({ ...this.versions.forAgent(bot, compact), connections: this.connections(bot) }, args, { bot, origin: this.env.APP_ORIGIN, githubGrants, arrival });
     }
     if (call.tool === "setup") return { ok: false, text: "setup runs on the bot's own machine; this box is too old for it." };
     const request = await requestOf(call);
@@ -5245,10 +5299,7 @@ function toTurn(r: Row): Turn {
 
 /** A Sprite name for a bot of an account other than the founder's: unique across the organization, and short enough
  * for its URL's host. */
-function machineName(): string {
-  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
-  return `bot-${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => alphabet[b & 31]).join("")}`;
-}
+const machineName = () => `bot-${randomBase32(12)}`;
 
 /** The owner's one Desk. locationHint "enam": the Sprites run in Virginia, and every turn's frames cross the box links. A
  * Durable Object never moves, so this is decided once. */
