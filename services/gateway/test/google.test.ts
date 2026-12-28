@@ -461,6 +461,19 @@ describe("How a bot's Google stands", () => {
     expect(stands.at(-1)).toEqual(standing());
   });
 
+  it.each([401, 429, 503])("takes no answer %i of Gmail's for a refusal", async (status) => {
+    Object.assign(env, PUSH);
+    const { stands } = desk();
+    watchAnswer = () => Response.json({}, { status });
+    await given(["gmail", "calendar"]);
+    await alarm();
+    watchAnswer = () => Response.json({ historyId: "100", expiration: String(clock + WEEK) });
+    clock += 3_600_000;
+    await alarm();
+    expect(sent.filter((s) => s.url.endsWith("/watch"))).toHaveLength(2);
+    expect(stands).toEqual([standing()]);
+  });
+
   it("is told again when the Desk did not take it", async () => {
     const { stands, takes } = desk({ stands: false, events: true });
     await given(["gmail", "calendar"]);

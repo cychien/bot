@@ -597,7 +597,8 @@ export class Vault extends DurableObject<Env> {
     });
     const body = (await response.json().catch(() => ({}))) as { historyId?: string; expiration?: string };
     if (!response.ok || !body.expiration) {
-      if (response.status < 500 && !(watching && link.watchExpires! > now)) store.watchRefused(link.subject);
+      const passing = response.status === 401 || response.status === 429 || response.status >= 500;
+      if (!passing && !(watching && link.watchExpires! > now)) store.watchRefused(link.subject);
       throw new Error(`Gmail refused the watch (${response.status})`);
     }
     // A push can get lost, so each new watch looks at what came since the last one.
