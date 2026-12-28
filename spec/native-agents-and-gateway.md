@@ -10,6 +10,7 @@ Chat 使用 harness 提供的結構化介面。每個 harness 的 adapter 負責
 - **Send now** 還沒讀的訊息可以按 Send now，或在輸入框按 Esc，不等目前的步驟做完。Claude Code 會把執行中的指令移到背景，同一個回合馬上讀完所有未讀的訊息。做不到時（Codex，或 Claude Code 正在寫回覆、指令剛開始），目前的回合就停在這裡，未讀的訊息一起成為下一個回合。用哪一種由 Box 決定，Desk 只轉達。舊 Box 沒有這個能力，Desk 會改為停止目前的回合，讓訊息接著執行。
 - 回覆以 owner 在原生 CLI 會看到的內容為準。Harness 結束回合時只交出最後一則訊息。若它在繼續工作前已給出完整回答，Box 會把那段回答一併放進回覆。
 - 按 Stop 時，Box 先請 harness 自行中斷，2 秒內沒有回應就強制結束。中斷後程序一律換新，Box 立刻為同一個 session 開好下一個，owner 接著寫訊息時不用等它啟動。已寫出的內容留在回覆，也留在該 session 的原生紀錄，下一則訊息可以接著做。Bot 還沒讀的訊息不會執行，會回到按下 Stop 的那個頁面，連同附件排在正在打的字前面，和兩個 CLI 一樣。Bot 還沒開始做的時候也是如此。
+- 停下後沒有任何東西會自己接著做。Owner 可以按 `Stopped.` 旁的 Continue，bot 先確認做完了哪些，再接著做這段對話最後的要求。Bot 還沒讀到就被停掉的訊息會連同附件照原樣再送一次。之後若有新的要求，舊的就不能再接。用手指按 Stop 要按兩下，第一下只問 `Stop?`，4 秒內沒再按就收回。
 - Subagent 的工具操作列為過程，它說的話不算 bot 的回覆。Adapter 不認得的工作類型以 harness 自己的名稱顯示。這些規則寫在 [harness 合約](../services/box/src/harness/harness.ts)，每個 harness 都要通過 `services/box/test/harness-contract.test.ts`。
 - 空白對話可直接開原生 TUI。既有對話也可從 Session actions 開一個 separate native session。它們使用相同 bot 的工作目錄與 harness。獨立 session 的檔案留在 workspace，對話由 harness 管理。目前原生啟動缺少跨 harness 的 session identity 回傳協定，因此不從多份 native transcript 猜測要接哪一條。
 - 可自行配置的 Box 可在本機 `config.json` 設定 `modelAuth: { "kind": "native" }`。CLI 使用該執行環境的原生 provider 設定與憑證，Codex Chat 也沿用原生的 sandbox 與 approval 設定。此方式適用於已能註冊的隔離 Box。使用短效 machine session 的代管環境仍走 Gateway。

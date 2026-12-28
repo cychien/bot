@@ -46,6 +46,26 @@ async function sendParts(id: string) {
   return parts;
 }
 
+it("brings the files again, large ones too, when the owner lets a message go on that was stopped before the bot read it", async () => {
+  const id = crypto.randomUUID();
+  await start(id);
+  const large = await (await finish(id, await sendParts(id))).json<AttachmentRef>();
+  const small = { name: "pic.jpg", key: `att/brew-site/${crypto.randomUUID()}/pic.jpg`, size: 6, mime: "image/jpeg" };
+  const phone = await device();
+  await phone.send({ t: "send", bot: "brew-site", clientId: "movie", text: "Cut it.", attachments: [small, large] });
+  const [first] = box.turns();
+  await box.durable({ t: "accepted", turn: first!.turn });
+  await phone.send({ t: "stop", bot: "brew-site", tab: null, clientId: "stop-1" });
+  await box.durable({ t: "finished", turn: first!.turn, outcome: { kind: "stopped" }, reply: "", usage: null, at: now() });
+  await phone.send({ t: "retry", bot: "brew-site", turn: first!.turn });
+  expect(box.turns()).toHaveLength(2);
+  expect(first!.text).toMatch(/^Cut it\..*movie\.mp4/s);
+  const again = box.turns()[1]!;
+  expect(again).toMatchObject({ text: first!.text, attachments: [small] });
+  const file = /"file":"(\d+\.2)"/.exec(again.text)?.[1];
+  expect((await bucky(again.turn, "read_conversation", { file })).attachment).toEqual(large);
+});
+
 it("joins a large owner's file once, previews ranges and opens it on demand in the right position in a mixed turn", async () => {
   const id = crypto.randomUUID();
   expect((await start(id)).status).toBe(200);

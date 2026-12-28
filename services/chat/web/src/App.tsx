@@ -338,10 +338,13 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     for (const { failed, at, ...message } of pending.current) if (!failed) linkRef.current?.send({ t: "send", ...message });
   }, [link]);
 
-  async function older(bot: string, tab: string) {
+  async function older(bot: string, tab: string, ready: () => Promise<void>) {
     const first = state.messages[tab]?.[0];
     const page = await chatHistory(bot, tab, 50, first?.id).catch(() => null);
-    if (page) dispatch({ kind: "older", tab, messages: page.messages, complete: page.messages.length < 50 });
+    if (!page) return false;
+    await ready();
+    dispatch({ kind: "older", tab, messages: page.messages, complete: page.messages.length < 50 });
+    return true;
   }
 
   async function leave() {
@@ -624,7 +627,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                   onRetry={(turn) => linkRef.current?.send({ t: "retry", bot: bot.id, turn })}
                   onStop={stopHere}
                   onSendNow={() => linkRef.current?.send({ t: "send-now", bot: bot.id, tab: tab.id })}
-                  onOlder={() => older(bot.id, tab.id)}
+                  onOlder={(ready) => older(bot.id, tab.id, ready)}
                 />
               ) : wanted && link !== "offline" ? loading : (
                 <Chat key={bot.id} {...chat} tab={null} />

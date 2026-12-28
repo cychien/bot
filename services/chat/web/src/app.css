@@ -25,6 +25,7 @@
 }
 
 @property --drawer-swipe-progress { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --viewer-shown { syntax: "<number>"; inherits: false; initial-value: 1; }
 
 /* Motion: ui/motion.tsx reads these curves too, so they are always emitted. */
 @theme static {
@@ -222,7 +223,18 @@
   /* Safari paints the area behind the clock in the body's colour, so that dims along with the page. It would take a fixed backdrop's instead. */
   body { transition: background-color 420ms var(--ease-sheet); }
   body:has(.sheet-backdrop:not([data-starting-style], [data-ending-style])) { background-color: color-mix(in srgb, rgb(28 28 28) calc(30% * (1 - var(--drawer-swipe-progress))), white); }
-  :is(.sheet, .sheet-backdrop)[data-swiping], body:has(.sheet-backdrop[data-swiping]) { transition-duration: 0ms; }
+  body:has(.viewer[data-dark]) { transition: background-color 250ms var(--ease-out); }
+  body:has(.viewer[data-dark]:not([data-leaving])) { background-color: color-mix(in srgb, black calc(100% * var(--viewer-shown)), var(--ground)); }
+  :is(.sheet, .sheet-backdrop)[data-swiping], body:has(.sheet-backdrop[data-swiping], .viewer[data-dragging]) { transition-duration: 0ms; }
+}
+
+@layer utilities {
+  /* In this layer, or the classes that every icon button has would win. */
+  @media (min-width: 768px) and (pointer: fine) {
+    .viewer-step { position: fixed; top: calc(50% + (var(--viewer-bar) - var(--under)) / 2); translate: 0 -50%; width: 40px; height: 40px; border-radius: 50%; background: color-mix(in srgb, var(--color-canvas) 82%, transparent); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); }
+    .viewer-step:first-child { left: 8px; }
+    .viewer-step:last-child { right: 8px; }
+  }
 }
 
 /* A phone's pages: the new one slides over the last, which moves aside more slowly beneath it. */

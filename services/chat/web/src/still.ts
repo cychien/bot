@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 export interface Still {
   readonly size: { readonly width: number; readonly height: number };
   /** The picture that the chat shows of a film. */
@@ -5,6 +7,13 @@ export interface Still {
 }
 
 const WIDEST_FRAME = 1280;
+
+/** How much larger than itself a small one is shown at most. */
+const LARGEST = 2;
+
+export function fitted({ width, height }: Still["size"]): CSSProperties {
+  return { aspectRatio: `${width} / ${height}`, "--ratio": width / height, "--largest": `${width * LARGEST}px` } as CSSProperties;
+}
 
 /** What the chat already knows of the picture or the film it shows in `place`. */
 export function stillOf(place: HTMLElement | null): Still | null {
