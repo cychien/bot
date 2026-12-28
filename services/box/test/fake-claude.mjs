@@ -207,6 +207,8 @@ async function run(text, work) {
 }
 
 function answer(messages) {
+  // On disk before it says so: a turn killed as soon as it started can be resumed.
+  appendFileSync(transcript, JSON.stringify({ text: messages.map(typedOf).join(" ") }) + "\n");
   for (const message of messages) lifecycle(message, "started");
   if (turns > 0) init();
   for (const message of messages.slice(1)) process.stdout.write(replayOf(message));
@@ -231,7 +233,6 @@ async function work(message) {
   const images = blocks.filter((b) => b.type === "image").map((b) => `[${b.source.media_type} ${Buffer.from(b.source.data, "base64").length} bytes]`);
   const typed = [...images, ...blocks.filter((b) => b.type === "text").map((b) => b.text)].join(" ");
   let text = typed === "model?" ? `${model}/${effort}` : typed === "last words?" ? (saved().findLast((m) => m.said)?.said ?? "none") : typed;
-  appendFileSync(transcript, JSON.stringify({ text }) + "\n");
   turns += 1;
   const replay = replayOf(message);
   if (text === "die") return new Promise(() => process.stdout.write(replay, () => process.exit(137)));

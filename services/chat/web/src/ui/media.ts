@@ -6,6 +6,11 @@ export const isNarrow = () => window.matchMedia(NARROW).matches;
 
 export const isTouch = () => typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
 
+export const isIPhone = () => /iPhone/.test(navigator.userAgent);
+
+/** Whether this is an app on the home screen of an iPhone or an iPad. */
+export const isHomeScreenApp = () => (navigator as { standalone?: boolean }).standalone === true;
+
 /** Whether the screen shows one column at a time. */
 export function useNarrow(): boolean {
   return useMedia(NARROW);

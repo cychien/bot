@@ -207,8 +207,9 @@ them, and use smaller batches. A second memory interruption waits for the owner 
 Desk stores the retry on the turn while Box is unreachable. A queued message keeps its original ID. If the
 session is still running when Box reconnects, the retry is cleared. If Box reports an interruption, Desk
 creates one continuation. The owner can also retry an interrupted turn after reconnecting or reloading the
-page. Stop, an unanswered request, or a newer turn prevents recovery of an old request. Look for
-`chat.turn_resumed` and its attempt number. External actions cannot be rolled back or guaranteed to run once.
+page. An unanswered request or a newer turn prevents recovery of an old request. Nothing goes on by itself after a
+Stop, but the owner can press **Continue** beside it. Look for `chat.turn_resumed`, its reason (`interrupted`,
+`memory` or `stopped`) and its attempt number. External actions cannot be rolled back or guaranteed to run once.
 
 Deploy Chat before Box so the Desk understands the memory signal. Older boxes still support manual recovery
 after a reported interruption. A machine that stays offline needs operator attention. Retrying never forces

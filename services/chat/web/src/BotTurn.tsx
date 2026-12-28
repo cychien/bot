@@ -171,7 +171,8 @@ export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, rep
   const items = useMemo(() => timeline(steps ?? [], { reply, draft, files }), [steps, reply, draft, files]);
   const { before, messages } = foldedBefore(items);
   const lastWords = items.findLast((item) => item.kind === "words")?.key;
-  const note = outcome?.kind === "stopped" && outcome.by === "message" && !items.length ? null : outcomeNote(outcome ?? null);
+  const stopped = outcome?.kind === "stopped";
+  const note = stopped && outcome.by === "message" && !items.length ? null : outcomeNote(outcome ?? null);
   const hasWork = turn !== null && process !== null && process.steps.some((step) => step.kind === "tool");
   const showDetails = useCallback(() => setOpen(true), []);
   const details = hasWork ? showDetails : undefined;
@@ -209,12 +210,17 @@ export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, rep
         </div>
       )}
       {typing && <Typing {...progress} startedAt={startedAt} joining={joins} place={dots} onDetails={details} />}
-      {note && outcome?.recovery ? (
+      {note && stopped ? (
+        <p className="turn-note flex items-center gap-2.5 text-ink-3">
+          {note}
+          {onRetry && <TryAgain onRetry={onRetry} label="Continue" tryingLabel="Continuing…" />}
+        </p>
+      ) : note && outcome?.recovery ? (
         <div role="status" className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 py-1 text-14 text-ink-2">
           <span>{note}</span>
           {onRetry && <TryAgain onRetry={onRetry} />}
         </div>
-      ) : note && <p className={outcome?.kind === "stopped" || outcome?.kind === "native-required" ? "turn-note text-ink-3" : "turn-note text-bad"}>{note}</p>}
+      ) : note && <p className={outcome?.kind === "native-required" ? "turn-note text-ink-3" : "turn-note text-bad"}>{note}</p>}
       {outcome?.nativeUnavailable && <p className="turn-note text-ink-3">This session requested an interaction that chat couldn’t handle.</p>}
       {onContinueNative && <Button size="sm" variant="secondary" onClick={onContinueNative}>Open native terminal</Button>}
       {!progress && !lastWords && details && <DetailsButton onClick={details} />}
@@ -228,7 +234,7 @@ export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, rep
 });
 
 export function outcomeNote(outcome: MessageView["outcome"]): string | null {
-  if (outcome?.recovery) {
+  if (outcome?.recovery && outcome.kind !== "stopped") {
     const memory = outcome.kind === "error" && outcome.reason === "memory";
     if (outcome.recovery === "resumed") return memory ? "Memory ran low. Trying smaller steps." : "Resuming after an interruption.";
     return memory ? "Paused to free up memory." : "The task was interrupted.";

@@ -118,19 +118,35 @@ const MOST_RUNS_AT_ONCE = 20;
 const TOO_MANY_CONNECTIONS = { ok: false, text: "Remove an unused connection first." };
 const AGAIN = /^again:(\d+):/;
 
-function interruption(outcome: Outcome | null) {
+type CutShort = "interrupted" | "memory" | "stopped";
+
+function interruption(outcome: Outcome | null): Exclude<CutShort, "stopped"> | null {
   if (outcome?.kind === "interrupted") return "interrupted";
   if (outcome?.kind === "error" && outcome.reason === "memory") return "memory";
   return null;
 }
 
-function recoveryText(memory: boolean, unattended: boolean): string {
-  const why = memory ? "low memory" : "a machine interruption";
+/** A turn that ended for a message goes on with that message, and not when the owner asks. */
+function cutShort(outcome: Outcome | null): CutShort | null {
+  return outcome?.kind === "stopped" && !outcome.by ? "stopped" : interruption(outcome);
+}
+
+const RESUMES: Record<CutShort, { why: string; how: string }> = {
+  interrupted: {
+    why: "Your last turn was cut short by a machine interruption.",
+    how: " If memory was a factor, use smaller batches and run heavy steps one at a time.",
+  },
+  memory: {
+    why: "Your last turn was cut short by low memory.",
+    how: " Reduce memory use before continuing. Run heavy steps one at a time with one worker or smaller batches. For video, bound looping inputs and render in stages. If it still cannot fit, explain what is blocked.",
+  },
+  stopped: { why: "The owner stopped your last turn and now wants you to go on with it.", how: "" },
+};
+
+function recoveryText(reason: CutShort, unattended: boolean): string {
+  const { why, how } = RESUMES[reason];
   const request = unattended ? "Continue the work the owner left to you with /auto." : "Continue the owner's last request in this chat.";
-  const resume = `Your last turn was cut short by ${why}. ${request} Check what is already done and what is still running first. Read the conversation for missing instructions or attachments. Never repeat an external action such as a payment, push or message if its result is uncertain. Verify it or ask the owner.`;
-  return resume + (memory
-    ? " Reduce memory use before continuing. Run heavy steps one at a time with one worker or smaller batches. For video, bound looping inputs and render in stages. If it still cannot fit, explain what is blocked."
-    : " If memory was a factor, use smaller batches and run heavy steps one at a time.");
+  return `${why} ${request} Check what is already done and what is still running first. Read the conversation for missing instructions or attachments. Never repeat an external action such as a payment, push or message if its result is uncertain. Verify it or ask the owner.${how}`;
 }
 
 /** What a hibernated socket remembers: the Sprite (and so the project) on the other end, the bot token it connected
@@ -1720,20 +1736,34 @@ export class Desk extends DurableObject<Env> {
     );
   }
 
-  private canResume(turn: Turn): boolean {
-    if (turn.stopping || turn.team || !turn.origin.startsWith("c:") || (!turn.id.startsWith("c:") && !AGAIN.test(turn.id))) return false;
+  private canResume(turn: Turn, reason: CutShort | null): boolean {
+    if (!reason || !(reason === "stopped" ? this.stoppedForOwner(turn) : this.interruptedForOwner(turn))) return false;
     const session = this.session(turn.session);
     if (!session || session.writer !== "chat") return false;
     const tab = this.tab(session.tab);
     if (!tab || tab.current !== session.id || tab.closedAt !== null || this.leftRequest(turn, tab.id)) return false;
-    const last = this.sql.exec("SELECT id FROM turns WHERE session = ? ORDER BY queued_at DESC, rowid DESC LIMIT 1", session.id).toArray()[0];
+    // What another turn read, or a Stop gave back, ended with no run and no reply of its own.
+    const last = this.sql.exec(
+      "SELECT id FROM turns WHERE session = ? AND (started_at IS NOT NULL OR reply IS NOT NULL) ORDER BY queued_at DESC, rowid DESC LIMIT 1", session.id,
+    ).toArray()[0];
     return last?.id === turn.id && !this.openTurnsOf(session.id).length;
   }
 
-  private resumeTurn(turn: Turn, reason: "memory" | "interrupted", now: number): void {
-    const attempt = Number(AGAIN.exec(turn.id)?.[1] ?? 0) + 1;
+  private interruptedForOwner(turn: Turn): boolean {
+    return !turn.stopping && !turn.team && turn.origin.startsWith("c:") && (turn.id.startsWith("c:") || AGAIN.test(turn.id));
+  }
+
+  private stoppedForOwner(turn: Turn): boolean {
+    return !(turn.team && turn.startedAt === null) && !this.isAutomationRun(turn) && this.ownerAsked(turn);
+  }
+
+  private resumeTurn(turn: Turn, reason: CutShort, now: number): void {
+    const attempt = reason === "stopped" ? 0 : Number(AGAIN.exec(turn.id)?.[1] ?? 0) + 1;
     const id = `again:${attempt}:${crypto.randomUUID()}`;
-    this.carryOn(turn.id, { id, session: turn.session, project: turn.project, text: recoveryText(reason === "memory", !!turn.unattended) }, now);
+    const unread = reason === "stopped" && turn.startedAt === null;
+    const text = unread ? this.boxText(turn.project, turn.id, turn.text) : recoveryText(reason, !!turn.unattended);
+    this.carryOn(turn.id, { id, session: turn.session, project: turn.project, text }, now);
+    if (unread) this.sql.exec("UPDATE turns SET attachments = (SELECT attachments FROM turns WHERE id = ?) WHERE id = ?", turn.id, id);
     this.turnChanged(id);
     console.log(JSON.stringify({ event: "chat.turn_resumed", project: turn.project, reason, attempt }));
   }
@@ -2250,7 +2280,8 @@ export class Desk extends DurableObject<Env> {
     // A turn sent again may be with the box already, which then never reads what came since.
     if (row?.handoff_through == null || reseed) this.placeResults(session);
     const { handoff: recent, through } = prepareTurn(held, this.contextLog(session.id, reseed ? null : held), HANDOFF_BUDGET_CHARS, reseed);
-    const from = this.startedFrom(this.turn(turn)!);
+    const asked = this.turn(turn)!;
+    const from = this.startedFrom(asked);
     const beside = from && chatExcerpt(this.sql, from.tab, from.id, this.tab(session.tab)?.automation ?? "", this.ownerTimezone());
     const handoff = beside ?? (!session.fresh && (held?.contextVersion ?? 0) < CONTEXT_VERSION
       ? withEarlierReferences(this.sql, session.tab, session.id, reseed ? 0 : held?.through ?? 0, recent)
@@ -2275,7 +2306,7 @@ export class Desk extends DurableObject<Env> {
       turn,
       ...(rev ? { rev } : {}),
       session: ref,
-      ...turnWithFiles(this.sql, turn, input + (row?.team === "ready" ? SYNTHESIZE : ""), attachments),
+      ...turnWithFiles(this.sql, asked.origin, input + (row?.team === "ready" ? SYNTHESIZE : ""), attachments),
       choice,
       ...(handoff ? { handoff } : {}),
       ...(info.length ? { info } : {}),
@@ -2855,17 +2886,17 @@ export class Desk extends DurableObject<Env> {
     const project = this.project(bot);
     if (id !== undefined) {
       const turn = this.turn(id);
-      if (!project || project.paused || !reachable(project) || !turn || turn.project !== bot || turn.stopping) return;
+      if (!project || project.paused || !reachable(project) || !turn || turn.project !== bot) return;
       if (turn.state === "finished") {
-        const reason = interruption(turn.outcome);
-        if (!reason || !this.canResume(turn)) return;
+        const reason = cutShort(turn.outcome);
+        if (!reason || !this.canResume(turn, reason)) return;
         this.resumeTurn(turn, reason, now);
         this.settled("turn = ? AND inbox = 'error'", now, id);
         this.tryAnew(bot);
         this.dispatch(turn.session, now);
         return;
       }
-      if (this.socket(project.sprite) || this.inLine(bot)) return;
+      if (turn.stopping || this.socket(project.sprite) || this.inLine(bot)) return;
       if (turn.retryAt !== undefined && now - turn.retryAt < RETRY_COOLDOWN_MS) return;
       this.sql.exec("UPDATE turns SET retry_at = ? WHERE id = ?", now, id);
       this.turnChanged(id);
@@ -3522,7 +3553,7 @@ export class Desk extends DurableObject<Env> {
     const files = artifacts ? json<AttachmentRef[]>(artifacts) : [];
     const quiet = turn.silentCompletion || (!next.reply?.trim() && files.length === 0);
     const asked = this.ownerAsked(turn);
-    const resumable = !!interruption(next.outcome) && this.canResume(turn);
+    const resumable = this.canResume(turn, cutShort(next.outcome));
     const goesOn = this.takeUp(turn, next.outcome!, now, resumable);
     const outcome: MessageView["outcome"] = resumable ? { ...next.outcome!, recovery: goesOn ? "resumed" : "available" } : next.outcome;
     const failed = !done && !goesOn && next.outcome?.kind !== "stopped" && (automation || asked);

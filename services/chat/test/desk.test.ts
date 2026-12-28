@@ -1314,6 +1314,143 @@ describe("recovering the owner's work", () => {
   });
 });
 
+describe("going on after the owner's Stop", () => {
+  const bot = "brew-site";
+  const STOPPED = { kind: "stopped" };
+  const stop = () => phone.send({ t: "stop", bot, tab: null, clientId: "stop-1" });
+  const goOn = (turn: string) => phone.send({ t: "retry", bot, turn });
+  const finish = (box: Box, turn: string, outcome: unknown = STOPPED, reply = "") =>
+    box.durable({ t: "finished", turn, outcome, reply, usage: null, at: now() });
+  const ending = async (turn: string) => (await device()).frames[0]!.messages.findLast((m: { turn: string; role: string }) => m.turn === turn && m.role === "bot")?.outcome;
+
+  async function working(box?: Box) {
+    box ??= await project();
+    const { turn, session } = await ask(box, "finish the video");
+    await box.durable({ t: "started", turn, session, at: now() });
+    return { box, turn, session };
+  }
+
+  it("waits until the owner asks, then goes on once in the same conversation", async () => {
+    const { box, turn, session } = await working();
+    await stop();
+    await finish(box, turn, STOPPED, "Half of it");
+    expect(box.turns()).toHaveLength(1);
+    expect(await ending(turn)).toEqual({ kind: "stopped", recovery: "available" });
+    await phone.send({ t: "retry", bot: "another", turn });
+    expect(box.turns()).toHaveLength(1);
+    await goOn(turn);
+    await goOn(turn);
+    expect(box.turns()).toHaveLength(2);
+    const next = box.turns()[1]!;
+    expect(next.session).toMatchObject({ id: session, fresh: false });
+    expect(next.text).toMatch(/owner stopped your last turn.*go on.*already done/i);
+    await finish(box, next.turn, { kind: "done" }, "ready");
+    await goOn(turn);
+    expect(box.turns()).toHaveLength(2);
+    expect(phone.lines(bot)).toEqual([["owner", "finish the video"], ["bot", "Half of it"], ["bot", "ready"]]);
+  });
+
+  it("goes on as often as the owner stops and asks", async () => {
+    const { box, turn, session } = await working();
+    let last = turn;
+    for (let times = 1; times <= 5; times++) {
+      await stop();
+      await finish(box, last);
+      await goOn(last);
+      expect(box.turns()).toHaveLength(times + 1);
+      last = box.turns().at(-1)!.turn;
+      await box.durable({ t: "started", turn: last, session, at: now() });
+    }
+    await finish(box, last, { kind: "error", reason: "memory", message: "Memory ran low." });
+    expect(box.turns().at(-1)!.text).toMatch(/low memory/);
+  });
+
+  it("goes on although the Stop gave back what the bot had not read, and leaves that with the owner", async () => {
+    const { box, turn } = await working();
+    await ask(box, "in English");
+    await stop();
+    await finish(box, turn);
+    expect(await ending(turn)).toEqual({ kind: "stopped", recovery: "available" });
+    await goOn(turn);
+    expect(box.turns()).toHaveLength(2);
+    expect(box.turns()[1]!.text).not.toMatch(/English/);
+  });
+
+  it.each([["a Stop", STOPPED], ["an interruption", { kind: "interrupted" }]])("goes on after %s although the turn had read a later message", async (_, outcome) => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "steer"] });
+    phone = await device();
+    const { turn, session } = await working(box);
+    const later = await ask(box, "in English");
+    await box.durable({ t: "steered", turn: later.turn, target: turn, session, at: now() });
+    if (outcome === STOPPED) await stop();
+    await finish(box, turn, outcome);
+    await goOn(turn);
+    expect(box.turns()).toHaveLength(2);
+  });
+
+  it("never goes on by itself, whatever was asked before the Stop", async () => {
+    const { box, turn } = await working();
+    await box.leave(1001, "link lost");
+    await gateway().usePool({ wake: { kind: "waking", generation: 2 } });
+    for (let i = 0; i < 5; i++) await tick(15_000);
+    await goOn(turn);
+    await stop();
+    const back = await Box.connect("bot-brew", { resumed: true });
+    await finish(back, turn);
+    expect(back.turns()).toEqual([]);
+    await goOn(turn);
+    expect(back.turns()).toHaveLength(1);
+  });
+
+  it("gives the bot the message itself, files and all, when it was stopped before the bot read it", async () => {
+    const box = await project();
+    const files = [{ key: `att/${bot}/0b7d2c1e-6a49-4c8e-9a51-3f0e8d6b2a10/notes.txt`, name: "notes.txt", mime: "text/plain", size: 12 }];
+    await phone.send({ t: "send", bot, clientId: "first", text: "summarize this", attachments: files });
+    const [first] = box.turns();
+    await box.durable({ t: "accepted", turn: first!.turn });
+    await stop();
+    await finish(box, first!.turn);
+    await goOn(first!.turn);
+    expect(box.turns()).toHaveLength(2);
+    expect(box.turns()[1]).toMatchObject({ text: "summarize this", attachments: first!.attachments });
+  });
+
+  it("goes on with work that the harness took up itself", async () => {
+    const { box, turn, session } = await working();
+    await finish(box, turn, { kind: "done" }, "Rendering.");
+    await box.durable({ t: "started", turn: "own:1", session, at: now(), own: true });
+    await stop();
+    await finish(box, "own:1");
+    expect(await ending("own:1")).toEqual({ kind: "stopped", recovery: "available" });
+    await goOn("own:1");
+    expect(box.turns()).toHaveLength(2);
+  });
+
+  it("lets a newer message win, and says nothing of going on when a message ended the turn", async () => {
+    const box = await Box.connect("bot-brew", { caps: ["config", "steer"] });
+    phone = await device();
+    const { turn } = await working(box);
+    const next = await ask(box, "do this instead");
+    await phone.send({ t: "send-now", bot, tab: null });
+    await finish(box, turn);
+    expect(await ending(turn)).toEqual({ kind: "stopped", by: "message" });
+    await goOn(turn);
+    await finish(box, next.turn, { kind: "done" });
+    await goOn(turn);
+    expect(box.turns().map((t) => t.turn)).toEqual([turn, next.turn]);
+  });
+
+  it("waits for the owner's answer to an open question", async () => {
+    const { box, turn } = await working();
+    await box.durable({ t: "ask", turn, question: "Which version?", options: ["A", "B"], multi: false });
+    await stop();
+    await finish(box, turn);
+    expect(await ending(turn)).toEqual({ kind: "stopped" });
+    await goOn(turn);
+    expect(box.turns()).toHaveLength(1);
+  });
+});
+
 describe("a bot that cannot be reached", () => {
   const pool = () => env.GATEWAY as unknown as { usePool(answers: unknown): Promise<void> };
   const NO_ANSWER = { wake: { kind: "failed", message: "The bot's machine did not answer." } };

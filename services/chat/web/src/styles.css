@@ -23,8 +23,8 @@
 .window-handle { position: fixed; inset: 0 0 auto; height: var(--title-bar); pointer-events: none; app-region: drag; }
 :is(a, button, input, textarea, select, [role], [contenteditable]):not([role="dialog"], [role="status"], [role="group"]) { app-region: no-drag; }
 * { box-sizing: border-box; }
-body { background: var(--bg); color: var(--fg); -webkit-font-smoothing: antialiased; }
-@media (max-width: 767px) { body { background: var(--panel); } }
+body { --ground: var(--bg); background: var(--ground); color: var(--fg); -webkit-font-smoothing: antialiased; }
+@media (max-width: 767px) { body { --ground: var(--panel); } }
 button { font: inherit; color: inherit; cursor: pointer; }
 button:disabled { cursor: default; opacity: 0.55; }
 input, textarea { font: inherit; color: inherit; }
@@ -264,15 +264,17 @@ button.typing-label:hover { color: var(--color-ink-2); }
 .poster { position: relative; display: block; width: min(320px, 72vw); aspect-ratio: 16 / 9; background: var(--color-ink); }
 .poster video { display: block; width: 100%; height: 100%; object-fit: cover; }
 .poster-play { position: absolute; inset: 0; margin: auto; width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; background: rgb(0 0 0 / 0.5); color: var(--color-white); }
-.poster-play svg { translate: 1px 0; }
+.poster-play svg:has(path) { translate: 1px 0; }
 .poster-play path { fill: currentColor; }
 .poster-time { position: absolute; right: 8px; bottom: 8px; padding: 0 7px; border-radius: 6px; background: rgb(0 0 0 / 0.6); color: var(--color-white); font-size: var(--text-12); line-height: 20px; font-variant-numeric: tabular-nums; }
-.file { width: 320px; max-width: 100%; display: flex; align-items: center; border-radius: 16px; box-shadow: var(--shadow-card); background: var(--panel); color: var(--fg); text-decoration: none; }
+.file { width: 320px; max-width: 100%; padding: 0; display: flex; align-items: center; border: 0; border-radius: 16px; box-shadow: var(--shadow-card); background: var(--panel); color: var(--fg); font: inherit; text-decoration: none; }
 .file-body { flex: 1; min-width: 0; margin: 0; padding: 10px 0 10px 10px; display: flex; align-items: center; gap: 12px; border: 0; border-radius: inherit; background: none; color: inherit; font: inherit; line-height: 1.4; }
 button.file-body { cursor: pointer; }
-.file-save { flex: none; width: 36px; height: 36px; margin: 0 8px; display: grid; place-items: center; border-radius: 50%; color: var(--muted); }
-.file-save:hover, a.file:hover .file-save { background: var(--hover); color: var(--fg); }
-.file:hover { background: var(--color-canvas); }
+.file-save { flex: none; min-width: 36px; height: 36px; margin: 0 8px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 18px; background: none; color: var(--muted); font: inherit; }
+@media (hover: hover) {
+  .file-save:hover, a.file:hover .file-save { background: var(--hover); color: var(--fg); }
+  .file:hover { background: var(--color-canvas); }
+}
 .file:focus-visible, .file:has(> .file-body:focus-visible), .file-save:focus-visible, .thumb:focus-visible { outline: 2px solid var(--color-ink-2); outline-offset: 2px; }
 .file-body:focus-visible { outline: none; }
 [data-file][data-away] { visibility: hidden; }
@@ -280,7 +282,7 @@ button.file-body { cursor: pointer; }
   --viewer-bar: calc(52px + var(--inset-top));
   --aside: 56px;
   --under: max(24px, env(safe-area-inset-bottom));
-  position: fixed;
+  position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
@@ -294,10 +296,10 @@ button.file-body { cursor: pointer; }
   color: var(--fg);
   background: none;
 }
-.viewer::backdrop { background: none; }
+/* Safari would take the colour behind the clock from anything fixed, once, and not from the body any more. */
+.viewer::backdrop { display: none; }
 .viewer-back { position: absolute; inset: 0; background: var(--color-canvas); }
-.viewer-bar::before, .viewer-step { background: color-mix(in srgb, var(--color-canvas) 82%, transparent); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
-.viewer-bar::before { content: ""; position: absolute; inset: 0; z-index: -1; }
+.viewer-bar::before { content: ""; position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--color-canvas) 82%, transparent); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
 .viewer-bar { position: absolute; isolation: isolate; inset: 0 0 auto; height: var(--viewer-bar); padding: var(--inset-top) max(12px, env(safe-area-inset-right)) 0 max(20px, var(--lights), env(safe-area-inset-left)); display: flex; align-items: center; gap: 8px; touch-action: none; }
 .viewer-back, .viewer-bar, .viewer-tools { opacity: var(--shown, 1); }
 .viewer[data-leaving] { --shown: 0 !important; pointer-events: none; }
@@ -306,23 +308,30 @@ button.file-body { cursor: pointer; }
   @starting-style { .viewer :is(.viewer-back, .viewer-bar, .viewer-tools) { opacity: 0; } }
 }
 .viewer [data-surface], .viewer-cover { transform-origin: 0 0; }
+.viewer-room { position: absolute; inset: 0; display: flex; touch-action: none; }
 .viewer-paper { position: absolute; inset: var(--viewer-bar) var(--aside) var(--under); max-width: 1280px; margin-inline: auto; display: flex; flex-direction: column; overflow: hidden; border-radius: 16px; background: var(--panel); box-shadow: var(--shadow-card); }
 .viewer-page { max-width: 920px; }
 /* A file with pages of its own needs no sheet under them. */
 .viewer-paper:has(> .viewer-desk) { inset: 0; max-width: none; border-radius: 0; background: none; box-shadow: none; }
 .viewer-note { inset: 0; width: min(440px, 100% - 32px); height: fit-content; min-height: 120px; margin: auto; }
-.viewer-film { position: absolute; inset: var(--viewer-bar) var(--aside) var(--under); width: min(100% - 2 * var(--aside), (100dvh - var(--viewer-bar) - var(--under)) * var(--ratio), var(--largest)); margin: auto; border-radius: 12px; background: var(--color-ink); }
+.viewer-film { position: absolute; inset: var(--viewer-bar) var(--aside) var(--under); width: min(100% - 2 * var(--aside), (100dvh - var(--viewer-bar) - var(--under)) * var(--ratio), var(--largest)); margin: auto; overflow: hidden; border-radius: 12px; background: var(--color-ink); }
+.viewer-film > * { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: none; }
+.viewer-film .poster-play { width: 72px; height: 72px; }
+/* Under a finger, a picture and a film have the whole screen, as in the phone's own apps. */
+.viewer[data-dark] .viewer-back { background: black; }
+.viewer[data-dark] .viewer-bar { --color-white: #1c1c1c; --color-ink: white; --color-ink-2: white; --color-ink-3: white; --color-hover: rgb(255 255 255 / 0.16); color: white; }
+.viewer[data-dark] .viewer-bar::before { background: rgb(0 0 0 / 0.55); backdrop-filter: blur(20px) saturate(1.8); -webkit-backdrop-filter: blur(20px) saturate(1.8); }
+.viewer[data-dark] .viewer-film { --aside: 0px; --under: 0px; border-radius: 0; }
+.viewer[data-dark] :is(.viewer-film[data-apart], .viewer-photo) { position: absolute; inset: 0; width: min(100%, 100dvh * var(--ratio), var(--largest)); margin: auto; }
+.viewer-photo { background: white; }
+.viewer[data-bare]:has(.viewer-photo) .viewer-bar { opacity: 0; pointer-events: none; }
 .viewer-cover { position: absolute; margin: 0; max-width: none; pointer-events: none; }
 .viewer-cover.thumb { background: none; }
 .viewer-cover.thumb img { width: 100%; height: 100%; max-width: none; max-height: none; }
 .viewer-cover .poster { width: 100%; background: none; }
 .viewer-cover .poster img { position: absolute; inset: 0; }
-@media (min-width: 768px) {
-  .viewer-step { position: fixed; top: calc(50% + (var(--viewer-bar) - var(--under)) / 2); translate: 0 -50%; width: 40px; height: 40px; border-radius: 50%; }
-}
-@media (max-width: 767px) {
-  .viewer { --aside: 0px; --under: 0px; }
-  .viewer-step { background: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+@media (max-width: 767px), (max-height: 500px) and (pointer: coarse) {
+  .viewer { --aside: env(safe-area-inset-left, 0px); --under: 0px; }
   .viewer-paper:not(.viewer-note), .viewer-film { border-radius: 0; }
 }
 .viewer .reply, .viewer pre { user-select: text; -webkit-user-select: text; }

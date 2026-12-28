@@ -265,6 +265,21 @@ describe("work that something cut short", () => {
     expect(await taken()).toEqual([]);
     expect(await pushed()).toHaveLength(1);
   });
+
+  it("is the bot's again once the owner lets it go on after their Stop", async () => {
+    await connect();
+    const asked = await say("/auto make the hero blue");
+    await begin(asked);
+    await end(asked, "", { kind: "stopped" });
+    await phone.send({ t: "retry", bot: BOT, turn: asked });
+    const [next] = await taken();
+    expect(next).toMatchObject({ unattended: asked, state: "sent" });
+    expect(next!.text).toMatch(/stopped your last turn.*left to you with \/auto/);
+    expect(frame(next!.id).unattended).toBe(true);
+    await begin(next!.id);
+    await end(next!.id, "", { kind: "error", message: "The model was away." });
+    expect(await taken()).toHaveLength(2);
+  });
 });
 
 describe("the pull request of that work", () => {

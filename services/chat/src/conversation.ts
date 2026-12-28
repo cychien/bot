@@ -21,11 +21,12 @@ function fileIds(message: number, items: AttachmentRef[]) {
   return items.map(({ name, size }, i) => ({ file: `${message}.${i + 1}`, name, size }));
 }
 
-export function turnWithFiles(sql: SqlStorage, turn: string, text: string, items: AttachmentRef[]): { text: string; attachments?: AttachmentRef[] } {
+/** `asked`: the turn whose message the files came with. */
+export function turnWithFiles(sql: SqlStorage, asked: string, text: string, items: AttachmentRef[]): { text: string; attachments?: AttachmentRef[] } {
   if (!items.length) return { text };
   const attachments = items.filter(file => file.size <= SMALL_FILE_MAX_BYTES);
   if (attachments.length < items.length) {
-    const { id } = sql.exec<{ id: number }>("SELECT id FROM chat_messages WHERE turn = ? AND role = 'owner' LIMIT 1", turn).one();
+    const { id } = sql.exec<{ id: number }>("SELECT id FROM chat_messages WHERE turn = ? AND role = 'owner' LIMIT 1", asked).one();
     const large = fileIds(id, items).filter(file => file.size > SMALL_FILE_MAX_BYTES);
     const instruction = `Large attachments (open as needed with bucky.read_conversation using each file ID): ${JSON.stringify(large)}`;
     text = text ? text + "\n\n" + instruction : instruction;
