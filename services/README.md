@@ -195,9 +195,9 @@ Service, Email Routing:
 1. In Settings, add the subdomain `in.hirebucky.com` with the DNS records it proposes, and turn on
    [subaddressing](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/).
 2. Add the address `bots@in.hirebucky.com` with the action to send to the Worker `gateway`.
-3. Set `"MAIL_ADDRESS": "bots+*@in.hirebucky.com"` in the `vars` of `services/chat/wrangler.jsonc`, and deploy chat.
 
-The `*` is where each address has its own part. To check, ask a bot for a mail address of its own and write to it: its
+`MAIL_ADDRESS` in the `vars` of `services/chat/wrangler.jsonc` names that address, with a `*` where each bot's address has
+its own part. Without it, bots offer no mail address. To check, ask a bot for a mail address of its own and write to it: its
 Connections show when something last came.
 
 The privacy policy names `support@hirebucky.com`, so also add that address to the domain itself, with the action to forward
