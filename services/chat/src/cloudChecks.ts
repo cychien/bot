@@ -20,9 +20,9 @@ export interface CheckInput {
   timezone?: string;
 }
 
-/** `error` is ours and `output` then what the program said, which can quote others. `starts` is false for a program that
- * is no such function, or that cannot even be read. */
-export type CloudAnswer = { output: string; state: string; error?: undefined } | { output: string; error: string; starts: boolean };
+/** `error` is ours and `output` then what the program said, which can quote others. `fits` is false for a program that is
+ * no check, whatever it is given: it cannot be read, is no function, or answers in another form. */
+export type CloudAnswer = { output: string; state: string; error?: undefined } | { output: string; error: string; fits: boolean };
 /** It did not run, as its account has no time left. */
 export type Refused = { refused: Refusal };
 
@@ -32,13 +32,13 @@ export interface ProgramOwner {
   count(isolate: string): Promise<ProgramPermit | null>;
 }
 
-type Ran = { output: string; state?: string } | { thrown: string; starts: boolean };
+type Ran = { output: string; state?: string } | { thrown: string; at: keyof typeof FAULTS };
 
 declare class Runner extends WorkerEntrypoint {
   run(name: string, input: { state: unknown; event?: unknown; timezone?: string } | null): Promise<Ran>;
 }
 
-const NO_START = "It does not start.";
+const FAULTS = { start: "It does not start.", run: "It threw an error.", answer: "It answers in another form." };
 const SHAPE = "Return { found, state }, with found as text or null.";
 
 const RUNNER = String.raw`import { WorkerEntrypoint } from "cloudflare:workers";
@@ -50,10 +50,10 @@ globalThis.fetch = (input, init) => {
 };
 Object.defineProperty(globalThis, "caches", { value: undefined });
 
-const failed = (error, name, starts) => {
+const failed = (error, name, at) => {
   const line = new RegExp("checks/" + name + "\\.js:(\\d+)").exec(error?.stack ?? "")?.[1];
   const said = error?.name === "Error" ? error.message : String(error);
-  return { thrown: said.slice(0, ${ERROR_CHARS}) + (line ? " (line " + line + ")" : ""), starts };
+  return { thrown: said.slice(0, ${ERROR_CHARS}) + (line ? " (line " + line + ")" : ""), at };
 };
 
 const read = (result) => {
@@ -73,12 +73,18 @@ export default class extends WorkerEntrypoint {
       ({ default: program } = await import("./checks/" + name + ".js"));
       if (typeof program !== "function") throw new TypeError("It is no function.");
     } catch (error) {
-      return failed(error, name, false);
+      return failed(error, name, "start");
+    }
+    let result;
+    try {
+      result = input && (await program(input));
+    } catch (error) {
+      return failed(error, name, "run");
     }
     try {
-      return input ? read(await program(input)) : { output: "" };
+      return read(result);
     } catch (error) {
-      return failed(error, name, true);
+      return failed(error, name, error instanceof RangeError ? "run" : "answer");
     }
   }
 }`;
@@ -119,7 +125,7 @@ export class CloudChecks {
   }
 
   private async attempt(owner: ProgramOwner, programs: Record<string, string>, id: string, input: CheckInput | null, limitMs: number): Promise<CloudAnswer | Refused> {
-    if (!this.loader) return { output: "", error: "It cannot run in the cloud here.", starts: false };
+    if (!this.loader) return { output: "", error: "It cannot run in the cloud here.", fits: false };
     const modules = Object.fromEntries(Object.keys(programs).sort().map((name) => [`checks/${name}.js`, moduleOf(programs[name]!)]));
     const key = `${owner.id}:${await digest(JSON.stringify(modules))}`;
     const permit = await owner.count(key);
@@ -145,8 +151,8 @@ async function ask(worker: WorkerStub, id: string, input: CheckInput | null, lim
   });
   try {
     const ran = await Promise.race([entry.run(id, input && { ...input, state: parsed(input.state), ...(input.event && { event: parsed(input.event) }) }), late]);
-    if (ran === null) return { output: "", error: `It was stopped after ${limitMs / 1000} seconds.`, starts: true };
-    if ("thrown" in ran) return { output: ran.thrown, error: ran.starts ? "It threw an error." : NO_START, starts: ran.starts };
+    if (ran === null) return { output: "", error: `It was stopped after ${limitMs / 1000} seconds.`, fits: true };
+    if ("thrown" in ran) return { output: ran.thrown, error: FAULTS[ran.at], fits: ran.at === "run" };
     return { output: cut(ran.output, CHECK_OUTPUT_LIMIT), state: ran.state ?? input?.state ?? "" };
   } catch (error) {
     return failed(error instanceof Error ? error : new Error(String(error)), id);
@@ -165,9 +171,9 @@ const moduleOf = (program: string) => `export default (${program.trim().replace(
  * says the first in words alone. */
 function failed({ name, message }: Error, id: string): CloudAnswer {
   const local = /^Failed to start Worker:\s*(?:Uncaught\s+)?([\s\S]*)/.exec(message)?.[1];
-  if (local === undefined && name !== "SyntaxError") return { output: cut(message, ERROR_CHARS), error: "It was stopped.", starts: true };
+  if (local === undefined && name !== "SyntaxError") return { output: cut(message, ERROR_CHARS), error: "It was stopped.", fits: true };
   const line = new RegExp(`checks/${id}\\.js:(\\d+)`).exec(message)?.[1];
-  return { output: cut((local ?? `${name}: ${message}`).split("\n")[0]!.trim(), ERROR_CHARS) + (line ? ` (line ${line})` : ""), error: NO_START, starts: false };
+  return { output: cut((local ?? `${name}: ${message}`).split("\n")[0]!.trim(), ERROR_CHARS) + (line ? ` (line ${line})` : ""), error: FAULTS.start, fits: false };
 }
 
 async function digest(text: string): Promise<string> {

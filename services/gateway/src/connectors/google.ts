@@ -1,7 +1,7 @@
 // The Google connector: an account grants Bucky Gmail, Calendar, and Drive once (OAuth, offline), and each bot is
 // given the products it may use. The refresh token stays sealed in the account's Vault; an access token is minted from
 // it there per call, so nothing on a machine ever holds either.
-import type { ConnectorEvent } from "../connector";
+import type { ConnectorEvent, EventFields } from "../connector";
 import type { Env } from "../env";
 import type { AccountId } from "../identity";
 import { entities, vouched } from "../mail";
@@ -279,7 +279,7 @@ export function mailHappening(m: MailMessage, mailbox: string) {
       message_id: header("Message-ID"),
       verified: verified ? "yes" : "no",
       labels: (m.labelIds ?? []).join(","),
-    },
+    } satisfies EventFields<"google.mail">,
   };
 }
 
@@ -322,7 +322,7 @@ export function soonHappening(e: CalendarEvent, mailbox: string, now: number) {
       minutes: String(Math.round((start - now) / 60_000)),
       event_id: e.id,
       attendees: (e.attendees ?? []).map((a) => a.email ?? "").filter(Boolean).slice(0, 20).join(","),
-    },
+    } satisfies EventFields<"google.event_soon">,
   };
 }
 

@@ -2,7 +2,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorEvent } from "../../gateway/src/connector";
 import type { BotId } from "../../gateway/src/identity";
-import { type Automation, automationProblems, describeTrigger, isTimeUp, dueNow, nextDue, parseAutomation, sendsToInbox, spread } from "../src/automations";
+import { type Automation, automationProblems, describeTrigger, isTimeUp, dueNow, nextDue, parseAutomation, sendsToInbox, spread, strayFields } from "../src/automations";
 import type { TabView, TabWait } from "../src/clientwire";
 import type { Settings } from "../src/config";
 import { desk } from "../src/desk";
@@ -52,12 +52,23 @@ describe("a trigger that waits for one thing", () => {
     expect(refused(mailWait(), { conversation: "linked" })).toBe("Only a recurring routine belongs to a chat.");
   });
 
+  it("says where a field goes that was put in the wrong place", () => {
+    const { once, until, ...trigger } = mailWait();
+    expect(strayFields({ trigger, once, until })).toBe("Put once and until in trigger, not beside it.");
+    expect(strayFields({ trigger: { ...trigger, conversation: "continue" } })).toBe("Put conversation beside trigger, not in it.");
+    expect(strayFields({ trigger: { on: "once", inMinutes: 10, cron: "0 9 * * *" } })).toBe("A trigger on once takes at, inMinutes, timezone, not cron.");
+    expect(strayFields({ until }, parsed(mailWait()).trigger)).toBe("Put until in trigger, not beside it.");
+    expect(strayFields({ description: "Ana" })).toContain("not description.");
+    expect(strayFields({ trigger: mailWait({ timezone: "UTC" }), title: "Ana", prompt: "p", acts: true, alert: null })).toBeNull();
+  });
+
   it("refuses to start a run for everything that comes", () => {
     const google = [{ id: "google", provider: "google", events: ["google.mail"] }, { id: "slack", provider: "slack", events: ["slack.message"] }];
     const problems = (trigger: Record<string, unknown>, extra = {}) => automationProblems(parsed(mailWait(trigger), extra), google, 0, T0);
     expect(problems({})).toEqual([]);
     expect(problems({ filter: {} })).toEqual([expect.stringContaining("Narrow it with filter")]);
     expect(problems({ filter: {}, place: "me@example.com" })).toHaveLength(1);
+    expect(problems({ filter: { verified: "yes" } })).toHaveLength(1);
     expect(problems({ filter: {} }, { check: "async ({ event }) => ({ found: event.text })" })).toEqual([]);
     expect(problems({ filter: {}, connection: "slack", event: "slack.message", place: "C1" })).toEqual([]);
     expect(problems({ until: "2093-12-07T08:00" })).toEqual([expect.stringContaining("has already passed")]);
@@ -324,6 +335,13 @@ describe("a chat that waits", () => {
     expect(await waitsLeft()).toEqual([]);
   });
 
+  it("does the work itself when its check fails, and mends that only if it goes on waiting", async () => {
+    const { box } = await waiting(wait({ check: "#!/bin/sh\ngrep tracking \"$EVENT_FILE\"" }, { filter: {} }));
+    await arrive(mail("Your tracking number"));
+    await box.send({ t: "checked", id: box.received.filter((f) => f.t === "check").at(-1)!.id, output: "", error: "It ended with exit code 2." });
+    expect((await startTurn(box)).text).toContain("Do its work yourself this time, without the check. If it goes on waiting, then find out why it failed, try a repaired check and save it");
+  });
+
   it("looks on a schedule with its check, and only what that finds starts a run", async () => {
     const check = "#!/bin/sh\ncurl -s https://example.com/status";
     const { box } = await waiting(wait({ check }, { on: "schedule", cron: "*/30 * * * *", connection: undefined, event: undefined, from: undefined, filter: undefined }));
@@ -407,9 +425,36 @@ describe("a chat that waits", () => {
   });
 });
 
+describe("what a bot saves", () => {
+  it("is refused whole when a field is where it means nothing", async () => {
+    const { once, until, ...trigger } = mailWait();
+    const { answer } = await waiting({ op: "put", ifVersion: null, item: { kind: "automation", key: "reply", body: { title: "Ana's reply", prompt: "Sum it up", trigger, once, until } } });
+    expect(answer).toEqual({ ok: false, text: "Put once and until in trigger, not beside it. Nothing was saved." });
+    expect((await info()).items.filter((item) => item.kind === "automation")).toEqual([]);
+  });
+
+  it("can be saved again as it is listed", async () => {
+    const { box, phone } = await waiting();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "again", text: "Change nothing." });
+    const turn = await startTurn(box);
+    const routine = { title: "Stock", prompt: "Tell me", trigger: { on: "schedule", cron: "0 9 * * *" }, check: "#!/bin/sh\ntrue", alert: { when: "It is back" } };
+    expect((await bucky(turn.turn, "change_setting", { change: { op: "put", ifVersion: null, item: { kind: "automation", key: "stock", body: routine } } })).ok).toBe(true);
+    const listed = JSON.parse((await bucky(turn.turn, "list_settings", { kind: "automation" })).text) as { key: string; version: number; body: object }[];
+    expect(listed.map((item) => item.key)).toEqual(["reply", "stock"]);
+    for (const { key, version, body } of listed) expect(await bucky(turn.turn, "change_setting", { change: { op: "put", ifVersion: version, item: { kind: "automation", key, body } } })).toMatchObject({ ok: true });
+  });
+
+  it.each([["what starts a run", {}, true], ["no such thing when a check reads it first", { check: "async ({ event }) => ({ found: event.text })" }, false]])("tells of a trigger on all mail %s", async (_, extra, said) => {
+    const { answer } = await waiting(wait(extra, { once: undefined, until: undefined, timezone: undefined, filter: {} }));
+    expect([answer.ok, answer.text.includes("Every google.mail from anyone starts a run.")]).toEqual([true, said]);
+  });
+});
+
 describe("a one-time routine in a chat", () => {
+  const later = { op: "put", ifVersion: null, item: { kind: "automation", key: "reply", body: { title: "Look again", prompt: "Look again", trigger: { on: "once", inMinutes: 10 } } } };
+
   it("leaves nothing there when it has nothing to tell", async () => {
-    const { box } = await waiting(wait({ title: "Look again" }, { on: "once", inMinutes: 10 }));
+    const { box } = await waiting(later);
     await tick(10 * MINUTE + 2_000);
     const run = await startTurn(box);
     expect((await silently(run)).ok).toBe(true);
@@ -418,7 +463,7 @@ describe("a one-time routine in a chat", () => {
   });
 
   it("shows in the chat until its time comes", async () => {
-    const { box, phone } = await waiting(wait({ title: "Look again" }, { on: "once", inMinutes: 10 }));
+    const { box, phone } = await waiting(later);
     expect(shown(phone)).toEqual([{ id: "reply", title: "Look again", on: "once", until: T0 + 10 * MINUTE }]);
     await tick(10 * MINUTE + 2_000);
     await startTurn(box);

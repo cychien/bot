@@ -92,6 +92,13 @@ describe("an address that the bot enters at the service itself", () => {
     expect((await bucky(turn.turn, "request_connector", { ...FORM, provider: "api", definition: { host: "api.typeform.example", auth: "bearer" }, name: undefined })).ok).toBe(false);
   });
 
+  it("tries a new check on what came last", async () => {
+    const { turn } = await asked();
+    await bucky(turn.turn, "request_connector", FORM);
+    await arrive(arrival({ type: "order.paid" }));
+    expect((await bucky(turn.turn, "change_setting", rule({}, { check: "({ event }) => ({ found: event.fields.type })" }))).text).toContain("Tried just now on what came last, it found: order.paid");
+  });
+
   it("shows the bot what came last, when it asks for it", async () => {
     const { turn } = await asked();
     await bucky(turn.turn, "request_connector", FORM);

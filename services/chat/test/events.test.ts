@@ -97,7 +97,7 @@ describe("what an event may do", () => {
     const mail = event({ kind: "google.mail", connection: "google", place: "ana@example.com", actor: { id: "bea@example.com", name: "Bea Roe", isOwner: false }, fields: { from: "bea@example.com", subject: "Roses" } });
     const google = (id: string, trigger: Record<string, unknown>) => row(rule({ id }, { connection: "google", place: null, ...trigger }));
     const rows = [
-      google("bea", { event: "google.mail", filter: { from: "bea@example.com" } }),
+      google("bea", { event: "google.mail", filter: { from: "Bea@Example.com" } }),
       google("cy", { event: "google.mail", filter: { from: "cy@example.com" } }),
       google("mine-only", { event: "google.mail", from: "owner" }),
       google("soon", { event: "google.event_soon", from: "owner" }),

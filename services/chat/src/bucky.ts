@@ -1,7 +1,7 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { ownerOnly } from "../../box/src/invocation";
-import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, inChat, localTime, onComputer, oneTime } from "./automations";
+import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, inChat, localTime, onComputer, oneTime, openToAll, strayFields, waitEnd } from "./automations";
 import type { CloudAnswer } from "./cloudChecks";
 import { expectedUsage } from "./usage";
 import { type AddressKind, type Arrival, EVENT_KINDS, type GithubGrant, isAddress } from "../../gateway/src/connector";
@@ -118,6 +118,8 @@ export function parseBotChange(scope: string, input: unknown, items: Item[], clo
   const routine = previous?.kind === "automation" ? previous.body : undefined;
   let chat: string | undefined;
   if (kind === "automation") {
+    const stray = strayFields(body, routine?.trigger);
+    if (stray) return `${stray} Nothing was saved.`;
     const goes = conversationFor(body, revised.trigger, routine, at);
     if (typeof goes === "string") return goes;
     revised = { ...revised, conversation: goes.conversation };
@@ -222,7 +224,7 @@ export function listing(settings: Pick<Settings, "items" | "runs" | "connections
     .map(c => ({ ...c, ...graph.describe({ kind: "connector", key: c.key }) }));
   const focus = a.focus;
   if (focus !== undefined && (key !== null || kind !== null || a.summary === true || !KINDS.includes(focus as Item["kind"]))) {
-    return { ok: false, text: "Use focus alone with the kind being edited." };
+    return { ok: false, text: `Use focus alone, with the kind being edited: ${KINDS.join(", ")}.` };
   }
   if (kind !== null && kind !== "connector" && !KINDS.includes(kind as Item["kind"])) return { ok: false, text: `There is no kind ${JSON.stringify(kind)}. Use one of: ${KINDS.join(", ")}, connector.` };
   if (key !== null && typeof key !== "string") return { ok: false, text: "key is a text." };
@@ -319,27 +321,38 @@ const failure = ({ error, output }: Failed, what = "it") => `${what}${[error, ou
 export const cloudCheckProblem = (tried: Failed): string =>
   `${failure(tried, "The check")} Nothing was saved. A check is one JavaScript function for the cloud, async ({ state }) => ({ found, state }), or a script for the bot's computer whose first line names its interpreter, such as #!/usr/bin/env bash.`;
 
-function triedText(tried: CloudAnswer | null): string {
+/** What came of a new check before it was saved, and on what it was tried. */
+export type Trial = CloudAnswer & { on: keyof typeof TRIED_ON };
+const TRIED_ON = { now: "", last: " on what came last", madeUp: " on a made-up event with empty fields" };
+
+function triedText(tried: Trial | null): string {
   if (!tried) return "";
-  if (tried.error === undefined) return tried.output ? ` Tried just now, it found: ${cut(tried.output)}` : " Tried just now, it found nothing.";
-  return ` Tried just now, ${failure(tried)} Repair it now, unless it only failed in passing. For a site that turns the cloud away use a script for this computer instead.`;
+  const lead = ` Tried just now${TRIED_ON[tried.on]},`;
+  if (tried.error === undefined) return tried.output ? `${lead} it found: ${cut(tried.output)}` : `${lead} it found nothing.`;
+  const unless = tried.on === "now" ? "it only failed in passing. For a site that turns the cloud away use a script for this computer instead" : "only this event lacks what it reads";
+  return `${lead} ${failure(tried)} Repair it now, unless ${unless}.`;
 }
 
+const LONG_WAIT_DAYS = 14;
+
 /** What the bot is told once its change is applied. `tried`: what its new check for the cloud did just before. */
-export function changedText(v: Applied, run?: AutomationRun, at: Pick<Workplace, "tab" | "chat" | "asksFirst"> = { tab: null, chat: null }, tried: CloudAnswer | null = null): string {
+export function changedText(v: Applied, run?: AutomationRun, at: Pick<Workplace, "tab" | "chat" | "asksFirst"> = { tab: null, chat: null }, tried: Trial | null = null, now = Date.now()): string {
   const automation = v.kind === "automation" ? (v.body as AutomationBody | null) : null;
   const trigger = automation?.trigger;
   const place = (here: string | null) => (run?.chat?.tab === here ? "this chat" : `the chat "${run?.chat?.title}"`);
   const waits = trigger && trigger.on !== "once" && trigger.once
     ? ` It waits until ${trigger.until}, ${trigger.timezone}. What comes starts a run ${run?.chat ? `in ${place(at.tab)}` : "in a chat of its own"}, and so does the end of the wait.`
     : "";
+  const days = trigger ? Math.round(((waitEnd(trigger) ?? 0) - now) / 86_400_000) : 0;
+  const long = days > LONG_WAIT_DAYS ? ` If nothing comes, the owner hears of it only then, in ${days} days. Set until earlier if you should follow up before: that run can wait again.` : "";
   const ends = waits && " Tell the owner what you wait for and until when, then end your turn.";
   const next = run?.nextRunAt == null || !trigger || trigger.on === "event" || waits ? "" : ` It runs next at ${localTime(run.nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
   const chat = automation?.conversation === "linked" && run?.chat && ` Each run starts from the latest of ${place(at.chat)} and posts its result back there.`;
   const agreed = at.asksFirst ? "" : " If the owner already asked for exactly that, save it again with acts: true.";
   const asks = automation?.acts === false ? ` Its runs ask the owner before they send or change anything elsewhere.${agreed}` : "";
+  const wide = automation && openToAll(automation.trigger) && !automation.check ? ` Every ${trigger?.on === "event" && trigger.event} from anyone starts a run. If a program can tell which of them cannot matter, give it a check, so that no model runs for those.` : "";
   const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it finds something" : `what it finds is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
   const usage = automation && expectedUsage(automation, run?.tookMs);
   const told = usage ? ` ${usage} Tell the owner${automation.check ? "" : ", and give it a check if a program can tell whether there is anything to do"}.` : "";
-  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${next}${chat || ""}${check}${asks}${told}${ends}${triedText(tried)}`;
+  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${long}${next}${chat || ""}${check}${wide}${asks}${told}${ends}${triedText(tried)}`;
 }

@@ -3,7 +3,7 @@
 // which it is gone; a rule's is an event from one of the bot's connections. Either can have a check, a program that
 // decides whether there is anything to run for, and either can wait for one thing (`once`) and then be gone. One table,
 // one run path, one idempotency rule. Pure; the Desk's alarm calls these.
-import { isAddress } from "../../gateway/src/connector.ts";
+import { eventFields, isAddress } from "../../gateway/src/connector.ts";
 import { CHECK_LIMIT, HARNESSES, type HarnessId, type Information, type TurnId } from "./wire.ts";
 
 /** With `once` it waits for one thing. The match that is it ends the wait, and so does `until`, a wall-clock time in
@@ -147,6 +147,31 @@ const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v ===
 const short = (v: unknown, max: number): v is string => typeof v === "string" && v.length <= max;
 const optional = (v: unknown, max: number): v is string | null | undefined => v === undefined || v === null || (short(v, max) && v.trim() !== "");
 
+const BODY_FIELDS: Record<Exclude<keyof AutomationBody, "chat">, true> = {
+  title: true, trigger: true, prompt: true, check: true, conversation: true, enabled: true, alert: true, inbox: true, acts: true, harness: true, model: true, effort: true,
+};
+const TRIGGER_FIELDS: Record<Trigger["on"], readonly string[]> = {
+  schedule: ["on", "cron", "timezone", "once", "until"],
+  once: ["on", "at", "inMinutes", "timezone"],
+  event: ["on", "connection", "event", "place", "filter", "from", "reply", "once", "until", "timezone"],
+};
+
+/** What a bot's edit has in the wrong place, or that there is no place for. Were it dropped without a word, the bot
+ * would tell the owner of something that never happens. */
+export function strayFields(edit: Record<string, unknown>, before?: Trigger): string | null {
+  const trigger = object(edit.trigger) ? edit.trigger : {};
+  const on = String(trigger.on ?? before?.on);
+  const takes = Object.hasOwn(TRIGGER_FIELDS, on) ? TRIGGER_FIELDS[on as Trigger["on"]] : Object.values(TRIGGER_FIELDS).flat();
+  const beside = Object.keys(edit).filter((field) => !Object.hasOwn(BODY_FIELDS, field));
+  const within = Object.keys(trigger).filter((field) => !takes.includes(field));
+  const goIn = beside.filter((field) => takes.includes(field));
+  const goOut = within.filter((field) => Object.hasOwn(BODY_FIELDS, field));
+  if (goIn.length) return `Put ${goIn.join(" and ")} in trigger, not beside it.`;
+  if (goOut.length) return `Put ${goOut.join(" and ")} beside trigger, not in it.`;
+  if (within.length) return `A trigger on ${on} takes ${takes.filter((field) => field !== "on").join(", ")}, not ${within.join(" or ")}.`;
+  return beside.length ? `body takes ${Object.keys(BODY_FIELDS).join(", ")}, not ${beside.join(" or ")}.` : null;
+}
+
 /** The automation an info-column save or the bot sent, or why it is not one. Checks its shape and its schedule;
  * what depends on the bot (its connections, how many it has) the Desk checks with `automationProblems`. */
 export function parseAutomation(id: string, input: unknown, clock: Clock = { now: Date.now(), timezone: null }): Automation | string {
@@ -170,7 +195,7 @@ export function parseAutomation(id: string, input: unknown, clock: Clock = { now
   const waits = waitEnd(trigger) !== null;
   if (oneTime(trigger) && input.enabled === false) return `A one-time ${trigger.on === "event" ? "trigger" : "routine"} cannot be paused. Remove it instead.`;
   if (conversation === "linked" && (trigger.on !== "schedule" || waits)) return "Only a recurring routine belongs to a chat.";
-  if (waits && trigger.on === "schedule" && !check) return "What looks again and again for one thing needs a check, a program that looks, so that no model runs until it finds something.";
+  if (waits && trigger.on === "schedule" && !check) return "What looks again and again for one thing needs a check, a program that looks, so that no model runs until it finds something. A check cannot use connections: where only those can tell, have the service notify an address of yours instead, with request_connector and provider 'webhook'.";
   if (waits && input.alert != null) return "The owner hears by itself how a one-time trigger ended. Leave alert out.";
   let alert: AlertRule | undefined;
   if (input.alert != null) {
@@ -302,6 +327,9 @@ export function automationProblems(automation: Automation, connections: readonly
   if (trigger.on === "event") {
     const connection = connections.find((c) => c.id === trigger.connection);
     const heardBefore = before?.on === "event" && before.connection === trigger.connection && before.event === trigger.event;
+    const fields = eventFields(trigger.event);
+    const strange = fields ? Object.keys(trigger.filter).filter((field) => !fields.includes(field) && !(heardBefore && field in before.filter)) : [];
+    if (strange.length) problems.push(`Nothing would match: ${trigger.event} has no ${strange.join(" or ")} to filter by, only ${fields!.join(", ")}.`);
     if (!connection) {
       if (!heardBefore) problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Connect it in Bot info > Connections first.`);
     } else if (connection.ended && !heardBefore) {
@@ -314,16 +342,19 @@ export function automationProblems(automation: Automation, connections: readonly
     } else if (isAddress(connection.provider)) {
       if (trigger.from !== "anyone") problems.push('Nothing proves who sends to an address, so say from: "anyone".');
       if (trigger.place !== null) problems.push("An address is one place already. Leave place out.");
-    } else if (trigger.once && trigger.from === "anyone" && !automation.check && !narrowed(trigger)) {
+    } else if (trigger.once && !automation.check && openToAll(trigger)) {
       problems.push("A run would start for everything that comes. Narrow it with filter, such as a thread or a sender, or give it a check that reads the event.");
     }
   }
   return problems;
 }
 
-/** Whether a trigger picks out some of its events. A mailbox is all of someone's mail, so naming it narrows nothing. */
-const narrowed = ({ filter, place, event }: Extract<Trigger, { on: "event" }>): boolean =>
-  Object.keys(filter).length > 0 || (place !== null && !event.startsWith("google."));
+/** Whether every event of anyone's sets it off. A mailbox is all of someone's mail, so to name it or to ask for verified
+ * senders picks out nothing. */
+export function openToAll(trigger: Trigger): boolean {
+  if (trigger.on !== "event" || trigger.from !== "anyone" || isAddress(trigger.event.split(".")[0])) return false;
+  return Object.keys(trigger.filter).every((field) => field === "verified") && (trigger.place === null || trigger.event.startsWith("google."));
+}
 
 /** One of the bot's connections, with the events its provider sends. */
 export interface BotConnection {
@@ -695,7 +726,7 @@ export function runText(run: Pick<ScheduledRun, "automation" | "due" | "missed">
     missed && `It also covers ${count} earlier ${missed === 1 ? "run" : "runs"} that could not start in time.`,
     chat?.ranAt && `It last ran on ${dateText(chat.ranAt, trigger.timezone)}.`,
     chat && linkedText(!!alert),
-    check && checkText(check),
+    check && checkText(check, trigger),
     waitText(trigger),
     careText({ trigger, acts }),
   ];
@@ -705,10 +736,10 @@ export function runText(run: Pick<ScheduledRun, "automation" | "due" | "missed">
 export const NO_PROMPT = "It has no instructions of its own: what its check finds is its whole result.";
 
 /** What the check found can quote others, so it goes apart from this, as information (`checkInfo`). */
-export function checkText(check: CheckResult): string {
+export function checkText(check: CheckResult, trigger: Trigger): string {
   if (check.error === undefined) return "Its check found something, which is attached as information.";
   const said = check.output ? " What it said is attached as information." : "";
-  const repair = check.repair ? " Then find out why it failed, try a repaired check and save it with change_setting. Change nothing if it only failed in passing." : "";
+  const repair = check.repair ? ` ${waitEnd(trigger) === null ? "Then" : "If it goes on waiting, then"} find out why it failed, try a repaired check and save it with change_setting. Change nothing if it only failed in passing.` : "";
   return `Its check failed. ${check.error}${said} Do its work yourself this time, without the check.${repair}`;
 }
 

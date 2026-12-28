@@ -3,7 +3,7 @@
 // turn it may become, until the check found something (it starts) or nothing (it ends). An automation's checks go one at
 // a time, as each reads the state the last one left. The program is read as it is sent, so an edit reaches the runs that
 // still wait, and an answer from before the edit counts for nothing.
-import type { ConnectorEvent } from "../../gateway/src/connector";
+import { type Arrival, type ConnectorEvent, eventFields } from "../../gateway/src/connector";
 import type { Automation, CheckResult, ScheduledRun } from "./automations";
 import type { CheckInput } from "./cloudChecks";
 import type { Standing } from "./rules";
@@ -143,6 +143,15 @@ function toCheck(row: Row): WaitingCheck {
   };
 }
 
-function eventFile({ id, kind, actor, place, source, text, fields, at }: ConnectorEvent): string {
+/** What a check of events is tried on: the last that came to its address, or a made-up one whose fields are all empty. */
+export function trialEvent(kind: string, last?: Arrival): string {
+  const empty = Object.fromEntries((eventFields(kind) ?? []).map((name) => [name, ""]));
+  const { id, from, text, fields, at } = last ?? { id: "trial", from: null, text: "", fields: empty, at: 0 };
+  return eventFile({ id, kind, at, actor: from ?? { id: "", name: "" }, place: "", source: "", text, fields });
+}
+
+type EventFile = Pick<ConnectorEvent, "id" | "place" | "source" | "text" | "fields" | "at"> & { kind: string; actor: { id: string; name: string } };
+
+function eventFile({ id, kind, actor, place, source, text, fields, at }: EventFile): string {
   return JSON.stringify({ id, kind, at: new Date(at).toISOString(), from: actor, place, source, fields, text: cut(text, INFORMATION_LIMIT) });
 }

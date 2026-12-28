@@ -198,7 +198,7 @@ describe("events at a bot's hook", () => {
         place: "C9",
         source: "Slack #bugs",
         text: "water the tomatoes?",
-        fields: { thread: "no", ts: "1700000000.0002", thread_ts: "", channel_name: "bugs" },
+        fields: { user_id: "UOWNER", thread: "no", ts: "1700000000.0002", thread_ts: "", channel_name: "bugs" },
         reply: { connection: "slack", ref: JSON.stringify({ channel: "C9", thread: "1700000000.0002" }) },
         at: clock,
       },

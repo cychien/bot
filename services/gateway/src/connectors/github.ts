@@ -2,6 +2,7 @@
 // link is that installation, and only after the person installing proved, with their own GitHub sign-in, that they can
 // see it: an installation id is a small number anyone could put in the install redirect. A bot's connection grants
 // repositories by their immutable id, each read or write; nothing secret is kept, since tokens are minted per request.
+import type { EventFields } from "../connector";
 import type { Access } from "../contract";
 import type { Env } from "../env";
 import { type LinkState, readState, signState } from "./linkstate";
@@ -194,28 +195,26 @@ export function githubHappening(event: string, payload: unknown, includeBot = fa
   if (!Number.isSafeInteger(installation) || !Number.isSafeInteger(repoId) || !slug || !actor || (!includeBot && p.sender?.type === "Bot")) return null;
   const item = event === "issues" ? p.issue : p.pull_request;
   if (!item || !Number.isSafeInteger(item.number) || (event === "issues" && p.issue?.pull_request)) return null;
-  const fields: Record<string, string> = {
+  const labels = (item.labels ?? []).map((l) => l.name).filter((n): n is string => !!n);
+  const review = event === "pull_request_review" ? (p.review ?? {}) : null;
+  const pull = event === "issues" ? {} : {
+    draft: item.draft ? "yes" : "no",
+    ...(p.action === "closed" && { merged: item.merged ? "yes" : "no" }),
+    ...(item.head?.ref && { branch: item.head.ref }),
+    ...(item.base?.ref && { base: item.base.ref }),
+    ...(review && { review: (review.state ?? "").toLowerCase() }),
+  };
+  const fields = {
     action: p.action!,
     number: String(item.number),
     title: item.title ?? "",
     author: item.user?.login ?? "",
     state: item.state ?? "",
-    url: item.html_url ?? "",
-  };
-  const labels = (item.labels ?? []).map((l) => l.name).filter((n): n is string => !!n);
-  if (labels.length) fields.labels = labels.join(", ");
-  if (event !== "issues") {
-    fields.draft = item.draft ? "yes" : "no";
-    if (p.action === "closed") fields.merged = item.merged ? "yes" : "no";
-    if (item.head?.ref) fields.branch = item.head.ref;
-    if (item.base?.ref) fields.base = item.base.ref;
-  }
-  let body = item.body ?? "";
-  if (event === "pull_request_review") {
-    fields.review = (p.review?.state ?? "").toLowerCase();
-    if (p.review?.html_url) fields.url = p.review.html_url;
-    body = p.review?.body ?? "";
-  }
+    url: review?.html_url || (item.html_url ?? ""),
+    ...(labels.length && { labels: labels.join(", ") }),
+    ...pull,
+  } satisfies EventFields<"github.pull_request">;
+  const body = (review ? review.body : item.body) ?? "";
   const text = `${item.title ?? ""}\n\n${body}`.trim();
   return {
     installation: installation!,

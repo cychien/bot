@@ -24,7 +24,7 @@ export function fired(rows: readonly AutomationRow[], event: ConnectorEvent, who
     const t = a.trigger;
     if (!a.enabled || t.on !== "event" || t.event !== event.kind || t.connection !== event.connection) return false;
     if (t.place !== null && t.place.toLowerCase() !== event.place.toLowerCase()) return false;
-    if (!Object.entries(t.filter).every(([k, v]) => event.fields[k] === v)) return false;
+    if (!Object.entries(t.filter).every(([k, v]) => event.fields[k]?.toLowerCase() === v.toLowerCase())) return false;
     return MAY[t.from].includes(who);
   });
 }
@@ -54,7 +54,7 @@ export function runInput(event: ConnectorEvent, rule: Automation | null, who: St
   const info: Information[] = written ? [{ source: event.source, author: event.actor.name, text: cut(written, INFORMATION_LIMIT) }] : [];
   if (rule) {
     const waits = waitText(rule.trigger);
-    const lead = [check && checkText(check), waits, who !== "owner" && careText(rule, !!repliesTo(event, rule))].filter(Boolean).map((text) => ` ${text}`).join("");
+    const lead = [check && checkText(check, rule.trigger), waits, who !== "owner" && careText(rule, !!repliesTo(event, rule))].filter(Boolean).map((text) => ` ${text}`).join("");
     const told = `${lead}\n\n${rule.prompt || NO_PROMPT}`;
     const named = `This is a run of your ${waits ? "one-time trigger" : "rule"} "${rule.title}"`;
     const printed = check ? checkInfo(rule.title, check) : [];

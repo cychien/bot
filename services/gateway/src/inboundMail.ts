@@ -1,7 +1,7 @@
 // Mail to a bot's own address, as Cloudflare Email Routing hands it to this Worker. The bot has no mailbox to open it in
 // later, so what it gets here is all it ever sees of the mail.
 import PostalMime, { type Email } from "postal-mime";
-import type { Arrival } from "./connector";
+import type { Arrival, EventFields } from "./connector";
 import type { Env } from "./env";
 import type { AccountId } from "./identity";
 import { deliver } from "./inbound";
@@ -29,7 +29,7 @@ export async function inboundMail(message: ForwardableEmailMessage, env: Env): P
 async function arrivalOf(mail: Email, envelope: string, at: number): Promise<Arrival> {
   const from = { id: (mail.from?.address || envelope).toLowerCase(), name: mail.from?.name || mail.from?.address || envelope };
   const header = (name: string) => mail.headers.find((h) => h.key === name)?.value;
-  const told: Record<string, string | undefined> = {
+  const told: EventFields<"mail.received"> = {
     from: from.id, from_name: mail.from?.name, to: header("to"), subject: mail.subject,
     message_id: mail.messageId, in_reply_to: mail.inReplyTo, verified: vouched(header("authentication-results"), "mx.cloudflare.net") ? "yes" : "no",
     attachments: mail.attachments.map((a) => a.filename).filter(Boolean).join(", "),

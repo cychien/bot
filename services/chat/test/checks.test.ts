@@ -580,15 +580,20 @@ describe("a check the bot writes", () => {
     expect(await rows("SELECT id FROM automations")).toEqual([]);
   });
 
-  it("only has to start when it needs an event", async () => {
+  it("is tried on a made-up event when events set it off, with each field that such an event has", async () => {
     await runInDurableObject(desk(env), (_, state) => {
       state.storage.sql.exec("INSERT INTO connections (bot, id, provider, label, can_ask, at) VALUES ('brew-site', 'slack', 'slack', 'Garden Co', '[]', 0)");
     });
     await ask(CAPS);
     const trigger = { on: "event", connection: "slack", event: "slack.message", place: "C1", from: "anyone" };
-    const { ok, text } = await change(tickets({ check: "({ event }) => ({ found: event.text })", trigger }));
-    expect([ok, text.includes("failed")]).toEqual([true, false]);
-    expect((await change({ ...tickets({ check: "grep x", trigger }), ifVersion: 1 })).ok).toBe(false);
+    const saved = (check: string, ifVersion: number | null) => change({ ...tickets({ check, trigger }), ifVersion });
+    const tried = async (check: string, ifVersion: number | null) => /Tried just now.*$/.exec((await saved(check, ifVersion)).text)?.[0];
+    expect(await tried("({ event }) => ({ found: event.from.name + event.fields.channel_name.trim() + event.text })", null)).toBe("Tried just now on a made-up event with empty fields, it found nothing.");
+    expect(await tried("({ event }) => ({ found: JSON.parse(event.text).title })", 1)).toMatch(
+      /^Tried just now on a made-up event with empty fields, it threw an error: SyntaxError: .+ Repair it now, unless only this event lacks what it reads\.$/,
+    );
+    expect(await saved("({ event }) => /broken/.test(event.text)", 2)).toEqual({ ok: false, text: expect.stringMatching(/^The check answers in another form: TypeError: Return \{ found, state \}, with found as text or null\. Nothing was saved\./) });
+    expect(await saved("grep x", 2)).toEqual({ ok: false, text: expect.stringMatching(/^The check does not start: /) });
   });
 });
 

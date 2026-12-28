@@ -29,6 +29,25 @@ export type EventKind = "slack.mention" | "slack.message" | "github.issue" | "gi
 
 export const EVENT_KINDS: readonly EventKind[] = ["slack.mention", "slack.message", "github.issue", "github.pull_request", "google.mail", "google.event_soon", ...ADDRESS_KINDS.map((kind) => `${kind}.received` as const)];
 
+const SLACK_FIELDS = ["user_id", "channel_name", "thread", "ts", "thread_ts"] as const;
+const GITHUB_FIELDS = ["action", "number", "title", "author", "state", "url", "labels"] as const;
+
+const EVENT_FIELDS = {
+  "slack.mention": SLACK_FIELDS,
+  "slack.message": SLACK_FIELDS,
+  "github.issue": GITHUB_FIELDS,
+  "github.pull_request": [...GITHUB_FIELDS, "draft", "merged", "branch", "base", "review"],
+  "google.mail": ["from", "from_name", "to", "subject", "id", "thread_id", "message_id", "verified", "labels"],
+  "google.event_soon": ["title", "start", "end", "location", "link", "minutes", "event_id", "attendees"],
+  "mail.received": ["from", "from_name", "to", "subject", "message_id", "in_reply_to", "verified", "attachments"],
+} as const satisfies Record<Exclude<EventKind, "webhook.received">, readonly string[]>;
+
+/** The fields that a filter can name. Null for what comes to a URL, which has those that its service sends. */
+export const eventFields = (kind: string): readonly string[] | null => (EVENT_FIELDS as Partial<Record<string, readonly string[]>>)[kind] ?? null;
+
+/** The facts of one kind of event, where some can be missing. */
+export type EventFields<Kind extends keyof typeof EVENT_FIELDS> = { [Field in (typeof EVENT_FIELDS)[Kind][number]]?: string };
+
 /** The events that ask the bot directly, so they run without a rule for the owner and the people they allow. */
 export const DIRECT_ASKS: readonly EventKind[] = ["slack.mention"];
 

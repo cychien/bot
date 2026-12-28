@@ -48,9 +48,9 @@ import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, repliesTo, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { ASK_FIRST, type AddressKind, type Arrival, type CodingEvent, type ConnectionHealth, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type Received, type ReplyTarget, type Triggered, isAddress } from "../../gateway/src/connector";
-import { type Applied, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, chatUrl, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
+import { type Applied, type Trial, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, chatUrl, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
 import { type Automation, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, checkInfo, dateText, dueNow, isTimeUp, nothingCame, onceAt, onComputer, oneTime, runText, sendsToInbox, timeUpText, waitEnd } from "./automations";
-import { type Answer, Checks, type WaitingCheck, askId } from "./checks";
+import { type Answer, Checks, type WaitingCheck, askId, trialEvent } from "./checks";
 import { type CloudAnswer, CloudChecks, type ProgramOwner } from "./cloudChecks";
 import { backfillInbox, inboxPage, needs, unreadCount } from "./inbox";
 import { boxInput, handover, unattendedSkills } from "./skillCommands";
@@ -1406,17 +1406,20 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** What a new check for the cloud does, before it is saved, or why it is not. `tried` is null when `change` brings
-   * none. Without `look`, or for one that needs an event, it only has to start. */
-  private async tryCheck(bot: string, change: unknown, look: boolean): Promise<{ tried: CloudAnswer | null } | { refused: string }> {
+   * none. Without `look` it only has to start. */
+  private async tryCheck(bot: string, change: unknown, look: boolean): Promise<{ tried: Trial | null } | { refused: string }> {
     const given = cloudCheckIn(change);
     if (!given) return { tried: null };
     const [row] = this.sql.exec<{ body: string }>("SELECT body FROM automations WHERE bot = ? AND id = ?", bot, given.key).toArray();
     const saved = row && (JSON.parse(row.body) as Automation);
     if (saved?.check === given.check) return { tried: null };
-    const { on = "schedule", timezone = this.ownerTimezone() }: { on?: string; timezone?: string } = { ...saved?.trigger, ...given.trigger };
-    const tried = await this.cloudChecks.try(this.programOwner(bot), given.key, given.check, look && on !== "event" ? { state: "", timezone } : null);
+    const { on = "schedule", timezone = this.ownerTimezone(), event = "", connection = "" }: { on?: string; timezone?: string; event?: string; connection?: string } = { ...saved?.trigger, ...given.trigger };
+    const last = on === "event" ? this.lastArrival(bot, connection) : undefined;
+    const input = on === "event" ? { state: "", event: trialEvent(event, last) } : { state: "", timezone };
+    const tried = await this.cloudChecks.try(this.programOwner(bot), given.key, given.check, look ? input : null);
     if ("refused" in tried) return { refused: `${tried.refused.message} Nothing was saved.` };
-    return tried.error !== undefined && !tried.starts ? { refused: cloudCheckProblem(tried) } : { tried };
+    if (tried.error !== undefined && !tried.fits) return { refused: cloudCheckProblem(tried) };
+    return { tried: { ...tried, on: on !== "event" ? "now" : last ? "last" : "madeUp" } };
   }
 
   /** The gateway finished attaching a bot's connection, or removed it. Who may ask survives a reconnect. */
