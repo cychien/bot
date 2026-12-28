@@ -39,6 +39,7 @@ import { github, repoName, connectionToken, expect, GitHubFailure } from "./gith
 import { type GithubConnectionView, GithubStore, type RepoPick } from "./connectors/githubstore";
 import {
   type CalendarEvent,
+  giveBack,
   googleEndpoints,
   type GoogleGrant,
   type GoogleProduct,
@@ -72,6 +73,8 @@ const REFRESH_UNAVAILABLE: NotLent = { refused: "broken", message: "ChatGPT sign
 
 const DEVICE_PENDING = "deviceauth_authorization_pending";
 const DEVICE_TTL_MS = 15 * 60_000;
+/** How long Bucky keeps a Google grant that the owner gave but put to no bot. */
+const UNUSED_GRANT_MS = 24 * 3_600_000;
 
 type LoginRow = { id: string; provider: ModelProvider; kind: ModelLoginView["kind"]; label: string; sealed: string; state: ModelLoginState; created_at: number };
 
@@ -203,10 +206,7 @@ export class Vault extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE bots SET ended_at = ? WHERE bot = ? AND ended_at IS NULL", Date.now(), bot);
     if (account) await this.slack(account).detach(bot, Date.now());
     this.github().detach(bot);
-    if (account) {
-      this.google(account).detach(bot);
-      await this.googleSoon();
-    }
+    if (account) await this.googleLeft(account, bot);
   }
 
   async slackLinks(account: AccountId): Promise<SlackLinkView[]> {
@@ -450,8 +450,12 @@ export class Vault extends DurableObject<Env> {
   }
 
   async googleAttach(account: AccountId, bot: BotId, subject: string, products: GoogleProduct[]): Promise<GoogleConnectionView | { error: string }> {
-    const done = this.google(account).attach(bot, subject, products, Date.now());
-    if (!("error" in done)) await this.googleSoon();
+    const store = this.google(account);
+    const before = store.connection(bot)?.subject;
+    const done = store.attach(bot, subject, products, Date.now());
+    if ("error" in done) return done;
+    if (before && before !== subject) await this.googleUnused(account, before);
+    await this.googleSoon();
     return done;
   }
 
@@ -461,9 +465,26 @@ export class Vault extends DurableObject<Env> {
 
   async googleDetach(account: AccountId, bot: BotId): Promise<{ ok: true }> {
     this.connectors.clear(bot, "google");
-    this.google(account).detach(bot);
-    await this.googleSoon();
+    await this.googleLeft(account, bot);
     return { ok: true };
+  }
+
+  private async googleLeft(account: AccountId, bot: BotId): Promise<void> {
+    const store = this.google(account);
+    const before = store.connection(bot)?.subject;
+    store.detach(bot);
+    if (before) await this.googleUnused(account, before);
+    await this.googleSoon();
+  }
+
+  /** Bucky keeps no access to a Google account that none of the bots uses. */
+  private async googleUnused(account: AccountId, subject: string): Promise<void> {
+    const left = await this.google(account).drop(subject);
+    if (!left) return;
+    this.googleAccessCache.delete(subject);
+    const revoked = left.refreshToken !== null && (await giveBack(this.env, left.refreshToken, left.watching));
+    console.log(JSON.stringify({ "event.name": "gateway.google_unlinked", "gateway.revoked": revoked }));
+    await this.env.DIRECTORY.prepare("DELETE FROM routes WHERE provider = 'google' AND account = ? AND grant_id = ?").bind(account, subject).run();
   }
 
   /** An access token for `bot`'s use of `product`, minted from its link's sealed refresh token and kept here until a
@@ -555,6 +576,7 @@ export class Vault extends DurableObject<Env> {
     }
     const store = this.google(account);
     const now = Date.now();
+    for (const { subject, since } of store.unused()) if (since + UNUSED_GRANT_MS <= now) await this.googleUnused(account, subject);
     for (const { subject, endsAt, ended } of store.watches()) {
       if (ended || endsAt === null || endsAt > now) continue;
       this.googleAccessCache.delete(subject);
@@ -643,6 +665,7 @@ export class Vault extends DurableObject<Env> {
       ...(links.some((l) => l.calendar.length) ? [at + SOON_EVERY_MS] : []),
       ...links.filter((l) => l.gmail.length && l.watchExpires !== null).map((l) => Math.max(at + 60_000, l.watchExpires! - WATCH_RENEW_LEFT_MS)),
       ...links.flatMap((l) => (l.endsAt === null ? [] : [Math.max(at + 60_000, l.endsAt)])),
+      ...store.unused().map(({ since }) => Math.max(at + 60_000, since + UNUSED_GRANT_MS)),
       ...(links.some((l) => l.gmail.length && l.watchExpires === null && hearsMail(this.env)) || store.untold(hearsMail(this.env)).length ? [at + 3_600_000] : []),
     ];
     if (due.length) await this.ctx.storage.put("google_due", Math.min(...due));

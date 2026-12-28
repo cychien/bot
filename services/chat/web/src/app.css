@@ -228,6 +228,67 @@
   :is(.sheet, .sheet-backdrop)[data-swiping], body:has(.sheet-backdrop[data-swiping], .viewer[data-dragging]) { transition-duration: 0ms; }
 }
 
+/* The pages that read without the app: /about and /privacy. */
+@layer components {
+  .text-page {
+    display: flex;
+    flex-direction: column;
+    height: auto;
+    min-height: 100%;
+    background: white;
+    color: var(--color-ink-2);
+    font-family: var(--font-sans);
+    font-size: var(--text-15);
+    line-height: var(--text-15--line-height);
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+
+    a { color: var(--color-ink); text-underline-offset: 3px; }
+    b { color: var(--color-ink); font-weight: 500; }
+
+    > header { display: flex; align-items: center; justify-content: space-between; padding: max(20px, var(--inset-top)) 20px 20px; }
+    > header a { font-size: var(--text-14); font-weight: 500; text-decoration: none; }
+    .lockup { display: flex; align-items: center; gap: 8px; }
+    .lockup img:last-child { translate: 0 1px; }
+
+    > main { flex: 1; width: 100%; max-width: 688px; margin-inline: auto; padding: 32px 24px 56px; }
+    h1, h2, h3 { color: var(--color-ink); font-weight: 600; text-wrap: balance; }
+    img { display: block; user-select: none; -webkit-user-select: none; }
+    main > img { margin-bottom: 20px; }
+    h1 { margin: 0; font-size: var(--text-28); line-height: var(--text-28--line-height); letter-spacing: -0.025em; }
+    h2 { margin: 44px 0 0; font-size: var(--text-20); line-height: 1.35; letter-spacing: -0.015em; scroll-margin-top: 24px; }
+    h3 { margin: 24px 0 0; font-size: var(--text-15); line-height: var(--text-15--line-height); }
+    p, li { text-wrap: pretty; }
+    p { margin: 12px 0 0; }
+    h3 + p { margin-top: 4px; }
+    .lead { font-size: var(--text-17); line-height: 1.55; }
+    .dated { margin-top: 8px; color: var(--color-ink-3); font-size: var(--text-13); }
+    .dated + p { margin-top: 24px; }
+    ul { display: grid; gap: 8px; margin: 12px 0 0; padding: 0 0 0 20px; }
+    li::marker { color: var(--color-ink-3); }
+
+    table { width: 100%; margin-top: 16px; border-collapse: collapse; }
+    table + p { margin-top: 20px; }
+    tr { border-block: 1px solid var(--color-line); }
+    th, td { padding: 12px 0; text-align: left; vertical-align: top; }
+    th { width: 46%; padding-right: 24px; color: var(--color-ink); font-weight: 500; }
+
+    > footer { display: flex; gap: 20px; width: 100%; max-width: 688px; margin-inline: auto; padding: 0 24px max(32px, env(safe-area-inset-bottom, 0px)); font-size: var(--text-13); }
+    > footer a { color: var(--color-ink-3); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    @media (min-width: 640px) {
+      > header { padding: 24px 32px; }
+      > main { padding-top: 48px; padding-bottom: 72px; }
+    }
+    @media (max-width: 639px) {
+      tr { display: grid; padding: 12px 0; }
+      th, td { width: auto; padding: 0; }
+    }
+  }
+}
+
 @layer utilities {
   /* In this layer, or the classes that every icon button has would win. */
   @media (min-width: 768px) and (pointer: fine) {

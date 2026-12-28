@@ -193,6 +193,23 @@ export class GoogleStore {
     this.sql.exec("DELETE FROM google_connections WHERE bot = ?", bot);
   }
 
+  /** The grants that no bot uses, and when each was given. */
+  unused(): { subject: string; since: number }[] {
+    return this.sql
+      .exec("SELECT subject, created_at FROM google_links WHERE subject NOT IN (SELECT subject FROM google_connections)")
+      .toArray()
+      .map((r) => ({ subject: String(r.subject), since: Number(r.created_at) }));
+  }
+
+  /** Forgets a grant that no bot uses, and says what is left to end at Google. Null while a bot still uses it. */
+  async drop(subject: string): Promise<{ refreshToken: string | null; watching: boolean } | null> {
+    const refreshToken = await this.refreshToken(subject).catch(() => null);
+    if (this.sql.exec("SELECT 1 FROM google_connections WHERE subject = ? LIMIT 1", subject).toArray().length) return null;
+    const [link] = this.sql.exec("DELETE FROM google_links WHERE subject = ? RETURNING watch_expires", subject).toArray();
+    this.sql.exec("DELETE FROM google_announced WHERE subject = ?", subject);
+    return { refreshToken, watching: link?.watch_expires != null };
+  }
+
   private where(subject: string): string {
     return `${this.account}:google_links:${subject}`;
   }

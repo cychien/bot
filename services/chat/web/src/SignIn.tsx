@@ -96,7 +96,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
         <Lockup />
         {beta !== null && <span className="animate-fade-in text-13 text-ink-3 max-sm:hidden">{beta ? "Invite-only beta" : "Invite-only"}</span>}
       </header>
-      <main className="grid flex-1 place-items-center px-6 pb-18">
+      <main className="grid flex-1 place-items-center px-6 pb-6">
         <div className="flex w-full max-w-85 flex-col items-center text-center">
           <Crew />
           <h1 className="m-0 mt-7 text-28 font-semibold tracking-[-0.025em] text-ink">{title}</h1>
@@ -174,8 +174,16 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
           {(google || macApp) && foot && <p className="m-0 mt-4 text-12 text-balance text-ink-3">{foot}</p>}
         </div>
       </main>
+      <footer className="flex justify-center gap-5 px-6 pb-[max(--spacing(5),env(safe-area-inset-bottom))] text-12">
+        <FootLink href="/about">About Bucky</FootLink>
+        <FootLink href="/privacy">Privacy policy</FootLink>
+      </footer>
     </div>
   );
+}
+
+function FootLink({ href, children }: { href: string; children: ReactNode }) {
+  return <a href={href} target={macApp ? "_blank" : undefined} className="text-ink-3 no-underline hover:underline">{children}</a>;
 }
 
 /** Google signs nobody in inside an app, so the owner's own browser does. */

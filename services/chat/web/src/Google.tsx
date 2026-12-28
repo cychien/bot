@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { explain, type GoogleProduct, type GoogleSettings, googleSettings, setGoogle } from "./api";
 import { type AppProps, ConnectForm, NeededBy } from "./ConnectorAccess";
 import { Checkbox } from "./ui/field";
-import { Hint, List, ROW_PADDING } from "./ui/panel";
+import { List, ROW_PADDING } from "./ui/panel";
 
 const PRODUCTS: { id: GoogleProduct; name: string; does: string }[] = [
   { id: "gmail", name: "Gmail", does: "Search and read mail, and send mail as you" },
@@ -87,7 +87,15 @@ export function Google(props: AppProps) {
           </label>
         ))}
       </List>
-      {needsConsent ? <Hint>Google will open in a new tab to approve the selected permissions.</Hint> : settings?.connectUrl && (
+      {needsConsent ? (
+        <div className="grid gap-2 text-13 text-ink-2">
+          <p className="m-0">
+            Your bot uses these only for the work you give it. What it reads goes to the AI model it runs on, through your own account there.{" "}
+            <a className="text-ink underline underline-offset-3" href="/privacy#google" target="_blank" rel="noreferrer">Privacy policy</a>
+          </p>
+          <p className="m-0">Google opens in a new tab. It hasn’t verified Bucky yet, so it shows a warning first. To go on, choose <b className="font-medium text-ink">Advanced</b>, then the link that starts with <b className="font-medium text-ink">Go to</b>.</p>
+        </div>
+      ) : settings?.connectUrl && (
         <button type="button" className="cursor-pointer justify-self-start border-0 bg-transparent p-0 font-sans text-13 text-ink underline underline-offset-3 disabled:cursor-default disabled:opacity-45" disabled={offline || busy || !picks.length} onClick={() => props.run(() => consent(true))}>
           Reconnect Google
         </button>
