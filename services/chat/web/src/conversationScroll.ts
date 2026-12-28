@@ -4,24 +4,41 @@ interface ScrollBox {
   clientHeight: number;
 }
 
+interface Layout {
+  readonly content: number;
+  readonly view: number;
+}
+
 export function atBottom(box: ScrollBox) {
   return box.scrollHeight - box.clientHeight - box.scrollTop <= 1;
 }
 
-/** For some frames after the box changes its height, Safari still puts the end where it was before. */
-const SETTLES_MS = 300;
+/** Safari on a phone may tell of an end that the chat had this long ago, of the content or of the view. */
+const LINGERS_MS = 1_000;
+/** A scroll up is the owner's this soon after they pulled the chat that way. */
+const PULLS_MS = 500;
 
 export class ConversationScroll {
   following = true;
   private top = 0;
-  private bottom = 0;
-  private height = 0;
-  private settlesAt = 0;
+  private layout: Layout = { content: 0, view: 0 };
+  private passed: (Layout & { readonly at: number })[] = [];
+  private pulledAt = -Infinity;
+
+  /** With `lingers`, a scroll event may tell of an end that has passed, as in Safari on a phone. */
+  constructor(private readonly lingers = false) {}
+
+  /** The owner's finger or wheel moves the chat towards what came before. */
+  pulledBack(now = performance.now()) {
+    this.pulledAt = now;
+  }
 
   measure(box: ScrollBox, now = performance.now()) {
-    if (this.height && box.clientHeight !== this.height) this.settlesAt = now + SETTLES_MS;
-    this.height = box.clientHeight;
-    this.bottom = Math.max(0, box.scrollHeight - box.clientHeight);
+    const { content, view } = this.layout;
+    if (view && (box.scrollHeight !== content || box.clientHeight !== view)) {
+      this.passed = [...this.passed.filter(({ at }) => now - at < LINGERS_MS), { content, view, at: now }];
+    }
+    this.layout = { content: box.scrollHeight, view: box.clientHeight };
     this.top = Math.max(0, Math.min(box.scrollTop, this.bottom));
   }
 
@@ -31,6 +48,17 @@ export class ConversationScroll {
     const wentUp = box.scrollTop < this.top;
     this.measure(box, now);
     if (atBottom(box) || reachedEnd) this.following = true;
-    else if (wentUp && now >= this.settlesAt) this.following = false;
+    else if (wentUp && this.byOwner(box.scrollTop, now)) this.following = false;
+  }
+
+  private get bottom() {
+    return Math.max(0, this.layout.content - this.layout.view);
+  }
+
+  private byOwner(top: number, now: number) {
+    if (!this.lingers || now - this.pulledAt < PULLS_MS) return true;
+    const recent = [this.layout, ...this.passed.filter(({ at }) => now - at < LINGERS_MS)];
+    const firstEnd = Math.min(...recent.map(({ content }) => content)) - Math.max(...recent.map(({ view }) => view));
+    return top < firstEnd - 1;
   }
 }

@@ -264,7 +264,7 @@ button.typing-label:hover { color: var(--color-ink-2); }
 .poster { position: relative; display: block; width: min(320px, 72vw); aspect-ratio: 16 / 9; background: var(--color-ink); }
 .poster video { display: block; width: 100%; height: 100%; object-fit: cover; }
 .poster-play { position: absolute; inset: 0; margin: auto; width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; background: rgb(0 0 0 / 0.5); color: var(--color-white); }
-.poster-play svg { translate: 1px 0; }
+.poster-play svg:has(path) { translate: 1px 0; }
 .poster-play path { fill: currentColor; }
 .poster-time { position: absolute; right: 8px; bottom: 8px; padding: 0 7px; border-radius: 6px; background: rgb(0 0 0 / 0.6); color: var(--color-white); font-size: var(--text-12); line-height: 20px; font-variant-numeric: tabular-nums; }
 .file { width: 320px; max-width: 100%; padding: 0; display: flex; align-items: center; border: 0; border-radius: 16px; box-shadow: var(--shadow-card); background: var(--panel); color: var(--fg); font: inherit; text-decoration: none; }

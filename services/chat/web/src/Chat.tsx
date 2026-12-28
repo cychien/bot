@@ -22,6 +22,7 @@ import { MentionBots } from "./Mention";
 import { TaskResult } from "./TaskResult";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
+import { HeldPlace } from "./heldPlace";
 import { SendButton, StopButton } from "./SendButton";
 import { SessionHistory } from "./SessionHistory";
 import { RING_AGAIN_MS } from "../../src/model";
@@ -126,7 +127,8 @@ interface Props extends SessionProps {
   /** The running turn reads what it has not read now, or ends for it. */
   onSendNow: () => void;
   onRetry: (turn?: string) => void;
-  onOlder: () => Promise<void>;
+  /** Whether the earlier messages came. They are put in once `ready` resolves. */
+  onOlder: (ready: () => Promise<void>) => Promise<boolean>;
 }
 
 interface HeaderProps extends SessionProps {
@@ -437,9 +439,11 @@ function Conversation(props: Props) {
   const written = useMemo(() => (writing ? timeline(writing.steps, writing).length : 0), [writing?.steps, writing?.draft]);
   const models = props.catalogs[tab.harness] ?? [];
   const scroller = useRef<HTMLDivElement>(null);
-  const draggedFrom = useRef(0);
+  /** Where a finger on the chat came down, and where it is now. */
+  const finger = useRef<{ from: number; at: number } | null>(null);
   const top = useRef<HTMLDivElement>(null);
-  const scroll = useRef(new ConversationScroll());
+  const scroll = useRef(new ConversationScroll(isTouch()));
+  const place = useRef(new HeldPlace());
   const send = useCallback((text: string, attachments: AttachmentRef[], mentions?: BotMention[]) => {
     scroll.current.following = true;
     onSend(text, attachments, mentions);
@@ -449,7 +453,7 @@ function Conversation(props: Props) {
   const drawnTo = useRef<number | null>(null);
   const [heldBefore] = useState(() => new Set([live?.turn.id, ...pending.map((p) => p.clientId)]));
   const [newContent, setNewContent] = useState(false);
-  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [older, setOlder] = useState<"idle" | "loading" | "failed">("idle");
 
   const busy = live !== null;
   const lastWake = useRef(0);
@@ -490,8 +494,15 @@ function Conversation(props: Props) {
     return { problem: null };
   }
 
+  /** Safari takes back a scroll that is set under a finger. */
+  const untouched = useCallback(() => new Promise<void>((resolve) => {
+    if (!finger.current) return resolve();
+    for (const lifted of ["touchend", "touchcancel"]) scroller.current?.addEventListener(lifted, () => resolve(), { once: true });
+  }), []);
+
   const jumpToLatest = useCallback(() => {
     scroll.current.following = true;
+    place.current.release();
     reading.current = null;
     setNewContent(false);
     const el = scroller.current;
@@ -528,6 +539,7 @@ function Conversation(props: Props) {
     row.scrollIntoView({ block: row.offsetHeight > box.clientHeight ? "start" : "center" });
     scroll.current.following = atBottom(box);
     scroll.current.measure(box);
+    place.current.take(box);
     if (!row.querySelector(".card") && !stillness()) {
       row.animate([{ backgroundColor: "rgb(244 197 57 / 18%)" }, { backgroundColor: "transparent" }], { duration: 1600 });
     }
@@ -537,11 +549,10 @@ function Conversation(props: Props) {
     const el = scroller.current;
     if (!el) return;
     const observer = new ResizeObserver(() => {
-      if (scroll.current.following) {
-        follow(el);
-      } else if (atBottom(el)) {
-        jumpToLatest();
-      }
+      if (scroll.current.following) follow(el);
+      if (scroll.current.following) place.current.release();
+      else place.current.restore(el);
+      if (!scroll.current.following && atBottom(el)) jumpToLatest();
       scroll.current.measure(el);
       updateScrollFade(el);
     });
@@ -551,24 +562,22 @@ function Conversation(props: Props) {
   }, [jumpToLatest]);
 
   useEffect(() => {
+    if (!offline) setOlder((now) => (now === "failed" ? "idle" : now));
+  }, [offline]);
+
+  useEffect(() => {
     const el = top.current;
-    if (!el || props.complete) return;
-    const observer = new IntersectionObserver(async ([entry]) => {
-      if (!entry?.isIntersecting || loadingOlder) return;
-      const box = scroller.current!;
-      const first = el.nextElementSibling;
-      const before = first?.getBoundingClientRect().top;
-      setLoadingOlder(true);
-      await props.onOlder().finally(() => setLoadingOlder(false));
-      requestAnimationFrame(() => {
-        if (first?.isConnected && first !== el.nextElementSibling && before !== undefined) {
-          box.scrollTop += first.getBoundingClientRect().top - before;
-        }
-      });
+    if (!el || props.complete || older !== "idle") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return;
+      setOlder("loading");
+      void props.onOlder(untouched).then((came) => setOlder(came ? "idle" : "failed"));
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [props, loadingOlder]);
+  }, [props, older]);
+
+  const loadAgain = <button type="button" className="card-link reach [--reach:12px]" onClick={() => setOlder("idle")}>Try again</button>;
 
   const byId = new Map(messages.map((m) => [m.id, m]));
   const mentionsByTurn = new Map<string, BotMention[]>();
@@ -670,11 +679,19 @@ function Conversation(props: Props) {
         data-new-content={newContent || undefined}
         className="conversation-scroll relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
         onTouchStart={(e) => {
-          draggedFrom.current = e.touches[0]!.clientY;
+          const { clientY } = e.touches[0]!;
+          finger.current = { from: clientY, at: clientY };
         }}
         onTouchMove={(e) => {
-          if (e.touches[0]!.clientY - draggedFrom.current > PUT_AWAY_PX) (document.activeElement as HTMLElement | null)?.blur();
+          const { clientY } = e.touches[0]!;
+          const { from, at } = finger.current ?? { from: clientY, at: clientY };
+          finger.current = { from, at: clientY };
+          if (clientY > at) scroll.current.pulledBack();
+          if (clientY - from > PUT_AWAY_PX) (document.activeElement as HTMLElement | null)?.blur();
         }}
+        onTouchEnd={(e) => { if (!e.touches.length) finger.current = null; }}
+        onTouchCancel={() => { finger.current = null; }}
+        onWheel={(e) => { if (e.deltaY < 0) scroll.current.pulledBack(); }}
         onClickCapture={(e) => {
           const target = e.target as Element;
           reading.current = target.closest(".earlier-messages")?.parentElement ?? null;
@@ -685,15 +702,19 @@ function Conversation(props: Props) {
           scroll.current.scrolled(el);
           if (!following && scroll.current.following) jumpToLatest();
           else if (scroll.current.following && !atBottom(el)) follow(el);
+          if (!scroll.current.following) place.current.scrolled(el);
           updateScrollFade(el);
         }}
       >
         <div className={cx("thread mx-auto flex flex-col gap-(--aside) overflow-y-clip px-5 pt-2 pb-4 max-md:px-1 max-md:pt-0", (empty || unloaded) && "h-full")}>
-          <div ref={top} className="min-h-px text-center text-13 text-ink-3">
-            {!props.complete && messages.length > 0 && loadingOlder ? "Loading…" : null}
+          <div ref={top} data-fleeting className={cx("shrink-0 text-center text-13 leading-5 text-ink-3", messages.length > 0 ? "-mb-2 h-5" : "h-px")}>
+            {messages.length > 0 && older === "loading" && "Loading…"}
+            {messages.length > 0 && older === "failed" && !offline && <span role="alert">Couldn’t load earlier messages. {loadAgain}</span>}
           </div>
           {empty && <Empty bot={bot} main={tab.main} onBilling={props.onBilling} />}
-          {unloaded && (offline ? <p className="note">This session loads once you’re back online.</p> : <div role="status" aria-label="Loading session" className="grid flex-1 place-items-center"><Spinner size={20} /></div>)}
+          {unloaded && (offline ? <p className="note">This session loads once you’re back online.</p>
+            : older === "failed" ? <p className="note" role="alert">Couldn’t load this session. {loadAgain}</p>
+            : <div role="status" aria-label="Loading session" className="grid flex-1 place-items-center"><Spinner size={20} /></div>)}
           {earlier === null && <p className="note" role="alert">Couldn’t load the selected message. <a href={location.href}>Try again</a></p>}
           {!empty && rows}
         </div>

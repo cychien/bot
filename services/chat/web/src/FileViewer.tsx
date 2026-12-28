@@ -72,8 +72,11 @@ export function Viewer({ files, start, placeOf, onClose }: ViewerProps) {
     void loadContent();
     return () => {
       const origin = place();
+      const card = origin?.querySelector<HTMLElement>("button") ?? origin;
       el.close();
-      (origin?.querySelector<HTMLElement>("button") ?? origin)?.focus({ preventScroll: true, ...(isTouch() && { focusVisible: false }) });
+      // `close` may have focused the card itself, with the ring that a finger should not get.
+      if (isTouch()) card?.blur();
+      card?.focus({ preventScroll: true, ...(isTouch() && { focusVisible: false }) });
     };
   }, []);
 
