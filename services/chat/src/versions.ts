@@ -1,6 +1,6 @@
 import { canonical } from "../../gateway/src/util";
 import { type ComposerOffers, type SetupReport, type Installed, abilityViews, activeManifest, catalog, composerFor } from "./abilities";
-import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, automationProblems, nextDue } from "./automations";
+import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, actsBefore, automationProblems, inChat, nextDue, oneTime } from "./automations";
 import { parseBotChange, type Applied, type Workplace } from "./bucky";
 import { Dependencies, type Dependency, tracksDependencies } from "./dependencies";
 import { type Skill, type SkillFile, frontmatter, parseSkill } from "./skill";
@@ -103,7 +103,7 @@ export class Versions {
 
   private runs(scope: string): AutomationRun[] {
     return this.sql.exec<{ id: string; next_due: number | null; last_run_at: number | null; tab: string | null; chat: string | null; chat_title: string | null; checked_at: number | null; check_error: string | null; took: number | null }>(
-      `SELECT a.id, a.next_due, a.last_run_at, a.tab, c.id AS chat, c.title AS chat_title, a.checked_at, a.check_error,
+      `SELECT a.id, iif(a.trigger_on = 'event', NULL, a.next_due) AS next_due, a.last_run_at, a.tab, c.id AS chat, c.title AS chat_title, a.checked_at, a.check_error,
          (SELECT avg(took) FROM (SELECT finished_at - started_at AS took FROM turns WHERE id > 'r:' || a.bot || ':' || a.id || ':' AND id < 'r:' || a.bot || ':' || a.id || ';'
             AND started_at IS NOT NULL AND finished_at IS NOT NULL ORDER BY id DESC LIMIT 5)) AS took
        FROM automations a LEFT JOIN tabs c ON c.id = json_extract(a.body, '$.chat') AND c.bot = a.bot WHERE a.bot = ? ORDER BY a.id`, scope,
@@ -246,13 +246,14 @@ export class Versions {
       if (change.op === "put" && change.item.kind === "automation") {
         const next = change.item.body;
         const previous = latest?.body ? automationOf(key, latest.body) : undefined;
-        if (next.conversation === "continue" && next.trigger.on === "schedule" && !(previous?.conversation === "continue" && previous.trigger.on === "schedule")) {
+        if (next.conversation === "continue" && next.trigger.on === "schedule" && !oneTime(next.trigger) && !(previous?.conversation === "continue" && previous.trigger.on === "schedule")) {
           return { error: author === "bot" ? GROWS : "A recurring routine no longer keeps one conversation across its runs. Reload this page and save it again." };
         }
-        if (next.conversation === "linked") {
+        next.acts ??= workplace?.asksFirst ? false : actsBefore(next, previous);
+        if (inChat(next)) {
           const chat = next.chat ?? previous?.chat;
           if (chat) next.chat = chat;
-          else next.conversation = "new";
+          else if (next.conversation === "linked") next.conversation = "new";
         }
       }
       const profile = kind === "profile" ? current.items.find(item => item.kind === "profile")!.body : null;
@@ -288,6 +289,11 @@ export class Versions {
           return { error: mends ? "It has an alert, so this run may only replace its check. Keep everything else." : "Only the owner can set or change an alert in chat or Bot info." };
         }
       }
+      if (kind === "automation" && source === "bot" && body !== null) {
+        const before = latest?.body ? automationOf(key, latest.body) : null;
+        if (automationOf(key, body).acts && !before?.acts) return { error: "Only the owner can agree to acts: true, in chat or Bot info. Save it without, and ask them." };
+        if (workplace?.asksFirst && before && before.acts !== false && body !== latest!.body) return { error: `Others set this run off, so it cannot change "${before.title}", whose runs act without asking the owner. Ask them first.` };
+      }
       const dependsOn: Dependency[] = dependencies ? JSON.parse(dependencies) : [];
       const connections = kind === "automation" || dependsOn.some(ref => ref.kind === "connector") ? this.connections(scope) : [];
       if (scope !== "*" && tracksDependencies(kind)) {
@@ -303,7 +309,7 @@ export class Versions {
       }
       if (kind === "automation" && body !== null) {
         const others = Number(this.sql.exec("SELECT COUNT(*) AS n FROM automations WHERE bot = ? AND id != ?", scope, key).one().n);
-        const problems = automationProblems(automationOf(key, body), connections, others, at);
+        const problems = automationProblems(automationOf(key, body), connections, others, at, latest?.body ? automationOf(key, latest.body).trigger : null);
         if (problems.length) return { error: problems.join(" ") };
       }
       if (kind === "memory" && body !== null) {
@@ -434,7 +440,13 @@ export class Versions {
     });
   }
 
-  /** A one-time routine started its run, and is done. */
+  /** The version of an automation that applies now, or null once it is gone. */
+  versionOf(bot: string, automation: string): number | null {
+    const latest = this.newest(bot, "automation", automation);
+    return latest?.body ? latest.version : null;
+  }
+
+  /** A one-time automation is done. */
   ran(bot: string, automation: string, at: number): void {
     const version = this.nextVersion(bot, "automation", automation);
     this.land(bot, "automation", automation, version, null, "bucky", null, `ran:${bot}:${automation}:${version}`, at);

@@ -31,6 +31,7 @@ Bot 在每次新增、修改或取消任務前，用 `list_settings` 查當前�
 | 「以後不用列點擊數」 | 只移除該欄位，檢查同一份報告的相關指令 |
 | 「三點提醒我寄發票」「兩小時後再查一次」 | 建立只跑一次的 routine，跑完自動移除 |
 | 「有票的時候跟我說」「網站掛了通知我」 | 建立 routine 並附上檢查程式，程式找到結果才啟動 agent |
+| 「寄信問 Ana 場地還能不能租」「部署好跟我說」 | 做完這一步，再建立[只等一次的 trigger](#等一件事發生)。有結果就在原對話接著做，期限到了沒消息也會回報 |
 | 「先暫停早報」「恢復早報」 | 設定原項目的 `enabled`。暫停中調整細節仍維持暫停 |
 | 「以後不用寄週報，Slack 回饋繼續收」 | 移除週報和專屬設定，保留收集用的 trigger 及仍需使用的 skill |
 | 「整套回饋追蹤都不用了」 | 逐一移除專用的 routine、trigger、skill、過時的 memory 和 Role 中的相關指示。保留獨立用途、其他任務、授權、資料與歷史 |
@@ -58,6 +59,59 @@ Trigger 用 `{"on":"once","at":"2026-12-24T15:00"}` 指定當地時間，或用 
 - 開始執行時移除設定，Activity 記為「ran once」。它不能暫停，不需要時直接移除。
 - 時間由 Desk 計算，機器休眠或 box 重啟都不影響。Claude Code 內建的排程只活在自己的 process 裡，機器一睡就消失，因此 box 將它關閉。
 
+### 等一件事發生
+
+Bot 寄出信、送出表單或開始部署後，結果晚一點才會來。這時在 trigger 加上 `once` 和 `until`，它只等這一件事。下例等 Ana 在同一串信裡的回覆，最晚等到 1 月 4 日下午六點。
+
+```json
+{
+  "title": "Ana 的回覆",
+  "trigger": {
+    "on": "event", "connection": "google", "event": "google.mail", "from": "anyone",
+    "filter": { "thread_id": "18c2f" }, "once": true, "until": "2027-01-04T18:00"
+  },
+  "prompt": "告訴 owner 場地能不能租、費用多少。沒有回覆就再看一次信箱，並建議下一步。"
+}
+```
+
+- 符合的事件在提出要求的對話裡開始一次執行，所以 bot 知道之前說過什麼。它先判斷這是不是要等的事。是就用 `report_condition` 回報 `matched`，trigger 隨即移除。不是就用 `finish_silently` 結束，例如對方的自動回覆，trigger 繼續等。同類的事件還會一直來時，例如別人的訂單，它先把條件收窄，後面的就不再啟動模型。忘記回報也會繼續等，不會因此漏掉後面的事件。
+- 期限到了還沒等到，trigger 移除，bot 在同一段對話做最後一次。推送可能漏掉，所以它先自己再查一次，然後照 `prompt` 處理，或告訴 owner 還缺什麼。它可以追問對方，再建立新的 trigger 繼續等。
+- 輸入框上方顯示這段對話在等什麼、等到何時，owner 可以隨時取消。Bot info 的 Automations 把它們列在 Waiting。它不能暫停，不需要時直接移除。
+- 條件要夠窄，例如同一串信、同一個寄件人、訂單或 PR。會被任何人的所有事件觸發的 trigger 存不下來，除非附上會讀事件的[檢查程式](#先用程式檢查有結果才啟動-agent)。
+- 服務沒有事件可用時，把排程加上 `once`、`until` 和檢查程式，由程式定時去看。
+- `until` 是 owner 該知道「沒有消息」的時間，例如等回信幾天、等部署一小時。超過 14 天時，Desk 提醒 bot 考慮提早追問。
+
+### 事件從哪裡來
+
+事件由服務主動推送，沒有事件時 bot 的電腦不必醒來，也不用 compute hours。定時去看是最後的選擇。Bot 依序採用第一個做得到的方式：
+
+1. 已連接的 Slack、GitHub 和 Google 的事件。
+2. Bot 自己的網址或信箱，由服務通知它。用 `request_connector` 取得，`provider` 是 `webhook` 或 `mail`。
+3. 排程加上檢查程式。
+4. 排程，每次由 agent 查詢。
+
+例如 owner 想在有人填 Typeform 時收到通知，bot 這樣取得一個網址。
+
+```json
+{"id":"typeform-signups","provider":"webhook","name":"Typeform","reason":"有人報名時通知你","steps":"1. 開啟表單的 Connect > Webhooks。\n2. 新增 webhook，貼上這個網址並啟用。"}
+```
+
+- 服務可以用 API 或指令登記網址時，bot 省略 `steps`，立即拿到網址並自己登記。只能在網站上設定時，帶上 `steps`，owner 會看到一張有網址和步驟的卡片，按 I added it 或第一個事件送達後，卡片完成，bot 接著做。
+- 網址內含 24 個字元的隨機碼，知道網址就能送資料，因此內容一律只當資訊讀。移除連線後網址失效。服務在登記時的驗證由 [Gateway](../services/gateway/src/inbound.ts) 回答，支援 Meta、Microsoft、Slack 和 Asana 的做法。需要計算簽章的驗證，例如 Zoom 和 X，目前無法登記。
+- `filter` 可以指定 JSON 裡的任何欄位，例如 `data.object.status`。Bot 用 `list_settings` 查得到最後一次收到的內容，按實際的欄位名稱設定。
+- 信箱只能收信，不能寄信。適合轉寄其他信箱的信、收據和通知。欄位 `verified` 表示寄件網域通過 DMARC 驗證。部署時沒有設定[收信網域](../services/README.md#receive-events-for-bots)就不提供信箱。
+- Google 的授權過期或被撤回後，連線標示為已中斷，用它的 trigger 不會再收到事件。Desk 在 owner 重新連接前拒絕新的 trigger，並顯示一張 Reconnect 卡片。恢復後補看中斷期間最近的 100 封信。只等一次的 trigger 每封都看，其他 trigger 只處理最新的 20 封。
+- `filter` 比對欄位的完整內容，不分大小寫。內建服務沒有的欄位存不下來，並列出可用的欄位。
+
+### 別人觸發的工作先問再做
+
+Trigger 執行時 owner 通常不在，內容又出自別人。`body.acts` 決定這些執行能不能自行對外動作。
+
+- 沒有說明時，新的 trigger 只能閱讀和整理。要寄信、張貼、預訂或付款時，bot 先在對話裡提問，owner 回答後才繼續。
+- Owner 已經交代時，例如「她答應的話就直接訂」，bot 把 `acts` 設為 `true`，並在 `prompt` 寫明可以做什麼、上限多少。Owner 在設定裡看得到，也能關閉。由別人觸發的執行不能自己打開它。
+- Gmail 寄信和 Connections 的寫入由系統擋下。瀏覽器、git 和 GitHub、發布網站及 Slack 討論串的回覆只有規則約束，因為系統看不到這些動作的內容。
+- 這項設定出現前就存在的 trigger 維持原本的行為。
+
 ### 重複執行的任務屬於一段對話
 
 Bot 在對話中建立的重複 routine 預設屬於那段對話。每次執行各自開新對話，開始時帶入原對話的結尾，完成後只把結果貼回去。原對話的 context 不會隨執行次數變長，owner 之後在那裡說的話，下一次執行也看得到。
@@ -66,7 +120,7 @@ Bot 在對話中建立的重複 routine 預設屬於那段對話。每次執行�
 - 貼回的結果標示來自哪條 routine，點開就是那次執行的對話。執行失敗也會貼回並說明原因。沒有需要告知的事，agent 最後呼叫 `bucky.finish_silently`，原對話不留下訊息。設有[提醒條件](#條件提醒)時，只貼回提醒和無法驗證的通知，其他結果在 `body.inbox` 開啟時才貼回。
 - 原對話的 agent 在 owner 下一次發言時收到新結果，一次最多帶入最近 5 筆，owner 可以直接追問。
 - `"conversation":"here"` 把既有的 routine 移到目前的對話。`"new"` 讓它獨立執行，不讀對話也不貼回。Owner 可以在 routine 的設定取消綁定。原對話刪除後 routine 照常執行，結果只進 Inbox。
-- Trigger 不帶入任何對話，也不貼回。事件的內容可能出自別人，夾帶的指令不應有機會讀到並外流對話內容。
+- 每次都執行的 trigger 不帶入任何對話，也不貼回。事件的內容可能出自別人，夾帶的指令不應有機會讀到並外流對話內容。[只等一次的 trigger](#等一件事發生) 例外，它在原對話繼續，因此條件必須夠窄，對外動作也[先問再做](#別人觸發的工作先問再做)。
 - 重複的 routine 不再提供每次沿用同一段對話的 `continue`，高頻排程會讓它不斷變長。既有的設定維持不變。
 
 ### 先用程式檢查，有結果才啟動 agent
@@ -92,7 +146,7 @@ Bot 在對話中建立的重複 routine 預設屬於那段對話。每次執行�
 | 沒有發現 | 結束，不留下執行紀錄。Owner 在設定裡看得到上次檢查的時間 |
 | 有發現 | 啟動一次執行，發現的內容附為外部資訊，agent 只當資料讀 |
 | 有發現，且 `prompt` 留空 | 內容直接成為結果，全程不呼叫模型。設有[提醒條件](#條件提醒)時，這份內容就是提醒 |
-| 重試一次後仍失敗或超時 | 啟動一次執行，由 agent 親自完成這次的工作並修好程式。同一條 routine 一天最多因此啟動一次，其餘的失敗等下次排程再檢查。Trigger 的每個事件都照常交給 agent |
+| 重試一次後仍失敗或超時 | 啟動一次執行，由 agent 親自完成這次的工作並修好程式。同一條 routine 一天最多因此啟動一次，其餘的失敗等下次排程再檢查。Trigger 的每個事件都照常交給 agent。只等一次的 trigger 還要繼續等時才修程式 |
 
 下例每次執行時確認網站狀態，只在狀態改變時通知。`prompt` 留空，全程不用模型，也不叫醒電腦。
 
@@ -107,9 +161,9 @@ async ({ state }) => {
 - 程式、發現的內容和狀態各以 16,000 個字元為限。
 - 狀態是上次成功的檢查留下的內容，用來避免重複通知。它存在 [Desk](../services/chat/src/checks.ts)，換機器不受影響。失敗的檢查不會改動它，修改程式後從空白開始。
 - 程式可能重跑，因此只能讀取，不可送出或修改外部資料。
-- 儲存時，Desk 先在雲端試跑 JavaScript，把發現的內容告訴 bot。無法啟動的程式不會存下來。Script 由 bot 在電腦上先試過有結果、沒有新結果和來源失效三種情況。
+- 儲存時，Desk 先在雲端試跑 JavaScript，把發現的內容告訴 bot。Trigger 的程式用最近送到它網址的事件試跑，沒有時用一個欄位齊全但內容空白的假事件。無法啟動或回傳格式不對的程式不會存下來。Script 由 bot 在電腦上先試過有結果、沒有新結果和來源失效三種情況。
 - 在雲端執行的程式沒有憑證，也連不到內部網路。每個 bot 的檢查互相隔離。
-- 程式不能呼叫 Bucky 工具和 Connections。這類條件不設檢查，每次由 agent 查詢。
+- 程式不能呼叫 Bucky 工具和 Connections。這類條件先[改用事件](#事件從哪裡來)，沒有事件可用才由 agent 每次查詢。
 - 同一條 automation 的檢查依序執行。前一次還沒完成時，新到的排程併入同一次。
 - 帳號的 compute hours 用完時，檢查暫停，下個週期或調高上限後繼續。這時也無法試跑，所以存不了新的 JavaScript。
 - Box 版本還不支援 script 時，Desk 拒絕儲存並告知 bot，其他設定照常可用。
@@ -150,13 +204,15 @@ async ({ state }) => {
 | [Codex skills](https://developers.openai.com/codex/skills) | 能偵測 skill 變動，部分變更仍需重新啟動 | 由 box 管理原生 process 更新，使用者保留原來的聊天和 history |
 | [OpenClaw](https://docs.openclaw.ai/automation/cron-jobs/payloads)、[Hermes](https://hermesagent.com/docs/user-guide/features/cron)、[Letta](https://docs.letta.com/configuration/schedules)、[Devin](https://docs.devin.ai/product-guides/automations) 的排程 | 重複排程預設各自開新對話，避免塞滿主對話。OpenClaw 帶入原 chat 最近的訊息，再把結論寫回去。OpenClaw、Hermes 和 Devin 可以先跑程式，沒有新東西就不啟動模型 | 每次獨立執行，帶入原對話的結尾，只貼回結果。檢查程式由 bot 建立任務時自己寫 |
 
+| [Gumloop](https://docs.gumloop.com/core-concepts/agent_triggers)、[Tasklet](https://tasklet.ai/)、[Trigger.dev 的 wait token](https://trigger.dev/docs/wait-for-token)、[Cloudflare Workflows 的 `waitForEvent`](https://developers.cloudflare.com/workflows/build/events-and-parameters/) | 前兩者讓 agent 由服務的事件或專屬網址啟動。後兩者讓進行中的流程停下來等一個事件，並設定期限 | 兩者合成同一個 trigger。加上 `once` 和 `until` 就等一次，並在原對話接著做 |
+
 以上依據公開行為。各服務內部存放 credential 的方式、已開始的任務如何撤銷，以及所有 client 的 hot reload 時點，無法從這些文件確認。
 
 ## 同一個 session 的開關
 
 | 項目 | 由誰建立 | 在哪裡管理 | 關閉後的行為 |
 | --- | --- | --- | --- |
-| Connector | Bot 建立 API 申請，owner 完成授權。Slack、GitHub、Google 沿用原連線流程 | Bot info / Connections | Gateway 攔下後續連線操作，Desk 停止新事件派送。恢復後下一次查詢或呼叫就可使用 |
+| Connector | Bot 建立 API 申請，owner 完成授權。Slack、GitHub、Google 沿用原連線流程。Bot 自己的網址和信箱不需要授權 | Bot info / Connections | Gateway 攔下後續連線操作，Desk 停止新事件派送。恢復後下一次查詢或呼叫就可使用。移除網址或信箱後，它不再收件 |
 | Skill | Bot 或 owner | Bot info / Skills，帳戶共用項目在 Shared settings | 從 box 管理的 skills 移除。下一個 turn 讀到新設定，原 session 可繼續 |
 | Storage | Bot 透過 `storage` 讀寫有版本的 JSON 紀錄 | 帳戶 Desk 裡的 bot 專屬資料 | 暫停 Skill 或更換 machine 保留資料，刪除 bot 時清除 |
 | Memory | Bot 用 `list_settings` 查詢，再以 `change_setting` 儲存長期偏好或決策 | Bot info / Memory，owner 可編輯或刪除 | 刪除後，下一個 turn 的 instructions 不再包含這筆記憶。歷史對話保留，Activity 可 Undo |
@@ -322,7 +378,7 @@ owner 確認網域並在 Connections 輸入限制權限的 key。每把 key 綁�
 {"id":"orders","operation":"request","input":{"method":"PATCH","path":"/orders/7","body":{"tag":"paid"}}}
 ```
 
-支援 GET、POST、PUT、PATCH 和 DELETE。path 必須以單一斜線開頭，query 另傳純量或純量陣列。GET 以外的請求可帶 JSON 物件或陣列。URL 最長 4096 字元，body 上限 64 KiB。Gateway 不跟隨 redirect。成功回傳 status 和經過濾的 JSON data，204 和 205 只回傳 status。回應上限 256 KiB，過濾後最長 64000 字元。避免使用會回傳 credential 的端點。此流程不處理 OAuth token 交換、簽章和 webhook。
+支援 GET、POST、PUT、PATCH 和 DELETE。path 必須以單一斜線開頭，query 另傳純量或純量陣列。GET 以外的請求可帶 JSON 物件或陣列。URL 最長 4096 字元，body 上限 64 KiB。Gateway 不跟隨 redirect。成功回傳 status 和經過濾的 JSON data，204 和 205 只回傳 status。回應上限 256 KiB，過濾後最長 64000 字元。避免使用會回傳 credential 的端點。此流程不處理 OAuth token 交換和簽章。服務的 webhook 送到 [bot 自己的網址](#事件從哪裡來)。
 
 ## Custom API
 

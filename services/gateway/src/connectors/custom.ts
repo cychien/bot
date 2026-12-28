@@ -1,4 +1,5 @@
 import type { Definition, Route } from "./recipes";
+import { boundedBytes } from "../util";
 
 export function requestFor(d: Definition, route: Route, input: Record<string, unknown>): { url: string; method: string; body?: string } | null {
   const url = new URL("https://" + d.host + route.path);
@@ -14,23 +15,10 @@ export function requestFor(d: Definition, route: Route, input: Record<string, un
 }
 
 export async function boundedJson(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Missing response");
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
-  let size = 0;
-  let text = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 262144) throw new Error("Response too large");
-      text += decoder.decode(value, { stream: true });
-    }
-    return JSON.parse(text + decoder.decode());
-  } finally {
-    await reader.cancel();
-  }
+  if (!response.body) throw new Error("Missing response");
+  const bytes = await boundedBytes(response.body, 262_144);
+  if (!bytes) throw new Error("Response too large");
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
 }
 
 export function secretForms(secrets: string[]) {

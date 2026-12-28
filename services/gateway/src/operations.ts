@@ -22,6 +22,8 @@ export interface Operation {
   method: "POST";
   summary: string;
   pricing: string;
+  /** It reaches others in the owner's name, so a run that others set off asks the owner first. */
+  acts?: true;
   fields: Record<string, Field>;
   price(task: Task): number;
   target(task: Task): Target;
@@ -77,7 +79,7 @@ const all: Operation[] = [
     name: "gmail-send",
     provider: "gmail",
     method: "POST",
-    summary: "Send a plain-text mail from the connected Gmail; with thread_id and in_reply_to (the Message-ID header), as a reply in that thread",
+    summary: "Send a plain-text mail from the connected Gmail; with thread_id and in_reply_to (the Message-ID header), as a reply in that thread. Answers with threadId: if anything is left to do once they reply, save a one-time trigger on it in this turn (search_context change_setting.trigger)",
     fields: {
       to: { check: emails, required: true },
       cc: { check: emails },
@@ -86,6 +88,7 @@ const all: Operation[] = [
       thread_id: { check: id },
       in_reply_to: { check: text(500) },
     },
+    acts: true,
     ...free,
     target: (task) => ({ path: "/users/me/messages/send", body: { mail: task } }),
   },

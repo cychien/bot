@@ -2,7 +2,8 @@
 // as associated data) and each bot's connection: one link and the products it may use.
 import type { BotId } from "../identity";
 import { seal, unseal } from "../seal";
-import { GOOGLE_PRODUCTS, type GoogleProduct, PRODUCT_NAMES } from "./google";
+import type { ConnectionHealth } from "../connector";
+import { GOOGLE_PRODUCTS, type GoogleGrant, type GoogleProduct, PRODUCT_NAMES } from "./google";
 
 export const GOOGLE_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS google_links (subject TEXT PRIMARY KEY, label TEXT NOT NULL, products TEXT NOT NULL, sealed TEXT NOT NULL,
@@ -11,7 +12,12 @@ export const GOOGLE_SCHEMA = [
   "CREATE TABLE IF NOT EXISTS google_account (id INTEGER PRIMARY KEY CHECK (id = 1), account TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS google_announced (subject TEXT NOT NULL, key TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (subject, key))",
 ];
-const LINK_COLUMNS = { history_id: "TEXT", watch_expires: "INTEGER" } as const;
+/** `ends_at`: when Google said the grant ends, if it did. `ended`: Google accepts it no more. `watch_refused`: Gmail would
+ * not watch the mailbox. `told`: how the connection stood when the Desk last heard of it. */
+const COLUMNS = {
+  google_links: { history_id: "TEXT", watch_expires: "INTEGER", ends_at: "INTEGER", ended: "INTEGER NOT NULL DEFAULT 0", watch_refused: "INTEGER NOT NULL DEFAULT 0" },
+  google_connections: { told: "TEXT" },
+} as const;
 
 /** A link as its watch and calendar see it. */
 export interface GoogleWatch {
@@ -19,6 +25,8 @@ export interface GoogleWatch {
   mailbox: string;
   historyId: string | null;
   watchExpires: number | null;
+  endsAt: number | null;
+  ended: boolean;
   /** Bots given Gmail, then bots given Calendar. */
   gmail: BotId[];
   calendar: BotId[];
@@ -28,6 +36,8 @@ export interface GoogleLinkView {
   subject: string;
   label: string;
   products: GoogleProduct[];
+  /** Google accepts its grant no more, so the owner has to give it again. */
+  ended: boolean;
 }
 
 export interface GoogleConnectionView {
@@ -46,8 +56,10 @@ export class GoogleStore {
     this.key = key;
     this.account = account;
     for (const statement of GOOGLE_SCHEMA) sql.exec(statement);
-    const have = new Set(sql.exec("SELECT name FROM pragma_table_info('google_links')").toArray().map((r) => String(r.name)));
-    for (const [column, type] of Object.entries(LINK_COLUMNS)) if (!have.has(column)) sql.exec(`ALTER TABLE google_links ADD COLUMN ${column} ${type}`);
+    for (const [table, columns] of Object.entries(COLUMNS)) {
+      const have = new Set(sql.exec("SELECT name FROM pragma_table_info(?)", table).toArray().map((r) => String(r.name)));
+      for (const [column, type] of Object.entries(columns)) if (!have.has(column)) sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
     if (account) sql.exec("INSERT OR IGNORE INTO google_account (id, account) VALUES (1, ?)", account);
   }
 
@@ -62,47 +74,87 @@ export class GoogleStore {
     const given = (subject: string, product: GoogleProduct) =>
       bots.filter((b) => b.subject === subject && (JSON.parse(String(b.products)) as GoogleProduct[]).includes(product)).map((b) => String(b.bot) as BotId);
     return this.sql
-      .exec("SELECT subject, label, history_id, watch_expires FROM google_links ORDER BY created_at")
+      .exec("SELECT subject, label, history_id, watch_expires, ends_at, ended FROM google_links ORDER BY created_at")
       .toArray()
       .map((r) => ({
         subject: String(r.subject),
         mailbox: String(r.label).toLowerCase(),
         historyId: r.history_id === null ? null : String(r.history_id),
         watchExpires: r.watch_expires === null ? null : Number(r.watch_expires),
+        endsAt: r.ends_at === null ? null : Number(r.ends_at),
+        ended: r.ended === 1,
         gmail: given(String(r.subject), "gmail"),
         calendar: given(String(r.subject), "calendar"),
       }));
   }
 
   watched(subject: string, historyId: string | null, expires: number | null): void {
-    this.sql.exec("UPDATE google_links SET history_id = ?, watch_expires = ? WHERE subject = ?", historyId, expires, subject);
+    this.sql.exec("UPDATE google_links SET history_id = ?, watch_expires = ?, watch_refused = 0 WHERE subject = ?", historyId, expires, subject);
+  }
+
+  watchRefused(subject: string): void {
+    this.sql.exec("UPDATE google_links SET watch_expires = NULL, watch_refused = 1 WHERE subject = ?", subject);
+  }
+
+  /** Google still accepts a grant past the end it had given. */
+  lasts(subject: string): void {
+    this.sql.exec("UPDATE google_links SET ends_at = NULL WHERE subject = ?", subject);
+  }
+
+  /** Whether that was news. */
+  stands(subject: string, ended: boolean): boolean {
+    return this.sql.exec("UPDATE google_links SET ended = ? WHERE subject = ? AND ended != ?", Number(ended), subject, Number(ended)).rowsWritten > 0;
+  }
+
+  /** The bots whose Google stands other than the Desk last heard, and how it stands. */
+  untold(hearsMail: boolean): { bot: BotId; health: ConnectionHealth }[] {
+    return this.sql
+      .exec("SELECT c.bot, c.products, c.told, l.ended, l.watch_refused FROM google_connections c JOIN google_links l ON l.subject = c.subject")
+      .toArray()
+      .flatMap((r) => {
+        const products = JSON.parse(String(r.products)) as GoogleProduct[];
+        const without = (product: GoogleProduct) => `This bot's Google connection does not include ${PRODUCT_NAMES[product]}. The owner adds it in the bot's Connections.`;
+        const missing: ConnectionHealth["missing"] = {};
+        if (!products.includes("gmail")) missing["google.mail"] = without("gmail");
+        else if (!hearsMail || r.watch_refused === 1) missing["google.mail"] = "Gmail does not tell this Bucky about new mail.";
+        if (!products.includes("calendar")) missing["google.event_soon"] = without("calendar");
+        const health = { ended: r.ended === 1, missing };
+        return r.told === JSON.stringify(health) ? [] : [{ bot: String(r.bot) as BotId, health }];
+      });
+  }
+
+  told(bot: BotId, health: ConnectionHealth): void {
+    this.sql.exec("UPDATE google_connections SET told = ? WHERE bot = ?", JSON.stringify(health), bot);
   }
 
   advance(subject: string, historyId: string): void {
     this.sql.exec("UPDATE google_links SET history_id = ? WHERE subject = ?", historyId, subject);
   }
 
-  /** Records an announcement once: true the first time for `key`. Keys older than a day are dropped. */
-  announce(subject: string, key: string, now: number): boolean {
+  wasAnnounced(subject: string, key: string): boolean {
+    return this.sql.exec("SELECT 1 FROM google_announced WHERE subject = ? AND key = ?", subject, key).toArray().length > 0;
+  }
+
+  /** Remembers it for a day. */
+  announced(subject: string, key: string, now: number): void {
     this.sql.exec("DELETE FROM google_announced WHERE at < ?", now - 86_400_000);
-    const before = this.sql.exec("SELECT 1 FROM google_announced WHERE subject = ? AND key = ?", subject, key).toArray().length;
-    if (before) return false;
-    this.sql.exec("INSERT INTO google_announced (subject, key, at) VALUES (?, ?, ?)", subject, key, now);
-    return true;
+    this.sql.exec("INSERT OR IGNORE INTO google_announced (subject, key, at) VALUES (?, ?, ?)", subject, key, now);
   }
 
   links(): GoogleLinkView[] {
     return this.sql
-      .exec("SELECT subject, label, products FROM google_links ORDER BY created_at")
+      .exec("SELECT subject, label, products, ended FROM google_links ORDER BY created_at")
       .toArray()
-      .map((r) => ({ subject: String(r.subject), label: String(r.label), products: JSON.parse(String(r.products)) as GoogleProduct[] }));
+      .map((r) => ({ subject: String(r.subject), label: String(r.label), products: JSON.parse(String(r.products)) as GoogleProduct[], ended: r.ended === 1 }));
   }
 
-  async link(subject: string, label: string, products: GoogleProduct[], refreshToken: string, now: number): Promise<void> {
+  /** A grant given again starts a new watch, which catches up on what came while there was none. */
+  async link({ subject, email, products, refreshToken, endsAt }: GoogleGrant, now: number): Promise<void> {
     this.sql.exec(
-      `INSERT INTO google_links (subject, label, products, sealed, created_at) VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT (subject) DO UPDATE SET label = excluded.label, products = excluded.products, sealed = excluded.sealed`,
-      subject, label, JSON.stringify(products), await seal(await this.key(), this.where(subject), refreshToken), now,
+      `INSERT INTO google_links (subject, label, products, sealed, created_at, ends_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (subject) DO UPDATE SET label = excluded.label, products = excluded.products, sealed = excluded.sealed, ends_at = excluded.ends_at,
+         ended = 0, watch_expires = NULL, watch_refused = 0`,
+      subject, email, JSON.stringify(products), await seal(await this.key(), this.where(subject), refreshToken), now, endsAt,
     );
     for (const c of this.sql.exec("SELECT bot, products FROM google_connections WHERE subject = ?", subject).toArray()) {
       const kept = (JSON.parse(String(c.products)) as GoogleProduct[]).filter((p) => products.includes(p));
@@ -124,7 +176,7 @@ export class GoogleStore {
     if (missing.length) return { error: `${link.label} did not give Bucky ${missing.map((p) => PRODUCT_NAMES[p]).join(" or ")}. Connect Google again and allow it.` };
     const products = GOOGLE_PRODUCTS.filter((p) => picks.includes(p));
     this.sql.exec(
-      "INSERT INTO google_connections (bot, subject, products, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (bot) DO UPDATE SET subject = excluded.subject, products = excluded.products",
+      "INSERT INTO google_connections (bot, subject, products, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (bot) DO UPDATE SET subject = excluded.subject, products = excluded.products, told = NULL",
       bot, subject, JSON.stringify(products), now,
     );
     return { subject, label: link.label, products };

@@ -2,7 +2,7 @@ import { applyD1Migrations, createExecutionContext, env, reset, runDurableObject
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectUrl, grantedProducts, mailHappening, mailText, pushedMail, rawMail, readGoogleState, signGoogleState, soonHappening, verifyPush } from "../src/connectors/google";
-import type { ConnectorEvent } from "../src/connector";
+import type { ConnectionHealth, ConnectorEvent } from "../src/connector";
 import { googleDelivered, googlePushed } from "../src/hooks";
 import { readLinkState } from "../src/connectors/github";
 import type { OnBehalf } from "../src/contract";
@@ -24,6 +24,9 @@ let sent: Sent[] = [];
 let grantedScope = ALL;
 let refreshAnswer: Record<string, unknown> = { access_token: "ya29.minted", expires_in: 3600 };
 let historyAnswer: Record<string, unknown> = {};
+let firstAnswer: Record<string, unknown> = {};
+let watchAnswer: () => Response = () => Response.json({ historyId: "100", expiration: String(clock + 7 * 86_400_000) });
+let mailAnswer: (id: string) => Response = (id) => Response.json({ ...NEW_MAIL, id });
 let calendarItems: unknown[] = [{ summary: "Prune the roses" }];
 let pushKeys: CryptoKeyPair;
 let pushJwk: JsonWebKey;
@@ -33,7 +36,7 @@ const NEW_MAIL = {
   threadId: "t7",
   labelIds: ["INBOX", "UNREAD"],
   snippet: "Can you prune them? It&#39;s late",
-  payload: { headers: [{ name: "From", value: "Bea Roe <Bea@Example.com>" }, { name: "To", value: "ana@example.com" }, { name: "Subject", value: "Roses" }, { name: "Message-ID", value: "<r7@mail>" }] },
+  payload: { headers: [{ name: "From", value: "Bea Roe <Bea@Example.com>" }, { name: "To", value: "ana@example.com" }, { name: "Subject", value: "Roses" }, { name: "Message-ID", value: "<r7@mail>" }, { name: "Authentication-Results", value: "mx.google.com; dkim=pass header.i=@example.com; spf=pass; dmarc=pass (p=NONE) header.from=example.com" }] },
 };
 
 function fakeGoogle(one: Sent): Response {
@@ -42,7 +45,7 @@ function fakeGoogle(one: Sent): Response {
     const form = new URLSearchParams(one.body);
     if (form.get("grant_type") === "authorization_code") {
       if (form.get("code") === "no-refresh") return Response.json({ access_token: "ya29.first", scope: grantedScope });
-      return form.get("code") === "good" ? Response.json({ access_token: "ya29.first", refresh_token: "1//refresh-secret", scope: grantedScope }) : Response.json({ error: "invalid_grant" }, { status: 400 });
+      return form.get("code") === "good" ? Response.json({ access_token: "ya29.first", refresh_token: "1//refresh-secret", scope: grantedScope, ...firstAnswer }) : Response.json({ error: "invalid_grant" }, { status: 400 });
     }
     return Response.json(refreshAnswer, { status: refreshAnswer.access_token ? 200 : 400 });
   }
@@ -51,10 +54,11 @@ function fakeGoogle(one: Sent): Response {
   if (url === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send") return Response.json({ id: "m2", threadId: "t1" });
   if (url.startsWith("https://www.googleapis.com/calendar/v3/calendars/primary/events?")) return Response.json({ items: calendarItems });
   if (url === "https://www.googleapis.com/oauth2/v3/certs") return Response.json({ keys: [{ ...pushJwk, kid: "k1" }] });
-  if (url === "https://gmail.googleapis.com/gmail/v1/users/me/watch") return Response.json({ historyId: "100", expiration: String(clock + 7 * 86_400_000) });
+  if (url === "https://gmail.googleapis.com/gmail/v1/users/me/watch") return watchAnswer();
   if (url === "https://gmail.googleapis.com/gmail/v1/users/me/stop") return new Response(null, { status: 204 });
   if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/history?")) return Response.json(historyAnswer);
-  if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages/m7?")) return Response.json(NEW_MAIL);
+  const mail = /\/gmail\/v1\/users\/me\/messages\/(m\d+)\?/.exec(url);
+  if (mail) return mailAnswer(mail[1]!);
   return Response.json({ error: `unmocked ${one.method} ${url}` }, { status: 500 });
 }
 
@@ -100,6 +104,9 @@ afterEach(async () => {
   vi.restoreAllMocks();
   Object.assign(env, { GOOGLE_CLIENT_ID: undefined, GOOGLE_CLIENT_SECRET: undefined, GOOGLE_PUSH_TOPIC: undefined, GOOGLE_PUSH_AUDIENCE: undefined, GOOGLE_PUSH_ACCOUNT: undefined, NOTICES: undefined });
   historyAnswer = {};
+  firstAnswer = {};
+  watchAnswer = () => Response.json({ historyId: "100", expiration: String(clock + 7 * 86_400_000) });
+  mailAnswer = (id) => Response.json({ ...NEW_MAIL, id });
   calendarItems = [{ summary: "Prune the roses" }];
   await reset();
 });
@@ -141,7 +148,7 @@ describe("granting Google", () => {
     const done = await connected();
     expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?section=connections&google=1077"]);
     const session = await ledger(env).createClientSession("phone");
-    expect(((await rpc.googleLinks(session, "garden")) as { links: unknown[] }).links).toEqual([{ subject: "1077", label: "ana@example.com", products: ["gmail", "calendar"] }]);
+    expect(((await rpc.googleLinks(session, "garden")) as { links: unknown[] }).links).toEqual([{ subject: "1077", label: "ana@example.com", products: ["gmail", "calendar"], ended: false }]);
     const stored = await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.sql.exec("SELECT sealed FROM google_links").toArray());
     expect(stored).toHaveLength(1);
     expect(JSON.stringify(stored)).not.toContain("refresh-secret");
@@ -214,6 +221,26 @@ describe("a bot's Google calls", () => {
     expect(await rpc.call("gmail-search", {}, garden, "tools", null)).toMatchObject({ kind: "refused", error: "not_connected" });
   });
 
+  it("sends no mail from a run that must ask the owner first, or while it cannot tell", async () => {
+    await connected();
+    await rpc.googleAttach(await ledger(env).createClientSession("phone"), "garden", "1077", ["gmail"]);
+    const garden = { ...(await asBot("garden")), session: "run-1" };
+    const mustAsk = vi.fn(async () => true);
+    Object.assign(env, { NOTICES: { mustAsk } });
+    const mail = { to: ["ana@example.com"], subject: "Roses", text: "Ten, please." };
+    const send = () => rpc.call("gmail-send", mail, garden, "tools", null);
+
+    expect(await send()).toMatchObject({ kind: "refused", error: "needs_owner", message: expect.stringMatching(/^Nothing was sent or changed\. Others set this run off/) });
+    expect(mustAsk).toHaveBeenCalledExactlyOnceWith("owner", "garden", "run-1");
+    expect(await rpc.call("gmail-search", { q: "from:ana" }, garden, "tools", null)).toMatchObject({ kind: "done", ok: true });
+    expect(mustAsk).toHaveBeenCalledOnce();
+    mustAsk.mockRejectedValueOnce(new Error("The RPC receiver does not implement the method"));
+    expect(await send()).toMatchObject({ kind: "refused", error: "upstream_unreachable" });
+    expect(sent.some((s) => s.url.endsWith("/messages/send"))).toBe(false);
+    mustAsk.mockResolvedValueOnce(false);
+    expect(await send()).toMatchObject({ kind: "done", ok: true });
+  });
+
   it("says when Google no longer accepts the grant, and nothing runs", async () => {
     await connected();
     const session = await ledger(env).createClientSession("phone");
@@ -222,7 +249,7 @@ describe("a bot's Google calls", () => {
     expect(await rpc.call("gmail-search", {}, await asBot("garden"), "tools", null)).toMatchObject({
       kind: "refused",
       error: "not_connected",
-      message: "Google no longer accepts this account's grant. The owner connects Google again in the bot's settings.",
+      message: "Google no longer lets this bot in. Ask the owner to connect it again: request_connector with id and provider google.",
     });
     expect(sent.some((s) => s.url.startsWith("https://gmail.googleapis.com"))).toBe(false);
   });
@@ -312,7 +339,7 @@ describe("Gmail events", () => {
           place: "ana@example.com",
           source: "Gmail from Bea Roe: Roses",
           text: "Can you prune them? It's late",
-          fields: { from: "bea@example.com", from_name: "Bea Roe", to: "ana@example.com", subject: "Roses", id: "m7", thread_id: "t7", message_id: "<r7@mail>", labels: "INBOX,UNREAD" },
+          fields: { from: "bea@example.com", from_name: "Bea Roe", to: "ana@example.com", subject: "Roses", id: "m7", thread_id: "t7", message_id: "<r7@mail>", verified: "yes", labels: "INBOX,UNREAD" },
           reply: null,
           at: clock,
         },
@@ -362,8 +389,174 @@ describe("Gmail events", () => {
     expect(mailHappening(bare, "ana@example.com").actor).toEqual({ id: "bea@example.com", name: "bea@example.com", isOwner: false });
     const quoted = { ...NEW_MAIL, payload: { headers: [{ name: "From", value: '"Roe, Bea" <bea@example.com>' }] } };
     expect(mailHappening(quoted, "ana@example.com").actor.name).toBe("Roe, Bea");
-    const own = { ...NEW_MAIL, payload: { headers: [{ name: "From", value: "Ana <ana@example.com>" }] } };
-    expect(mailHappening(own, "ana@example.com").actor.isOwner).toBe(true);
+  });
+
+  it("know the owner only when their own domain vouches for the mail", () => {
+    const own = (...found: string[]) => mailHappening({ ...NEW_MAIL, payload: { headers: [...found.map((value) => ({ name: "Authentication-Results", value })), { name: "From", value: "Ana <ana@example.com>" }] } }, "ana@example.com");
+    expect(own("mx.google.com; dmarc=pass header.from=example.com")).toMatchObject({ actor: { isOwner: true }, fields: { verified: "yes" } });
+    expect(own()).toMatchObject({ actor: { isOwner: false }, fields: { verified: "no" } });
+    expect(own("mx.google.com; spf=fail; dmarc=fail", "mx.google.com; dmarc=pass").actor.isOwner).toBe(false);
+  });
+});
+
+describe("How a bot's Google stands", () => {
+  const WEEK = 7 * 86_400_000;
+  type Told = { bot: string; id: string; health: ConnectionHealth };
+  const added = (historyId: string, ...ids: string[]) => ({ historyId, history: ids.map((id) => ({ messagesAdded: [{ message: { id, threadId: "t7", labelIds: ["INBOX"] } }] })) });
+  const alarm = () => runDurableObjectAlarm(vault(env, FOUNDER));
+  const dueAt = () => runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.getAlarm());
+  const since = () => sent.filter((s) => s.url.includes("/history?")).map((s) => new URL(s.url).searchParams.get("startHistoryId"));
+
+  /** What the Desk hears; it takes what `takes` lets it. */
+  function desk(takes: { stands: boolean; events: boolean } = { stands: true, events: true }) {
+    const stands: Told[] = [];
+    const events: string[] = [];
+    Object.assign(env, {
+      NOTICES: {
+        connectionStands: async (_: string, bot: string, id: string, health: ConnectionHealth) => takes.stands && !!stands.push({ bot, id, health }),
+        trigger: async (_: string, all: ConnectorEvent[]) => {
+          if (!takes.events) throw new Error("down");
+          events.push(...all.map((e) => e.id));
+          return all.map((e) => ({ event: e.id, runs: 1, privateNote: null }));
+        },
+      },
+    });
+    return { stands, events, takes };
+  }
+  const standing = (health: Partial<ConnectionHealth> = {}) => ({ bot: "garden", id: "google", health: { ended: false, missing: {}, ...health } });
+
+  it("is told once, with the events that cannot come and why", async () => {
+    const { stands } = desk();
+    await given(["drive"]);
+    await alarm();
+    expect(stands).toEqual([standing({ missing: { "google.mail": expect.stringContaining("does not include Gmail"), "google.event_soon": expect.stringContaining("does not include Google Calendar") } })]);
+    const session = await ledger(env).createClientSession("phone");
+    await rpc.googleAttach(session, "garden", "1077", ["gmail", "calendar"]);
+    await alarm();
+    await alarm();
+    expect(stands.slice(1)).toEqual([standing({ missing: { "google.mail": "Gmail does not tell this Bucky about new mail." } })]);
+  });
+
+  it("changes by itself once this Bucky is set up for Gmail's notifications", async () => {
+    const { stands } = desk();
+    await given(["gmail", "calendar"]);
+    await alarm();
+    Object.assign(env, PUSH);
+    await rpc.call("gmail-search", {}, await asBot("garden"), "tools", null);
+    await alarm();
+    expect(sent.some((s) => s.url.endsWith("/watch"))).toBe(true);
+    expect(stands.at(-1)).toEqual(standing());
+  });
+
+  it("says that mail cannot come when Gmail refuses the watch, and tries again", async () => {
+    Object.assign(env, PUSH);
+    const { stands } = desk();
+    watchAnswer = () => Response.json({}, { status: 403 });
+    await given(["gmail", "calendar"]);
+    await alarm();
+    expect(stands).toEqual([standing({ missing: { "google.mail": expect.any(String) } })]);
+    watchAnswer = () => Response.json({ historyId: "100", expiration: String(clock + WEEK) });
+    clock += 3_600_000;
+    await alarm();
+    expect(stands.at(-1)).toEqual(standing());
+  });
+
+  it.each([401, 429, 503])("takes no answer %i of Gmail's for a refusal", async (status) => {
+    Object.assign(env, PUSH);
+    const { stands } = desk();
+    watchAnswer = () => Response.json({}, { status });
+    await given(["gmail", "calendar"]);
+    await alarm();
+    watchAnswer = () => Response.json({ historyId: "100", expiration: String(clock + WEEK) });
+    clock += 3_600_000;
+    await alarm();
+    expect(sent.filter((s) => s.url.endsWith("/watch"))).toHaveLength(2);
+    expect(stands).toEqual([standing()]);
+  });
+
+  it("is told again when the Desk did not take it", async () => {
+    const { stands, takes } = desk({ stands: false, events: true });
+    await given(["gmail", "calendar"]);
+    await alarm();
+    expect(stands).toEqual([]);
+    takes.stands = true;
+    await alarm();
+    expect(stands).toHaveLength(1);
+  });
+
+  it("ends when Google says it does, stops looking, and once given again catches up on the mail in between", async () => {
+    Object.assign(env, PUSH);
+    const { stands, events } = desk();
+    firstAnswer = { refresh_token_expires_in: 600 };
+    await given(["gmail", "calendar"]);
+    await alarm();
+    expect(stands).toEqual([standing()]);
+    clock += 600_000;
+    refreshAnswer = { error: "invalid_grant" };
+    await alarm();
+    expect(stands.at(-1)).toEqual(standing({ ended: true }));
+    expect(await dueAt()).toBeNull();
+    sent = [];
+    expect(await googleDelivered(env, "ana@example.com", "120", clock)).toEqual({ bots: 0 });
+    expect(stands).toHaveLength(2);
+
+    clock += WEEK / 2;
+    refreshAnswer = { access_token: "ya29.minted", expires_in: 3600 };
+    historyAnswer = added("150", "m7", "m9");
+    firstAnswer = { refresh_token_expires_in: WEEK / 1000 };
+    await connected();
+    await alarm();
+    expect(since()).toEqual(["100"]);
+    expect(events).toEqual(["gmail:1077:m7", "gmail:1077:m9"]);
+    expect(stands.at(-1)).toEqual(standing());
+    sent = [];
+    await googleDelivered(env, "ana@example.com", "151", clock);
+    expect(since()).toEqual(["150"]);
+  });
+
+  it("goes on past the end that Google gave when Google still accepts it", async () => {
+    const { stands } = desk();
+    firstAnswer = { refresh_token_expires_in: 600 };
+    await given(["drive"]);
+    await alarm();
+    expect(await dueAt()).toBe(clock + 600_000);
+    clock += 600_000;
+    await alarm();
+    expect(stands).toHaveLength(1);
+    expect(await dueAt()).toBeNull();
+  });
+
+  it("keeps mail that could not be read or handed over for the next push", async () => {
+    Object.assign(env, PUSH);
+    const { events, takes } = desk();
+    await given(["gmail"]);
+    await alarm();
+    historyAnswer = added("130", ...Array.from({ length: 12 }, (_, i) => `m${i}`));
+    mailAnswer = (id) => (id === "m11" ? Response.json({}, { status: 429 }) : id === "m3" ? Response.json({}, { status: 404 }) : Response.json({ ...NEW_MAIL, id }));
+    expect(await googleDelivered(env, "ana@example.com", "130", clock)).toEqual({ bots: 10 });
+    mailAnswer = (id) => Response.json({ ...NEW_MAIL, id });
+    takes.events = false;
+    await googleDelivered(env, "ana@example.com", "131", clock);
+    takes.events = true;
+    sent = [];
+    await googleDelivered(env, "ana@example.com", "132", clock);
+    expect(since()).toEqual(["100"]);
+    expect(events).toContain("gmail:1077:m11");
+    sent = [];
+    await googleDelivered(env, "ana@example.com", "133", clock);
+    expect(since()).toEqual(["132"]);
+  });
+
+  it("finds mail whose push got lost when the watch is renewed", async () => {
+    Object.assign(env, PUSH);
+    const { events } = desk();
+    await given(["gmail"]);
+    await alarm();
+    clock += 86_400_000 + 60_000;
+    historyAnswer = added("140", "m8");
+    watchAnswer = () => Response.json({ historyId: "140", expiration: String(clock + WEEK) });
+    await alarm();
+    expect(events).toEqual(["gmail:1077:m8"]);
   });
 });
 

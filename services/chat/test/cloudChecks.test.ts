@@ -43,13 +43,13 @@ describe("a check in the cloud", () => {
       const page = await fetch("https://web.test/503");
       if (!page.ok) throw new Error("The page answered " + page.status);
     }`;
-    expect(await run(failing)).toEqual({ output: "The page answered 503 (line 3)", error: "It threw an error.", starts: true });
+    expect(await run(failing)).toEqual({ output: "The page answered 503 (line 3)", error: "It threw an error.", fits: true });
     for (const result of ['"4 seats"', "{ found: 4 }", '{ output: "4 seats" }', '["4 seats"]']) {
-      expect(await run(`() => (${result})`)).toEqual({ output: "TypeError: Return { found, state }, with found as text or null.", error: "It threw an error.", starts: true });
+      expect(await run(`() => (${result})`)).toEqual({ output: "TypeError: Return { found, state }, with found as text or null.", error: "It answers in another form.", fits: false });
     }
     expect(await run('() => ({ state: "x".repeat(16_000) })')).toMatchObject({ output: "RangeError: state may hold up to 16000 characters as JSON." });
     expect((await run('() => { throw new Error("x".repeat(9_000)); }')).output).toHaveLength(509);
-    expect(await run("async () => { await scheduler.wait(60_000); }", none, { runMs: 50 })).toEqual({ output: "", error: "It was stopped after 0.05 seconds.", starts: true });
+    expect(await run("async () => { await scheduler.wait(60_000); }", none, { runMs: 50 })).toEqual({ output: "", error: "It was stopped after 0.05 seconds.", fits: true });
   });
 
   it.each([
@@ -58,7 +58,7 @@ describe("a check in the cloud", () => {
     ["a word that names nothing", "echo", /^ReferenceError: echo is not defined \(line 1\)$/],
     ["a value", "true", /^TypeError: It is no function\.$/],
   ])("does not start %s", async (_what, program, said) => {
-    const answer = { output: expect.stringMatching(said), error: "It does not start.", starts: false };
+    const answer = { output: expect.stringMatching(said), error: "It does not start.", fits: false };
     expect(await run(program)).toEqual(answer);
     expect(await cloud().try(owner("acc:bot"), "seats", program, null)).toEqual(answer);
   });
@@ -68,8 +68,8 @@ describe("a check in the cloud", () => {
       const loader = { get: () => ({ getEntrypoint: () => ({ run: () => Promise.reject(error) }) }) } as unknown as WorkerLoader;
       return new CloudChecks(loader).try(owner("acc:bot"), "seats", "() => null", none);
     };
-    expect(await answers(new SyntaxError("Unexpected identifier 'https'"))).toEqual({ output: "SyntaxError: Unexpected identifier 'https'", error: "It does not start.", starts: false });
-    expect(await answers(new Error("Worker exceeded CPU time limit."))).toEqual({ output: "Worker exceeded CPU time limit.", error: "It was stopped.", starts: true });
+    expect(await answers(new SyntaxError("Unexpected identifier 'https'"))).toEqual({ output: "SyntaxError: Unexpected identifier 'https'", error: "It does not start.", fits: false });
+    expect(await answers(new Error("Worker exceeded CPU time limit."))).toEqual({ output: "Worker exceeded CPU time limit.", error: "It was stopped.", fits: true });
   });
 
   it("cuts a long finding", async () => {
@@ -82,7 +82,7 @@ describe("a check in the cloud", () => {
     const good = '() => ({ found: "fine", state: (globalThis.runs = (globalThis.runs ?? 0) + 1) })';
     const programs = { seats: good, broken: "async () => {", empty: "() => null" };
     expect(await cloud().run(owner("acc:bot"), programs, "seats", none)).toEqual({ output: "fine", state: "1" });
-    expect(await cloud().run(owner("acc:bot"), programs, "broken", none)).toMatchObject({ starts: false });
+    expect(await cloud().run(owner("acc:bot"), programs, "broken", none)).toMatchObject({ fits: false });
     expect(await cloud().run(owner("acc:other"), { seats: good }, "seats", none)).toEqual({ output: "fine", state: "1" });
   });
 

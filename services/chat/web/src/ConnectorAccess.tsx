@@ -8,7 +8,7 @@ import type { AccountStatus, Authorization } from "./connectionState";
 import { Button } from "./ui/button";
 import { Dialog, DialogActions } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
-import { Hint, Problem, Row, RowIcon, Toggle } from "./ui/panel";
+import { Hint, Problem, Row, RowAction, RowIcon, Toggle } from "./ui/panel";
 
 export type ConnectionProps = { info: Settings; offline: boolean; onInfo: (next: Settings) => void };
 
@@ -182,7 +182,7 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
         detail={c.pending ? "Needs your permission" : c.expansion ? "Additional access requested" : c.enabled === false ? "Paused" : c.waiting ? "Needs a new key" : provider === "api" ? reason : definition?.host ?? access}
         disabled={props.offline}
         onClick={() => { setRevoke(null); setError(""); setDialog("edit"); }}
-        trail={(c.pending || c.waiting || c.expansion) && <span className="text-13 font-medium text-ink">Review</span>}
+        trail={(c.pending || c.waiting || c.expansion) && <RowAction>Review</RowAction>}
         actions={!c.pending && <ConnectorToggle {...props} id={c.id} />}
       />
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}

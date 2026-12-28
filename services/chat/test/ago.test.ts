@@ -1,6 +1,6 @@
-// The short "how long ago" each bot row in the sidebar shows beside its name, and when a one-time routine comes.
+// How the client says times: how long ago in short, and a moment on this device's own clock.
 import { describe, expect, it } from "vitest";
-import { ago, comes } from "../web/src/ago";
+import { ago, moment, momentWithin, shortMoment } from "../web/src/ago";
 
 const NOW = Date.UTC(2026, 11, 18, 12, 0, 0);
 const MIN = 60_000;
@@ -24,12 +24,27 @@ describe("ago", () => {
   });
 });
 
-describe("comes", () => {
-  it("names today and tomorrow, then the day, with its year only when it is another", () => {
-    const NOW = new Date(2026, 11, 18, 21, 47).getTime();
-    expect(comes(new Date(2026, 11, 18, 21, 57).getTime(), NOW)).toBe("Today at 21:57");
-    expect(comes(new Date(2026, 11, 19, 0, 0).getTime(), NOW)).toBe("Tomorrow at 00:00");
-    expect(comes(new Date(2026, 11, 31, 9, 5).getTime(), NOW)).toBe("Thu, Dec 31 at 09:05");
-    expect(comes(new Date(2027, 0, 4, 9, 0).getTime(), NOW)).toBe("Mon, Jan 4, 2027 at 09:00");
+describe("a moment", () => {
+  const NOW = new Date(2026, 11, 18, 21, 47).getTime();
+  const at = (year: number, month: number, day: number, hour: number, minute: number) => new Date(year, month - 1, day, hour, minute).getTime();
+
+  it("names the days around today, then the date, with its year only when it is another", () => {
+    expect(moment(at(2026, 12, 18, 21, 57), NOW)).toBe("Today at 21:57");
+    expect(moment(at(2026, 12, 19, 0, 0), NOW)).toBe("Tomorrow at 00:00");
+    expect(moment(at(2026, 12, 17, 23, 59), NOW)).toBe("Yesterday at 23:59");
+    expect(moment(at(2026, 12, 31, 9, 5), NOW)).toBe("Thu, Dec 31 at 09:05");
+    expect(moment(at(2027, 1, 4, 9, 0), NOW)).toBe("Mon, Jan 4, 2027 at 09:00");
+  });
+
+  it("starts small in the middle of a sentence, but for the name of a day or month", () => {
+    expect(momentWithin(at(2026, 12, 18, 21, 57), NOW)).toBe("today at 21:57");
+    expect(momentWithin(at(2026, 12, 19, 0, 0), NOW)).toBe("tomorrow at 00:00");
+    expect(momentWithin(at(2026, 12, 31, 9, 5), NOW)).toBe("Thu, Dec 31 at 09:05");
+  });
+
+  it("is only a time today and only a date otherwise, where there is little room", () => {
+    expect(shortMoment(at(2026, 12, 18, 9, 5), NOW)).toBe("09:05");
+    expect(shortMoment(at(2026, 12, 17, 9, 5), NOW)).toBe("Dec 17");
+    expect(shortMoment(at(2025, 12, 17, 9, 5), NOW)).toBe("Dec 17, 2025");
   });
 });

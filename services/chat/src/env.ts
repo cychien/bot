@@ -25,6 +25,11 @@ export interface Env {
   TIMEZONE?: string;
   /** The client's origin (`https://app.<domain>`). Unset, every client route answers 503. */
   APP_ORIGIN?: string;
+  /** The gateway's public origin, where services reach a bot's own addresses. Unset, no bot gets one. */
+  GATEWAY_ORIGIN?: string;
+  /** A bot's own mail address, with `*` where its own part goes (`*@in.example.com`), on a domain whose mail Email Routing
+   * hands to the gateway. Unset, no bot gets one. */
+  MAIL_ADDRESS?: string;
   /** The RP ID of the client's passkeys; unset, APP_ORIGIN's host. On the owner's domain, the domain itself. */
   RP_ID?: string;
   /** Other origins a Google sign-in may come back to, comma-separated, any port as `:*` (`http://127.0.0.1:*`): a dev

@@ -7,7 +7,7 @@
 //               bot of a verified `Identity`, so a bot cannot name another bot's connection (A10).
 //
 // Secret values never appear in these types.
-import type { AccountId, BotId } from "./identity";
+import type { AccountId, BotId } from "./identity.ts";
 
 export type ConnectorId = "slack" | "github" | "google";
 export type ConnectionId = string;
@@ -18,10 +18,35 @@ export interface Principal {
   name: string;
 }
 
-/** What a rule can be triggered by. A connector's `receive` produces only these. */
-export type EventKind = "slack.mention" | "slack.message" | "github.issue" | "github.pull_request" | "google.mail" | "google.event_soon";
+/** A connection that is an address of the bot's own, which any service can send to: `webhook` is a URL, `mail` a mail address. */
+export const ADDRESS_KINDS = ["webhook", "mail"] as const;
+export type AddressKind = (typeof ADDRESS_KINDS)[number];
 
-export const EVENT_KINDS: readonly EventKind[] = ["slack.mention", "slack.message", "github.issue", "github.pull_request", "google.mail", "google.event_soon"];
+export const isAddress = (provider: unknown): provider is AddressKind => ADDRESS_KINDS.some((kind) => kind === provider);
+
+/** What a rule can be triggered by. A connector's `receive` produces only these. */
+export type EventKind = "slack.mention" | "slack.message" | "github.issue" | "github.pull_request" | "google.mail" | "google.event_soon" | `${AddressKind}.received`;
+
+export const EVENT_KINDS: readonly EventKind[] = ["slack.mention", "slack.message", "github.issue", "github.pull_request", "google.mail", "google.event_soon", ...ADDRESS_KINDS.map((kind) => `${kind}.received` as const)];
+
+const SLACK_FIELDS = ["user_id", "channel_name", "thread", "ts", "thread_ts"] as const;
+const GITHUB_FIELDS = ["action", "number", "title", "author", "state", "url", "labels"] as const;
+
+const EVENT_FIELDS = {
+  "slack.mention": SLACK_FIELDS,
+  "slack.message": SLACK_FIELDS,
+  "github.issue": GITHUB_FIELDS,
+  "github.pull_request": [...GITHUB_FIELDS, "draft", "merged", "branch", "base", "review"],
+  "google.mail": ["from", "from_name", "to", "subject", "id", "thread_id", "message_id", "verified", "labels"],
+  "google.event_soon": ["title", "start", "end", "location", "link", "minutes", "event_id", "attendees"],
+  "mail.received": ["from", "from_name", "to", "subject", "message_id", "in_reply_to", "verified", "attachments"],
+} as const satisfies Record<Exclude<EventKind, "webhook.received">, readonly string[]>;
+
+/** The fields that a filter can name. Null for what comes to a URL, which has those that its service sends. */
+export const eventFields = (kind: string): readonly string[] | null => (EVENT_FIELDS as Partial<Record<string, readonly string[]>>)[kind] ?? null;
+
+/** The facts of one kind of event, where some can be missing. */
+export type EventFields<Kind extends keyof typeof EVENT_FIELDS> = { [Field in (typeof EVENT_FIELDS)[Kind][number]]?: string };
 
 /** The events that ask the bot directly, so they run without a rule for the owner and the people they allow. */
 export const DIRECT_ASKS: readonly EventKind[] = ["slack.mention"];
@@ -52,6 +77,20 @@ export interface ConnectorEvent {
   at: number;
 }
 
+/** What came to one of a bot's own addresses, before the Desk says whose it is. */
+export interface Arrival {
+  /** The sender's id of it, where it gives one that stays the same when it sends it again. */
+  id: string;
+  /** Who it says it is from; null where nothing says that. */
+  from: { id: string; name: string } | null;
+  text: string;
+  fields: Record<string, string>;
+  at: number;
+}
+
+/** `busy`: so much came at once that this has to be sent again later. */
+export type Received = "taken" | "busy" | "unknown";
+
 /** What the Desk did with an event, so the gateway can tell a person who may not ask (A16's private note). */
 export interface Triggered {
   event: string;
@@ -81,8 +120,17 @@ export interface EventSink {
   coding(account: AccountId, bot: BotId, event: CodingEvent): Promise<boolean | "busy">;
   /** The owner's message that asked for `/auto` in what `session` last worked on, or null. */
   unattended(account: AccountId, bot: BotId, session: string): Promise<string | null>;
+  /** Whether what the bot would send or change from `session` waits for its owner's word, as others set it to work. */
+  mustAsk(account: AccountId, bot: BotId, session: string | null): Promise<boolean>;
   trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]>;
+  /** `arrival` is null when the sender only showed that it has the address. */
+  received(account: AccountId, kind: AddressKind, address: string, arrival: Arrival | null): Promise<Received>;
 }
+
+/** What a bot hears when it would act for its owner where it must ask first (`mustAsk`). */
+export const ASK_FIRST =
+  "Nothing was sent or changed. Others set this run off, and your owner has not agreed that it acts without them. Reading still works. " +
+  "Ask with chat.ask_user, and show exactly what you would send or change. The owner's answer starts a turn that can do it. If they want it to go without asking from now on, that turn can save the trigger with acts: true.";
 
 /** A bot's connection as the Desk records it once the provider finished attaching it. */
 export interface ConnectionView {
@@ -91,9 +139,19 @@ export interface ConnectionView {
   label: string;
 }
 
-/** Implemented by chat's `ChatRpc`: the gateway tells the Desk a bot's connection was made or removed. */
+/** How a bot's connection stands at its provider. */
+export interface ConnectionHealth {
+  /** The provider lets the bot in no more, until the owner connects it again. */
+  ended: boolean;
+  /** Which of its events cannot come, each with why. */
+  missing: Partial<Record<EventKind, string>>;
+}
+
+/** Implemented by chat's `ChatRpc`: the gateway tells the Desk a bot's connection was made or removed, and how it stands. */
 export interface ConnectionSink {
   connectionChanged(account: AccountId, bot: BotId, connection: ConnectionView | null, id: ConnectionId): Promise<void>;
+  /** False while the Desk knows no such connection of the bot. */
+  connectionStands(account: AccountId, bot: BotId, id: ConnectionId, health: ConnectionHealth): Promise<boolean>;
   /** The account owner signed in to `provider` as themselves (login), or that sign-in was forgotten (null). */
   ownerSignedIn(account: AccountId, provider: ConnectorId, login: string | null): Promise<void>;
 }

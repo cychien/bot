@@ -148,6 +148,16 @@ export interface TabView {
   openedBy?: "routine" | "rule";
   /** The last message the owner saw in it, on any device; absent before the first. */
   seen?: number;
+  /** What its chat goes on for by itself, the next to end first. */
+  waits?: TabWait[];
+}
+
+/** A one-time automation: it runs at `until`, or once what it waits for comes. */
+export interface TabWait {
+  id: string;
+  title: string;
+  on: "event" | "schedule" | "once";
+  until: number;
 }
 
 export type TabMode = "chat" | "terminal" | "returning";
@@ -447,9 +457,9 @@ export type EventBody =
   | { kind: "inbox"; unread: number; needs?: Need[] }
   | { kind: "message"; message: MessageView }
   | { kind: "files-expired"; keys: string[] }
-  /** A Stop took back a message that the bot had not read: it leaves the chat, and the page whose Stop it was (`by`) puts
+  /** A message leaves the chat. When a Stop took it back before the bot read it, the page whose Stop it was (`by`) puts
    * it in front of what is typed there. The newest comes first. */
-  | { kind: "unsent"; message: MessageView; by: string }
+  | { kind: "unsent"; message: MessageView; by?: string }
   | { kind: "turn"; turn: TurnView }
   | { kind: "bot"; bot: BotView }
   /** A tab opened, was renamed, closed, reopened, or started or stopped running. */

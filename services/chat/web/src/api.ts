@@ -172,14 +172,19 @@ export function changeInfo(scope: string, base: number, change: Change): Promise
   return call("POST", `/v1/client/bots/${encodeURIComponent(scope)}/info`, { request: crypto.randomUUID(), base, change });
 }
 
-/** Takes back one change of a bot's settings; the Desk refuses it once a later change of the same setting exists. */
-export async function undoChange(bot: string, id: number): Promise<void> {
-  await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change: { op: "undo", id } });
+async function changeAnyway(bot: string, change: Change): Promise<void> {
+  await call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/info`, { request: crypto.randomUUID(), change });
 }
+
+/** Takes back one change of a bot's settings; the Desk refuses it once a later change of the same setting exists. */
+export const undoChange = (bot: string, id: number): Promise<void> => changeAnyway(bot, { op: "undo", id });
+
+export const removeAutomation = (bot: string, key: string): Promise<void> => changeAnyway(bot, { op: "remove", kind: "automation", key });
 
 export type ConnectorChange =
   | { op: "toggle"; enabled: boolean }
   | { op: "remove" }
+  | { op: "connect"; provider?: undefined }
   | { op: "approve" | "decline"; definition: ApiAccess; expansion: ApiProposal; secret?: Credential }
   | { op: "revoke"; definition: ApiAccess; key: string }
   | { op: "connect"; provider: string; operations: string[]; definition?: ApiAccess; secret: Credential };
@@ -257,7 +262,7 @@ export function removeGithub(bot: string): Promise<Settings> {
 
 export type GoogleProduct = "gmail" | "calendar" | "drive";
 export type GoogleSettings = {
-  links: { subject: string; label: string; products: GoogleProduct[] }[];
+  links: { subject: string; label: string; products: GoogleProduct[]; ended: boolean }[];
   connectUrl: string | null;
   connection: { subject: string; label: string; products: GoogleProduct[] } | null;
 };

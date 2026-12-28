@@ -5,7 +5,7 @@
 //   link secrets        config token and its refresh token (Slack expires the token after 12 h; rotated on use)
 //   connection secrets  bot token, signing secret, client secret; the installer's user id is the owner
 //   events              app_mention -> slack.mention; message.channels -> slack.message (other bots' posts dropped)
-import type { ConnectorEvent, ReplyTarget } from "../connector";
+import type { ConnectorEvent, EventFields, ReplyTarget } from "../connector";
 import type { AccountId, BotId } from "../identity";
 
 export const SLACK_API = "https://slack.com/api";
@@ -145,7 +145,7 @@ export function connectorEvent(
     place: e.channel,
     source: `Slack #${names.channel}`,
     text: e.text,
-    fields: { thread: e.thread ? "yes" : "no", ts: e.ts, thread_ts: e.thread ?? "", channel_name: names.channel },
+    fields: { user_id: e.user, thread: e.thread ? "yes" : "no", ts: e.ts, thread_ts: e.thread ?? "", channel_name: names.channel } satisfies EventFields<"slack.message">,
     reply: { connection: who.connection, ref: JSON.stringify({ channel: e.channel, thread: e.thread ?? e.ts } satisfies SlackPlace) },
     at: now,
   };

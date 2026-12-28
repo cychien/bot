@@ -352,3 +352,15 @@ export async function wakes() {
     warm: c.warm && JSON.parse(c.warm),
   }));
 }
+
+export type TurnFrame = Extract<DeskFrame, { t: "turn" }>;
+
+/** The bot's machine took its last turn and works on it. */
+export async function startTurn(box: Box, turn = box.turns().at(-1)!): Promise<TurnFrame> {
+  await box.durable({ t: "accepted", turn: turn.turn });
+  await box.durable({ t: "started", turn: turn.turn, session: turn.session.id, at: now() });
+  return turn;
+}
+
+export const finishTurn = (box: Box, turn: TurnFrame, reply: string, outcome: Record<string, unknown> = { kind: "done" }) =>
+  box.durable({ t: "finished", turn: turn.turn, outcome, reply, usage: null, at: now() });

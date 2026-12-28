@@ -31,7 +31,7 @@ export function Google(props: AppProps) {
   const account = subject ?? settings?.connection?.subject;
   const link = account ? settings?.links.find(l => l.subject === account) : settings?.links[0];
   const picks = chosen ?? settings?.connection?.products ?? link?.products ?? ALL;
-  const needsConsent = !link || picks.some(p => !link.products.includes(p));
+  const needsConsent = !link || link.ended || picks.some(p => !link.products.includes(p));
 
   async function consent(reconnect = false) {
     setProblem("");

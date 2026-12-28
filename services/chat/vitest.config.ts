@@ -33,6 +33,8 @@ export default defineConfig({
           TIMEZONE: "Asia/Taipei",
           SPRITES_ORG: "bot-979",
           APP_ORIGIN: "https://app.example.com",
+          GATEWAY_ORIGIN: "https://gw.example.com",
+          MAIL_ADDRESS: "*@in.example.com",
           RP_ID: "example.com",
           SIGNIN_RETURN_ORIGINS: "http://127.0.0.1:*, https://review.example.com",
           // A key pair made for the specs alone.

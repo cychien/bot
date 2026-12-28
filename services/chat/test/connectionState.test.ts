@@ -8,7 +8,7 @@ describe("connection setup", () => {
 
   it("only shows Connected for the bot with an explicit connection, even when the same account can authorize another bot", () => {
     expect(connectionState([], "github", {})).toEqual({
-      action: "Connect", connected: false, installed: false, detail: undefined, connection: undefined,
+      action: "Connect", connected: false, installed: false, ended: false, detail: undefined, connection: undefined,
     });
     expect(connectionState([connection], "github", {})).toMatchObject({
       action: "Configure", connected: true, installed: true, detail: connection.label, connection,
@@ -23,6 +23,12 @@ describe("connection setup", () => {
     expect(connectionState([connection], "google")).toMatchObject({ action: "Connect", installed: false });
     expect(connectionState([connection], "github", { authorize })).toMatchObject({ action: "Sign in", installed: true, connected: false });
     expect(connectionState([{ ...connection, enabled: false }], "github", { authorize })).toMatchObject({ action: "Resume", connected: false });
+  });
+
+  it("asks to connect again what the provider ended, unless the owner paused it", () => {
+    const google = { id: "google", provider: "google", label: "me@example.com, Gmail", canAsk: [], ended: true };
+    expect(connectionState([google], "google")).toMatchObject({ action: "Reconnect", installed: true, connected: false, detail: "Access ended" });
+    expect(connectionState([{ ...google, enabled: false }], "google")).toMatchObject({ action: "Resume", detail: "Paused" });
   });
 
   it("lets the bot configure a selected identity even before it has repository access", () => {

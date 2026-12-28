@@ -4,10 +4,10 @@ import { useSessionPages } from "./sessionPages";
 import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
 import type { Apply } from "./api";
-import { ALERT_LIMIT, type AlertRule, type AutomationBody, type AutomationRun, describeRule, describeSchedule, localTime, onceAt, sendsToInbox } from "../../src/automations";
+import { ALERT_LIMIT, type AlertRule, type AutomationBody, type AutomationRun, describeRule, describeSchedule, localTime, onceAt, sendsToInbox, setOffByOthers, waitEnd } from "../../src/automations";
 import { expectedUsage } from "../../src/usage";
 import { CHECK_LIMIT } from "../../src/wire";
-import { ago, comes } from "./ago";
+import { ago, moment, momentWithin } from "./ago";
 import { AddButton, Button } from "./ui/button";
 import { cx } from "./ui/cx";
 import { DatePicker } from "./ui/date-picker";
@@ -36,6 +36,7 @@ interface Draft {
   conversation: AutomationBody["conversation"];
   inbox?: boolean;
   alert?: AlertRule;
+  acts?: boolean;
   paused: boolean;
 }
 
@@ -43,12 +44,14 @@ type Routine = Extract<Item, { kind: "automation" }>;
 type Trigger = AutomationBody["trigger"];
 type Schedule = Extract<Trigger, { on: "schedule" }>;
 
+const ASKS = "Ask before it sends or changes anything";
+
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-/** The bot's automations: routines that run on a schedule or once, and rules that someone else's event sets off. The owner
- * makes and edits routines here; the bot makes rules, and the owner pauses or removes them here. */
-export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenSession, onSay }: {
+/** The bot's automations: what its chats wait for, routines that run on a schedule or once, and rules that someone else's
+ * event sets off. The owner makes and edits routines here; the bot makes the others, and the owner ends them here. */
+export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenSession, onOpenTab, onSay }: {
   bot: string;
   info: Settings;
   offline: boolean;
@@ -56,13 +59,21 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
   apply: Apply;
   onToggle: (change: Change) => void;
   onOpenSession: (tab: TabView) => void;
+  onOpenTab: (tab: string) => void;
   onSay: ((words: string) => void) | undefined;
 }) {
   const [rule, setRule] = useState<Routine | null>(null);
+  const [wait, setWait] = useState<Routine | null>(null);
+  const [waitOpen, setWaitOpen] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const id = useId();
-  const automations = info.items.filter((i): i is Routine => i.kind === "automation");
+  const all = info.items.filter((i): i is Routine => i.kind === "automation");
+  const waits = all.flatMap((r) => {
+    const until = waitEnd(r.body.trigger);
+    return until === null ? [] : [{ wait: r, until }];
+  }).sort((a, b) => a.until - b.until);
+  const automations = all.filter((r) => waitEnd(r.body.trigger) === null);
   const once = automations.flatMap((r) => (r.body.trigger.on === "once" ? [{ routine: r, at: onceAt(r.body.trigger) }] : [])).sort((a, b) => a.at - b.at);
   const scheduled = automations.filter((r) => r.body.trigger.on === "schedule");
   const rules = automations.filter((r) => r.body.trigger.on === "event");
@@ -71,6 +82,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
   const ruleOpen = !!rule && trigger?.on === "event";
   const saved = draft?.key ? automations.find((r) => r.key === draft.key)?.body : undefined;
   const runOf = (key: string | null | undefined) => info.runs.find((r) => r.id === key);
+  const waitChat = runOf(wait?.key)?.chat?.tab;
   const tie = saved?.trigger.on === "schedule" ? tieOf(saved, runOf(draft?.key)) : null;
   const usage = draft ? expectedUsage({ trigger: triggerOf(draft), prompt: draft.prompt.trim(), check: draft.check.trim() }, runOf(draft.key)?.tookMs) : null;
 
@@ -78,7 +90,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
     if (!draft) return;
     const trigger = triggerOf(draft);
     if (trigger.on === "once" && onceAt(trigger) <= Date.now()) return setProblem("That time has passed. Choose a later one.");
-    const key = draft.key ?? freshKey(draft.title, new Set(automations.map((i) => i.key)));
+    const key = draft.key ?? freshKey(draft.title, new Set(all.map((i) => i.key)));
     const body: AutomationBody = {
       title: draft.title,
       prompt: draft.prompt,
@@ -88,6 +100,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
       conversation: saved?.trigger.on === trigger.on ? draft.conversation : "new",
       inbox: draft.inbox,
       alert: draft.alert,
+      acts: draft.acts,
       harness: saved?.harness ?? null,
       model: saved?.model ?? null,
       effort: saved?.effort ?? null,
@@ -108,10 +121,31 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
     setDraft(draftOf(r));
   }
 
+  const inWords = (t: Extract<Trigger, { on: "event" }>) => describeRule(t, info.connections?.find((c) => c.id === t.connection && c.address)?.label);
+  const awaited = (t: Trigger) => (t.on === "event" ? inWords(t) : t.on === "schedule" ? describeSchedule(t.cron) : "");
   const toggle = (r: Routine, on: boolean) => onToggle({ op: "put", item: { kind: "automation", key: r.key, body: { ...r.body, enabled: on } } });
 
   return (
     <>
+      {waits.length > 0 && (
+        <Group title="Waiting" compact>
+          <List>
+            {waits.map(({ wait: r, until }) => (
+              <Row
+                key={r.key}
+                lead={<RowIcon kind={r.body.trigger.on === "event" ? "trigger" : "routine"} />}
+                title={r.body.title}
+                {...detailOf(r, `Until ${momentWithin(until, Date.now())}`, runOf(r.key))}
+                onClick={() => {
+                  setProblem(null);
+                  setWait(r);
+                  setWaitOpen(true);
+                }}
+              />
+            ))}
+          </List>
+        </Group>
+      )}
       <Group
         title="Routines"
         compact
@@ -132,7 +166,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         ) : (
           <List>
             {once.map(({ routine: r, at }) => (
-              <Row key={r.key} lead={<RowIcon kind="routine" />} title={r.body.title} trail={<AlertIndicator rule={r.body.alert} />} detail={`Once · ${comes(at, Date.now())}`} onClick={() => edit(r)} disabled={offline} />
+              <Row key={r.key} lead={<RowIcon kind="routine" />} title={r.body.title} trail={<AlertIndicator rule={r.body.alert} />} detail={`Once · ${moment(at, Date.now())}`} onClick={() => edit(r)} disabled={offline} />
             ))}
             {scheduled.map((r) => {
               const trigger = r.body.trigger as Schedule;
@@ -162,7 +196,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
                 lead={<RowIcon kind="trigger" />}
                 title={r.body.title}
                 trail={<AlertIndicator rule={r.body.alert} />}
-                {...detailOf(r, describeRule(r.body.trigger), runOf(r.key))}
+                {...detailOf(r, inWords(r.body.trigger), runOf(r.key))}
                 onClick={() => {
                   setProblem(null);
                   setRule(r);
@@ -179,10 +213,30 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
       <RunHistory key={bot} bot={bot} latest={info.runs} onOpenSession={onOpenSession} offline={offline} />
 
       <Dialog
+        open={waitOpen}
+        onOpenChange={setWaitOpen}
+        title={wait?.body.title}
+        description={wait && <span className="mt-1.5 block">Until {momentWithin(waitEnd(wait.body.trigger)!, Date.now())} · {awaited(wait.body.trigger)}</span>}
+        width={520}
+        footer={
+          <>
+            <Button variant="danger-ghost" className="mr-auto" loading={busy} disabled={offline} onClick={() => void act({ op: "remove", kind: "automation", key: wait!.key }, () => setWaitOpen(false))}>Stop waiting</Button>
+            {waitChat && <Button onClick={() => { setWaitOpen(false); onOpenTab(waitChat); }}>Open chat</Button>}
+          </>
+        }
+      >
+        {wait && <HowItWorks body={wait.body} run={runOf(wait.key)} />}
+        {wait?.body.acts !== undefined && (
+          <p className="m-0 text-13 text-ink-2">{wait.body.acts ? "It does this without asking you." : "It asks you before it sends or changes anything."}</p>
+        )}
+        {problem && <Problem>{problem}</Problem>}
+      </Dialog>
+
+      <Dialog
         open={ruleOpen}
         onOpenChange={(open) => !open && setRule(null)}
         title={rule?.body.title}
-        description={ruleOpen && <span className="mt-1.5 block">{describeRule(trigger)}</span>}
+        description={ruleOpen && <span className="mt-1.5 block">{inWords(trigger)}</span>}
         width={520}
         footer={
           ruleOpen && (
@@ -196,22 +250,20 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
       >
         {ruleOpen && (
           <>
-            <div className="min-w-0">
-              <h3 className="m-0 mb-2 text-13 font-medium">How it works</h3>
-              {rule.body.prompt && <p className="m-0 max-h-[42dvh] overflow-y-auto overscroll-contain rounded-field bg-subtle p-3 text-13 leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{rule.body.prompt}</p>}
-              {rule.body.check && (
-                <>
-                  <pre tabIndex={0} aria-label="Check" className={cx("m-0 max-h-[30dvh] overflow-y-auto overscroll-contain rounded-field bg-subtle p-3 font-mono text-12 leading-relaxed whitespace-pre-wrap text-ink-2 outline-none [overflow-wrap:anywhere] focus-visible:shadow-focus", rule.body.prompt && "mt-2")}>{rule.body.check}</pre>
-                  <p className="m-0 mt-1.5 text-12 text-ink-3"><AboutCheck prompt={rule.body.prompt} run={runOf(rule.key)} /></p>
-                </>
-              )}
-            </div>
+            <HowItWorks body={rule.body} run={runOf(rule.key)} />
             <AlertField value={rule.body.alert} event checked={!!rule.body.check} onChange={alert => setRule({ ...rule, body: { ...rule.body, alert } })} />
             <div className="flex items-center justify-between gap-3 text-14">
               {rule.body.alert ? "Send other results to Inbox" : "Send results to Inbox"}
               <Toggle label="Send results to Inbox" on={sendsToInbox(rule.body)} disabled={offline || busy}
                 onChange={inbox => setRule({ ...rule, body: { ...rule.body, inbox } })} />
             </div>
+            {setOffByOthers(trigger) && (
+              <div className="flex items-center justify-between gap-3 text-14">
+                <span className="text-balance">{ASKS}</span>
+                <Toggle label={ASKS} on={rule.body.acts === false} disabled={offline || busy}
+                  onChange={on => setRule({ ...rule, body: { ...rule.body, acts: !on } })} />
+              </div>
+            )}
             {trigger.connection === "slack" && (
               <div className="flex items-center justify-between gap-3 text-14">
                 Reply in Slack threads
@@ -327,6 +379,12 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
               <Checkbox className="mt-1 pointer-coarse:mt-px" checked={draft.inbox ?? !draft.alert} onChange={(e) => setDraft({ ...draft, inbox: e.target.checked })} />
               <span>{draft.alert ? "Send other results to Inbox" : "Send results to Inbox"}</span>
             </label>
+            {saved?.acts !== undefined && (
+              <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
+                <Checkbox className="mt-1 pointer-coarse:mt-px" checked={!draft.acts} onChange={(e) => setDraft({ ...draft, acts: !e.target.checked })} />
+                <span className="text-balance">{ASKS}</span>
+              </label>
+            )}
             {tie && draft.frequency !== "once" && (
               <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
                 <Checkbox className="mt-1 pointer-coarse:mt-px" checked={draft.conversation !== "new"} onChange={(e) => setDraft({ ...draft, conversation: e.target.checked ? saved!.conversation : "new" })} />
@@ -342,6 +400,22 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         )}
       </Dialog>
     </>
+  );
+}
+
+/** What a run is told to do, and the program that looks before it. */
+function HowItWorks({ body, run }: { body: AutomationBody; run: AutomationRun | undefined }) {
+  return (
+    <div className="min-w-0">
+      <h3 className="m-0 mb-2 text-13 font-medium">How it works</h3>
+      {body.prompt && <p className="m-0 max-h-[42dvh] overflow-y-auto overscroll-contain rounded-field bg-subtle p-3 text-13 leading-relaxed whitespace-pre-wrap text-ink-2 [overflow-wrap:anywhere]">{body.prompt}</p>}
+      {body.check && (
+        <>
+          <pre tabIndex={0} aria-label="Check" className={cx("m-0 max-h-[30dvh] overflow-y-auto overscroll-contain rounded-field bg-subtle p-3 font-mono text-12 leading-relaxed whitespace-pre-wrap text-ink-2 outline-none [overflow-wrap:anywhere] focus-visible:shadow-focus", body.prompt && "mt-2")}>{body.check}</pre>
+          <p className="m-0 mt-1.5 text-12 text-ink-3"><AboutCheck prompt={body.prompt} run={run} /></p>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -432,7 +506,7 @@ function blank(): Draft {
 }
 
 function draftOf(routine: Routine): Draft {
-  const own = { ...blank(), key: routine.key, title: routine.body.title, prompt: routine.body.prompt, check: routine.body.check ?? "", conversation: routine.body.conversation, inbox: routine.body.inbox, alert: routine.body.alert, paused: !routine.body.enabled };
+  const own = { ...blank(), key: routine.key, title: routine.body.title, prompt: routine.body.prompt, check: routine.body.check ?? "", conversation: routine.body.conversation, inbox: routine.body.inbox, alert: routine.body.alert, acts: routine.body.acts, paused: !routine.body.enabled };
   if (routine.body.trigger.on === "once") return { ...own, frequency: "once", ...momentOf(onceAt(routine.body.trigger)) };
   const trigger = routine.body.trigger as Schedule;
   const base = { ...own, cron: trigger.cron, timezone: trigger.timezone };
@@ -487,13 +561,12 @@ function RunHistory({ bot, latest, offline, onOpenSession }: { bot: string; late
             <ol className="m-0 list-none p-0">
               {items.map(({ tab }) => {
                 const title = tabName(tab);
-                const date = new Date(tab.lastActivityAt);
                 return (
                   <li key={tab.id} className="border-0 border-t border-solid border-line first:border-t-0">
                     <button type="button" disabled={offline && tab.closedAt !== null} onClick={() => { setOpen(false); onOpenSession(tab); }}
                       className="flex w-full cursor-pointer items-center gap-3 rounded-sm border-0 bg-transparent px-2 py-2.5 text-left font-sans hover:bg-subtle disabled:opacity-50">
                       <span className="truncate text-14" title={title}>{title}</span>
-                      <time dateTime={date.toISOString()} className="ml-auto shrink-0 text-12 whitespace-nowrap text-ink-3 tabular-nums">{date.toLocaleString()}</time>
+                      <time dateTime={new Date(tab.lastActivityAt).toISOString()} className="ml-auto shrink-0 text-12 whitespace-nowrap text-ink-3 tabular-nums">{moment(tab.lastActivityAt, Date.now())}</time>
                     </button>
                   </li>
                 );

@@ -1,10 +1,11 @@
+import { ASK_FIRST } from "./connector";
 import type { CallOutcome, GrantView, OnBehalf, RpcCaller } from "./contract";
 import type { Env } from "./env";
 import { type GrantStatus, ledger } from "./ledger";
 import { announce } from "./notices";
 import { OPERATIONS, type Target, type Task, validate } from "./operations";
 import { googleEndpoints, PRODUCT_NAMES, rawMail } from "./connectors/google";
-import type { BotId } from "./identity";
+import type { AccountId, BotId } from "./identity";
 import { boundCaller } from "./tokens";
 import { vault } from "./vault";
 import { recordCall } from "./telemetry";
@@ -50,6 +51,15 @@ function refused(error: Extract<CallOutcome, { kind: "refused" }>["error"], mess
   return { kind: "refused", error, message, problems };
 }
 
+/** Null when chat cannot say. */
+async function mustAsk(env: Env, account: AccountId, bot: BotId, session: string | null): Promise<boolean | null> {
+  try {
+    return (await env.NOTICES?.mustAsk?.(account, bot, session)) ?? false;
+  } catch {
+    return null;
+  }
+}
+
 export async function runCall(
   env: Env,
   ctx: ExecutionContext,
@@ -67,6 +77,11 @@ export async function runCall(
   const principal = await boundCaller(env, onBehalf);
   if (!principal) return refused("unauthorized", "The bot token this call came with is revoked; nothing ran.");
   const { account, bot } = principal.who;
+  if (op.acts) {
+    const asks = await mustAsk(env, account, bot, onBehalf.session);
+    if (asks === null) return refused("upstream_unreachable", "Bucky could not check who set this run off, so nothing was sent. Try again in a minute.");
+    if (asks) return refused("needs_owner", ASK_FIRST);
+  }
   const store = vault(env, account);
   if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return refused("not_configured", "Google Workspace is not configured.");
   const lent = await store.googleAccess(account, bot, op.provider);

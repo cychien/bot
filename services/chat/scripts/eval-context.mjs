@@ -23,7 +23,7 @@ const items = Object.entries(corpus).map(([key, [kind, content]]) => {
     : { title: key, prompt: content, enabled: true, trigger: { on: "schedule", cron: "0 9 * * 1-5", timezone: "UTC" } };
   return { key, kind, body };
 });
-const rows = [...chunks(documents("bot", items, new Set(), []))];
+const rows = [...chunks(documents("bot", items, new Set(), [], ["webhook", "mail"]))];
 const operations = [...chunks(new OperationCatalog(described()).documents())];
 suites.operations = JSON.parse(readFileSync(fixture("operations.json"), "utf8")).map(([key, query]) => ["operation", key, query]);
 const allRows = [...rows, ...operations];

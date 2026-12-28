@@ -1,7 +1,7 @@
 import { Autocomplete } from "@base-ui/react/autocomplete";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionItem, TabView } from "../../src/clientwire";
-import { ago } from "./ago";
+import { ago, moment } from "./ago";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
 import { useSessionPages } from "./sessionPages";
 import { Button } from "./ui/button";
@@ -121,7 +121,7 @@ function SessionList({ bot, offline, isOpen, sessionOf, onOpenSession }: Props) 
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-3 leading-5">
                           <span className="min-w-0 flex-1 truncate text-14 font-medium text-ink">{tabName(tab)}</span>
-                          <time dateTime={date.toISOString()} title={date.toLocaleString()} className={cx("shrink-0 text-12", mark === "needs" ? "font-medium text-attn" : mark === "unread" ? "text-ok-ink" : "text-ink-3")}>
+                          <time dateTime={date.toISOString()} title={moment(item.tab.lastActivityAt, now)} className={cx("shrink-0 text-12", mark === "needs" ? "font-medium text-attn" : mark === "unread" ? "text-ok-ink" : "text-ink-3")}>
                             {mark ? STATUS[mark] : shown ? "Open" : ago(item.tab.lastActivityAt, now)}
                           </time>
                         </span>

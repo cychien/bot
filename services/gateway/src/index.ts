@@ -21,6 +21,8 @@ import { mailInvite } from "./invitemail";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
 import { SESSION_HEADER, json, sha256, unauthorized } from "./util";
+import { inboundHook, isInboundHook } from "./inbound";
+import { inboundMail } from "./inboundMail";
 import { GITHUB_INSTALLED, githubInstalled, githubSignedIn, googleConnected, googlePushed, isSlackHook, slackHooks } from "./hooks";
 import { GITHUB_SIGNED_IN } from "./connectors/github";
 import { polarWebhook, switchBeta } from "./billing";
@@ -328,6 +330,8 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
 }
 
 export default {
+  email: (message: ForwardableEmailMessage, env: Env): Promise<void> => inboundMail(message, env),
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -335,6 +339,7 @@ export default {
     if (path === GITHUB_INSTALLED && request.method === "GET") return githubInstalled(env, new URL(request.url));
     if (path === GITHUB_SIGNED_IN && request.method === "GET") return githubSignedIn(env, new URL(request.url));
     if (path === GOOGLE_CONNECTED && request.method === "GET") return googleConnected(env, new URL(request.url));
+    if (isInboundHook(path)) return inboundHook(request, env);
     if (path === "/hooks/google" && request.method === "POST") return googlePushed(env, request, ctx);
     if (path === "/hooks/polar" && request.method === "POST") return polarWebhook(env, request);
     const model = /^\/model\/(anthropic|openai|chatgpt)(\/.*)$/.exec(path);

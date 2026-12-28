@@ -39,7 +39,7 @@ export type Outcome = { ok: true; text: string } | { error: string };
 
 export const ID = /^[a-z][a-z0-9-]{0,39}$/;
 export const BUILT_INS = { slack: "Slack", github: "GitHub", google: "Google" } as const;
-export const builtIn = (id: string) => Object.hasOwn(BUILT_INS, id);
+export const builtIn = (id: string): id is keyof typeof BUILT_INS => Object.hasOwn(BUILT_INS, id);
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 const only = (v: object, keys: string[]) => Object.keys(v).every((k) => keys.includes(k));

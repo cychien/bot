@@ -121,6 +121,22 @@ describe("parsing an automation", () => {
     expect(automationProblems(routine("0 9 * * *", "UTC"), [], 50, NOW)).toEqual(["A bot holds at most 50 routines and rules. Remove one first."]);
   });
 
+  it("refuses a filter on a field that the event never has, except one saved before", () => {
+    const connections = [
+      { id: "slack", provider: "slack", events: ["slack.mention", "slack.message"] },
+      { id: "typeform", provider: "webhook", events: ["webhook.received"] },
+    ];
+    const posts = (filter: Record<string, string>, extra: Record<string, unknown> = {}) =>
+      parseAutomation("ana", { title: "Ana", prompt: "Read it", trigger: { on: "event", event: "slack.message", connection: "slack", place: "C1", filter, ...extra } }) as Automation;
+    const refused = ["Nothing would match: slack.message has no channel_id or sender to filter by, only user_id, channel_name, thread, ts, thread_ts."];
+    expect(automationProblems(posts({ user_id: "U1", thread: "no" }), connections, 0, NOW)).toEqual([]);
+    expect(automationProblems(posts({ channel_id: "C1", sender: "Ana", thread: "no" }), connections, 0, NOW)).toEqual(refused);
+    expect(automationProblems(posts({ "data.status": "paid" }, { event: "webhook.received", connection: "typeform", place: null }), connections, 0, NOW)).toEqual([]);
+    const before = posts({ channel_id: "C1" }).trigger;
+    expect(automationProblems(posts({ channel_id: "C2" }), connections, 1, NOW, before)).toEqual([]);
+    expect(automationProblems(posts({ channel_id: "C2", sender: "Ana" }), connections, 1, NOW, before)).toEqual([expect.stringContaining("has no sender to filter by")]);
+  });
+
   it("rejects unknown event reply modes", () => {
     expect(parseAutomation("triage", {
       title: "Triage", prompt: "Sort it", trigger: { on: "event", event: "slack.message", connection: "slack", reply: "private" },

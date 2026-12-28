@@ -406,7 +406,7 @@ describe("the bot's own settings", () => {
       { kind: "automation", key: "morning", version: 1, body: { title: "Morning brief", prompt: "Summarize the inbox", trigger: { on: "schedule", cron: "5 1 * * *", timezone: "UTC" }, conversation: "new", harness: null, model: null, effort: null, enabled: true }, nextRun: "2093-12-07T01:05:01.123Z" },
       { kind: "skill", key: "brief", version: 1, body: { description: "How to write a brief", files: [{ path: "SKILL.md" }] } },
     ]);
-    expect(items.slice(3).map((item: { key: string }) => item.key)).toEqual(["slack", "github", "google", "meta", "stripe", "api"]);
+    expect(items.slice(3).map((item: { key: string }) => item.key)).toEqual(["slack", "github", "google", "meta", "stripe", "api", "webhook", "mail"]);
     expect(items.at(-1).body).toMatchObject({ status: "not_connected", use: "request_connector", enabled: false });
     expect(JSON.parse((await list({ kind: "skill", key: "brief" })).text)[0].body.files[0].text).toBe("---\ndescription: How to write a brief\n---\nShort.");
     expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, skill, memory, automation, ability, connector.' });
@@ -998,7 +998,7 @@ describe("a rule the bot makes that others set off", () => {
     expect(await create()).toEqual(answer);
     const settings = await info("brew-site");
     expect(settings.history).toMatchObject([{ key: "triage", author: "bot", rule: true }]);
-    expect(answer).toEqual({ ok: true, text: `Done: Added rule "Triage" (change ${settings.history[0]!.id}).` });
+    expect(answer).toEqual({ ok: true, text: `Done: Added rule "Triage" (change ${settings.history[0]!.id}). Its runs ask the owner before they send or change anything elsewhere. If the owner already asked for exactly that, save it again with acts: true.` });
     expect(await pending()).toEqual([]);
     expect(await cards()).toEqual([]);
     expect(settings.items).toContainEqual(expect.objectContaining({

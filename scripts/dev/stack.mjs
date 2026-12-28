@@ -30,6 +30,7 @@ const WORKERS = {
 const EGRESS_PORT = 8785;
 const APP_PORT = 5173;
 const APP_ORIGIN = `http://127.0.0.1:${APP_PORT}`;
+const PUBLIC_GATEWAY = "https://dev-gateway.hirebucky.com";
 
 // What .dev.vars must name, by the service it reaches (.dev.vars.example says where each comes from).
 const REQUIRED = {
@@ -167,7 +168,7 @@ async function main() {
     ...stackKeys(),
     APP_ORIGIN,
     GATEWAY_ORIGIN: `http://127.0.0.1:${WORKERS.gateway.port}`,
-    SLACK_CALLBACK_ORIGIN: "https://dev-gateway.hirebucky.com",
+    SLACK_CALLBACK_ORIGIN: PUBLIC_GATEWAY,
     BOT_TEMPLATE_SPRITE: "bot-template-dev",
     EGRESS_RELAY_URL: `http://127.0.0.1:${EGRESS_PORT}`,
     EGRESS_RELAY_SECRET: relaySecret,
@@ -175,6 +176,7 @@ async function main() {
   writeDotenv(join(STATE, "chat.env"), {
     ...Object.fromEntries(CHAT_VARS.filter((name) => local[name]).map((name) => [name, local[name]])),
     APP_ORIGIN,
+    GATEWAY_ORIGIN: PUBLIC_GATEWAY,
     SIGNIN_RETURN_ORIGINS: "http://127.0.0.1:*",
   });
   writeDotenv(join(STATE, "none.env"), {});

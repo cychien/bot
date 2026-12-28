@@ -1,0 +1,36 @@
+import { describe, expect, it } from "vitest";
+import { toolGuide, toolSchema } from "../../box/src/toolGuides";
+import { ADDRESS_KINDS, EVENT_KINDS } from "../../gateway/src/connector";
+import { API_PROVIDERS, BUILT_INS } from "../../gateway/src/connectors/recipes";
+import { addressRequest } from "../src/addresses";
+import { parseAutomation, strayFields } from "../src/automations";
+import { T0 } from "./harness";
+
+describe("what a bot reads before it asks for something", () => {
+  it("offers every connection that Bucky can make", () => {
+    const { properties } = toolSchema("request_connector")!.inputSchema as { properties: { provider: { enum: string[] } } & Record<string, unknown> };
+    expect(new Set(properties.provider.enum)).toEqual(new Set([...Object.keys(BUILT_INS), ...Object.keys(API_PROVIDERS), "api", ...ADDRESS_KINDS]));
+    const asked = { id: "typeform-orders", provider: "webhook", name: "Typeform", reason: "Tell you about each new order.", steps: "1. Open your form." };
+    expect(Object.keys(properties)).toEqual(expect.arrayContaining(Object.keys(asked)));
+    expect(addressRequest(asked)).toEqual(asked);
+  });
+
+  it("names every event a trigger can listen to", () => {
+    const guide = toolGuide("change_setting.trigger")!;
+    expect(EVENT_KINDS.filter((kind) => !guide.includes(`'${kind}'`))).toEqual([]);
+  });
+
+  it("gives an example that is taken as it stands", () => {
+    const guide = toolGuide("change_setting.trigger")!;
+    const shown = /as in body \{ title, prompt, trigger: (\{.+?\}) \}\./.exec(guide)![1]!;
+    const wait = JSON.parse(shown.replaceAll("'", '"').replace(/([{,] )(\w+):/g, '$1"$2":').replace('"2027', '"2094'));
+    const save = (trigger: object, extra = {}) => parseAutomation("reply", { title: "Reply", prompt: "Say what they answered.", trigger, ...extra }, { now: T0, timezone: "Asia/Taipei" });
+    expect(strayFields({ trigger: wait })).toBeNull();
+    expect(save(wait, { acts: true })).toMatchObject({ trigger: { ...wait, timezone: "Asia/Taipei" }, conversation: "continue", acts: true });
+    expect(save({ on: "schedule", cron: "0 * * * *", once: true, until: wait.until }, { check: "async () => ({ found: '' })" })).toMatchObject({ trigger: { on: "schedule", once: true } });
+  });
+
+  it("begins with what was asked for", () => {
+    for (const [section, kind] of Object.entries({ trigger: "A trigger,", routine: "A routine,", memory: "To remember", skill: "A skill:" })) expect(toolGuide(`change_setting.${section}`)!.indexOf(kind)).toBeLessThan(700);
+  });
+});

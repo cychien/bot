@@ -102,6 +102,7 @@ const COLUMNS = [
   ["harness_sessions", "context_version", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "harness", "TEXT"],
   ["turns", "unattended", "TEXT"],
+  ["turns", "asks_first", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "handoff_through", "INTEGER"],
   ["turns", "steer_target", "TEXT"],
   ["turns", "send_now", "INTEGER NOT NULL DEFAULT 0"],
@@ -139,9 +140,20 @@ const COLUMNS = [
   ["turns", "others_at", "INTEGER"],
   ["tabs", "seen", "INTEGER"],
   ["push_subs", "session", "TEXT"],
+  ["turns", "wait", "TEXT"],
+  // A bot's own address (addresses.ts): what no one can guess of it, why the bot asked for it, how the owner enters it
+  // at the service, and what came there last.
+  ["connections", "address", "TEXT"],
+  ["connections", "reason", "TEXT"],
+  ["connections", "steps", "TEXT"],
+  ["connections", "arrival", "TEXT"],
+  // How it stands at its provider: whether the provider ended the access, and which of its events cannot come, with why.
+  ["connections", "ended", "INTEGER NOT NULL DEFAULT 0"],
+  ["connections", "missing", "TEXT"],
 ] as const;
 
 const INDEXES = [
+  "CREATE UNIQUE INDEX IF NOT EXISTS connections_address ON connections (address) WHERE address IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS chat_files ON chat_messages(at) WHERE " + HAS_ATTACHMENTS,
   "CREATE INDEX IF NOT EXISTS chat_task_files ON chat_messages(bot) WHERE " + SHARED_ATTACHMENTS,
   "CREATE UNIQUE INDEX IF NOT EXISTS chat_task_tab ON chat_messages(json_extract(task, '$.tab')) WHERE task IS NOT NULL",
