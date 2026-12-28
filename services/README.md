@@ -172,8 +172,21 @@ for the member in the third command. Then, from `services/gateway`, set these wi
 A connected mailbox is watched from its bot's next use of Google on, and each watch renews itself. To check, have a bot
 wait for a mail, send it, and look for `gateway.google_watched` in `npx wrangler tail`.
 
-While the OAuth app is in Testing, Google ends every grant after 7 days. The bot's Connections and the chat that waits
-then ask to connect Google again.
+**Google's app settings.** The connector's OAuth client belongs to a Google Cloud project, whose Google Auth Platform
+pages decide who may connect:
+
+- While Audience says Testing, Google refuses everyone who is not a listed test user with `access_denied`, and ends every
+  grant after 7 days. The bot's Connections and the chat that waits then ask to connect Google again.
+- **Publish app** lets in any Google account. It needs, under Branding, the home page `https://app.hirebucky.com/about`,
+  the privacy policy `https://app.hirebucky.com/privacy` and the authorized domain `hirebucky.com`. Both pages are plain
+  HTML in `services/chat/web`; change the policy together with what it describes.
+- Until Google has [verified](https://support.google.com/cloud/answer/13463073) the app's scopes, it shows a warning before
+  the consent and lets in [100 new users in all](https://support.google.com/cloud/answer/7454865), a count that never
+  starts again. The Google dialog in Connections tells how to pass the warning; take those words out once Google verified
+  the app. `gmail.readonly` and `drive.readonly` are restricted scopes, so verification takes a yearly security assessment.
+
+A grant that no bot uses is ended at Google and forgotten: at once when its last bot leaves it, or after a day when it was
+never given to one.
 
 **The bots' own mail addresses.** They take a [subdomain](https://developers.cloudflare.com/email-service/configuration/subdomains/)
 of its own, so that mail to the domain itself stays free for people. In the Cloudflare dashboard, under Compute, Email
@@ -186,6 +199,9 @@ Service, Email Routing:
 
 The `*` is where each address has its own part. To check, ask a bot for a mail address of its own and write to it: its
 Connections show when something last came.
+
+The privacy policy names `support@hirebucky.com`, so also add that address to the domain itself, with the action to forward
+to a mailbox that a person reads.
 
 ## When a bot runs low on memory
 

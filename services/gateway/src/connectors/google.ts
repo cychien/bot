@@ -28,6 +28,7 @@ export function googleEndpoints(env: Env) {
   return {
     auth: local ? `${local}/o/oauth2/v2/auth` : "https://accounts.google.com/o/oauth2/v2/auth",
     token: local ? `${local}/token` : "https://oauth2.googleapis.com/token",
+    revoke: local ? `${local}/revoke` : "https://oauth2.googleapis.com/revoke",
     userinfo: local ? `${local}/userinfo` : "https://openidconnect.googleapis.com/v1/userinfo",
     gmail: local ? `${local}/gmail/v1` : "https://gmail.googleapis.com/gmail/v1",
     calendar: local ? `${local}/calendar/v3` : "https://www.googleapis.com/calendar/v3",
@@ -126,6 +127,16 @@ export async function mintAccess(env: Env, refreshToken: string, now: number): P
   if (body.access_token) return { token: body.access_token, expiresAt: now + (body.expires_in ?? 3600) * 1000 };
   if (body.error === "invalid_grant") return { error: "Google no longer lets this bot in. Ask the owner to connect it again: request_connector with id and provider google.", revoked: true };
   return { error: `Google refused a new access token (${body.error ?? response.status}).`, revoked: false };
+}
+
+/** Ends at Google what Bucky keeps no more: its watch on the mailbox, then the grant itself. Whether Google took it. */
+export async function giveBack(env: Env, refreshToken: string, watching: boolean): Promise<boolean> {
+  const at = googleEndpoints(env);
+  const post = (url: string, headers: Record<string, string>, body?: string) => fetch(url, { method: "POST", headers, body, signal: AbortSignal.timeout(5000) }).catch(() => null);
+  const minted = watching ? await mintAccess(env, refreshToken, Date.now()) : null;
+  if (minted && "token" in minted) await post(`${at.gmail}/users/me/stop`, { authorization: `Bearer ${minted.token}` });
+  const response = await post(at.revoke, { "content-type": "application/x-www-form-urlencoded" }, new URLSearchParams({ token: refreshToken }).toString());
+  return response?.ok === true;
 }
 
 /** A plain-text mail as Gmail's `raw`: RFC 5322 headers, non-ASCII ones as RFC 2047 words, the body in base64. */

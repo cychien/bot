@@ -28,6 +28,8 @@ let firstAnswer: Record<string, unknown> = {};
 let watchAnswer: () => Response = () => Response.json({ historyId: "100", expiration: String(clock + 7 * 86_400_000) });
 let mailAnswer: (id: string) => Response = (id) => Response.json({ ...NEW_MAIL, id });
 let calendarItems: unknown[] = [{ summary: "Prune the roses" }];
+let person = { sub: "1077", email: "ana@example.com" };
+let revokeAnswer: () => Response = () => Response.json({});
 let pushKeys: CryptoKeyPair;
 let pushJwk: JsonWebKey;
 const PUSH = { GOOGLE_PUSH_TOPIC: "projects/bucky/topics/gmail", GOOGLE_PUSH_AUDIENCE: "https://gw.example.com/hooks/google", GOOGLE_PUSH_ACCOUNT: "push@bucky.iam.gserviceaccount.com" };
@@ -49,13 +51,14 @@ function fakeGoogle(one: Sent): Response {
     }
     return Response.json(refreshAnswer, { status: refreshAnswer.access_token ? 200 : 400 });
   }
-  if (url === "https://openidconnect.googleapis.com/v1/userinfo") return Response.json({ sub: "1077", email: "ana@example.com" });
+  if (url === "https://openidconnect.googleapis.com/v1/userinfo") return Response.json(person);
   if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/messages?")) return Response.json({ messages: [{ id: "m1", threadId: "t1" }] });
   if (url === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send") return Response.json({ id: "m2", threadId: "t1" });
   if (url.startsWith("https://www.googleapis.com/calendar/v3/calendars/primary/events?")) return Response.json({ items: calendarItems });
   if (url === "https://www.googleapis.com/oauth2/v3/certs") return Response.json({ keys: [{ ...pushJwk, kid: "k1" }] });
   if (url === "https://gmail.googleapis.com/gmail/v1/users/me/watch") return watchAnswer();
   if (url === "https://gmail.googleapis.com/gmail/v1/users/me/stop") return new Response(null, { status: 204 });
+  if (url === "https://oauth2.googleapis.com/revoke") return revokeAnswer();
   if (url.startsWith("https://gmail.googleapis.com/gmail/v1/users/me/history?")) return Response.json(historyAnswer);
   const mail = /\/gmail\/v1\/users\/me\/messages\/(m\d+)\?/.exec(url);
   if (mail) return mailAnswer(mail[1]!);
@@ -108,6 +111,8 @@ afterEach(async () => {
   watchAnswer = () => Response.json({ historyId: "100", expiration: String(clock + 7 * 86_400_000) });
   mailAnswer = (id) => Response.json({ ...NEW_MAIL, id });
   calendarItems = [{ summary: "Prune the roses" }];
+  person = { sub: "1077", email: "ana@example.com" };
+  revokeAnswer = () => Response.json({});
   await reset();
 });
 
@@ -219,6 +224,57 @@ describe("a bot's Google calls", () => {
 
     expect(await rpc.googleDetach(session, "garden")).toEqual({ ok: true });
     expect(await rpc.call("gmail-search", {}, garden, "tools", null)).toMatchObject({ kind: "refused", error: "not_connected" });
+  });
+
+  it("gives a Google account's access back once no bot uses it", async () => {
+    Object.assign(env, PUSH, { NOTICES: { trigger: async () => [], connectionStands: async () => true } });
+    const session = await ledger(env).createClientSession("phone");
+    const links = async () => ((await rpc.googleLinks(session, "garden")) as { links: { subject: string }[] }).links.map((l) => l.subject);
+    const mailboxes = async () => (await env.DIRECTORY.prepare("SELECT external FROM routes WHERE provider = 'google'").all()).results;
+    const toGoogle = () => sent.map((s) => [new URL(s.url).pathname, new URLSearchParams(s.body).get("token")]).filter(([path]) => /stop$|revoke$/.test(path!));
+    await connected();
+    await rpc.googleAttach(session, "garden", "1077", ["gmail"]);
+    await rpc.googleAttach(session, "seo", "1077", ["drive"]);
+    await runDurableObjectAlarm(vault(env, FOUNDER));
+    sent = [];
+
+    await rpc.googleDetach(session, "seo");
+    expect([await links(), toGoogle()]).toEqual([["1077"], []]);
+    expect(await rpc.call("gmail-search", {}, await asBot("garden"), "tools", null)).toMatchObject({ kind: "done", ok: true });
+
+    await rpc.googleDetach(session, "garden");
+    expect(toGoogle()).toEqual([["/gmail/v1/users/me/stop", null], ["/revoke", "1//refresh-secret"]]);
+    expect([await links(), await mailboxes()]).toEqual([[], []]);
+    expect(await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.sql.exec("SELECT * FROM google_links").toArray())).toEqual([]);
+  });
+
+  it("gives access back when its last bot is deleted or moves to another Google account, and even when Google does not answer", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    const links = async () => ((await rpc.googleLinks(session, "garden")) as { links: { subject: string }[] }).links.map((l) => l.subject);
+    const revoked = () => sent.filter((s) => s.url === "https://oauth2.googleapis.com/revoke").length;
+    await connected();
+    await rpc.googleAttach(session, "garden", "1077", ["gmail"]);
+    person = { sub: "2088", email: "ana.roe@example.com" };
+    await connected();
+    expect(await links()).toEqual(["1077", "2088"]);
+    await rpc.googleAttach(session, "garden", "2088", ["gmail"]);
+    expect([await links(), revoked()]).toEqual([["2088"], 1]);
+
+    revokeAnswer = () => { throw new TypeError("Network connection lost."); };
+    await vault(env, FOUNDER).endBot("garden" as BotId, FOUNDER);
+    expect([await links(), revoked()]).toEqual([[], 2]);
+  });
+
+  it("gives access back a day later when it was given to no bot", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    const left = async () => [((await rpc.googleLinks(session, "garden")) as { links: unknown[] }).links.length, sent.filter((s) => s.url === "https://oauth2.googleapis.com/revoke").length];
+    await connected();
+    await runDurableObjectAlarm(vault(env, FOUNDER));
+    expect(await left()).toEqual([1, 0]);
+    expect(await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.getAlarm())).toBe(clock + 24 * 3_600_000);
+    clock += 24 * 3_600_000;
+    await runDurableObjectAlarm(vault(env, FOUNDER));
+    expect(await left()).toEqual([0, 1]);
   });
 
   it("sends no mail from a run that must ask the owner first, or while it cannot tell", async () => {
@@ -353,7 +409,7 @@ describe("Gmail events", () => {
     expect(await googleDelivered(env, "nobody@example.com", "131", clock)).toEqual({ bots: 0 });
 
     const session = await ledger(env).createClientSession("phone");
-    await rpc.googleDetach(session, "garden");
+    await rpc.googleAttach(session, "garden", "1077", ["drive"]);
     sent = [];
     await runDurableObjectAlarm(vault(env, FOUNDER));
     expect(sent.map((s) => [s.method, s.url]).filter(([, u]) => u!.includes("gmail"))).toEqual([["POST", "https://gmail.googleapis.com/gmail/v1/users/me/stop"]]);
