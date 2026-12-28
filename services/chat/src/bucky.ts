@@ -70,6 +70,8 @@ export interface Workplace {
   chat: string | null;
   checks: boolean;
   mends?: string | null;
+  /** It is a run that must ask the owner before it acts, so what it saves must too. */
+  asksFirst?: boolean;
 }
 
 /** A recurring routine made in a chat belongs to that chat, and a one-time automation goes on in the conversation it was
@@ -324,17 +326,20 @@ function triedText(tried: CloudAnswer | null): string {
 }
 
 /** What the bot is told once its change is applied. `tried`: what its new check for the cloud did just before. */
-export function changedText(v: Applied, run?: AutomationRun, at: Pick<Workplace, "tab" | "chat"> = { tab: null, chat: null }, tried: CloudAnswer | null = null): string {
+export function changedText(v: Applied, run?: AutomationRun, at: Pick<Workplace, "tab" | "chat" | "asksFirst"> = { tab: null, chat: null }, tried: CloudAnswer | null = null): string {
   const automation = v.kind === "automation" ? (v.body as AutomationBody | null) : null;
   const trigger = automation?.trigger;
   const place = (here: string | null) => (run?.chat?.tab === here ? "this chat" : `the chat "${run?.chat?.title}"`);
   const waits = trigger && trigger.on !== "once" && trigger.once
-    ? ` It waits until ${trigger.until}, ${trigger.timezone}. What comes starts a run ${run?.chat ? `in ${place(at.tab)}` : "in a chat of its own"}, and so does the end of the wait. Tell the owner what you wait for and until when, then end your turn.`
+    ? ` It waits until ${trigger.until}, ${trigger.timezone}. What comes starts a run ${run?.chat ? `in ${place(at.tab)}` : "in a chat of its own"}, and so does the end of the wait.`
     : "";
+  const ends = waits && " Tell the owner what you wait for and until when, then end your turn.";
   const next = run?.nextRunAt == null || !trigger || trigger.on === "event" || waits ? "" : ` It runs next at ${localTime(run.nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
   const chat = automation?.conversation === "linked" && run?.chat && ` Each run starts from the latest of ${place(at.chat)} and posts its result back there.`;
+  const agreed = at.asksFirst ? "" : " If the owner already asked for exactly that, save it again with acts: true.";
+  const asks = automation?.acts === false ? ` Its runs ask the owner before they send or change anything elsewhere.${agreed}` : "";
   const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it finds something" : `what it finds is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
   const usage = automation && expectedUsage(automation, run?.tookMs);
   const told = usage ? ` ${usage} Tell the owner${automation.check ? "" : ", and give it a check if a program can tell whether there is anything to do"}.` : "";
-  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${next}${chat || ""}${check}${told}${triedText(tried)}`;
+  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${next}${chat || ""}${check}${asks}${told}${ends}${triedText(tried)}`;
 }

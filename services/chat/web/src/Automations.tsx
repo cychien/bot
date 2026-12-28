@@ -4,7 +4,7 @@ import { useSessionPages } from "./sessionPages";
 import type { TabView } from "../../src/clientwire";
 import type { Change, Item, Settings } from "../../src/config";
 import type { Apply } from "./api";
-import { ALERT_LIMIT, type AlertRule, type AutomationBody, type AutomationRun, describeRule, describeSchedule, localTime, onceAt, sendsToInbox, waitEnd } from "../../src/automations";
+import { ALERT_LIMIT, type AlertRule, type AutomationBody, type AutomationRun, describeRule, describeSchedule, localTime, onceAt, sendsToInbox, setOffByOthers, waitEnd } from "../../src/automations";
 import { expectedUsage } from "../../src/usage";
 import { CHECK_LIMIT } from "../../src/wire";
 import { ago, comes } from "./ago";
@@ -36,12 +36,15 @@ interface Draft {
   conversation: AutomationBody["conversation"];
   inbox?: boolean;
   alert?: AlertRule;
+  acts?: boolean;
   paused: boolean;
 }
 
 type Routine = Extract<Item, { kind: "automation" }>;
 type Trigger = AutomationBody["trigger"];
 type Schedule = Extract<Trigger, { on: "schedule" }>;
+
+const ASKS = "Ask before it sends or changes anything";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -97,6 +100,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
       conversation: saved?.trigger.on === trigger.on ? draft.conversation : "new",
       inbox: draft.inbox,
       alert: draft.alert,
+      acts: draft.acts,
       harness: saved?.harness ?? null,
       model: saved?.model ?? null,
       effort: saved?.effort ?? null,
@@ -222,6 +226,9 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         }
       >
         {wait && <HowItWorks body={wait.body} run={runOf(wait.key)} />}
+        {wait?.body.acts !== undefined && (
+          <p className="m-0 text-13 text-ink-2">{wait.body.acts ? "It does this without asking you." : "It asks you before it sends or changes anything."}</p>
+        )}
         {problem && <Problem>{problem}</Problem>}
       </Dialog>
 
@@ -250,6 +257,13 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
               <Toggle label="Send results to Inbox" on={sendsToInbox(rule.body)} disabled={offline || busy}
                 onChange={inbox => setRule({ ...rule, body: { ...rule.body, inbox } })} />
             </div>
+            {setOffByOthers(trigger) && (
+              <div className="flex items-center justify-between gap-3 text-14">
+                <span className="text-balance">{ASKS}</span>
+                <Toggle label={ASKS} on={rule.body.acts === false} disabled={offline || busy}
+                  onChange={on => setRule({ ...rule, body: { ...rule.body, acts: !on } })} />
+              </div>
+            )}
             {trigger.connection === "slack" && (
               <div className="flex items-center justify-between gap-3 text-14">
                 Reply in Slack threads
@@ -365,6 +379,12 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
               <Checkbox className="mt-1 pointer-coarse:mt-px" checked={draft.inbox ?? !draft.alert} onChange={(e) => setDraft({ ...draft, inbox: e.target.checked })} />
               <span>{draft.alert ? "Send other results to Inbox" : "Send results to Inbox"}</span>
             </label>
+            {saved?.acts !== undefined && (
+              <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
+                <Checkbox className="mt-1 pointer-coarse:mt-px" checked={!draft.acts} onChange={(e) => setDraft({ ...draft, acts: !e.target.checked })} />
+                <span className="text-balance">{ASKS}</span>
+              </label>
+            )}
             {tie && draft.frequency !== "once" && (
               <label className="flex cursor-pointer items-start gap-2.5 text-14 text-ink">
                 <Checkbox className="mt-1 pointer-coarse:mt-px" checked={draft.conversation !== "new"} onChange={(e) => setDraft({ ...draft, conversation: e.target.checked ? saved!.conversation : "new" })} />
@@ -486,7 +506,7 @@ function blank(): Draft {
 }
 
 function draftOf(routine: Routine): Draft {
-  const own = { ...blank(), key: routine.key, title: routine.body.title, prompt: routine.body.prompt, check: routine.body.check ?? "", conversation: routine.body.conversation, inbox: routine.body.inbox, alert: routine.body.alert, paused: !routine.body.enabled };
+  const own = { ...blank(), key: routine.key, title: routine.body.title, prompt: routine.body.prompt, check: routine.body.check ?? "", conversation: routine.body.conversation, inbox: routine.body.inbox, alert: routine.body.alert, acts: routine.body.acts, paused: !routine.body.enabled };
   if (routine.body.trigger.on === "once") return { ...own, frequency: "once", ...momentOf(onceAt(routine.body.trigger)) };
   const trigger = routine.body.trigger as Schedule;
   const base = { ...own, cron: trigger.cron, timezone: trigger.timezone };

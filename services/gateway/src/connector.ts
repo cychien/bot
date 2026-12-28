@@ -101,10 +101,17 @@ export interface EventSink {
   coding(account: AccountId, bot: BotId, event: CodingEvent): Promise<boolean | "busy">;
   /** The owner's message that asked for `/auto` in what `session` last worked on, or null. */
   unattended(account: AccountId, bot: BotId, session: string): Promise<string | null>;
+  /** Whether what the bot would send or change from `session` waits for its owner's word, as others set it to work. */
+  mustAsk(account: AccountId, bot: BotId, session: string | null): Promise<boolean>;
   trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]>;
   /** `arrival` is null when the sender only showed that it has the address. */
   received(account: AccountId, kind: AddressKind, address: string, arrival: Arrival | null): Promise<Received>;
 }
+
+/** What a bot hears when it would act for its owner where it must ask first (`mustAsk`). */
+export const ASK_FIRST =
+  "Nothing was sent or changed. Others set this run off, and your owner has not agreed that it acts without them. Reading still works. " +
+  "Ask with chat.ask_user, and show exactly what you would send or change. The owner's answer starts a turn that can do it. If they want it to go without asking from now on, that turn can save the trigger with acts: true.";
 
 /** A bot's connection as the Desk records it once the provider finished attaching it. */
 export interface ConnectionView {

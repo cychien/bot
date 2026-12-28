@@ -38,7 +38,7 @@ export function QuestionCard(props: QuestionProps) {
         <div className="jr-markdown card-question"><RichText card>{question}</RichText></div>
         {open && <CardClose label="Dismiss" disabled={picked !== null} onClick={onDismiss} />}
       </div>
-      {context && <div className="jr-markdown text-14 text-ink-2"><RichText card>{context}</RichText></div>}
+      {context && <div className="jr-markdown text-14 text-ink-2"><RichText card draft>{context}</RichText></div>}
       {open ? <Answer {...props} /> : answer ? <Answered>{answer}</Answered> : (
         <>
           {outcome !== "Dismissed" && options.length > 0 && (
@@ -140,7 +140,7 @@ function ComputerCard(props: QuestionProps) {
           : <CardState good={chosen}>{chosen ? answer : outcome ?? "Answered"}</CardState>}
       />
       <div className="jr-markdown card-question"><RichText card>{question}</RichText></div>
-      {(context || open) && <div className="jr-markdown text-14 text-ink-2"><RichText card>{context || how}</RichText></div>}
+      {(context || open) && <div className="jr-markdown text-14 text-ink-2"><RichText card draft>{context || how}</RichText></div>}
       {open && elsewhere && <p className="m-0 text-14 text-ink-2">Open this chat in the Bucky app on that Mac to go on.</p>}
       {open && (onOpen || few) && (
         <div className="flex flex-wrap gap-2 pt-0.5">

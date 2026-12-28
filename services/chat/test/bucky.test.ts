@@ -998,7 +998,7 @@ describe("a rule the bot makes that others set off", () => {
     expect(await create()).toEqual(answer);
     const settings = await info("brew-site");
     expect(settings.history).toMatchObject([{ key: "triage", author: "bot", rule: true }]);
-    expect(answer).toEqual({ ok: true, text: `Done: Added rule "Triage" (change ${settings.history[0]!.id}).` });
+    expect(answer).toEqual({ ok: true, text: `Done: Added rule "Triage" (change ${settings.history[0]!.id}). Its runs ask the owner before they send or change anything elsewhere. If the owner already asked for exactly that, save it again with acts: true.` });
     expect(await pending()).toEqual([]);
     expect(await cards()).toEqual([]);
     expect(settings.items).toContainEqual(expect.objectContaining({

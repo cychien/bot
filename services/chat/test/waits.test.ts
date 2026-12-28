@@ -163,7 +163,7 @@ const BEFORE = [["owner", "Ask Ana when she can come."], ["bot", "I asked her."]
 describe("a chat that waits", () => {
   it("goes on by itself once what it waits for comes, and stops waiting", async () => {
     const { box, phone, asking, answer } = await waiting();
-    expect(answer).toEqual({ ok: true, text: expect.stringMatching(/^Done: Added rule "Ana's reply" \(change \d+\)\. It waits until 2093-12-10T18:00, UTC\. What comes starts a run in this chat, and so does the end of the wait\. Tell the owner what you wait for and until when, then end your turn\.$/) });
+    expect(answer).toEqual({ ok: true, text: expect.stringMatching(/^Done: Added rule "Ana's reply" \(change \d+\)\. It waits until 2093-12-10T18:00, UTC\. What comes starts a run in this chat, and so does the end of the wait\. Its runs ask the owner before they send or change anything elsewhere\. .* Tell the owner what you wait for and until when, then end your turn\.$/) });
     expect(shown(phone)).toEqual([{ id: "reply", title: "Ana's reply", on: "event", until: ENDS + 8 * 60 * MINUTE }]);
 
     expect(await arrive(mail("other", { fields: { thread_id: "t2" } }))).toEqual([0]);

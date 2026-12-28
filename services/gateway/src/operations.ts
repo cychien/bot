@@ -22,6 +22,8 @@ export interface Operation {
   method: "POST";
   summary: string;
   pricing: string;
+  /** It reaches others in the owner's name, so a run that others set off asks the owner first. */
+  acts?: true;
   fields: Record<string, Field>;
   price(task: Task): number;
   target(task: Task): Target;
@@ -86,6 +88,7 @@ const all: Operation[] = [
       thread_id: { check: id },
       in_reply_to: { check: text(500) },
     },
+    acts: true,
     ...free,
     target: (task) => ({ path: "/users/me/messages/send", body: { mail: task } }),
   },

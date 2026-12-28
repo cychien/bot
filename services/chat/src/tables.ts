@@ -102,6 +102,7 @@ const COLUMNS = [
   ["harness_sessions", "context_version", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "harness", "TEXT"],
   ["turns", "unattended", "TEXT"],
+  ["turns", "asks_first", "INTEGER NOT NULL DEFAULT 0"],
   ["turns", "handoff_through", "INTEGER"],
   ["turns", "steer_target", "TEXT"],
   ["turns", "send_now", "INTEGER NOT NULL DEFAULT 0"],

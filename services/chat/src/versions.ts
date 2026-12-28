@@ -1,6 +1,6 @@
 import { canonical } from "../../gateway/src/util";
 import { type ComposerOffers, type SetupReport, type Installed, abilityViews, activeManifest, catalog, composerFor } from "./abilities";
-import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, automationProblems, inChat, nextDue, oneTime } from "./automations";
+import { type Automation, type AutomationBody, type AutomationRun, type BotConnection, actsBefore, automationProblems, inChat, nextDue, oneTime } from "./automations";
 import { parseBotChange, type Applied, type Workplace } from "./bucky";
 import { Dependencies, type Dependency, tracksDependencies } from "./dependencies";
 import { type Skill, type SkillFile, frontmatter, parseSkill } from "./skill";
@@ -249,6 +249,7 @@ export class Versions {
         if (next.conversation === "continue" && next.trigger.on === "schedule" && !oneTime(next.trigger) && !(previous?.conversation === "continue" && previous.trigger.on === "schedule")) {
           return { error: author === "bot" ? GROWS : "A recurring routine no longer keeps one conversation across its runs. Reload this page and save it again." };
         }
+        next.acts ??= workplace?.asksFirst ? false : actsBefore(next, previous);
         if (inChat(next)) {
           const chat = next.chat ?? previous?.chat;
           if (chat) next.chat = chat;
@@ -287,6 +288,11 @@ export class Versions {
         if ((monitored(latest?.body) || monitored(body)) && !(mends && onlyCheckDiffers(latest?.body, body))) {
           return { error: mends ? "It has an alert, so this run may only replace its check. Keep everything else." : "Only the owner can set or change an alert in chat or Bot info." };
         }
+      }
+      if (kind === "automation" && source === "bot" && body !== null) {
+        const before = latest?.body ? automationOf(key, latest.body) : null;
+        if (automationOf(key, body).acts && !before?.acts) return { error: "Only the owner can agree to acts: true, in chat or Bot info. Save it without, and ask them." };
+        if (workplace?.asksFirst && before && before.acts !== false && body !== latest!.body) return { error: `Others set this run off, so it cannot change "${before.title}", whose runs act without asking the owner. Ask them first.` };
       }
       const dependsOn: Dependency[] = dependencies ? JSON.parse(dependencies) : [];
       const connections = kind === "automation" || dependsOn.some(ref => ref.kind === "connector") ? this.connections(scope) : [];

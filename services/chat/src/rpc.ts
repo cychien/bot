@@ -62,6 +62,10 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, Machin
     return deskOf(this.env, account).unattended(bot, session);
   }
 
+  async mustAsk(account: AccountId, bot: BotId, session: string | null): Promise<boolean> {
+    return deskOf(this.env, account).mustAsk(bot, session);
+  }
+
   async trigger(account: AccountId, events: ConnectorEvent[]): Promise<Triggered[]> {
     return deskOf(this.env, account).trigger(events);
   }

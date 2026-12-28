@@ -221,6 +221,26 @@ describe("a bot's Google calls", () => {
     expect(await rpc.call("gmail-search", {}, garden, "tools", null)).toMatchObject({ kind: "refused", error: "not_connected" });
   });
 
+  it("sends no mail from a run that must ask the owner first, or while it cannot tell", async () => {
+    await connected();
+    await rpc.googleAttach(await ledger(env).createClientSession("phone"), "garden", "1077", ["gmail"]);
+    const garden = { ...(await asBot("garden")), session: "run-1" };
+    const mustAsk = vi.fn(async () => true);
+    Object.assign(env, { NOTICES: { mustAsk } });
+    const mail = { to: ["ana@example.com"], subject: "Roses", text: "Ten, please." };
+    const send = () => rpc.call("gmail-send", mail, garden, "tools", null);
+
+    expect(await send()).toMatchObject({ kind: "refused", error: "needs_owner", message: expect.stringMatching(/^Nothing was sent or changed\. Others set this run off/) });
+    expect(mustAsk).toHaveBeenCalledExactlyOnceWith("owner", "garden", "run-1");
+    expect(await rpc.call("gmail-search", { q: "from:ana" }, garden, "tools", null)).toMatchObject({ kind: "done", ok: true });
+    expect(mustAsk).toHaveBeenCalledOnce();
+    mustAsk.mockRejectedValueOnce(new Error("The RPC receiver does not implement the method"));
+    expect(await send()).toMatchObject({ kind: "refused", error: "upstream_unreachable" });
+    expect(sent.some((s) => s.url.endsWith("/messages/send"))).toBe(false);
+    mustAsk.mockResolvedValueOnce(false);
+    expect(await send()).toMatchObject({ kind: "done", ok: true });
+  });
+
   it("says when Google no longer accepts the grant, and nothing runs", async () => {
     await connected();
     const session = await ledger(env).createClientSession("phone");

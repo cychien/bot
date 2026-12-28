@@ -99,7 +99,7 @@ export type CallOutcome =
   | { kind: "uncertain"; charge: string; operation: string; estimateUsd: number; message: string }
   | {
       kind: "refused";
-      error: "unknown_operation" | "invalid_params" | "not_configured" | "not_connected" | "unauthorized" | "upstream_unreachable" | "ticket_mismatch";
+      error: "unknown_operation" | "invalid_params" | "not_configured" | "not_connected" | "unauthorized" | "upstream_unreachable" | "ticket_mismatch" | "needs_owner";
       message: string;
       problems: readonly string[];
     };

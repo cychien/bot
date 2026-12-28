@@ -38,6 +38,16 @@ function lineBreaks() {
   };
 }
 
+/** A draft that the owner is asked about keeps the lines it was written in, as Markdown would join them. */
+function ownLines() {
+  return function walk(node: Nodes) {
+    if (!("children" in node)) return;
+    node.children = node.children.flatMap((child): Nodes[] =>
+      child.type === "text" ? child.value.split("\n").flatMap((value, i): Nodes[] => (i ? [{ type: "break" }, { type: "text", value }] : [{ type: "text", value }])) : [child]) as typeof node.children;
+    node.children.forEach(walk);
+  };
+}
+
 function Link({ href = "", children, node: _, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
   const bot = useContext(BotFiles);
   const open = useContext(OpenPreview);
@@ -123,14 +133,14 @@ function inlineText(from: number | null, mentions?: ReturnType<typeof replyMenti
   };
 }
 
-/** `growing` is for words still being written. */
-export default function RichText({ children, card = false, growing = false }: { children: string; card?: boolean; growing?: boolean }) {
+/** `growing` is for words still being written, `draft` for ones to be sent as they stand. */
+export default function RichText({ children, card = false, draft = false, growing = false }: { children: string; card?: boolean; draft?: boolean; growing?: boolean }) {
   const mentions = !card && children.includes("@") ? replyMentions(use(MentionBots), use(TurnMentions)) : undefined;
   const from = growing ? Math.max(0, children.length - REVEAL_TAIL) : null;
   return (
     <Markdown
       components={{ input: Checkbox, a: Link, img: Picture, pre: CodeBlock, table: Table, ...(mentions && { span: Span }) }}
-      remarkPlugins={[remarkGfm, bareLinks, lineBreaks]}
+      remarkPlugins={[remarkGfm, bareLinks, lineBreaks, ...(draft ? [ownLines] : [])]}
       urlTransform={(url) => (workspacePath(url) === null ? defaultUrlTransform(url) : url)}
       rehypePlugins={growing || mentions ? [[inlineText, from, mentions]] : undefined}
       disallowedElements={card ? ["img"] : undefined}

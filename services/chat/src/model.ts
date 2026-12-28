@@ -119,6 +119,8 @@ export interface Turn {
   wait?: Waited;
   /** The owner's message that asked for this work to be finished without them. */
   unattended?: TurnId;
+  /** Others set it to work, and the owner has not agreed that it sends or changes anything without them. */
+  asksFirst?: true;
   id: TurnId;
   /** The turn whose work this one does: itself, or the one that asked for the connection it carries on after. */
   origin: TurnId;

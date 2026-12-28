@@ -40,14 +40,14 @@ import { findChats, GONE, NOT_THEIRS, otherChats, placeInOtherChat, readOtherCha
 import { storage } from "./storage";
 import { plainLine, plainLines } from "./plainLine";
 import { readBatch } from "./readBatch";
-import { API_PROVIDERS, BUILT_INS, builtIn, extendAccess, plainReason, proposal, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
+import { API_PROVIDERS, BUILT_INS, builtIn, extendAccess, plainReason, proposal, readAllowed, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
 import { randomBase32 } from "../../gateway/src/util";
 import { Crowds, WAYS, addressAskedText, addressRequest, addressSetText, addressText, arrivalEvent, newAddress, waysIn } from "./addresses";
 import { selectBindings } from "../../gateway/src/connectors/credentials";
 import { type ConnectionInfo, type Item, type Settings } from "./config";
-import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
+import { directAsk, eventRunKey, fired, repliesTo, runInput, standing, type Standing } from "./rules";
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
-import { type AddressKind, type Arrival, type CodingEvent, type ConnectionHealth, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type Received, type ReplyTarget, type Triggered, isAddress } from "../../gateway/src/connector";
+import { ASK_FIRST, type AddressKind, type Arrival, type CodingEvent, type ConnectionHealth, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type Received, type ReplyTarget, type Triggered, isAddress } from "../../gateway/src/connector";
 import { type Applied, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, chatUrl, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
 import { type Automation, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, checkInfo, dateText, dueNow, isTimeUp, nothingCame, onceAt, onComputer, oneTime, runText, sendsToInbox, timeUpText, waitEnd } from "./automations";
 import { type Answer, Checks, type WaitingCheck, askId } from "./checks";
@@ -1712,8 +1712,8 @@ export class Desk extends DurableObject<Env> {
   private carryOn(of: TurnId, turn: Pick<Turn, "id" | "session" | "project" | "text">, now: number): void {
     this.insertTurn(turn, now);
     this.sql.exec(
-      `UPDATE turns SET (origin, inbox, alert, reply_to, report_to, tell, unattended, wait) =
-         (SELECT coalesce(origin, id), inbox, json_remove(alert, '$.result'), reply_to, report_to, tell, unattended, wait FROM turns WHERE id = ?) WHERE id = ?`, of, turn.id,
+      `UPDATE turns SET (origin, inbox, alert, reply_to, report_to, tell, unattended, asks_first, wait) =
+         (SELECT coalesce(origin, id), inbox, json_remove(alert, '$.result'), reply_to, report_to, tell, unattended, asks_first, wait FROM turns WHERE id = ?) WHERE id = ?`, of, turn.id,
     );
   }
 
@@ -2132,6 +2132,7 @@ export class Desk extends DurableObject<Env> {
       if (connection.proposal.provider === "api" && !selectBindings(connection.proposal.definition, (input as Record<string, unknown>).credentials)) {
         return { ok: false, text: "Choose approved credential names with distinct headers. Check list_settings." };
       }
+      if (turn.asksFirst && !readAllowed(connection.proposal, args.operation, input as Record<string, unknown>)) return { ok: false, text: ASK_FIRST };
       const result = await this.env.GATEWAY.callConnector(this.account(), bot as BotId, connection.id, args.operation, input as Record<string, unknown>);
       if ("error" in result) return { ok: false, text: result.error };
       // The saved key works after all.
@@ -2149,7 +2150,7 @@ export class Desk extends DurableObject<Env> {
     if (tried && this.turn(turn.id)?.state === "finished") return { ok: false, text: "This turn is over, so nothing was saved." };
     const tab = this.session(turn.session)?.tab ?? null;
     const box = this.socket(this.project(bot)!.sprite);
-    const workplace = { tab, chat: this.chatOf(turn), checks: !!box && !!attachment(box).check, mends: this.mends(turn) };
+    const workplace = { tab, chat: this.chatOf(turn), checks: !!box && !!attachment(box).check, mends: this.mends(turn), asksFirst: turn.asksFirst };
     const result = this.configure(bot, request, change, turn.origin.startsWith("c:") ? "ownerChat" : "bot", undefined, workplace);
     if (result.error) return { ok: false, text: result.error };
     const applied = this.versions.applied(result.id!)!;
@@ -2215,6 +2216,22 @@ export class Desk extends DurableObject<Env> {
 
   unattended(bot: string, session: SessionId): TurnId | null {
     return (this.session(session)?.project === bot && this.unattendedIn(session)) || null;
+  }
+
+  /** Whether what the session last worked on, others set off, and the owner has not agreed that it acts without them. */
+  private asksFirstIn(session: SessionId): boolean {
+    const [last] = this.sql.exec<{ asks: number }>(
+      "SELECT asks_first AS asks FROM turns WHERE session = ? AND started_at IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1", session,
+    ).toArray();
+    return last?.asks === 1;
+  }
+
+  mustAsk(bot: string, session: SessionId | null): boolean {
+    const known = session === null ? null : this.session(session);
+    // In a terminal the owner is at the keyboard.
+    if (known?.project === bot) return known.writer !== "terminal" && this.asksFirstIn(known.id);
+    // A caller that names no session of the bot may be any that is at work.
+    return this.sql.exec("SELECT 1 FROM turns WHERE project = ? AND state = 'started' AND asks_first = 1 LIMIT 1", bot).toArray().length > 0;
   }
 
   private turnFrame(ws: WebSocket, turn: string, session: Session, text: string): DeskFrame {
@@ -3260,7 +3277,7 @@ export class Desk extends DurableObject<Env> {
     const origin = active.origin.startsWith("c:") ? active.origin : read.id;
     const over = this.handedOver(project.name, read.text);
     const unattended = over === null ? active.unattended : over ? read.id : undefined;
-    this.sql.exec("UPDATE turns SET origin = ?, report_to = coalesce(report_to, ?), unattended = ? WHERE id = ?", origin, read.reportTo ?? null, unattended ?? null, active.id);
+    this.sql.exec("UPDATE turns SET origin = ?, report_to = coalesce(report_to, ?), unattended = ?, asks_first = 0 WHERE id = ?", origin, read.reportTo ?? null, unattended ?? null, active.id);
     this.consumed(read.id, active.session, now);
     this.tabChanged(this.publishTurn({ ...read, state: "finished", outcome, finishedAt: frame.at }));
     this.offerUnread(ws, active);
@@ -3778,8 +3795,8 @@ export class Desk extends DurableObject<Env> {
   private own(project: Project | null, frame: Extract<BoxFrame, { t: "started" }>, now: number): void {
     const session = this.session(frame.session);
     if (!project || session?.project !== project.name || this.turn(frame.turn)) return;
-    this.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps, harness, unattended) VALUES (?, ?, ?, ?, 'accepted', ?, '[]', ?, ?)",
-      frame.turn, session.id, project.name, OWN_TURN_TEXT, now, this.harnessOf(session.id), this.unattendedIn(session.id) ?? null);
+    this.sql.exec("INSERT INTO turns (id, session, project, text, state, queued_at, steps, harness, unattended, asks_first) VALUES (?, ?, ?, ?, 'accepted', ?, '[]', ?, ?, ?)",
+      frame.turn, session.id, project.name, OWN_TURN_TEXT, now, this.harnessOf(session.id), this.unattendedIn(session.id) ?? null, Number(this.asksFirstIn(session.id)));
   }
 
   /** One land runner event: a note in the bot's chat, once per event id however often the frame comes. One naming a
@@ -5110,8 +5127,8 @@ export class Desk extends DurableObject<Env> {
 
   private openEventRun(project: Project, event: ConnectorEvent, rule: Automation | null, who: Standing, now: number, check: CheckResult | null = null): OpenedRun {
     const note = rule ? `${rule.title} · ${event.source}` : `Asked in ${event.source} by ${event.actor.name}`;
-    const replyTo = rule?.trigger.on === "event" && (rule.trigger.reply === "silent" || oneTime(rule.trigger)) ? null : event.reply;
-    return this.openRun(project, rule, rule?.title ?? tabTitle(event.text || event.source), note, { id: eventRunKey(event, rule?.id ?? null), ...runInput(event, rule, who, check), replyTo }, now);
+    const asksFirst = who === "owner" ? false : undefined;
+    return this.openRun(project, rule, rule?.title ?? tabTitle(event.text || event.source), note, { id: eventRunKey(event, rule?.id ?? null), ...runInput(event, rule, who, check), replyTo: repliesTo(event, rule), asksFirst }, now);
   }
 
   /** Where an automation that continues a conversation goes on: its chat, or without one where it last ran. */
@@ -5121,7 +5138,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** A run's conversation: its automation's own tab when it continues one, else a new tab; then its note and turn. */
-  private openRun(project: Project, automation: Automation | null, title: string, note: string, turn: { id: string; text: string; info: Information[]; replyTo?: ReplyTarget | null; reportTo?: TabId; unattended?: TurnId }, now: number, previous?: TabId): OpenedRun {
+  private openRun(project: Project, automation: Automation | null, title: string, note: string, turn: { id: string; text: string; info: Information[]; replyTo?: ReplyTarget | null; reportTo?: TabId; unattended?: TurnId; asksFirst?: boolean }, now: number, previous?: TabId): OpenedRun {
     const bot = project.name;
     let tab = automation?.conversation === "continue" ? this.homeOf(bot, automation) : previous ? this.tab(previous) : null;
     if (tab?.closedAt != null) this.sql.exec("UPDATE tabs SET closed_at = NULL WHERE id = ?", tab.id);
@@ -5145,6 +5162,7 @@ export class Desk extends DurableObject<Env> {
     const text = automation?.alert ? `${turn.text}\n\n${checkInstructions(automation.alert.when, !!automation.check)}` : turn.text;
     this.insertTurn({
       id: turn.id, session: p.session.id, project: bot, text, inbox: automation ? sendsToInbox(automation) : undefined, reportTo: turn.reportTo, unattended: turn.unattended,
+      ...((turn.asksFirst ?? automation?.acts === false) && { asksFirst: true as const }),
       ...(automation && oneTime(automation.trigger) && { tell: "finished" as const }),
       ...(waits && { wait: { automation: waits.id, version: this.versions.versionOf(bot, waits.id), note: told.id } }),
     }, now, turn.info);
@@ -5161,13 +5179,14 @@ export class Desk extends DurableObject<Env> {
     return automation.model === null ? { model: fallback.model, effort: automation.effort ?? fallback.effort } : { model: automation.model, effort: automation.effort };
   }
 
-  private insertTurn(t: Pick<Turn, "id" | "session" | "project" | "text" | "inbox" | "reportTo" | "tell" | "unattended" | "wait">, now: number, info: Information[] = []): void {
+  private insertTurn(t: Pick<Turn, "id" | "session" | "project" | "text" | "inbox" | "reportTo" | "tell" | "unattended" | "asksFirst" | "wait">, now: number, info: Information[] = []): void {
     const reportTo = t.reportTo ?? (t.id.startsWith("c:") ? undefined : this.reportsTo(t.session));
     const asked = /^[cer]:/.test(t.id);
+    const answered = /^(d|card|notice):/.test(t.id);
     this.sql.exec(
-      "INSERT OR IGNORE INTO turns (id, session, project, text, state, queued_at, steps, info, inbox, report_to, tell, unattended, wait) VALUES (?, ?, ?, ?, 'queued', ?, '[]', ?, ?, ?, ?, ?, ?)",
+      "INSERT OR IGNORE INTO turns (id, session, project, text, state, queued_at, steps, info, inbox, report_to, tell, unattended, asks_first, wait) VALUES (?, ?, ?, ?, 'queued', ?, '[]', ?, ?, ?, ?, ?, ?, ?)",
       t.id, t.session, t.project, t.text, now, info.length ? JSON.stringify(info) : null, t.inbox === undefined ? null : Number(t.inbox), reportTo ?? null, t.tell ?? null,
-      (asked ? t.unattended : this.unattendedIn(t.session)) ?? null, t.wait ? JSON.stringify(t.wait) : null,
+      (asked ? t.unattended : this.unattendedIn(t.session)) ?? null, Number(asked || answered ? !!t.asksFirst : this.asksFirstIn(t.session)), t.wait ? JSON.stringify(t.wait) : null,
     );
   }
 
@@ -5333,6 +5352,7 @@ function toTurn(r: Row): Turn {
     ...(r.report_to != null && { reportTo: String(r.report_to) }),
     ...(r.wait != null && { wait: json<Waited>(r.wait) }),
     ...(r.unattended != null && { unattended: String(r.unattended) }),
+    ...(r.asks_first === 1 && { asksFirst: true }),
     session: String(r.session),
     project: String(r.project),
     text: String(r.text),
