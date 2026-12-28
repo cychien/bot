@@ -222,6 +222,26 @@ describe("a chat that waits", () => {
     expect((await lines()).slice(2)).toEqual([["note", "Ana's reply · Gmail from Ana: Friday works"], ["bot", "Ana can come on Friday."]]);
   });
 
+  it("starts no run for more of what was not it, once a run narrowed it", async () => {
+    const { box } = await waiting(wait({}, { filter: { from: "orders@example.com" } }));
+    const order = (number: string) => mail(`Order ${number}`, { fields: { thread_id: number, from: "orders@example.com", subject: `Order ${number}` } });
+    expect(await arrive(order("7702"))).toEqual([1]);
+    const run = await startTurn(box);
+    expect(run.text).toContain("first narrow its filter or check");
+    const [{ version }] = JSON.parse((await bucky(run.turn, "list_settings", { kind: "automation", key: "reply" })).text);
+    const change = { op: "put", ifVersion: version, item: { kind: "automation", key: "reply", body: { trigger: { filter: { subject: "Order 7731" } } } } };
+    expect((await bucky(run.turn, "change_setting", { change })).ok).toBe(true);
+    expect((await silently(run)).ok).toBe(true);
+    await finishTurn(box, run, "Another order.");
+
+    expect(await arrive(order("7745"))).toEqual([0]);
+    expect(await waitsLeft()).toEqual(["reply"]);
+    expect(await arrive(order("7731"))).toEqual([1]);
+    const last = await startTurn(box);
+    expect((await matched(last)).text).toBe("The wait is over. Go on with what you waited for.");
+    expect(await waitsLeft()).toEqual([]);
+  });
+
   it("waits on when a run forgets to say that it was it", async () => {
     const { box, phone } = await waiting();
     await arrive(mail("Friday works"));

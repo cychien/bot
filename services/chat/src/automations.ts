@@ -695,6 +695,7 @@ export function waitText(trigger: Trigger): string {
     `You made it to wait for one thing, until ${dateText(end, trigger.timezone!)}. Decide whether this is that thing.`,
     'If it is, first call bucky.execute({"tool":"report_condition","args":{"result":"matched"}}), which ends the wait, then go on as planned.',
     "If it is not, such as an automatic confirmation, call bucky.finish_silently and end the turn: it keeps waiting.",
+    "If many more like it will come, such as notices about other orders, first narrow its filter or check to what names yours, so that they start no run.",
   ].join(" ");
 }
 
