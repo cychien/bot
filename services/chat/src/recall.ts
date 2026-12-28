@@ -18,8 +18,9 @@ const MORE = 'More are left out: search_context, kind "conversation", finds them
 const ASKED = 100;
 const ANSWERED = 160;
 
-/** A chat that an event began holds the words of others, so it is never listed unasked. */
-const BY_EVENT = "EXISTS (SELECT 1 FROM turns e WHERE e.session = t.current AND coalesce(e.origin, e.id) GLOB 'e:*')";
+/** A chat that an event began holds the words of others, so it is never listed unasked. One that waited for an event is
+ * the owner's own. */
+const BY_EVENT = "EXISTS (SELECT 1 FROM turns e WHERE e.session = t.current AND coalesce(e.origin, e.id) GLOB 'e:*' AND (e.wait IS NULL OR t.automation IS NOT NULL))";
 
 const CHATS = `SELECT t.id, t.title,
   EXISTS (SELECT 1 FROM turns w WHERE w.session = t.current AND w.state != 'finished') AS working,

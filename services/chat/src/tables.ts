@@ -139,6 +139,7 @@ const COLUMNS = [
   ["turns", "others_at", "INTEGER"],
   ["tabs", "seen", "INTEGER"],
   ["push_subs", "session", "TEXT"],
+  ["turns", "wait", "TEXT"],
 ] as const;
 
 const INDEXES = [

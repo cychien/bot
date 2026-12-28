@@ -144,7 +144,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         const timing = timings.frame(frame);
         if (timing && !document.hidden) linkRef.current?.send(timing);
         if ((frame.t === "made" || frame.t === "refused") && frame.clientId) waiting.current.get(frame.clientId)?.(frame);
-        if (frame.t === "event" && frame.kind === "unsent" && stops.current.has(frame.by)) putBack(frame.message);
+        if (frame.t === "event" && frame.kind === "unsent" && frame.by && stops.current.has(frame.by)) putBack(frame.message);
         if (frame.t === "view") {
           setNotice(frame.reason ? { tab: frame.tab, text: frame.reason } : null);
           if (frame.terminal) holdTerminal(frame.terminal.ticket);

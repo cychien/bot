@@ -94,6 +94,16 @@ export type TurnState = "queued" | "sent" | "accepted" | "started" | "finished";
 
 export const RANK: Readonly<Record<TurnState, number>> = { queued: 0, sent: 1, accepted: 2, started: 3, finished: 4 };
 
+export interface Waited {
+  automation: string;
+  /** As the run saw it: what the bot changed since then waits on its own. */
+  version: number | null;
+  /** The line in the chat that says what the run began for. */
+  note: number;
+  /** The run said that this was what it waited for. */
+  over?: true;
+}
+
 export interface Turn {
   timing?: DispatchTiming;
   harness?: HarnessId;
@@ -105,6 +115,8 @@ export interface Turn {
   inbox?: boolean;
   /** The chat its routine belongs to, which is told this turn's reply too. */
   reportTo?: TabId;
+  /** The one-time trigger that started it. */
+  wait?: Waited;
   /** The owner's message that asked for this work to be finished without them. */
   unattended?: TurnId;
   id: TurnId;

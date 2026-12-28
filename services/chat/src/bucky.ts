@@ -1,10 +1,11 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { ownerOnly } from "../../box/src/invocation";
-import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, localTime, onComputer } from "./automations";
+import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, inChat, localTime, onComputer, oneTime } from "./automations";
 import type { CloudAnswer } from "./cloudChecks";
 import { expectedUsage } from "./usage";
 import { EVENT_KINDS, type GithubGrant } from "../../gateway/src/connector";
+import { canonical } from "../../gateway/src/util";
 import { allBindings, bindings } from "../../gateway/src/connectors/credentials";
 import { API_PROVIDERS, BUILT_INS, builtIn, readAllowed, type Proposal } from "../../gateway/src/connectors/recipes";
 import { abilityTitle, activeManifest } from "./abilities";
@@ -60,30 +61,38 @@ export function cloudCheckIn(change: unknown): { key: string; check: string; tri
   return { key, check, trigger: object(body.trigger) ? (body.trigger as Partial<Trigger>) : {} };
 }
 
-/** Where a bot makes a change. `mends`: the automation whose failing check this run is there to repair. */
+/** Where a bot makes a change: in the conversation `tab`, for the chat with the owner that a routine's run belongs to.
+ * `mends`: the automation whose failing check this run is there to repair. */
 export interface Workplace {
+  tab: string | null;
   chat: string | null;
   checks: boolean;
   mends?: string | null;
 }
 
-/** A recurring routine made in a chat belongs to that chat. One whose kind of trigger changes starts over. */
-function conversationFor(edits: Record<string, unknown>, trigger: unknown, previous: AutomationBody | undefined, chat: string | null): { conversation?: unknown; chat?: string } | string {
-  const on = object(trigger) ? trigger.on : undefined;
+/** A recurring routine made in a chat belongs to that chat, and a one-time automation goes on in the conversation it was
+ * made in. One whose kind of trigger changes starts over. */
+function conversationFor(edits: Record<string, unknown>, trigger: unknown, previous: AutomationBody | undefined, at: Workplace): { conversation?: unknown; chat?: string } | string {
+  const on = object(trigger) ? (trigger.once === true ? "once" : trigger.on) : undefined;
+  const chat = (on === "once" ? at.tab : at.chat) ?? undefined;
   const asked = edits.conversation;
   if (asked === "here") {
-    if (on === "once") return { conversation: "continue" };
-    return chat === null ? "There is no chat with the owner here to keep it in. Use 'new'." : { conversation: "linked", chat };
+    if (on === "once") return { conversation: "continue", chat };
+    return chat === undefined ? "There is no chat with the owner here to keep it in. Use 'new'." : { conversation: "linked", chat };
   }
-  const same = previous?.trigger.on === on;
-  if (asked === undefined && !same) return on === "schedule" && chat !== null ? { conversation: "linked", chat } : {};
-  return { conversation: asked ?? previous?.conversation, chat: (same ? previous?.chat : undefined) ?? chat ?? undefined };
+  const same = !!previous && (oneTime(previous.trigger) ? "once" : previous.trigger.on) === on;
+  if (asked === undefined && !same) return on === "schedule" && chat === undefined ? {} : { conversation: on === "schedule" ? "linked" : undefined, chat };
+  return { conversation: asked ?? previous?.conversation, chat: (same ? previous?.chat : undefined) ?? chat };
 }
 
 const normalized = (text: string) => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 
+/** Two that wait for one thing can say the same of it, and are one job only when they wait for the same. */
+const awaited = ({ trigger }: AutomationBody) => (trigger.on !== "once" && trigger.once ? canonical({ ...trigger, until: null }) : null);
+
 function overlaps(a: Item, b: Item): boolean {
   if (a.kind === "automation" && b.kind === "automation") {
+    if (awaited(a.body) !== awaited(b.body)) return false;
     const work = ({ prompt, check }: AutomationBody) => normalized(prompt || check!);
     return normalized(a.body.title) === normalized(b.body.title) || work(a.body) === work(b.body);
   }
@@ -93,7 +102,7 @@ function overlaps(a: Item, b: Item): boolean {
   return a.kind === "skill" && b.kind === "skill" && normalized(a.body.description) === normalized(b.body.description);
 }
 
-export function parseBotChange(scope: string, input: unknown, items: Item[], clock?: Clock, at: Workplace = { chat: null, checks: true }): Change | string {
+export function parseBotChange(scope: string, input: unknown, items: Item[], clock?: Clock, at: Workplace = { tab: null, chat: null, checks: true }): Change | string {
   if (!object(input) || input.op !== "put" || !object(input.item) || !object(input.item.body)) return parseChange(scope, input, clock);
   const { kind, key, body } = input.item;
   if (typeof key !== "string") return "Use a text key from list_settings.";
@@ -105,7 +114,7 @@ export function parseBotChange(scope: string, input: unknown, items: Item[], clo
   const routine = previous?.kind === "automation" ? previous.body : undefined;
   let chat: string | undefined;
   if (kind === "automation") {
-    const goes = conversationFor(body, revised.trigger, routine, at.chat);
+    const goes = conversationFor(body, revised.trigger, routine, at);
     if (typeof goes === "string") return goes;
     revised = { ...revised, conversation: goes.conversation };
     chat = goes.chat;
@@ -114,7 +123,7 @@ export function parseBotChange(scope: string, input: unknown, items: Item[], clo
   }
   const change = parseChange(scope, { ...input, item: { kind, key, body: revised } }, clock);
   if (typeof change === "string" || change.op !== "put") return change;
-  if (change.item.kind === "automation" && change.item.body.conversation === "linked") change.item.body.chat = chat;
+  if (change.item.kind === "automation" && inChat(change.item.body)) change.item.body.chat = chat;
   if (previous || input.separate === true) return change;
   const matches = items.filter(i => overlaps(i, change.item)).map(i => i.key);
   if (!matches.length) return change;
@@ -307,13 +316,17 @@ function triedText(tried: CloudAnswer | null): string {
 }
 
 /** What the bot is told once its change is applied. `tried`: what its new check for the cloud did just before. */
-export function changedText(v: Applied, run?: AutomationRun, here: string | null = null, tried: CloudAnswer | null = null): string {
+export function changedText(v: Applied, run?: AutomationRun, at: Pick<Workplace, "tab" | "chat"> = { tab: null, chat: null }, tried: CloudAnswer | null = null): string {
   const automation = v.kind === "automation" ? (v.body as AutomationBody | null) : null;
   const trigger = automation?.trigger;
-  const next = run?.nextRunAt == null || trigger?.on === "event" || !trigger ? "" : ` It runs next at ${localTime(run.nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
-  const chat = run?.chat && ` Each run starts from the latest of ${run.chat.tab === here ? "this chat" : `the chat "${run.chat.title}"`} and posts its result back there.`;
+  const place = (here: string | null) => (run?.chat?.tab === here ? "this chat" : `the chat "${run?.chat?.title}"`);
+  const waits = trigger && trigger.on !== "once" && trigger.once
+    ? ` It waits until ${trigger.until}, ${trigger.timezone}. What comes starts a run ${run?.chat ? `in ${place(at.tab)}` : "in a chat of its own"}, and so does the end of the wait. Tell the owner what you wait for and until when, then end your turn.`
+    : "";
+  const next = run?.nextRunAt == null || !trigger || trigger.on === "event" || waits ? "" : ` It runs next at ${localTime(run.nextRunAt, trigger.timezone)}, ${trigger.timezone}.`;
+  const chat = automation?.conversation === "linked" && run?.chat && ` Each run starts from the latest of ${place(at.chat)} and posts its result back there.`;
   const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it finds something" : `what it finds is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
   const usage = automation && expectedUsage(automation, run?.tookMs);
   const told = usage ? ` ${usage} Tell the owner${automation.check ? "" : ", and give it a check if a program can tell whether there is anything to do"}.` : "";
-  return `Done: ${summarize(v).title} (change ${v.id}).${next}${chat ?? ""}${check}${told}${triedText(tried)}`;
+  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${next}${chat || ""}${check}${told}${triedText(tried)}`;
 }
