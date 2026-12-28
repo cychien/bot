@@ -35,7 +35,7 @@ export async function inboundHook(request: Request, env: Env): Promise<Response>
 }
 
 /** Null when it could not be handed over. */
-async function deliver(env: Env, account: AccountId, kind: AddressKind, address: string, arrival: Arrival | null, began: number): Promise<Received | null> {
+export async function deliver(env: Env, account: AccountId, kind: AddressKind, address: string, arrival: Arrival | null, began: number): Promise<Received | null> {
   let received: Received | null = null;
   try {
     received = (await accountExists(env, account)) ? ((await env.NOTICES?.received?.(account, kind, address, arrival)) ?? null) : "unknown";

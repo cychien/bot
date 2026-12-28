@@ -18,15 +18,16 @@ export interface Principal {
   name: string;
 }
 
-/** A connection that is an address of the bot's own, which any service can send to: `webhook` is a URL. */
-export type AddressKind = "webhook";
+/** A connection that is an address of the bot's own, which any service can send to: `webhook` is a URL, `mail` a mail address. */
+export const ADDRESS_KINDS = ["webhook", "mail"] as const;
+export type AddressKind = (typeof ADDRESS_KINDS)[number];
 
-export const isAddress = (provider: unknown): provider is AddressKind => provider === "webhook";
+export const isAddress = (provider: unknown): provider is AddressKind => ADDRESS_KINDS.some((kind) => kind === provider);
 
 /** What a rule can be triggered by. A connector's `receive` produces only these. */
 export type EventKind = "slack.mention" | "slack.message" | "github.issue" | "github.pull_request" | "google.mail" | "google.event_soon" | `${AddressKind}.received`;
 
-export const EVENT_KINDS: readonly EventKind[] = ["slack.mention", "slack.message", "github.issue", "github.pull_request", "google.mail", "google.event_soon", "webhook.received"];
+export const EVENT_KINDS: readonly EventKind[] = ["slack.mention", "slack.message", "github.issue", "github.pull_request", "google.mail", "google.event_soon", ...ADDRESS_KINDS.map((kind) => `${kind}.received` as const)];
 
 /** The events that ask the bot directly, so they run without a rule for the owner and the people they allow. */
 export const DIRECT_ASKS: readonly EventKind[] = ["slack.mention"];

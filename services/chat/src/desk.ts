@@ -42,7 +42,7 @@ import { plainLine, plainLines } from "./plainLine";
 import { readBatch } from "./readBatch";
 import { API_PROVIDERS, builtIn, extendAccess, plainReason, proposal, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
 import { randomBase32 } from "../../gateway/src/util";
-import { Crowds, addressAskedText, addressRequest, addressSetText, addressText, arrivalEvent, newAddress, reachedAt } from "./addresses";
+import { Crowds, WAYS, addressAskedText, addressRequest, addressSetText, addressText, arrivalEvent, newAddress, waysIn } from "./addresses";
 import { selectBindings } from "../../gateway/src/connectors/credentials";
 import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, runInput, standing, type Standing } from "./rules";
@@ -1387,7 +1387,7 @@ export class Desk extends DurableObject<Env> {
 
   private searchDocuments(bot: string) {
     const { items, shared } = this.versions.forAgent(bot, true);
-    return documents(bot, items, shared, this.connections(bot));
+    return documents(bot, items, shared, this.connections(bot), waysIn(this.env));
   }
 
   configure(scope: string, request: string, input: unknown, source: ConfigSource, base?: number, workplace?: Workplace): ConfigOutcome {
@@ -1518,7 +1518,7 @@ export class Desk extends DurableObject<Env> {
       ...(r.waiting ? { waiting: true } : {}),
       ...(r.expansion ? { expansion: json<ApiProposal>(r.expansion) } : {}),
       ...(isAddress(r.provider) && {
-        address: reachedAt(r.provider, String(r.address), this.account(), this.env) ?? undefined, reason: String(r.reason),
+        address: WAYS[r.provider].at(this.env, this.account(), String(r.address)) ?? undefined, reason: String(r.reason),
         ...(r.waiting && r.steps ? { steps: String(r.steps) } : {}), ...(r.heard_at !== null && { heardAt: Number(r.heard_at) }),
       }),
       ...(r.proposal ? { proposal: json<NonNullable<ConnectionInfo["proposal"]>>(r.proposal) } : {}),
@@ -1530,10 +1530,14 @@ export class Desk extends DurableObject<Env> {
     return row && (JSON.parse(row.arrival) as Arrival);
   }
 
+  private catalog(bot: string) {
+    return { bot, origin: this.env.APP_ORIGIN, waysIn: waysIn(this.env) };
+  }
+
   private requestConnector(bot: string, turn: Turn, args: Record<string, unknown>): BuckyAnswer {
     if (typeof args.provider === "string" && builtIn(args.provider)) {
       if (args.id !== args.provider || Object.keys(args).some((k) => !["id", "provider", "reason"].includes(k))) return { ok: false, text: "Use only the provider name as id, provider and a reason." };
-      const [item] = connectorList(this.connections(bot), args.provider, { bot, origin: this.env.APP_ORIGIN });
+      const [item] = connectorList(this.connections(bot), args.provider, this.catalog(bot));
       if (item?.body.status !== "not_connected") return { ok: true, text: JSON.stringify(item) };
       const reason = plainReason(args.reason);
       return reason ? this.awaitConnection(bot, turn, args.provider, `Connect ${item.body.label}`, reason) : { ok: false, text: "Give a short reason." };
@@ -1570,7 +1574,7 @@ export class Desk extends DurableObject<Env> {
           return { ok: true, text: `Existing access is unchanged. ${text}` };
         }
         if (match.pending) return this.awaitConnection(bot, turn, match.id, `Connect ${match.label}`, active.reason);
-        const [item] = connectorList(connections, match.id, { bot, origin: this.env.APP_ORIGIN });
+        const [item] = connectorList(connections, match.id, this.catalog(bot));
         return { ok: true, text: JSON.stringify(item) };
       }
     }
@@ -1592,8 +1596,8 @@ export class Desk extends DurableObject<Env> {
     if (existing && existing.provider !== asked.provider) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
     if (!existing && connections.length >= MOST_CONNECTIONS) return TOO_MANY_CONNECTIONS;
     const token = newAddress();
-    const address = existing?.address ?? reachedAt(asked.provider, token, this.account(), this.env);
-    if (!address) return { ok: false, text: "Services cannot reach this Bucky at an address of your own." };
+    const address = existing?.address ?? WAYS[asked.provider].at(this.env, this.account(), token);
+    if (!address) return { ok: false, text: `This Bucky cannot give you a ${asked.provider} address.` };
     if (!existing) {
       this.sql.exec("INSERT INTO connections (bot, id, provider, label, address, reason, at) VALUES (?, ?, ?, ?, ?, ?, ?)", bot, asked.id, asked.provider, asked.name, token, asked.reason, Date.now());
       this.discovery.invalidate(bot, asked.id);
@@ -2006,7 +2010,7 @@ export class Desk extends DurableObject<Env> {
       if (github && this.botForBox(who) !== bot) return null;
       const compact = args.summary === true || args.focus !== undefined || typeof args.key === "string" || args.kind === "skill";
       const arrival = args.kind === "connector" && typeof args.key === "string" ? this.lastArrival(bot, args.key) : undefined;
-      return listing({ ...this.versions.forAgent(bot, compact), connections: this.connections(bot) }, args, { bot, origin: this.env.APP_ORIGIN, githubGrants, arrival });
+      return listing({ ...this.versions.forAgent(bot, compact), connections: this.connections(bot) }, args, { ...this.catalog(bot), githubGrants, arrival });
     }
     if (call.tool === "setup") return { ok: false, text: "setup runs on the bot's own machine; this box is too old for it." };
     const request = await requestOf(call);

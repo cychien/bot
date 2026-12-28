@@ -406,7 +406,7 @@ describe("the bot's own settings", () => {
       { kind: "automation", key: "morning", version: 1, body: { title: "Morning brief", prompt: "Summarize the inbox", trigger: { on: "schedule", cron: "5 1 * * *", timezone: "UTC" }, conversation: "new", harness: null, model: null, effort: null, enabled: true }, nextRun: "2093-12-07T01:05:01.123Z" },
       { kind: "skill", key: "brief", version: 1, body: { description: "How to write a brief", files: [{ path: "SKILL.md" }] } },
     ]);
-    expect(items.slice(3).map((item: { key: string }) => item.key)).toEqual(["slack", "github", "google", "meta", "stripe", "api", "webhook"]);
+    expect(items.slice(3).map((item: { key: string }) => item.key)).toEqual(["slack", "github", "google", "meta", "stripe", "api", "webhook", "mail"]);
     expect(items.at(-1).body).toMatchObject({ status: "not_connected", use: "request_connector", enabled: false });
     expect(JSON.parse((await list({ kind: "skill", key: "brief" })).text)[0].body.files[0].text).toBe("---\ndescription: How to write a brief\n---\nShort.");
     expect(await list({ kind: "rule" })).toEqual({ ok: false, text: 'There is no kind "rule". Use one of: profile, skill, memory, automation, ability, connector.' });

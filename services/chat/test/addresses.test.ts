@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Arrival } from "../../gateway/src/connector";
-import { addressRequest } from "../src/addresses";
+import { addressRequest, waysIn } from "../src/addresses";
 import type { CardView } from "../src/clientwire";
 import type { ConnectionInfo, Settings } from "../src/config";
 import { desk } from "../src/desk";
@@ -29,9 +29,15 @@ describe("asking for an address", () => {
     expect(addressRequest({ ...FORM, steps: ` ${STEPS} ` })).toEqual({ ...FORM, steps: STEPS });
   });
 
+  it("offers only the kinds of address that this Bucky can be reached at", () => {
+    expect(waysIn({})).toEqual([]);
+    expect(waysIn({ GATEWAY_ORIGIN: "https://gw.example.com" })).toEqual(["webhook"]);
+    expect(waysIn({ MAIL_ADDRESS: "bots+*@in.example.com" })).toEqual(["mail"]);
+  });
+
   it("says what is wrong with a request", () => {
     expect(addressRequest({ ...FORM, definition: {} })).toContain("give only id, provider, name, reason and steps");
-    for (const id of ["webhook", "slack", "Type Form", 7]) expect(addressRequest({ ...FORM, id })).toContain("Use a lowercase id");
+    for (const id of ["webhook", "mail", "slack", "Type Form", 7]) expect(addressRequest({ ...FORM, id })).toContain("Use a lowercase id");
     for (const name of ["", undefined, "x".repeat(41), "see https://evil.example"]) expect(addressRequest({ ...FORM, name })).toContain("Give the service's name");
     expect(addressRequest({ ...FORM, reason: "" })).toBe("Give a short reason.");
     expect(addressRequest({ ...FORM, steps: "x".repeat(1501) })).toContain("up to 1,500 characters");
@@ -217,5 +223,42 @@ describe("what comes to an address", () => {
     expect(answers.filter((a) => a === "busy")).toHaveLength(2);
     await tick(MINUTE);
     expect(await arrive(arrival({}))).toEqual(["taken"]);
+  });
+});
+
+describe("a mail address of the bot's own", () => {
+  const FORWARDED = { id: "outlook-mail", provider: "mail", name: "Outlook", reason: "Tell you about bills.", steps: "1. Open Settings, then Forwarding.\n2. Paste the address." };
+  const mail = (fields: Record<string, string>, text = "Hello") => arrival({ from: "billing@power.example", from_name: "Power Co", verified: "yes", ...fields }, { from: { id: "billing@power.example", name: "Power Co" }, text });
+  const bills = (trigger: Record<string, unknown>) => rule({ connection: FORWARDED.id, event: "mail.received", ...trigger });
+
+  async function deliver(...mails: (Arrival | null)[]) {
+    const address = /^owner-([a-z2-7]{24})@in\.example\.com$/.exec((await connection(FORWARDED.id))!.address!)![1]!;
+    for (const m of mails) await desk(env).received("mail", address, m);
+    await tick(0);
+  }
+
+  it("is asked for, set up and removed like any other", async () => {
+    const { box, turn } = await asked("Tell me about bills in my Outlook.");
+    expect((await bucky(turn.turn, "request_connector", FORWARDED)).text).toContain("event 'mail.received'");
+    expect(await cards()).toMatchObject([{ data: { title: "Connect Outlook", address: "mail" } }]);
+    await finish(box, turn, "Forward your mail there.");
+    await deliver(mail({ subject: "Confirm forwarding" }, "Your code is 123"));
+    expect(box.turns().at(-1)!.text).toContain("It can be a test, or ask to confirm the address.");
+    const last = JSON.parse((await bucky((await start(box)).turn, "list_settings", { kind: "connector", key: FORWARDED.id })).text)[0].body;
+    expect(last).toMatchObject({ events: ["mail.received"], use: expect.stringContaining("you cannot send from it"), lastArrival: { text: "Your code is 123", fields: { subject: "Confirm forwarding" } } });
+    expect((await edit(FORWARDED.id, { op: "remove" })).status).toBe(200);
+  });
+
+  it("sets off only what the sender and the domain's word for it fit", async () => {
+    const { box, turn } = await asked();
+    const { steps, ...own } = FORWARDED;
+    await bucky(turn.turn, "request_connector", own);
+    expect((await bucky(turn.turn, "change_setting", bills({ filter: { from: "billing@power.example", verified: "yes" } }))).ok).toBe(true);
+    await finish(box, turn, "I will.");
+    await synced(box);
+    await deliver(mail({ verified: "no" }), mail({ from: "shop@garden.example" }), mail({ subject: "Your bill" }, "It is 40 euros."));
+    expect(box.turns()).toHaveLength(2);
+    expect(box.turns()[1]!.text).toContain("set off by Power Co in Outlook");
+    expect(box.turns()[1]!.info).toEqual([{ source: "Outlook", author: "Power Co", text: "from: billing@power.example\nfrom_name: Power Co\nverified: yes\nsubject: Your bill\nIt is 40 euros." }]);
   });
 });

@@ -1,9 +1,11 @@
 import { lexical } from "../../box/src/matching";
 import { SEARCH_KINDS, TOOL_GUIDES, toolDefinitions, toolGuide, toolSchema } from "../../box/src/toolGuides";
 import { activeManifest } from "./abilities";
+import { WAYS } from "./addresses";
 import { connectorList } from "./bucky";
 import type { Item, Settings } from "./config";
 import { ownerOnly } from "../../box/src/invocation";
+import type { AddressKind } from "../../gateway/src/connector";
 import type { MenuEntry } from "../../gateway/src/contract";
 import { OperationCatalog, operationHit } from "./operationCatalog";
 import type { BuckyAnswer } from "./wire";
@@ -17,7 +19,7 @@ type Row = Document & { vector: ArrayBuffer | null };
 type Search = { query: string; kind?: Kind; limit: number };
 export type Embed = (texts: string[]) => Promise<number[][]>;
 const MODEL = "@cf/baai/bge-m3";
-const REVISION = MODEL + ":4";
+const REVISION = MODEL + ":5";
 const GATEWAY = "@gateway";
 const unavailable = { ok: false, text: "Gateway operation catalog unavailable. Use tools.run with codemode.search or codemode.describe. Do not guess or execute a missing method." };
 export const EXPIRED = { ok: false, text: "This turn is no longer active." };
@@ -28,7 +30,7 @@ const capabilities = new Map([
   ["slack", "Monitor new channel posts, mentions and thread replies"],
   ["google", "Gmail inbox mail, Calendar meetings, Drive files"],
   ["github", "Track repository issues, code changes, pull requests, review approvals and merge status"],
-  ["webhook", "A URL of your own that any service can notify at once: forms, payments, orders, deployments, bookings, project tools, home automation. Event triggers without polling"],
+  ...Object.entries(WAYS).map(([kind, { purpose }]): [string, string] => [kind, purpose]),
   ["api", "The owner's account on any other service, by API key or token: tasks, notes, tables, time tracking, orders, customers, analytics"],
 ]);
 
@@ -48,7 +50,7 @@ export function workersEmbed(ai: Ai): Embed {
   };
 }
 
-export function* documents(bot: string, items: Item[], shared: Set<string>, connections: Settings["connections"]): Generator<Document> {
+export function* documents(bot: string, items: Item[], shared: Set<string>, connections: Settings["connections"], waysIn: AddressKind[]): Generator<Document> {
   for (const { kind, key, body } of items) {
     if (kind === "memory") yield { kind, key, title: body.title, content: body.text };
     if (kind === "skill" && body.enabled !== false) {
@@ -67,7 +69,7 @@ export function* documents(bot: string, items: Item[], shared: Set<string>, conn
       if (manifest) yield { kind, key, title: manifest.name, content: [manifest.summary, manifest.description, ...Object.keys(manifest.cards ?? {})].join(" ") };
     }
   }
-  for (const { key, body } of connectorList(connections, null, { bot })) {
+  for (const { key, body } of connectorList(connections, null, { bot, waysIn })) {
     const operations = Object.entries(body.operations ?? {}).map(([name, op]) => typeof op === "string" ? name + " " + op : name);
     const purpose = connections?.find(c => c.id === key)?.proposal?.reason;
     const capability = capabilities.get(body.provider);

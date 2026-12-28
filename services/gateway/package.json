@@ -26,6 +26,7 @@
   "dependencies": {
     "@noble/hashes": "^2.5.0",
     "@simplewebauthn/server": "^14.1.0",
+    "postal-mime": "4.2.1",
     "tweetnacl": "^1.0.3"
   }
 }

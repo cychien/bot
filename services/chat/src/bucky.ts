@@ -4,11 +4,12 @@ import { ownerOnly } from "../../box/src/invocation";
 import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, inChat, localTime, onComputer, oneTime } from "./automations";
 import type { CloudAnswer } from "./cloudChecks";
 import { expectedUsage } from "./usage";
-import { type Arrival, EVENT_KINDS, type GithubGrant } from "../../gateway/src/connector";
+import { type AddressKind, type Arrival, EVENT_KINDS, type GithubGrant, isAddress } from "../../gateway/src/connector";
 import { canonical } from "../../gateway/src/util";
 import { allBindings, bindings } from "../../gateway/src/connectors/credentials";
 import { API_PROVIDERS, BUILT_INS, builtIn, readAllowed, type Proposal } from "../../gateway/src/connectors/recipes";
 import { abilityTitle, activeManifest } from "./abilities";
+import { WAYS } from "./addresses";
 import { parseChange, type AbilityBody, type Change, type Item, type Profile, type Settings } from "./config";
 import { Dependencies } from "./dependencies";
 import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool, CHECK_LIMIT } from "./wire";
@@ -150,13 +151,13 @@ export function connectedText(id: string, name: string): string {
   return `[bot] The owner connected ${name}. Connection ${JSON.stringify(id)} is ready. Carry on with what you asked it for.`;
 }
 
-type Catalog = { bot: string; origin?: string; githubGrants?: GithubGrant[] | null; arrival?: Arrival };
+type Catalog = { bot: string; waysIn: AddressKind[]; origin?: string; githubGrants?: GithubGrant[] | null; arrival?: Arrival };
 
 export function connectorList(connections: Settings["connections"], key: unknown, catalog?: Catalog) {
   const items = [...(connections ?? [])];
   const configured = new Set(items.map((c) => c.id));
   if (catalog) {
-    const providers = { ...BUILT_INS, meta: API_PROVIDERS.meta.name, stripe: API_PROVIDERS.stripe.name, api: "Other HTTPS APIs", webhook: "Notifications from any service" };
+    const providers = { ...BUILT_INS, meta: API_PROVIDERS.meta.name, stripe: API_PROVIDERS.stripe.name, api: "Other HTTPS APIs", ...Object.fromEntries(catalog.waysIn.map((kind) => [kind, WAYS[kind].title])) };
     for (const [id, label] of Object.entries(providers)) {
       if (!configured.has(id) && !items.some((c) => c.provider === id)) items.push({ id, label, provider: id, enabled: false, canAsk: [] });
     }
@@ -204,7 +205,7 @@ function approvedOperations(api: Proposal) {
 function builtInUsage(provider: string): string {
   if (provider === "slack") return "Use event triggers. Invite this bot to the channel. Set reply to silent for monitoring, thread for replies.";
   if (provider === "github") return "list_settings with kind connector and key github shows this bot's repos. Use bucky://github.com/OWNER/REPO.git for authenticated Git. Public clones use HTTPS. Push and PR creation require write. For read-only access, share setupUrl and ask the owner to select Can push for that repo and save. If repos is null, verify the connection before publishing.";
-  if (provider === "webhook") return "What a service posts to address is a trigger's event webhook.received with that connection. Its filter can name any of the event's fields: a value in the JSON by its path, such as type or data.object.status, a header such as header.x-github-event, or query.<name>. Ask for this connection by key to see the last one that came.";
+  if (isAddress(provider)) return WAYS[provider].use;
   return "Find the enabled product's operations in tools.";
 }
 

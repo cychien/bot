@@ -1,6 +1,7 @@
 // The Google connector: an account grants Bucky Gmail, Calendar, and Drive once (OAuth, offline), and each bot is
 // given the products it may use. The refresh token stays sealed in the account's Vault; an access token is minted from
 // it there per call, so nothing on a machine ever holds either.
+import { entities } from "../util";
 import type { Env } from "../env";
 import { type LinkState, readState, signState } from "./linkstate";
 
@@ -302,11 +303,6 @@ function address(value: string): { name: string; email: string } {
   const bracketed = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(value);
   if (bracketed) return { name: bracketed[1]!.trim(), email: bracketed[2]!.trim().toLowerCase() };
   return { name: "", email: value.trim().toLowerCase() };
-}
-
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", apos: "'", nbsp: " " };
-function entities(s: string): string {
-  return s.replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (_, e: string) => ENTITIES[e]!);
 }
 
 function fromBase64Url(s: string): Uint8Array {

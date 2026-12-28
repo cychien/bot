@@ -22,6 +22,7 @@ import { spriteTokenRoute, urlAuthRoute } from "./sprites";
 import { forwardLogs } from "./telemetry";
 import { SESSION_HEADER, json, sha256, unauthorized } from "./util";
 import { inboundHook, isInboundHook } from "./inbound";
+import { inboundMail } from "./inboundMail";
 import { GITHUB_INSTALLED, githubInstalled, githubSignedIn, googleConnected, googlePushed, isSlackHook, slackHooks } from "./hooks";
 import { GITHUB_SIGNED_IN } from "./connectors/github";
 import { polarWebhook, switchBeta } from "./billing";
@@ -329,6 +330,8 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
 }
 
 export default {
+  email: (message: ForwardableEmailMessage, env: Env): Promise<void> => inboundMail(message, env),
+
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;

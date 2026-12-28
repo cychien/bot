@@ -1,4 +1,4 @@
-import { Link01Icon } from "@hugeicons/core-free-icons";
+import { Link01Icon, Mail01Icon } from "@hugeicons/core-free-icons";
 import { useId, useState } from "react";
 import type { ConnectionInfo, Settings } from "../../src/config";
 import { ago } from "./ago";
@@ -11,7 +11,7 @@ import { Dialog } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
 import { Problem, Row, RowIcon } from "./ui/panel";
 
-export const addressIcon = (_kind: string) => Link01Icon;
+export const addressIcon = (kind: string) => (kind === "mail" ? Mail01Icon : Link01Icon);
 
 /** One of the bot's own addresses, for the owner to enter at a service. */
 function AddressField({ connection }: { connection: ConnectionInfo }) {
@@ -52,7 +52,7 @@ export function AddressSetup({ bot, connection, offline, onInfo, onDismiss }: { 
         <Button size="sm" variant="primary" loading={busy === "connect"} disabled={offline || !!busy} onClick={() => void edit({ op: "connect" })}>I added it</Button>
         <Button size="sm" loading={busy === "remove"} disabled={offline || !!busy} onClick={() => (connection.heardAt ? onDismiss() : void edit({ op: "remove" }))}>Not now</Button>
       </div>
-      <p className="m-0 text-12 leading-[1.5] text-ink-3">This also connects by itself when {connection.label} first sends something. Enter the address only there, as anyone who has it can send to your bot.</p>
+      <p className="m-0 text-12 leading-[1.5] text-ink-3">This also connects by itself when {connection.label} first sends something. Give the address to nobody else, as anyone who has it can send to your bot.</p>
     </div>
   );
 }
@@ -69,7 +69,8 @@ function Address({ connection: c, review, ...props }: ConnectionProps & { connec
   const [removing, setRemoving] = useState(false);
   const { busy, problem, edit } = useEdit(props.info.scope, c.id, props.onInfo);
   const past = c.heardAt === undefined ? null : ago(c.heardAt, Date.now());
-  const heard = past === null ? "No notification yet" : `Last notification ${past === "now" ? "just now" : `${past} ago`}`;
+  const what = c.provider === "mail" ? "mail" : "notification";
+  const heard = past === null ? `No ${what} yet` : `Last ${what} ${past === "now" ? "just now" : `${past} ago`}`;
   return (
     <div>
       <Row
@@ -107,7 +108,7 @@ function Address({ connection: c, review, ...props }: ConnectionProps & { connec
           <>
             {c.steps && <Steps>{c.steps}</Steps>}
             <AddressField connection={c} />
-            <p className="m-0 text-12 leading-[1.5] text-ink-3">{heard}. Anyone who has this address can send to your bot, so enter it only at {c.label}.</p>
+            <p className="m-0 text-12 leading-[1.5] text-ink-3">{heard}. Anyone who has this address can send to your bot, so give it only to {c.label}.</p>
           </>
         )}
       </Dialog>

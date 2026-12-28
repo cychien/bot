@@ -341,6 +341,7 @@ export function describeRule(t: Extract<Trigger, { on: "event" }>, connection = 
     return filter.length ? `, where ${filter.join(" and ")}` : "";
   };
   if (t.event === "webhook.received") return `${connection} sends a notification${only()}`;
+  if (t.event === "mail.received") return `${connection} sends mail${only()}`;
   const [one, many] = DOES[t.event] ?? [`sets off ${t.event}`, `set off ${t.event}`];
   let channel = "";
   let messages = "";
