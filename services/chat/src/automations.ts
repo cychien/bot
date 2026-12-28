@@ -614,7 +614,7 @@ export function waitText(trigger: Trigger): string {
   const end = waitEnd(trigger);
   if (end === null) return "";
   return [
-    `You made it in this chat to wait for one thing, until ${dateText(end, trigger.timezone!)}. Decide whether this is that thing.`,
+    `You made it to wait for one thing, until ${dateText(end, trigger.timezone!)}. Decide whether this is that thing.`,
     'If it is, first call bucky.execute({"tool":"report_condition","args":{"result":"matched"}}), which ends the wait, then go on as planned.',
     "If it is not, such as an automatic confirmation, call bucky.finish_silently and end the turn: it keeps waiting.",
     CARE,

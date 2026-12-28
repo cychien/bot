@@ -66,6 +66,7 @@ import { TextAction } from "./ui/textAction";
 import { type Live, type Pending, conversationStarted, visibleInChat } from "./store";
 import { type Upload, fileSize, newUpload, uploadFile } from "./uploads";
 import { useLinkLost } from "./useLinkLost";
+import { WaitLine } from "./Waits";
 import { WorktreeLine } from "./Worktrees";
 
 interface SessionProps {
@@ -721,6 +722,7 @@ function Conversation(props: Props) {
         </Banner>
       )}
       {!terminal && asked !== undefined && <NotifyOffer key={live!.turn.id} device={props.notifications} asked={asked} />}
+      {!terminal && <WaitLine key={tab.id} bot={bot.id} waits={tab.waits ?? []} offline={offline} />}
       {!terminal && worktree && <WorktreeLine worktree={worktree} />}
       {!terminal && (
         <Composer

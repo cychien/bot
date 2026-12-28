@@ -185,7 +185,7 @@ describe("a chat that waits", () => {
     expect(await arrive(mail("Friday works"))).toEqual([1]);
     const run = await start(box);
     expect(run).toMatchObject({ turn: "e:brew-site:reply:Friday works", session: { id: asking.session.id }, info: [{ source: "Gmail from Ana: Friday works", author: "Ana" }] });
-    expect(run.text).toMatch(/^This is a run of your one-time trigger "Ana's reply", set off by Ana in Gmail from Ana: Friday works\. What happened is attached as information\. You made it in this chat to wait for one thing, until Dec 10, 2093, 18:00\./);
+    expect(run.text).toMatch(/^This is a run of your one-time trigger "Ana's reply", set off by Ana in Gmail from Ana: Friday works\. What happened is attached as information\. You made it to wait for one thing, until Dec 10, 2093, 18:00\./);
     expect(run.text).toMatch(/\n\nSum it up here$/);
 
     expect(await matched(run)).toEqual({ ok: true, text: "The wait is over. Go on with what you waited for." });
@@ -349,7 +349,7 @@ describe("a chat that waits", () => {
     expect(box.turns()).toHaveLength(1);
     await box.send({ t: "checked", id: asked()[1]!.id, output: "Approved", state: "approved" });
     const run = await start(box);
-    expect(run.text).toMatch(/^Your one-time trigger "Ana's reply" saw something\. Its check found something, which is attached as information\. You made it in this chat to wait for one thing/);
+    expect(run.text).toMatch(/^Your one-time trigger "Ana's reply" saw something\. Its check found something, which is attached as information\. You made it to wait for one thing/);
     await matched(run);
     await finish(box, run, "It was approved.");
     await tick(DAY);
