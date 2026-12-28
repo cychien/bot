@@ -220,7 +220,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         width={520}
         footer={
           <>
-            <Button variant="danger-ghost" className="mr-auto" loading={busy} disabled={offline} onClick={() => void act({ op: "remove", kind: "automation", key: wait!.key }, () => setWaitOpen(false))}>Stop waiting</Button>
+            <Button variant="danger-ghost" loading={busy} disabled={offline} onClick={() => void act({ op: "remove", kind: "automation", key: wait!.key }, () => setWaitOpen(false))}>Stop waiting</Button>
             {waitChat && <Button onClick={() => { setWaitOpen(false); onOpenTab(waitChat); }}>Open chat</Button>}
           </>
         }
@@ -241,7 +241,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         footer={
           ruleOpen && (
             <>
-              <Button variant="danger-ghost" className="mr-auto" disabled={offline || busy} onClick={() => void act({ op: "remove", kind: "automation", key: rule.key }, () => setRule(null))}>Remove</Button>
+              <Button variant="danger-ghost" disabled={offline || busy} onClick={() => void act({ op: "remove", kind: "automation", key: rule.key }, () => setRule(null))}>Remove</Button>
               <Button variant="ghost" onClick={() => setRule(null)}>Cancel</Button>
               <Button variant="primary" loading={busy} disabled={offline} onClick={() => void act({ op: "put", item: rule }, () => setRule(null))}>Save</Button>
             </>
@@ -285,7 +285,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
           draft && (
             <>
               {draft.key && (
-                <Button variant="danger-ghost" className="mr-auto" disabled={busy} onClick={() => void act({ op: "remove", kind: "automation", key: draft.key! }, () => setDraft(null))}>
+                <Button variant="danger-ghost" disabled={busy} onClick={() => void act({ op: "remove", kind: "automation", key: draft.key! }, () => setDraft(null))}>
                   Remove
                 </Button>
               )}

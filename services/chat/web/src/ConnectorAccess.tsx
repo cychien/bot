@@ -75,7 +75,7 @@ export function ConnectForm({ context, onSubmit, label, loading, disabled, probl
       )}
       <DialogActions>
         {connection && !removing && !fromAbility && !onBack && (
-          <Button variant="danger-ghost" className="-ml-3 mr-auto" disabled={busy} onClick={() => setRemoving(true)}>Remove</Button>
+          <Button variant="danger-ghost" disabled={busy} onClick={() => setRemoving(true)}>Remove</Button>
         )}
         <Button variant="ghost" disabled={busy} onClick={removing ? () => setRemoving(false) : onBack ?? context.onBack}>
           {removing || (!fromAbility && !onBack) ? "Cancel" : "Back"}
@@ -191,9 +191,9 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
         footer={
           <>
             {expansion && definition ? (
-              <Button className="mr-auto" variant="danger-ghost" disabled={busy} onClick={() => void save({ op: "decline", definition, expansion })}>Decline</Button>
+              <Button variant="danger-ghost" disabled={busy} onClick={() => void save({ op: "decline", definition, expansion })}>Decline</Button>
             ) : !removing && !revoke && (
-              <Button className="mr-auto" variant="danger-ghost" disabled={busy} onClick={() => setDialog("remove")}>{c.pending ? "Decline" : partial ? "Disconnect" : "Remove"}</Button>
+              <Button variant="danger-ghost" disabled={busy} onClick={() => setDialog("remove")}>{c.pending ? "Decline" : partial ? "Disconnect" : "Remove"}</Button>
             )}
             <Button variant="ghost" disabled={busy} onClick={() => revoke ? setRevoke(null) : setDialog(null)}>Cancel</Button>
             {removing || (revoke && definition)

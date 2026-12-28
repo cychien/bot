@@ -138,7 +138,7 @@ export function SkillEditor({ initial, skills, busy, offline, apply, onClose }: 
       footer={
         <>
           {editing && (
-            <Button variant="danger-ghost" className="mr-auto -ml-2" aria-label="Remove skill" disabled={locked || offline || stale} onClick={() => setAction("remove")}>
+            <Button variant="danger-ghost" aria-label="Remove skill" disabled={locked || offline || stale} onClick={() => setAction("remove")}>
               <span>Remove<span className="max-sm:hidden"> skill</span></span>
             </Button>
           )}

@@ -108,7 +108,7 @@ export function AbilityDialog({ open, onClose, info, onInfo, resume, ability, ac
       width={500}
       footer={app ? null : (
         <>
-          <Button variant="danger-ghost" className="-ml-3 mr-auto" disabled={disabled} aria-label={`Remove ${ability.name}`} onClick={async () => {
+          <Button variant="danger-ghost" disabled={disabled} aria-label={`Remove ${ability.name}`} onClick={async () => {
             if (await submit({ op: "remove", kind: "ability", key: ability.id })) close();
           }}>Remove</Button>
           {changed ? (

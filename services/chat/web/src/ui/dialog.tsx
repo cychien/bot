@@ -117,11 +117,11 @@ const Popup = memo(function Popup({ width, initialFocus, children }: { open: boo
   );
 }, (_, next) => !next.open);
 
-/** The buttons that end a dialog: at its right, and on a phone side by side across the sheet, on a second line where
- * their words need it. */
+/** The buttons that end a dialog: at its right, with a red one that comes first at its left edge, and on a phone side by
+ * side across the sheet, on a second line where their words need it. */
 export function DialogActions({ children }: { readonly children: ReactNode }) {
   return (
-    <div className="flex items-center justify-end gap-2 max-md:flex-wrap max-md:gap-2.5 max-md:[&>*]:m-0 max-md:[&>*]:flex-1 max-md:[&>*]:px-3 max-md:[&>.bg-transparent]:bg-subtle max-md:[&>.text-ink-2]:text-ink pointer-coarse:max-md:[&>*]:h-12.5">
+    <div className="flex items-center justify-end gap-2 md:[&>.text-bad:first-child]:-ml-3.5 md:[&>.text-bad:first-child]:mr-auto max-md:flex-wrap max-md:gap-2.5 max-md:[&>*]:m-0 max-md:[&>*]:flex-1 max-md:[&>*]:px-3 max-md:[&>.bg-transparent]:bg-subtle max-md:[&>.text-ink-2]:text-ink pointer-coarse:max-md:[&>*]:h-12.5">
       {children}
     </div>
   );
