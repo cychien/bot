@@ -1,14 +1,14 @@
 import { HourglassIcon } from "@hugeicons/core-free-icons";
 import { useState } from "react";
 import type { TabWait } from "../../src/clientwire";
-import { comes } from "./ago";
+import { moment, momentWithin } from "./ago";
 import { ApiError, COULD_NOT_SAVE, removeAutomation } from "./api";
 import { Button } from "./ui/button";
 import { Dialog } from "./ui/dialog";
 import { Icon } from "./ui/icon";
 import { List, Problem, Row } from "./ui/panel";
 
-const ends = ({ on, until }: TabWait) => (on === "once" ? comes(until, Date.now()) : `Until ${comes(until, Date.now())}`);
+const ends = ({ on, until }: TabWait) => (on === "once" ? moment(until, Date.now()) : `Until ${momentWithin(until, Date.now())}`);
 
 /** Above the composer: what this chat goes on for by itself, and a way to stop that. */
 export function WaitLine({ bot, waits, offline }: { bot: string; waits: readonly TabWait[]; offline: boolean }) {

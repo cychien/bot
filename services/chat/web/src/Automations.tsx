@@ -7,7 +7,7 @@ import type { Apply } from "./api";
 import { ALERT_LIMIT, type AlertRule, type AutomationBody, type AutomationRun, describeRule, describeSchedule, localTime, onceAt, sendsToInbox, setOffByOthers, waitEnd } from "../../src/automations";
 import { expectedUsage } from "../../src/usage";
 import { CHECK_LIMIT } from "../../src/wire";
-import { ago, comes } from "./ago";
+import { ago, moment, momentWithin } from "./ago";
 import { AddButton, Button } from "./ui/button";
 import { cx } from "./ui/cx";
 import { DatePicker } from "./ui/date-picker";
@@ -135,7 +135,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
                 key={r.key}
                 lead={<RowIcon kind={r.body.trigger.on === "event" ? "trigger" : "routine"} />}
                 title={r.body.title}
-                {...detailOf(r, `Until ${comes(until, Date.now())} · ${awaited(r.body.trigger)}`, runOf(r.key))}
+                {...detailOf(r, `Until ${momentWithin(until, Date.now())}`, runOf(r.key))}
                 onClick={() => {
                   setProblem(null);
                   setWait(r);
@@ -166,7 +166,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         ) : (
           <List>
             {once.map(({ routine: r, at }) => (
-              <Row key={r.key} lead={<RowIcon kind="routine" />} title={r.body.title} trail={<AlertIndicator rule={r.body.alert} />} detail={`Once · ${comes(at, Date.now())}`} onClick={() => edit(r)} disabled={offline} />
+              <Row key={r.key} lead={<RowIcon kind="routine" />} title={r.body.title} trail={<AlertIndicator rule={r.body.alert} />} detail={`Once · ${moment(at, Date.now())}`} onClick={() => edit(r)} disabled={offline} />
             ))}
             {scheduled.map((r) => {
               const trigger = r.body.trigger as Schedule;
@@ -216,7 +216,7 @@ export function Automations({ bot, info, offline, busy, apply, onToggle, onOpenS
         open={waitOpen}
         onOpenChange={setWaitOpen}
         title={wait?.body.title}
-        description={wait && <span className="mt-1.5 block">Until {comes(waitEnd(wait.body.trigger)!, Date.now())} · {awaited(wait.body.trigger)}</span>}
+        description={wait && <span className="mt-1.5 block">Until {momentWithin(waitEnd(wait.body.trigger)!, Date.now())} · {awaited(wait.body.trigger)}</span>}
         width={520}
         footer={
           <>
@@ -561,13 +561,12 @@ function RunHistory({ bot, latest, offline, onOpenSession }: { bot: string; late
             <ol className="m-0 list-none p-0">
               {items.map(({ tab }) => {
                 const title = tabName(tab);
-                const date = new Date(tab.lastActivityAt);
                 return (
                   <li key={tab.id} className="border-0 border-t border-solid border-line first:border-t-0">
                     <button type="button" disabled={offline && tab.closedAt !== null} onClick={() => { setOpen(false); onOpenSession(tab); }}
                       className="flex w-full cursor-pointer items-center gap-3 rounded-sm border-0 bg-transparent px-2 py-2.5 text-left font-sans hover:bg-subtle disabled:opacity-50">
                       <span className="truncate text-14" title={title}>{title}</span>
-                      <time dateTime={date.toISOString()} className="ml-auto shrink-0 text-12 whitespace-nowrap text-ink-3 tabular-nums">{date.toLocaleString()}</time>
+                      <time dateTime={new Date(tab.lastActivityAt).toISOString()} className="ml-auto shrink-0 text-12 whitespace-nowrap text-ink-3 tabular-nums">{moment(tab.lastActivityAt, Date.now())}</time>
                     </button>
                   </li>
                 );

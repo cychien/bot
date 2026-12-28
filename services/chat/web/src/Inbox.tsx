@@ -4,6 +4,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 import { type BotView, dismissible, type InboxItem, type InboxPage, needsOwner } from "../../src/clientwire";
+import { moment, shortMoment } from "./ago";
 import { inboxPage } from "./api";
 import { BotFace } from "./ui/avatar";
 import { Button } from "./ui/button";
@@ -176,11 +177,6 @@ function InboxRow({ item, bot, disabled, gone, place, onOpen, onDismiss }: {
   const marked = needsYou || !item.read;
   // What keeps a bot from going on comes before the session it is about.
   const [headline, detail] = needsYou && item.summary ? [item.summary, item.title] : [item.title || source.label, item.summary];
-  const date = new Date(item.at);
-  const today = new Date();
-  const time = date.toDateString() === today.toDateString()
-    ? date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString([], { month: "short", day: "numeric", ...(today.getFullYear() !== date.getFullYear() && { year: "numeric" }) });
   return (
     <li>
       <SmoothHeight open={!gone}>
@@ -200,7 +196,7 @@ function InboxRow({ item, bot, disabled, gone, place, onOpen, onDismiss }: {
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2 text-12 text-ink-3">
             <span className={cx("min-w-0 flex-1 truncate text-14 text-ink", marked ? "font-semibold" : "font-medium")}>{headline}</span>
-            <time dateTime={date.toISOString()} title={date.toLocaleString()} className="shrink-0">{time}</time>
+            <time dateTime={new Date(item.at).toISOString()} title={moment(item.at, Date.now())} className="shrink-0">{shortMoment(item.at, Date.now())}</time>
             <Icon icon={ArrowRight01Icon} size={14} className="text-ink-3 group-hover:text-ink" />
           </span>
           <span className="mt-0.5 line-clamp-3 text-13 leading-relaxed whitespace-pre-line text-ink-2 [overflow-wrap:anywhere]">{detail}</span>

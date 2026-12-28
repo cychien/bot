@@ -17,6 +17,7 @@ import { RETURN_KEY, returningAbility } from "./abilitySettings";
 import { Automations } from "./Automations";
 import { connectionLink, Connections } from "./Connections";
 import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
+import { shortMoment } from "./ago";
 import { activitySummary } from "./history";
 import { activeTime } from "./activeTime";
 import { Memory } from "./Memory";
@@ -399,7 +400,7 @@ function Activity({ info }: { info: Settings }) {
                   <strong className={cx("truncate font-medium text-ink", isLog && "max-w-1/2 shrink-0")}>{title}</strong>
                   <span className={cx("truncate", !isLog && "shrink-0")}> {detail}</span>
                 </span>
-                <time dateTime={new Date(v.at).toISOString()} className="ml-auto shrink-0 whitespace-nowrap text-ink-3/80 tabular-nums">{when(v.at)}</time>
+                <time dateTime={new Date(v.at).toISOString()} className="ml-auto shrink-0 whitespace-nowrap text-ink-3/80 tabular-nums">{shortMoment(v.at, Date.now())}</time>
               </li>
             );
           })}
@@ -431,13 +432,6 @@ function ActivityIcon({ entry, label }: { entry: Version | NonNullable<Settings[
       {ACTIVITY_MARKS[mark]}
     </svg>
   );
-}
-
-function when(at: number): string {
-  const date = new Date(at);
-  return date.toDateString() === new Date().toDateString()
-    ? date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
-    : date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
 }
 
 function EditBot({

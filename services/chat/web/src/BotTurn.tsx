@@ -2,6 +2,7 @@ import { HourglassIcon, LeftToRightListBulletIcon, PauseIcon, WifiDisconnected01
 import { type ReactNode, type RefObject, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AttachmentRef, type BotMention, type MessageView, type Process, RETRY_COOLDOWN_MS } from "../../src/clientwire";
 import { CODEX_SIGN_IN, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
+import { momentWithin } from "./ago";
 import { BubbleMotion, type Size, stillness } from "./bubbleMotion";
 import { Attachments } from "./FilePreview";
 import { TurnMentions } from "./Mention";
@@ -248,6 +249,6 @@ export function outcomeNote(outcome: MessageView["outcome"]): string | null {
     case "native-required":
       return NATIVE_CONTINUATION;
     case "limited":
-      return outcome.until === null ? "Usage limit reached." : `Usage limit reached; it resets at ${new Date(outcome.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`;
+      return outcome.until === null ? "Usage limit reached." : `Usage limit reached. It resets ${momentWithin(outcome.until, Date.now())}.`;
   }
 }
