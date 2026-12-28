@@ -14,7 +14,7 @@ import { Button } from "./ui/button";
 import { Catalog, MarketplaceButton } from "./ui/catalog";
 import { Dialog } from "./ui/dialog";
 import { GitHubLogo, GoogleLogo, SlackLogo } from "./ui/logos";
-import { ConnectedBadge, Group, List, Problem, Row, RowIcon } from "./ui/panel";
+import { ConnectedBadge, Group, List, Problem, Row, RowAction, RowIcon } from "./ui/panel";
 
 export const APPS: ConnectionApp[] = [
   {
@@ -235,7 +235,7 @@ export function Connections({ link, ...props }: Props) {
       >
         <List>
           {(hasConnections ? installed : recommended).map((app) => {
-            const { connection, connected, detail, loading } = state(app);
+            const { connection, connected, ended, detail, action, loading } = state(app);
             return (
               <Row
                 key={app.id}
@@ -244,7 +244,8 @@ export function Connections({ link, ...props }: Props) {
                 detail={detail ?? app.summary}
                 disabled={offline || !!busy || loading}
                 onClick={() => show(app, "manage")}
-                actions={connection && <ConnectorToggle {...props} id={connection.id} offline={offline || !!busy} />}
+                trail={ended && <RowAction>{action}</RowAction>}
+                actions={connection && !ended && <ConnectorToggle {...props} id={connection.id} offline={offline || !!busy} />}
               />
             );
           })}
@@ -266,7 +267,7 @@ export function Connections({ link, ...props }: Props) {
             setup.back();
           }
         }}
-        title={app ? `${state(app).installed ? "Configure" : "Connect"} ${app.name}` : "Browse connections"}
+        title={app ? `${state(app).ended ? "Reconnect" : state(app).installed ? "Configure" : "Connect"} ${app.name}` : "Browse connections"}
         description={app ? undefined : "The accounts and tools your bot can use for you."}
         tile={app && <app.Logo size={22} />}
         width={app ? 540 : 800}

@@ -164,8 +164,8 @@ export function connectorList(connections: Settings["connections"], key: unknown
   }
   return items.filter((c) => key === null || key === c.id).map((c) => {
     const api = c.proposal;
-    const status = !configured.has(c.id) ? "not_connected" : c.pending ? "pending" : c.enabled === false ? "paused" : "connected";
-    const needsRequest = status === "not_connected";
+    const status = !configured.has(c.id) ? "not_connected" : c.pending ? "pending" : c.enabled === false ? "paused" : c.ended ? "ended" : "connected";
+    const needsRequest = status === "not_connected" || status === "ended";
     const operations = api ? approvedOperations(api) : c.provider === "meta" || c.provider === "stripe" ? API_PROVIDERS[c.provider].operations : undefined;
     const use = needsRequest ? "request_connector" : api ? "call_connector" : builtInUsage(c.provider);
     return { kind: "connector", key: c.id, body: {
@@ -178,7 +178,7 @@ export function connectorList(connections: Settings["connections"], key: unknown
         defaults: bindings(api.definition).map(f => f.key),
         ...(c.expansion && { awaitingApproval: c.expansion.definition.extra?.slice(api.definition.extra?.length ?? 0).map(f => f.key) }),
       }),
-      events: EVENT_KINDS.filter((e) => e.startsWith(c.provider + ".")),
+      events: c.events ?? EVENT_KINDS.filter((e) => e.startsWith(c.provider + ".")),
       ...(operations && { operations }),
       ...(c.address && { address: c.address, lastArrival: c.heardAt === undefined ? null : catalog?.arrival ? told(catalog.arrival) : instant(c.heardAt) }),
       ...(typeof key === "string" && status === "connected" && api && batchHint(api, c.id)),

@@ -66,11 +66,15 @@ export interface ConnectionInfo {
   pending?: boolean;
   /** The bot asked the owner for a key and waits for it. */
   waiting?: boolean;
+  /** Its provider lets the bot in no more, until the owner connects it again. */
+  ended?: boolean;
   expansion?: import("../../gateway/src/connectors/recipes.ts").ApiProposal;
   proposal?: import("../../gateway/src/connectors/recipes.ts").Proposal;
   id: string;
   provider: string;
   label: string;
+  /** What can come from it and set off a trigger. */
+  events?: readonly string[];
   canAsk: { id: string; name: string }[];
   /** For an address of the bot's own: the address as the service needs it, why the bot asked, how the owner enters it
    * there while the bot waits for that, and when something last came. */

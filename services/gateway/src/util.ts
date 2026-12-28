@@ -74,20 +74,6 @@ export async function opening(body: ReadableStream<Uint8Array> | null, limit: nu
   return { bytes, more: size > limit };
 }
 
-const NAMED: Record<string, string> = {
-  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", ndash: "–", mdash: "-", hellip: "…", bull: "•", middot: "·",
-  copy: "©", reg: "®", trade: "™", euro: "€", pound: "£", yen: "¥",
-};
-
-/** The characters that the entities in a mail's HTML stand for. */
-export function entities(html: string): string {
-  return html.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,6}));/gi, (whole, decimal?: string, hex?: string, name?: string) => {
-    if (name) return NAMED[name.toLowerCase()] ?? whole;
-    const code = decimal ? Number(decimal) : parseInt(hex!, 16);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-  });
-}
-
 /** An answer in words, or with what a stranger sent in it, that no browser runs as a page. */
 export function plainText(text: string): Response {
   return new Response(text, { headers: { "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'; sandbox" } });

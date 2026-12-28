@@ -146,6 +146,9 @@ const COLUMNS = [
   ["connections", "reason", "TEXT"],
   ["connections", "steps", "TEXT"],
   ["connections", "arrival", "TEXT"],
+  // How it stands at its provider: whether the provider ended the access, and which of its events cannot come, with why.
+  ["connections", "ended", "INTEGER NOT NULL DEFAULT 0"],
+  ["connections", "missing", "TEXT"],
 ] as const;
 
 const INDEXES = [

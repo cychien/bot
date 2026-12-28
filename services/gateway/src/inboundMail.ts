@@ -1,11 +1,12 @@
 // Mail to a bot's own address, as Cloudflare Email Routing hands it to this Worker. The bot has no mailbox to open it in
 // later, so what it gets here is all it ever sees of the mail.
-import PostalMime, { type Email, type Header } from "postal-mime";
+import PostalMime, { type Email } from "postal-mime";
 import type { Arrival } from "./connector";
 import type { Env } from "./env";
 import type { AccountId } from "./identity";
 import { deliver } from "./inbound";
-import { entities, opening, sha256 } from "./util";
+import { entities, vouched } from "./mail";
+import { opening, sha256 } from "./util";
 
 /** The account and the address, alone or behind the `+` of one mailbox that takes the mail for all bots. */
 const TO = /^(?:[^@+]*\+)?(owner|a[a-z2-7]{15})-([a-z2-7]{24})@/;
@@ -27,9 +28,10 @@ export async function inboundMail(message: ForwardableEmailMessage, env: Env): P
 
 async function arrivalOf(mail: Email, envelope: string, at: number): Promise<Arrival> {
   const from = { id: (mail.from?.address || envelope).toLowerCase(), name: mail.from?.name || mail.from?.address || envelope };
+  const header = (name: string) => mail.headers.find((h) => h.key === name)?.value;
   const told: Record<string, string | undefined> = {
-    from: from.id, from_name: mail.from?.name, to: mail.headers.find((h) => h.key === "to")?.value, subject: mail.subject,
-    message_id: mail.messageId, in_reply_to: mail.inReplyTo, verified: vouched(mail.headers) ? "yes" : "no",
+    from: from.id, from_name: mail.from?.name, to: header("to"), subject: mail.subject,
+    message_id: mail.messageId, in_reply_to: mail.inReplyTo, verified: vouched(header("authentication-results"), "mx.cloudflare.net") ? "yes" : "no",
     attachments: mail.attachments.map((a) => a.filename).filter(Boolean).join(", "),
   };
   return {
@@ -38,14 +40,6 @@ async function arrivalOf(mail: Email, envelope: string, at: number): Promise<Arr
     text: (mail.text?.trim() ? mail.text : await words(mail.html ?? "")).split(/\r?\n/).map((line) => line.trimEnd()).join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, LONGEST_TEXT),
     fields: Object.fromEntries(Object.entries(told).flatMap(([name, value]) => (value ? [[name, value.slice(0, LONGEST_FIELD)]] : []))),
   };
-}
-
-/** Whether the domain in From says that this mail is its own. Cloudflare puts its finding above all other headers, so
- * one further down came with the mail and proves nothing. */
-function vouched(headers: Header[]): boolean {
-  const first = headers.find((h) => h.key === "authentication-results")?.value ?? "";
-  const [server, ...results] = first.replace(/\([^()]*\)/g, "").toLowerCase().split(";").map((part) => part.trim());
-  return server!.split(/\s/)[0] === "mx.cloudflare.net" && results.some((result) => /^dmarc\s*=\s*pass\b/.test(result));
 }
 
 /** What HTML mail says, with where its links go. */

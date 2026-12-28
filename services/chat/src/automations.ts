@@ -275,8 +275,9 @@ export function onceAt({ at, timezone }: Moment): number {
   return instantOf({ year, month, day, hour, minute }, timezone) + seconds * 1000;
 }
 
-/** Why this automation cannot be saved now for a bot with these connections and this many other automations, or []. */
-export function automationProblems(automation: Automation, connections: readonly BotConnection[], others: number, now: number): string[] {
+/** Why this automation cannot be saved now for a bot with these connections and this many other automations, or []. One
+ * that listens as it did `before` stays editable, so that the owner can still pause it when its connection is gone. */
+export function automationProblems(automation: Automation, connections: readonly BotConnection[], others: number, now: number, before: Automation["trigger"] | null = null): string[] {
   const problems: string[] = [];
   if (others >= AUTOMATIONS_PER_BOT) problems.push(`A bot holds at most ${AUTOMATIONS_PER_BOT} routines and rules. Remove one first.`);
   const trigger = automation.trigger;
@@ -284,9 +285,16 @@ export function automationProblems(automation: Automation, connections: readonly
   if (last && onceAt(last) <= now) problems.push(`${last.at} has already passed: it is ${localTime(now, last.timezone)} in ${last.timezone}. Choose a later time.`);
   if (trigger.on === "event") {
     const connection = connections.find((c) => c.id === trigger.connection);
-    if (!connection) problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Connect it in Bot info > Connections first.`);
-    else if (!connection.events.includes(trigger.event)) {
-      problems.push(`${capitalized(connection.provider)} has no event "${trigger.event}". Use one of: ${connection.events.join(", ")}.`);
+    const heardBefore = before?.on === "event" && before.connection === trigger.connection && before.event === trigger.event;
+    if (!connection) {
+      if (!heardBefore) problems.push(`This bot has no ${capitalized(trigger.connection)} connector. Connect it in Bot info > Connections first.`);
+    } else if (connection.ended && !heardBefore) {
+      problems.push(`${capitalized(connection.provider)} no longer lets this bot in. Ask the owner to connect it again with request_connector, then save this.`);
+    } else if (!connection.events.includes(trigger.event) && !heardBefore) {
+      const why = connection.missing?.[trigger.event];
+      problems.push(why
+        ? `${why} So it could not start this. Choose another way in: an address of your own, a check that can look, or one look at a set time.`
+        : `${capitalized(connection.provider)} has no event "${trigger.event}". Use one of: ${connection.events.join(", ")}.`);
     } else if (isAddress(connection.provider)) {
       if (trigger.from !== "anyone") problems.push('Nothing proves who sends to an address, so say from: "anyone".');
       if (trigger.place !== null) problems.push("An address is one place already. Leave place out.");
@@ -307,6 +315,9 @@ export interface BotConnection {
   id: string;
   provider: string;
   events: readonly string[];
+  /** Why other events of its provider cannot come. */
+  missing?: Partial<Record<string, string>>;
+  ended?: boolean;
 }
 
 const capitalized = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);

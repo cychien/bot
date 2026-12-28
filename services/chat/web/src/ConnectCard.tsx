@@ -49,7 +49,7 @@ export function ConnectCard({ id, title, reason, address, open, outcome, offline
   const connection = info?.connections?.find((c) => c.id === id && (c.proposal || c.address));
   const mark = app ? <app.Logo size={22} /> : <Icon icon={address ? addressIcon(address) : Key01Icon} size={20} />;
   const tile = app ? "brand" : "bot";
-  const name = byLabel(done ? title.replace(/^Connect /, "") : title);
+  const name = byLabel(done ? title.replace(/^Connect (.+?)( again)?$/, "$1") : title);
   if (!open) {
     return (
       <CardHead mark={mark} tile={tile} title={name} detail={done && id === "slack" ? "Invite the bot to a channel to use it there." : reason} trail={
@@ -79,12 +79,12 @@ export function ConnectCard({ id, title, reason, address, open, outcome, offline
 function AppSetup({ app, info, offline, onInfo }: { app: ConnectionApp; info: Settings; offline: boolean; onInfo: (next: Settings) => void }) {
   const accounts = useConnectionAccounts(info, offline, [app]);
   const setup = useConnectionSetup({ info, offline, onInfo }, accounts, null);
-  const { loading, action } = setup.state(app);
+  const { loading, ended, action } = setup.state(app);
   return (
     <>
       <Button size="sm" variant="primary" className="self-start" loading={!!setup.busy} disabled={offline || loading} onClick={() => setup.show(app)}>{action === "Configure" ? "Connect" : action}</Button>
       {!setup.app && setup.feedback}
-      <Dialog open={!!setup.app} onOpenChange={(open) => { if (!open && !setup.busy) setup.back(); }} title={`Connect ${app.name}`} tile={<app.Logo size={22} />} width={540}>
+      <Dialog open={!!setup.app} onOpenChange={(open) => { if (!open && !setup.busy) setup.back(); }} title={`${ended ? "Reconnect" : "Connect"} ${app.name}`} tile={<app.Logo size={22} />} width={540}>
         {setup.editor}
         {setup.feedback}
       </Dialog>

@@ -5,13 +5,11 @@ import { addressRequest, waysIn } from "../src/addresses";
 import type { CardView } from "../src/clientwire";
 import type { ConnectionInfo, Settings } from "../src/config";
 import { desk } from "../src/desk";
-import type { DeskFrame } from "../src/wire";
-import { Box, bucky, call, device, fakeWorld, finishSilently, inbox, now, reset, rows, tick } from "./harness";
+import { Box, type TurnFrame, bucky, call, device, fakeWorld, finishSilently, finishTurn, inbox, now, reset, rows, startTurn, tick } from "./harness";
 
 const MINUTE = 60_000;
 const STEPS = "1. Open your form.\n2. Choose Connect, then Webhooks.\n3. Paste the address and save.";
 const FORM = { id: "typeform-orders", provider: "webhook", name: "Typeform", reason: "Tell you about each new order." };
-type Turn = Extract<DeskFrame, { t: "turn" }>;
 
 beforeEach(async () => {
   await reset();
@@ -49,19 +47,13 @@ const info = async (): Promise<Settings> => (await call(infoPath, { session: "cs
 const connection = async (id = FORM.id): Promise<ConnectionInfo | undefined> => (await info()).connections?.find((c) => c.id === id);
 const edit = (id: string, change: unknown) => call(`/v1/client/bots/brew-site/connectors/${id}`, { session: "cs_phone", method: "POST", body: JSON.stringify(change) });
 
-async function start(box: Box, turn = box.turns().at(-1)!): Promise<Turn> {
-  await box.durable({ t: "accepted", turn: turn.turn });
-  await box.durable({ t: "started", turn: turn.turn, session: turn.session.id, at: now() });
-  return turn;
-}
-const finish = (box: Box, turn: Turn, reply: string) => box.durable({ t: "finished", turn: turn.turn, outcome: { kind: "done" }, reply, usage: null, at: now() });
 
 async function asked(text = "Tell me about each new order.") {
   const box = await Box.connect("bot-brew", { caps: ["config", "info", "check"] });
   const phone = await device();
   await phone.send({ t: "hello", since: null, timezone: "UTC" });
   await phone.send({ t: "send", bot: "brew-site", clientId: "ask", text });
-  const turn = await start(box);
+  const turn = await startTurn(box);
   return { box, phone, turn };
 }
 
@@ -121,7 +113,7 @@ describe("an address that only the owner can enter", () => {
     expect(await cards()).toMatchObject([{ card: "connect", state: "open", data: { id: FORM.id, title: "Connect Typeform", reason: FORM.reason, address: "webhook" } }]);
     expect(await connection()).toMatchObject({ waiting: true, steps: STEPS });
     expect((await inbox()).items).toMatchObject([{ kind: "connection" }]);
-    await finish(box, turn, "Paste the address in Typeform.");
+    await finishTurn(box, turn, "Paste the address in Typeform.");
 
     expect(await arrive(arrival({ type: "ping" }))).toEqual(["taken"]);
     expect(await cards()).toMatchObject([{ state: "closed", outcome: "Connected" }]);
@@ -137,14 +129,14 @@ describe("an address that only the owner can enter", () => {
   it("goes on when the service only checked the address, or when the owner says that it is done", async () => {
     const { box, turn } = await asked();
     await bucky(turn.turn, "request_connector", { ...FORM, steps: STEPS });
-    await finish(box, turn, "Paste the address in Typeform.");
+    await finishTurn(box, turn, "Paste the address in Typeform.");
     expect(await arrive(null)).toEqual(["taken"]);
-    const checked = await start(box);
+    const checked = await startTurn(box);
     expect(checked.text).toContain("Nothing has come from there yet.");
     expect(await connection()).not.toHaveProperty("heardAt");
 
     expect((await bucky(checked.turn, "request_connector", { ...FORM, steps: "Paste it again." })).ok).toBe(true);
-    await finish(box, checked, "Once more, please.");
+    await finishTurn(box, checked, "Once more, please.");
     expect((await cards()).map((c) => c.state)).toEqual(["closed", "open"]);
     expect((await edit(FORM.id, { op: "connect" })).status).toBe(200);
     expect((await cards()).map((c) => c.outcome)).toEqual(["Connected", "Connected"]);
@@ -154,7 +146,7 @@ describe("an address that only the owner can enter", () => {
   it("is gone when the owner declines", async () => {
     const { box, turn } = await asked();
     await bucky(turn.turn, "request_connector", { ...FORM, steps: STEPS });
-    await finish(box, turn, "Paste the address in Typeform.");
+    await finishTurn(box, turn, "Paste the address in Typeform.");
     const address = await token();
     expect((await edit(FORM.id, { op: "remove" })).status).toBe(200);
     expect(await cards()).toMatchObject([{ state: "closed", outcome: "Declined" }]);
@@ -170,7 +162,7 @@ describe("what comes to an address", () => {
     await bucky(turn.turn, "request_connector", FORM);
     expect(await bucky(turn.turn, "change_setting", rule({ filter: { type: "order.paid" } }))).toMatchObject({ ok: true });
     expect((await info()).items.find((i) => i.key === "orders")).toMatchObject({ body: { trigger: { from: "anyone", place: null } } });
-    await finish(box, turn, "I will.");
+    await finishTurn(box, turn, "I will.");
     await synced(box);
     await arrive(arrival({ type: "order.refunded" }), arrival({ type: "order.paid", "header.x-shop": "garden" }, { text: '{"type":"order.paid"}' }));
     expect(box.turns()).toHaveLength(2);
@@ -184,13 +176,13 @@ describe("what comes to an address", () => {
     const { box, phone, turn } = await asked();
     await bucky(turn.turn, "request_connector", FORM);
     expect((await bucky(turn.turn, "change_setting", rule({ once: true, until: "2093-12-10T18:00" }))).text).toContain("It waits until");
-    await finish(box, turn, "I will wait.");
+    await finishTurn(box, turn, "I will wait.");
     await synced(box);
     await arrive(arrival({ type: "test" }));
-    const test = await start(box);
+    const test = await startTurn(box);
     expect(test.session.id).toBe(turn.session.id);
     expect((await finishSilently(test.turn)).ok).toBe(true);
-    await finish(box, test, "A test.");
+    await finishTurn(box, test, "A test.");
     expect(phone.lines("brew-site").at(-1)).toEqual(["note", "New orders · Typeform · not it, still waiting"]);
   });
 
@@ -206,7 +198,7 @@ describe("what comes to an address", () => {
     const { box, turn } = await asked();
     await bucky(turn.turn, "request_connector", FORM);
     await bucky(turn.turn, "change_setting", rule());
-    await finish(box, turn, "I will.");
+    await finishTurn(box, turn, "I will.");
     expect((await edit(FORM.id, { op: "toggle", enabled: false })).status).toBe(200);
     expect(await arrive(arrival({}))).toEqual(["taken"]);
     expect(box.turns()).toHaveLength(1);
@@ -241,10 +233,10 @@ describe("a mail address of the bot's own", () => {
     const { box, turn } = await asked("Tell me about bills in my Outlook.");
     expect((await bucky(turn.turn, "request_connector", FORWARDED)).text).toContain("event 'mail.received'");
     expect(await cards()).toMatchObject([{ data: { title: "Connect Outlook", address: "mail" } }]);
-    await finish(box, turn, "Forward your mail there.");
+    await finishTurn(box, turn, "Forward your mail there.");
     await deliver(mail({ subject: "Confirm forwarding" }, "Your code is 123"));
     expect(box.turns().at(-1)!.text).toContain("It can be a test, or ask to confirm the address.");
-    const last = JSON.parse((await bucky((await start(box)).turn, "list_settings", { kind: "connector", key: FORWARDED.id })).text)[0].body;
+    const last = JSON.parse((await bucky((await startTurn(box)).turn, "list_settings", { kind: "connector", key: FORWARDED.id })).text)[0].body;
     expect(last).toMatchObject({ events: ["mail.received"], use: expect.stringContaining("you cannot send from it"), lastArrival: { text: "Your code is 123", fields: { subject: "Confirm forwarding" } } });
     expect((await edit(FORWARDED.id, { op: "remove" })).status).toBe(200);
   });
@@ -254,7 +246,7 @@ describe("a mail address of the bot's own", () => {
     const { steps, ...own } = FORWARDED;
     await bucky(turn.turn, "request_connector", own);
     expect((await bucky(turn.turn, "change_setting", bills({ filter: { from: "billing@power.example", verified: "yes" } }))).ok).toBe(true);
-    await finish(box, turn, "I will.");
+    await finishTurn(box, turn, "I will.");
     await synced(box);
     await deliver(mail({ verified: "no" }), mail({ from: "shop@garden.example" }), mail({ subject: "Your bill" }, "It is 40 euros."));
     expect(box.turns()).toHaveLength(2);

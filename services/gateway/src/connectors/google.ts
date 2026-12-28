@@ -1,8 +1,10 @@
 // The Google connector: an account grants Bucky Gmail, Calendar, and Drive once (OAuth, offline), and each bot is
 // given the products it may use. The refresh token stays sealed in the account's Vault; an access token is minted from
 // it there per call, so nothing on a machine ever holds either.
-import { entities } from "../util";
+import type { ConnectorEvent } from "../connector";
 import type { Env } from "../env";
+import type { AccountId } from "../identity";
+import { entities, vouched } from "../mail";
 import { type LinkState, readState, signState } from "./linkstate";
 
 export type GoogleProduct = "gmail" | "calendar" | "drive";
@@ -65,13 +67,15 @@ export interface GoogleGrant {
   email: string;
   products: GoogleProduct[];
   refreshToken: string;
+  /** When it ends by itself: a week later while Google has not published the app. Null when it lasts. */
+  endsAt: number | null;
 }
 
 /** The grant a consent's `code` buys: who it is (the ID token's subject and email, from userinfo with the new access
  * token), what it covers, and the refresh token, or why not. */
-export async function exchangeCode(env: Env, gatewayOrigin: string, code: string): Promise<GoogleGrant | { error: string }> {
+export async function exchangeCode(env: Env, gatewayOrigin: string, code: string, now: number): Promise<GoogleGrant | { error: string }> {
   const at = googleEndpoints(env);
-  let tokens: { access_token?: string; refresh_token?: string; scope?: string; error?: string };
+  let tokens: { access_token?: string; refresh_token?: string; refresh_token_expires_in?: number; scope?: string; error?: string };
   try {
     const response = await fetch(at.token, {
       method: "POST",
@@ -99,7 +103,8 @@ export async function exchangeCode(env: Env, gatewayOrigin: string, code: string
     return { error: "Google did not say which account this is. Connect Google again." };
   }
   if (!me.sub || !me.email) return { error: "Google did not say which account this is. Connect Google again." };
-  return { subject: me.sub, email: me.email, products, refreshToken: tokens.refresh_token };
+  const lasts = tokens.refresh_token_expires_in;
+  return { subject: me.sub, email: me.email, products, refreshToken: tokens.refresh_token, endsAt: lasts ? now + lasts * 1000 : null };
 }
 
 export type Minted = { token: string; expiresAt: number } | { error: string; revoked: boolean };
@@ -119,7 +124,7 @@ export async function mintAccess(env: Env, refreshToken: string, now: number): P
   }
   const body = (await response.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
   if (body.access_token) return { token: body.access_token, expiresAt: now + (body.expires_in ?? 3600) * 1000 };
-  if (body.error === "invalid_grant") return { error: "Google no longer accepts this account's grant. The owner connects Google again in the bot's settings.", revoked: true };
+  if (body.error === "invalid_grant") return { error: "Google no longer lets this bot in. Ask the owner to connect it again: request_connector with id and provider google.", revoked: true };
   return { error: `Google refused a new access token (${body.error ?? response.status}).`, revoked: false };
 }
 
@@ -150,9 +155,15 @@ export const SOON_MS = 15 * 60_000;
 export const SOON_EVERY_MS = 5 * 60_000;
 /** A Gmail watch lasts 7 days; it is renewed once it has fewer than 6 left, so about daily. */
 export const WATCH_RENEW_LEFT_MS = 6 * 86_400_000;
+/** The newest messages read when many came since the last look, and how many are asked for at the same time. */
+export const MOST_MAIL = 100;
+export const MAIL_AT_ONCE = 10;
 
 type Jwk = JsonWebKey & { kid?: string };
 let certs: { keys: Jwk[]; until: number } | null = null;
+
+/** Whether this Bucky is set up to hear of new Gmail. */
+export const hearsMail = (env: Env): boolean => !!(env.GOOGLE_PUSH_TOPIC && env.GOOGLE_PUSH_AUDIENCE && env.GOOGLE_PUSH_ACCOUNT);
 
 /** Whether a Pub/Sub push carries Google's OIDC token for our push subscription: signed by Google (RS256, its published
  * keys), for `GOOGLE_PUSH_AUDIENCE`, as the service account `GOOGLE_PUSH_ACCOUNT`, and not expired. */
@@ -233,13 +244,28 @@ export function mailText(m: MailMessage): string {
   return trimmed.length > MAIL_TEXT_LIMIT ? `${trimmed.slice(0, MAIL_TEXT_LIMIT)}…` : trimmed;
 }
 
+/** Hands what happened at Google to the account's Desk; false when it could not take it. */
+export async function happened(env: Env, account: AccountId, events: ConnectorEvent[], began: number): Promise<boolean> {
+  const triggered = (await env.NOTICES?.trigger?.(account, events).catch(() => null)) ?? null;
+  console.log(JSON.stringify({
+    "event.name": "gateway.google_event",
+    "gateway.kind": events[0]!.kind,
+    "gateway.bots": events.length,
+    "gateway.runs": triggered?.reduce((n, t) => n + t.runs, 0) ?? null,
+    "gateway.delivered": triggered !== null,
+    "gateway.ms": Date.now() - began,
+  }));
+  return triggered !== null;
+}
+
 /** What a new message in the inbox gives a rule: the sender as the actor, the mailbox as the place. */
 export function mailHappening(m: MailMessage, mailbox: string) {
   const header = (name: string) => m.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
   const from = address(header("From"));
   const subject = header("Subject");
+  const verified = vouched(header("Authentication-Results"), "mx.google.com");
   return {
-    actor: { id: from.email, name: from.name || from.email, isOwner: from.email === mailbox },
+    actor: { id: from.email, name: from.name || from.email, isOwner: verified && from.email === mailbox },
     place: mailbox,
     source: `Gmail from ${from.name || from.email || "someone"}: ${subject || "(no subject)"}`,
     text: mailText(m),
@@ -251,6 +277,7 @@ export function mailHappening(m: MailMessage, mailbox: string) {
       id: m.id,
       thread_id: m.threadId,
       message_id: header("Message-ID"),
+      verified: verified ? "yes" : "no",
       labels: (m.labelIds ?? []).join(","),
     },
   };

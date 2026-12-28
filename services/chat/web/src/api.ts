@@ -262,7 +262,7 @@ export function removeGithub(bot: string): Promise<Settings> {
 
 export type GoogleProduct = "gmail" | "calendar" | "drive";
 export type GoogleSettings = {
-  links: { subject: string; label: string; products: GoogleProduct[] }[];
+  links: { subject: string; label: string; products: GoogleProduct[]; ended: boolean }[];
   connectUrl: string | null;
   connection: { subject: string; label: string; products: GoogleProduct[] } | null;
 };

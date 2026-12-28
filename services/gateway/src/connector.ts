@@ -113,9 +113,19 @@ export interface ConnectionView {
   label: string;
 }
 
-/** Implemented by chat's `ChatRpc`: the gateway tells the Desk a bot's connection was made or removed. */
+/** How a bot's connection stands at its provider. */
+export interface ConnectionHealth {
+  /** The provider lets the bot in no more, until the owner connects it again. */
+  ended: boolean;
+  /** Which of its events cannot come, each with why. */
+  missing: Partial<Record<EventKind, string>>;
+}
+
+/** Implemented by chat's `ChatRpc`: the gateway tells the Desk a bot's connection was made or removed, and how it stands. */
 export interface ConnectionSink {
   connectionChanged(account: AccountId, bot: BotId, connection: ConnectionView | null, id: ConnectionId): Promise<void>;
+  /** False while the Desk knows no such connection of the bot. */
+  connectionStands(account: AccountId, bot: BotId, id: ConnectionId, health: ConnectionHealth): Promise<boolean>;
   /** The account owner signed in to `provider` as themselves (login), or that sign-in was forgotten (null). */
   ownerSignedIn(account: AccountId, provider: ConnectorId, login: string | null): Promise<void>;
 }

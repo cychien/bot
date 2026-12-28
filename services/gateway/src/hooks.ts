@@ -132,7 +132,7 @@ export async function googleConnected(env: Env, url: URL): Promise<Response> {
   if (!state) return page("Google was not connected", "This link is not one Bucky made, or it expired. Connect Google again from the bot's settings.");
   const code = url.searchParams.get("code");
   if (!code) return page("Google was not connected", "Google did not finish. Connect Google again from the bot's settings when you are ready.");
-  const grant = await exchangeCode(env, env.GATEWAY_ORIGIN ?? url.origin, code);
+  const grant = await exchangeCode(env, env.GATEWAY_ORIGIN ?? url.origin, code, Date.now());
   if ("error" in grant) return page("Google was not connected", grant.error);
   await vault(env, state.account).googleLinked(state.account, grant);
   await env.DIRECTORY.prepare("INSERT OR IGNORE INTO routes (provider, external, account, grant_id) VALUES ('google', ?, ?, ?)")
@@ -157,20 +157,7 @@ export async function googlePushed(env: Env, request: Request, ctx: ExecutionCon
 export async function googleDelivered(env: Env, mailbox: string, historyId: string, received: number): Promise<{ bots: number }> {
   const routed = await env.DIRECTORY.prepare("SELECT account FROM routes WHERE provider = 'google' AND external = ?").bind(mailbox).all<{ account: string }>();
   let bots = 0;
-  for (const { account } of routed.results) {
-    const events = await vault(env, account as AccountId).googleMailArrived(account as AccountId, mailbox, historyId);
-    if (events.length === 0) continue;
-    const triggered = (await env.NOTICES?.trigger?.(account as AccountId, events).catch(() => null)) ?? null;
-    bots += events.length;
-    console.log(JSON.stringify({
-      "event.name": "gateway.google_event",
-      "gateway.kind": "google.mail",
-      "gateway.bots": events.length,
-      "gateway.runs": triggered?.reduce((n, t) => n + t.runs, 0) ?? null,
-      "gateway.delivered": triggered !== null,
-      "gateway.ms": Date.now() - received,
-    }));
-  }
+  for (const { account } of routed.results) bots += await vault(env, account as AccountId).googleMailArrived(account as AccountId, mailbox, historyId, received);
   return { bots };
 }
 

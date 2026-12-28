@@ -303,7 +303,7 @@ export class Versions {
       }
       if (kind === "automation" && body !== null) {
         const others = Number(this.sql.exec("SELECT COUNT(*) AS n FROM automations WHERE bot = ? AND id != ?", scope, key).one().n);
-        const problems = automationProblems(automationOf(key, body), connections, others, at);
+        const problems = automationProblems(automationOf(key, body), connections, others, at, latest?.body ? automationOf(key, latest.body).trigger : null);
         if (problems.length) return { error: problems.join(" ") };
       }
       if (kind === "memory" && body !== null) {

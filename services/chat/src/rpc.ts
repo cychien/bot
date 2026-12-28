@@ -3,7 +3,7 @@ import { FOUNDER, type AccountId, type BotId } from "../../gateway/src/identity"
 import type { AccountData, Generation, HoursNotice, IdleAnswer, MachineSink, PagesClosed, SpaceNotice } from "../../gateway/src/machine";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { Notice, NoticeSink } from "../../gateway/src/contract";
-import type { AddressKind, Arrival, CodingEvent, ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, ConnectorId, EventSink, Received, Triggered } from "../../gateway/src/connector";
+import type { AddressKind, Arrival, CodingEvent, ConnectionHealth, ConnectionId, ConnectionSink, ConnectionView, ConnectorEvent, ConnectorId, EventSink, Received, Triggered } from "../../gateway/src/connector";
 import type { LandReview, LandWorkSink } from "../../relay/src/env";
 import type { Env } from "./env";
 import { deskOf } from "./desk";
@@ -72,6 +72,10 @@ export class ChatRpc extends WorkerEntrypoint<Env> implements NoticeSink, Machin
 
   async connectionChanged(account: AccountId, bot: BotId, connection: ConnectionView | null, id: ConnectionId): Promise<void> {
     await deskOf(this.env, account).connectionChanged(bot, connection, id);
+  }
+
+  async connectionStands(account: AccountId, bot: BotId, id: ConnectionId, health: ConnectionHealth): Promise<boolean> {
+    return deskOf(this.env, account).connectionStands(bot, id, health);
   }
 
   async ownerSignedIn(account: AccountId, provider: ConnectorId, login: string | null): Promise<void> {

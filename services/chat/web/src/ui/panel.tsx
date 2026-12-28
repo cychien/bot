@@ -199,6 +199,11 @@ export function ConnectedBadge() {
   return <Pill tone="good">Connected</Pill>;
 }
 
+/** At the end of a row that waits for the owner: what it opens. */
+export function RowAction({ children }: { readonly children: ReactNode }) {
+  return <span className="text-13 font-medium text-ink">{children}</span>;
+}
+
 /** A full-width button under a list. */
 export function BigButton({ icon, lead, primary = false, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { readonly icon?: IconData; readonly lead?: ReactNode; readonly primary?: boolean; readonly children: ReactNode }) {
   return (

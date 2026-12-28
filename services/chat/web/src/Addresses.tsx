@@ -9,7 +9,7 @@ import { Button } from "./ui/button";
 import { CopyButton } from "./ui/copy";
 import { Dialog } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
-import { Problem, Row, RowIcon } from "./ui/panel";
+import { Problem, Row, RowAction, RowIcon } from "./ui/panel";
 
 export const addressIcon = (kind: string) => (kind === "mail" ? Mail01Icon : Link01Icon);
 
@@ -82,7 +82,7 @@ function Address({ connection: c, review, ...props }: ConnectionProps & { connec
           setRemoving(false);
           setOpen(true);
         }}
-        trail={c.waiting && <span className="text-13 font-medium text-ink">Set up</span>}
+        trail={c.waiting && <RowAction>Set up</RowAction>}
         actions={!c.waiting && <ConnectorToggle {...props} id={c.id} />}
       />
       <Dialog
