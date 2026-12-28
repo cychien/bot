@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { pushKey, registerPush } from "./api";
 import { macApp } from "./macApp";
+import { isHomeScreenApp } from "./ui/media";
 
 type Status = "unsupported" | "install" | "blocked" | "off" | "registering" | "on" | "failed";
 
@@ -74,5 +75,5 @@ export function needsInstallation(): boolean {
 }
 
 function standalone(): boolean {
-  return window.matchMedia("(display-mode: standalone)").matches || (navigator as { standalone?: boolean }).standalone === true;
+  return window.matchMedia("(display-mode: standalone)").matches || isHomeScreenApp();
 }

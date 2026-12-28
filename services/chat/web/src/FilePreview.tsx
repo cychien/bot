@@ -1,9 +1,10 @@
-import { Download01Icon, PlayIcon } from "@hugeicons/core-free-icons";
+import { PlayIcon } from "@hugeicons/core-free-icons";
 import { createContext, type ReactNode, type RefCallback, useContext, useEffect, useRef, useState } from "react";
 import type { AttachmentRef, MessageAttachment } from "../../src/clientwire";
 import { fileIcon, fileTint } from "./fileLook";
 import { type FileSource, Viewer } from "./FileViewer";
 import { fileKind, isLarge, previewKind } from "./preview";
+import { SaveLink, SaveMark } from "./SaveLink";
 import { attachmentUrl, fileSize, previewable } from "./uploads";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
@@ -43,11 +44,11 @@ function FileCard({ file, open }: { file: MessageAttachment; open: Open | null }
     </>
   );
   if (file.expired) return <div className="file"><span className="file-body mr-3">{content}</span></div>;
-  if (!open) return <a className="file" href={url} download={file.name} aria-label={`Download ${file.name}`}><span className="file-body">{content}</span><span className="file-save"><Icon icon={Download01Icon} size={18} /></span></a>;
+  if (!open) return <SaveLink file={file} className="file">{saving => <><span className="file-body">{content}</span><span className="file-save"><SaveMark saving={saving} /></span></>}</SaveLink>;
   return (
     <div {...place} className="file">
       <button {...about} onClick={event => open(file, event.currentTarget.parentElement!)} className="file-body">{content}</button>
-      <a className="file-save" href={url} download={file.name} aria-label={`Download ${file.name}`} title="Download"><Icon icon={Download01Icon} size={18} /></a>
+      <SaveLink file={file} className="file-save">{saving => <SaveMark saving={saving} />}</SaveLink>
     </div>
   );
 }
@@ -79,7 +80,8 @@ function clock(seconds: number): string {
 export function FilePreviews({ children }: { children: ReactNode }) {
   const chat = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<{ files: FileSource[]; index: number; link: HTMLElement | null } | null>(null);
-  const places = () => [...chat.current!.querySelectorAll<HTMLElement>("[data-file]")];
+  // A preview still asks for its place as it goes away together with the chat.
+  const places = () => [...(chat.current?.querySelectorAll<HTMLElement>("[data-file]") ?? [])];
   const [open] = useState((): Open => (file, from) => {
     const index = places().indexOf(from);
     setOpened(index < 0 ? { files: [file], index: 0, link: from } : { files: places().map(place => shown.get(place)!), index, link: null });

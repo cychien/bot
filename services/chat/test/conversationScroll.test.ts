@@ -36,4 +36,19 @@ describe("following chat output", () => {
     scroll.scrolled(box(300, 700));
     expect(scroll.following).toBe(true);
   });
+
+  it("keeps following when Safari goes back to where the end was before the box got shorter, and soon pauses for the owner again", () => {
+    const at = (scrollTop: number, scrollHeight: number, clientHeight: number) => ({ scrollTop, scrollHeight, clientHeight });
+    const scroll = new ConversationScroll();
+    scroll.measure(at(3101, 3355, 254), 0);
+    scroll.measure(at(3037, 3264, 227), 10_000);
+    scroll.scrolled(at(3010, 3264, 227), 10_005);
+    expect(scroll.following).toBe(true);
+    scroll.measure(at(3063, 3290, 227), 10_020);
+    scroll.scrolled(at(3036, 3297, 227), 10_035);
+    expect(scroll.following).toBe(true);
+    scroll.measure(at(3070, 3297, 227), 10_036);
+    scroll.scrolled(at(3043, 3297, 227), 11_000);
+    expect(scroll.following).toBe(false);
+  });
 });

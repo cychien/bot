@@ -3,7 +3,6 @@ import {
   ArrowDown02Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
-  ArrowUp02Icon,
   BubbleChatAddIcon,
   Cancel01Icon,
   Clock01Icon,
@@ -23,6 +22,7 @@ import { MentionBots } from "./Mention";
 import { TaskResult } from "./TaskResult";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
 import { ConversationScroll, atBottom } from "./conversationScroll";
+import { SendButton, StopButton } from "./SendButton";
 import { SessionHistory } from "./SessionHistory";
 import { RING_AGAIN_MS } from "../../src/model";
 import type { HarnessId } from "../../src/wire";
@@ -500,6 +500,11 @@ function Conversation(props: Props) {
     scroll.current.measure(el);
   }, []);
 
+  function follow(el: HTMLDivElement) {
+    followConversation(el, reading.current);
+    if (reading.current && !atBottom(el)) scroll.current.following = false;
+  }
+
   const latest = messages.at(-1);
   const asked = live && ASKED.test(live.turn.id) ? messages.findLast((m) => m.role === "owner")?.at : undefined;
   const latestConversationMessage = messages.findLast((m) => (m.role === "bot" && !m.run) || m.role === "owner");
@@ -533,8 +538,7 @@ function Conversation(props: Props) {
     if (!el) return;
     const observer = new ResizeObserver(() => {
       if (scroll.current.following) {
-        followConversation(el, reading.current);
-        if (reading.current && !atBottom(el)) scroll.current.following = false;
+        follow(el);
       } else if (atBottom(el)) {
         jumpToLatest();
       }
@@ -593,7 +597,8 @@ function Conversation(props: Props) {
     const lastReply = m.id === latestConversationMessage?.id;
     const current = canContinue && lastReply;
     const retry = current && m.outcome?.recovery === "available" && !bot.paused && !pending.length ? m.turn : null;
-    const outcome = m.outcome?.recovery && (!lastReply || (busy && m.outcome.recovery === "available")) ? null : m.outcome;
+    const resumed = m.outcome?.recovery && m.outcome.kind !== "stopped" && (!lastReply || (busy && m.outcome.recovery === "available"));
+    const outcome = resumed ? null : m.outcome;
     const drawnRow =
       task ? (
         <TaskResult
@@ -679,6 +684,7 @@ function Conversation(props: Props) {
           const following = scroll.current.following;
           scroll.current.scrolled(el);
           if (!following && scroll.current.following) jumpToLatest();
+          else if (scroll.current.following && !atBottom(el)) follow(el);
           updateScrollFade(el);
         }}
       >
@@ -963,11 +969,6 @@ interface Handled {
   problem: string | null;
 }
 
-const ROUND_BUTTON = "m-0 grid size-7 pointer-coarse:size-9 shrink-0 cursor-pointer place-items-center rounded-full border-0 p-0 outline-none focus-visible:shadow-focus";
-const MORPH = "grid place-items-center transition-[opacity,scale,filter] duration-160 [grid-area:1/1] motion-reduce:transition-opacity";
-const MORPHED_AWAY = "scale-60 opacity-0 blur-[2px]";
-const StopMark = () => <span className="block size-2.5 rounded-[2px] bg-current pointer-coarse:size-3" />;
-
 function Composer(props: {
   bot: string;
   teammates: BotView[];
@@ -1027,7 +1028,7 @@ function Composer(props: {
   const written = isWritten(draft);
   // The message is saved a moment before its turn is announced.
   const working = useLinger(busy || props.sending, 150);
-  const stopping = working && !written;
+  const stops = working && !written;
   const ready = !props.locked && !uploading && uploads.every((u) => u.ref) && !tooMuch && written;
 
   useLayoutEffect(() => {
@@ -1309,22 +1310,13 @@ function Composer(props: {
         />
         <span className="flex-1" />
         {props.model}
-        {busy && written && !props.stopping && (
-          <button type="button" onClick={props.onStop} disabled={offline} aria-label="Stop" title="Stop" className={cx(ROUND_BUTTON, "animate-fade-in bg-hover text-ink hover:bg-chosen disabled:cursor-default disabled:opacity-45 disabled:hover:bg-hover")}>
-            <StopMark />
-          </button>
-        )}
-        <button
-          type={stopping ? "button" : "submit"}
-          onClick={stopping ? props.onStop : undefined}
-          aria-label={stopping ? "Stop" : "Send"}
-          title={stopping ? "Stop" : "Send"}
-          disabled={stopping ? !busy || offline : !ready}
-          className={cx(ROUND_BUTTON, "bg-ink text-white transition-[background-color,color,scale] active:scale-94 hover:bg-ink/88 disabled:cursor-default disabled:opacity-100", (!stopping || offline) && "disabled:bg-chosen disabled:text-ink-3")}
-        >
-          <span className={cx(MORPH, stopping && MORPHED_AWAY)}><Icon icon={ArrowUp02Icon} size={19} strokeWidth={2} className="pointer-coarse:size-5.5" /></span>
-          <span className={cx(MORPH, !stopping && MORPHED_AWAY)}><StopMark /></span>
-        </button>
+        {busy && written && !props.stopping && <StopButton onStop={props.onStop} disabled={offline} />}
+        <SendButton
+          stops={stops}
+          onStop={props.onStop}
+          disabled={stops ? !busy || offline || props.stopping : !ready}
+          dimmed={!stops || offline || props.stopping}
+        />
       </div>
     </form>
   );

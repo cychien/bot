@@ -369,7 +369,7 @@ describe("chatting with a bot", () => {
     expect(box.turns()[1]!.session.id).not.toBe(first.session.id);
     expect((await rows("SELECT tab, role, text, outcome FROM chat_messages ORDER BY id")).map((r) => [r.tab, r.role, r.text, r.outcome])).toEqual([
       ["main:brew-site", "owner", "long job", null],
-      ["main:brew-site", "bot", "", '{"kind":"stopped"}'],
+      ["main:brew-site", "bot", "", '{"kind":"stopped","recovery":"available"}'],
       ["tab-a", "owner", "start over", null],
     ]);
   });

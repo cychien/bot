@@ -2,16 +2,20 @@ import { ArrowLeft01Icon, ArrowRight01Icon, Cancel01Icon, Download01Icon } from 
 import { Component, lazy, type ReactNode, Suspense, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { AttachmentRef } from "../../src/clientwire";
 import { Film } from "./Film";
+import { Photo } from "./Photo";
 import { type OnStand, Picture } from "./Picture";
 import { fileKind, type PreviewKind, previewKind } from "./preview";
 import { Arriving, Loading, warm } from "./previewFile";
 import { PreviewMotion } from "./previewMotion";
+import { Arrived, SaveLink, SaveMark } from "./SaveLink";
+import type { Saving } from "./saving";
 import { type Still, stillOf } from "./still";
 import { attachmentUrl, fileSize } from "./uploads";
 import { useDragAway } from "./useDragAway";
 import { Button, buttonClass, IconButton } from "./ui/button";
 import { CopyButton } from "./ui/copy";
 import { Icon } from "./ui/icon";
+import { isTouch } from "./ui/media";
 
 class PreviewBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -36,7 +40,7 @@ interface ViewerProps {
   onClose: () => void;
 }
 
-const isOutside = (target: EventTarget) => (target as Element).matches(".viewer-back, .viewer-bar, [data-empty]");
+const isOutside = (target: EventTarget) => (target as Element).matches(".viewer:not([data-dark]) :is(.viewer-back, .viewer-bar, [data-empty])");
 const OWN_KEYS = "video, audio, input, textarea, select, [contenteditable]";
 
 /** A file over the whole page. It grows out of its place in the chat, and shrinks back into it. */
@@ -47,7 +51,9 @@ export function Viewer({ files, start, placeOf, onClose }: ViewerProps) {
   // What is in a dialog has no size to grow to until the dialog is open.
   const [open, setOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [bare, setBare] = useState(false);
   const source = files[index]!;
+  const kind = previewKind(source);
   const place = useEffectEvent(() => placeOf(source));
 
   useLayoutEffect(() => {
@@ -67,7 +73,7 @@ export function Viewer({ files, start, placeOf, onClose }: ViewerProps) {
     return () => {
       const origin = place();
       el.close();
-      (origin?.querySelector<HTMLElement>("button") ?? origin)?.focus({ preventScroll: true });
+      (origin?.querySelector<HTMLElement>("button") ?? origin)?.focus({ preventScroll: true, ...(isTouch() && { focusVisible: false }) });
     };
   }, []);
 
@@ -89,7 +95,7 @@ export function Viewer({ files, start, placeOf, onClose }: ViewerProps) {
   const dragging = useDragAway(dialog, motion, { onAway: () => void close(), onStep: step });
 
   return (
-    <dialog ref={dialog} tabIndex={-1} className="viewer" data-leaving={leaving || undefined} aria-label={`Preview ${source.name}`} {...dragging}
+    <dialog ref={dialog} tabIndex={-1} className="viewer" data-leaving={leaving || undefined} data-bare={bare || undefined} data-dark={(isTouch() && (kind === "image" || kind === "video")) || undefined} aria-label={`Preview ${source.name}`} {...dragging}
       onCancel={event => { event.preventDefault(); void close(); }}
       onClose={event => { if (!event.currentTarget.open) onClose(); }}
       onMouseDown={event => { pressedOutside.current = isOutside(event.target); }}
@@ -100,12 +106,12 @@ export function Viewer({ files, start, placeOf, onClose }: ViewerProps) {
         if (event.key === "ArrowRight") step(1);
       }}>
       <div className="viewer-back" />
-      {open && <FileView key={"key" in source ? source.key : source.url} source={source} by={by} motion={motion} placeOf={placeOf} onClose={() => void close()}
+      {open && <FileView key={"key" in source ? source.key : source.url} source={source} by={by} motion={motion} placeOf={placeOf} onTap={() => setBare(now => !now)} onClose={() => void close()}
         steps={files.length > 1 && (
           <div className="flex shrink-0 items-center text-13 text-ink-3 tabular-nums">
-            <IconButton label="Previous file" icon={ArrowLeft01Icon} disabled={index === 0} onClick={() => step(-1)} className="viewer-step md:left-2" />
+            <IconButton label="Previous file" icon={ArrowLeft01Icon} disabled={index === 0} onClick={() => step(-1)} className="viewer-step" />
             {index + 1} / {files.length}
-            <IconButton label="Next file" icon={ArrowRight01Icon} disabled={index === files.length - 1} onClick={() => step(1)} className="viewer-step md:right-2" />
+            <IconButton label="Next file" icon={ArrowRight01Icon} disabled={index === files.length - 1} onClick={() => step(1)} className="viewer-step" />
           </div>
         )} />}
     </dialog>
@@ -141,10 +147,11 @@ interface FileViewProps {
   motion: PreviewMotion;
   placeOf: ViewerProps["placeOf"];
   steps: ReactNode;
+  onTap: () => void;
   onClose: () => void;
 }
 
-function FileView({ source, by, motion, placeOf, steps, onClose }: FileViewProps) {
+function FileView({ source, by, motion, placeOf, steps, onTap, onClose }: FileViewProps) {
   const [file, setFile] = useState<AttachmentRef | null>("key" in source ? source : null);
   const [error, fail] = useState("");
   const [attempt, retry] = useState(0);
@@ -199,7 +206,7 @@ function FileView({ source, by, motion, placeOf, steps, onClose }: FileViewProps
       return (
         <div className="m-auto max-w-96 p-8 text-center">
           <p className="mt-0 text-14 text-ink-2">{fileKind(file) ? "This file is too large to preview." : "No preview available for this file."}</p>
-          <a href={attachmentUrl(file.key)} download={file.name} className={buttonClass()}><Icon icon={Download01Icon} />Download ({fileSize(file.size)})</a>
+          <SaveLink file={file} className={buttonClass()}>{saving => <SaveWords saving={saving} size={file.size} />}</SaveLink>
         </div>
       );
     }
@@ -207,7 +214,10 @@ function FileView({ source, by, motion, placeOf, steps, onClose }: FileViewProps
   }
 
   function surface() {
-    if (file && !error && kind === "image") return <Picture src={attachmentUrl(file.key)} name={file.name} size={still?.size} onStand={stand} onError={() => failed("Couldn’t display this image.")} />;
+    if (file && !error && kind === "image") {
+      const picture = { src: attachmentUrl(file.key), name: file.name, size: still?.size, onStand: stand, onError: () => failed("Couldn’t display this image.") };
+      return isTouch() ? <Photo {...picture} standing={standing} onTap={onTap} onAway={onClose} /> : <Picture {...picture} />;
+    }
     if (file && !error && kind === "video") return <Film src={attachmentUrl(file.key)} name={file.name} still={still} standing={standing} autoPlay={by === undefined} onStand={stand} onError={() => failed("Couldn’t play this file. The format or codec may be unsupported.")} />;
     const size = error || !file || !kind || kind === "audio" ? "note" : READ.has(kind) ? "page" : "wide";
     return <Paper key={size} size={size} onStand={stand}>{content()}</Paper>;
@@ -223,16 +233,22 @@ function FileView({ source, by, motion, placeOf, steps, onClose }: FileViewProps
           {steps}
           {text && <CopyButton size="md" value={text} label="Copy text" />}
           {file && (
-            <a href={attachmentUrl(file.key)} download={file.name} aria-label="Download original" title="Download original"
-              className="reach grid size-6.5 shrink-0 place-items-center rounded-sm text-ink-3 outline-none hover:bg-hover hover:text-ink focus-visible:shadow-focus pointer-coarse:size-9 pointer-coarse:rounded-full pointer-coarse:[&>svg]:size-6">
-              <Icon icon={Download01Icon} />
-            </a>
+            <SaveLink file={file} className="reach m-0 grid h-6.5 min-w-6.5 shrink-0 cursor-pointer place-items-center rounded-sm border-0 bg-transparent p-0 font-sans text-ink-3 outline-none hover:bg-hover hover:text-ink focus-visible:shadow-focus pointer-coarse:h-9 pointer-coarse:min-w-9 pointer-coarse:rounded-full pointer-coarse:[&>svg]:size-6">
+              {saving => <SaveMark saving={saving} />}
+            </SaveLink>
           )}
           <IconButton icon={Cancel01Icon} label="Close preview" onClick={onClose} />
         </div>
       </header>
     </>
   );
+}
+
+function SaveWords({ saving, size }: { saving: Saving | undefined; size: number }) {
+  if (saving?.phase === "ready") return "Save";
+  if (saving?.phase === "failed") return "Try again";
+  if (saving) return <><Arrived percent={saving.percent} size={18} />Downloading {saving.percent}%</>;
+  return <><Icon icon={Download01Icon} />Download ({fileSize(size)})</>;
 }
 
 const READ = new Set<PreviewKind>(["pdf", "document", "markdown", "text"]);
