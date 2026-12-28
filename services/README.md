@@ -139,6 +139,54 @@ a migration's proof photographs its preview through a public URL, which only the
    when it says to. From here on, land a pull request that asks for shots from its project Sprite: one landed from the
    laptop reports `no-sprite`, which stands for its head.
 
+## Receive events for bots (once)
+
+Slack and GitHub push their events already, and any service can post to a bot's own URL,
+`https://gateway.hirebucky.com/hooks/in/<account>/<token>`, with nothing to set up here. Gmail and the bots' own mail
+addresses each need one setup. Until it is done, a bot is told that it cannot listen there and takes another way.
+
+**New Gmail.** Gmail publishes to a Pub/Sub topic, which pushes to the gateway. In the Google Cloud project of the
+connector's OAuth client (`GOOGLE_CLIENT_ID`):
+
+```
+gcloud services enable gmail.googleapis.com pubsub.googleapis.com
+gcloud pubsub topics create gmail
+gcloud pubsub topics add-iam-policy-binding gmail --role=roles/pubsub.publisher \
+  --member=serviceAccount:gmail-api-push@system.gserviceaccount.com
+gcloud iam service-accounts create gmail-push
+gcloud pubsub subscriptions create gmail-push --topic=gmail --expiration-period=never \
+  --push-endpoint=https://gateway.hirebucky.com/hooks/google \
+  --push-auth-service-account=gmail-push@<project>.iam.gserviceaccount.com \
+  --push-auth-token-audience=https://gateway.hirebucky.com/hooks/google
+```
+
+If the organization restricts sharing by domain, [make an exception](https://developers.google.com/workspace/gmail/api/guides/push)
+for the member in the third command. Then, from `services/gateway`, set these with `npx wrangler secret put`:
+
+| Name | Value |
+| --- | --- |
+| `GOOGLE_PUSH_TOPIC` | `projects/<project>/topics/gmail` |
+| `GOOGLE_PUSH_AUDIENCE` | `https://gateway.hirebucky.com/hooks/google` |
+| `GOOGLE_PUSH_ACCOUNT` | `gmail-push@<project>.iam.gserviceaccount.com` |
+
+A connected mailbox is watched from its bot's next use of Google on, and each watch renews itself. To check, have a bot
+wait for a mail, send it, and look for `gateway.google_watched` in `npx wrangler tail`.
+
+While the OAuth app is in Testing, Google ends every grant after 7 days. The bot's Connections and the chat that waits
+then ask to connect Google again.
+
+**The bots' own mail addresses.** They take a [subdomain](https://developers.cloudflare.com/email-service/configuration/subdomains/)
+of its own, so that mail to the domain itself stays free for people. In the Cloudflare dashboard, under Compute, Email
+Service, Email Routing:
+
+1. In Settings, add the subdomain `in.hirebucky.com` with the DNS records it proposes, and turn on
+   [subaddressing](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/).
+2. Add the address `bots@in.hirebucky.com` with the action to send to the Worker `gateway`.
+3. Set `"MAIL_ADDRESS": "bots+*@in.hirebucky.com"` in the `vars` of `services/chat/wrangler.jsonc`, and deploy chat.
+
+The `*` is where each address has its own part. To check, ask a bot for a mail address of its own and write to it: its
+Connections show when something last came.
+
 ## When a bot runs low on memory
 
 On Linux, Box checks available RAM, including memory the VM can reclaim from its balloon, and the headroom
