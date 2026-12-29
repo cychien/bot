@@ -31,6 +31,7 @@ const EGRESS_PORT = 8785;
 const APP_PORT = 5173;
 const APP_ORIGIN = `http://127.0.0.1:${APP_PORT}`;
 const PUBLIC_GATEWAY = "https://dev-gateway.hirebucky.com";
+const SETTLED_MS = 60_000;
 
 // What .dev.vars must name, by the service it reaches (.dev.vars.example says where each comes from).
 const REQUIRED = {
@@ -112,15 +113,21 @@ async function answers(port, deadline) {
   return false;
 }
 
-/** A server whose output goes to its log; its exit before the stack stops ends the stack. */
-function serve(name, command, args, options) {
-  const log = openSync(join(LOGS, `${name}.log`), "w");
+/** A server whose output goes to its log. One that ends soon after its start ends the stack. A later end is a crash, as
+ * wrangler's when this Mac wakes and its processes clear away each other's stale entries, so it starts again. */
+function serve(name, command, args, options, again = false) {
+  const startedAt = Date.now();
+  const log = openSync(join(LOGS, `${name}.log`), again ? "a" : "w");
   const child = spawn(command, args, { ...options, stdio: options.stdio ?? ["ignore", log, log] });
   closeSync(log);
   children.add(child);
   child.once("exit", (code, signal) => {
     children.delete(child);
-    if (!stopping) fail(`${name} exited (${signal ?? `code ${code}`}); see .wrangler/dev/logs/${name}.log`);
+    if (stopping) return;
+    const ended = `${name} exited (${signal ?? `code ${code}`}); see .wrangler/dev/logs/${name}.log`;
+    if (Date.now() - startedAt < SETTLED_MS) return fail(ended);
+    console.error(`\n${ended}. Starting it again.`);
+    serve(name, command, args, options, true);
   });
   return child;
 }
