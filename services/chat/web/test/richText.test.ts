@@ -39,3 +39,19 @@ describe("Markdown in Chinese text", () => {
     expect(html("~~舊價 500~~ 400")).toBe("<p><del>舊價 500</del> 400</p>");
   });
 });
+
+describe("what is written with hyphens", () => {
+  const whole = (text: string) => [...html(text).matchAll(/<span class="whitespace-nowrap">([^<]*)<\/span>/g)].map(([, inside]) => inside);
+
+  it("stays on one line when it is a date, a range or a number", () => {
+    expect(html("| 日期 |\n|---|\n| 2026-11-19 |")).toContain('<td><span class="whitespace-nowrap">2026-11-19</span></td>');
+    expect(whole("上課日2026-11-19到2026-12-03，14:00–16:00，電話 02-2555-0100，單號 **INV-2026-001**。")).toEqual(["2026-11-19", "2026-12-03", "14:00–16:00", "02-2555-0100", "INV-2026-001"]);
+  });
+
+  it("may break when it is words, an address of a page or long", () => {
+    expect(whole("A step-by-step guide - see notes-2026-11-19-weekly-review or `2026-11-19`.")).toEqual([]);
+    vi.stubGlobal("location", { origin: "https://bucky.example" });
+    expect(whole("https://a.example/2026-11-19/b and me-1@a.example")).toEqual([]);
+    vi.unstubAllGlobals();
+  });
+});
