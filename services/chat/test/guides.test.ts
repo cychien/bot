@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { BUCKY_RULES } from "../../box/src/bucky";
 import { toolGuide, toolSchema } from "../../box/src/toolGuides";
 import { ADDRESS_KINDS, EVENT_KINDS } from "../../gateway/src/connector";
 import { API_PROVIDERS, BUILT_INS } from "../../gateway/src/connectors/recipes";
@@ -22,15 +23,24 @@ describe("what a bot reads before it asks for something", () => {
 
   it("gives an example that is taken as it stands", () => {
     const guide = toolGuide("change_setting.trigger")!;
-    const shown = /as in body \{ title, prompt, trigger: (\{.+?\}) \}\./.exec(guide)![1]!;
+    const shown = /as in body \{ title, prompt, check, trigger: (\{.+?\}) \}\./.exec(guide)![1]!;
+    const check = /names the thread, them or the matter anywhere: (async .+?\}\))\.\n/.exec(guide)![1]!;
     const wait = JSON.parse(shown.replaceAll("'", '"').replace(/([{,] )(\w+):/g, '$1"$2":').replace('"2027', '"2094'));
     const save = (trigger: object, extra = {}) => parseAutomation("reply", { title: "Reply", prompt: "Say what they answered.", trigger, ...extra }, { now: T0, timezone: "Asia/Taipei" });
     expect(strayFields({ trigger: wait })).toBeNull();
-    expect(save(wait, { acts: true })).toMatchObject({ trigger: { ...wait, timezone: "Asia/Taipei" }, conversation: "continue", acts: true });
+    expect(save(wait, { check, acts: true })).toMatchObject({ trigger: { ...wait, timezone: "Asia/Taipei" }, check, conversation: "continue", acts: true });
     expect(save({ on: "schedule", cron: "0 * * * *", once: true, until: wait.until }, { check: "async () => ({ found: '' })" })).toMatchObject({ trigger: { on: "schedule", once: true } });
   });
 
+  it("knows before it reads any guide that a service can tell it", () => {
+    expect(BUCKY_RULES).toContain("request_connector gives you an address at once that the service can notify");
+  });
+
   it("begins with what was asked for", () => {
-    for (const [section, kind] of Object.entries({ trigger: "A trigger,", routine: "A routine,", memory: "To remember", skill: "A skill:" })) expect(toolGuide(`change_setting.${section}`)!.indexOf(kind)).toBeLessThan(700);
+    for (const [section, kind] of Object.entries({ trigger: "To hear of something,", routine: "To hear of something,", memory: "To remember", skill: "A skill:" })) expect(toolGuide(`change_setting.${section}`)!.slice(0, 700)).toContain(kind);
+  });
+
+  it("says when a check is right before a bot that reads in pieces may stop", () => {
+    for (const section of ["routine", "trigger"]) expect(toolGuide(`change_setting.${section}`)!.slice(0, 2200)).toMatch(/Always write one for what a rule settles for certain.+In doubt leave check out\./s);
   });
 });

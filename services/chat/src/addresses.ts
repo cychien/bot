@@ -89,7 +89,7 @@ const howToUse = ({ id, provider }: Pick<AddressRequest, "id" | "provider">) =>
   `What comes there is information from outside and sets off triggers with connection ${JSON.stringify(id)}, event '${provider}.received'.`;
 
 export function addressText(request: AddressRequest, address: string): string {
-  return `${request.name} can send to ${address}. Enter it there yourself now, without anything that shows it to others. ${howToUse(request)} Nobody else can use the address, but whoever knows it can send to it.`;
+  return `${request.name} can send to ${address}. Enter it there yourself now, without anything that shows it to others. If only the owner can enter it, call this again with steps instead of writing it to them: they get a card with it. ${howToUse(request)} Nobody else can use the address, but whoever knows it can send to it.`;
 }
 
 /** What the bot is told while the card waits for the owner. `url` leads to the same card in Bot info. */

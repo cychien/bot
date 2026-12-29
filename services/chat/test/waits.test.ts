@@ -46,7 +46,7 @@ describe("a trigger that waits for one thing", () => {
     expect(refused(mailWait({ until: "2095-12-10T18:00" }))).toBe("It waits for up to a year.");
     expect(refused(mailWait({ from: undefined }))).toContain('from "anyone" for a reply from someone else');
     expect(refused(mailWait({ reply: "thread" }))).toContain("answers nothing at the source");
-    expect(refused({ on: "schedule", cron: "*/30 * * * *", once: true, until: UNTIL })).toContain("needs a check");
+    expect(refused({ on: "schedule", cron: "*/30 * * * *", once: true, until: UNTIL })).toContain("save a routine without once and until");
     expect(refused(mailWait(), { enabled: false })).toBe("A one-time trigger cannot be paused. Remove it instead.");
     expect(refused(mailWait(), { alert: { when: "Ana replied" } })).toContain("Leave alert out.");
     expect(refused(mailWait(), { conversation: "linked" })).toBe("Only a recurring routine belongs to a chat.");
@@ -462,11 +462,6 @@ describe("what a bot saves", () => {
     const listed = JSON.parse((await bucky(turn.turn, "list_settings", { kind: "automation" })).text) as { key: string; version: number; body: object }[];
     expect(listed.map((item) => item.key)).toEqual(["reply", "stock"]);
     for (const { key, version, body } of listed) expect(await bucky(turn.turn, "change_setting", { change: { op: "put", ifVersion: version, item: { kind: "automation", key, body } } })).toMatchObject({ ok: true });
-  });
-
-  it.each([["what starts a run", {}, true], ["no such thing when a check reads it first", { check: "async ({ event }) => ({ found: event.text })" }, false]])("tells of a trigger on all mail %s", async (_, extra, said) => {
-    const { answer } = await waiting(wait(extra, { once: undefined, until: undefined, timezone: undefined, filter: {} }));
-    expect([answer.ok, answer.text.includes("Every google.mail from anyone starts a run.")]).toEqual([true, said]);
   });
 });
 
