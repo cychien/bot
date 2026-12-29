@@ -1,4 +1,4 @@
-import { allBindings, bindings, validAccess, type ApiAccess, type Credential } from "./credentials.js";
+import { allBindings, bindings, validAccess, validVars, type ApiAccess, type Credential, type ProgramKeys } from "./credentials.js";
 
 export const API_PROVIDERS = {
   meta: {
@@ -31,11 +31,13 @@ export type Definition = { host: string; auth: "bearer" | "x-api-key"; routes: R
 export type Recipe = { operations: string[] } & (
   | { provider: ApiProvider; definition?: never }
   | { provider: "api"; definition: ApiAccess }
+  | { provider: "env"; definition: ProgramKeys }
   | { provider: "custom"; definition: Definition }
 );
 export type Proposal = Recipe & { reason: string };
 export type ConnectorEdit = { op: "connect"; recipe: Recipe; secret: Credential; previous?: Recipe } | { op: "toggle"; enabled: boolean } | { op: "remove" };
 export type Outcome = { ok: true; text: string } | { error: string };
+export type Lent = { env: Record<string, string> } | { error: string };
 
 export const ID = /^[a-z][a-z0-9-]{0,39}$/;
 export const BUILT_INS = { slack: "Slack", github: "GitHub", google: "Google" } as const;
@@ -73,10 +75,11 @@ export function readAllowed(recipe: Recipe, operation: string, input: Record<str
 export function validRecipe(r: Recipe): boolean {
   if (!object(r) || !only(r, ["provider", "operations", "definition"]) || typeof r.provider !== "string" || !Array.isArray(r.operations)) return false;
   if (!r.operations.length || r.operations.length > 8 || new Set(r.operations).size !== r.operations.length || !r.operations.every((s) => typeof s === "string" && ID.test(s))) return false;
-  if (r.provider !== "custom" && r.provider !== "api") {
+  if (r.provider !== "custom" && r.provider !== "api" && r.provider !== "env") {
     if (!Object.hasOwn(API_PROVIDERS, r.provider) || r.definition !== undefined) return false;
     return r.operations.every((op) => Object.hasOwn(API_PROVIDERS[r.provider].operations, op));
   }
+  if (r.provider === "env") return object(r.definition) && only(r.definition, ["vars"]) && validVars(r.definition) && r.operations.length === 1 && r.operations[0] === "run";
   const d = r.definition;
   if (!object(d) || !validHost(d.host) || typeof d.auth !== "string") return false;
   if (r.provider === "api") return only(d, ["host", "auth", "fields", "extra"]) && r.operations.length === 1 && r.operations[0] === "request" && validAccess(r.definition);
@@ -94,7 +97,8 @@ export function proposal(args: Record<string, unknown>): Proposal | null {
   const { id, reason: given, ...recipe } = args;
   const reason = plainReason(given);
   if (typeof id !== "string" || !ID.test(id) || builtIn(id) || !reason) return null;
-  if (recipe.provider === "api" && recipe.operations === undefined) recipe.operations = ["request"];
+  if (recipe.operations === undefined && recipe.provider === "api") recipe.operations = ["request"];
+  if (recipe.operations === undefined && recipe.provider === "env") recipe.operations = ["run"];
   const r = recipe as Recipe;
   return validRecipe(r) && (r.provider !== "api" || !r.definition.extra) ? { ...r, reason } : null;
 }

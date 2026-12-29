@@ -27,6 +27,7 @@ import { GITHUB_INSTALLED, githubInstalled, githubSignedIn, googleConnected, goo
 import { GITHUB_SIGNED_IN } from "./connectors/github";
 import { polarWebhook, switchBeta } from "./billing";
 import { GOOGLE_CONNECTED } from "./connectors/google";
+import { KEYS_PATH, lendKey } from "./connectors/lend";
 
 export { Ledger };
 export { Vault } from "./vault";
@@ -369,6 +370,7 @@ export default {
         ? await runtimeLeases(env, caller, Date.now()) : undefined;
       return json(await machineAuth(env, caller.who, token, reachedAt(request, url), leases), 200, { "cache-control": "no-store" });
     }
+    if (path.startsWith(KEYS_PATH) && request.method === "GET") return lendKey(request, env, path.slice(KEYS_PATH.length));
     if (path === "/v1/operations") {
       const machine = await client(request, env);
       return machine instanceof Response ? machine : json({ operations: menu() });

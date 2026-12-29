@@ -10,6 +10,7 @@ import { allBindings, bindings } from "../../gateway/src/connectors/credentials"
 import { API_PROVIDERS, BUILT_INS, builtIn, readAllowed, type Proposal } from "../../gateway/src/connectors/recipes";
 import { abilityTitle, activeManifest } from "./abilities";
 import { WAYS } from "./addresses";
+import { programUse } from "./keys";
 import { parseChange, type AbilityBody, type Change, type Item, type Profile, type Settings } from "./config";
 import { Dependencies } from "./dependencies";
 import { BUCKY_TOOLS, type BuckyAnswer, type BuckyCall, type BuckyTool, CHECK_LIMIT } from "./wire";
@@ -146,13 +147,14 @@ export function chatUrl(origin: string | undefined, bot: string, tab: string): s
   return `${origin ? new URL(origin).origin : ""}/bots/${encodeURIComponent(bot)}/tabs/${encodeURIComponent(tab)}`;
 }
 
-export function requestedText(id: string, url: string): string {
-  const next = builtIn(id) ? "" : "Say where in the service to get the credential, and never ask for it in chat. ";
+export function requestedText(id: string, url: string, steps: string | null = null): string {
+  const next = builtIn(id) ? "" : steps ? "It shows your steps, so do not repeat them. " : "Say where in the service to get the credential, and never ask for it in chat. ";
   return `The owner sees a card in this chat to connect ${JSON.stringify(id)}. ${next}If they read you elsewhere, such as in Slack, give them ${url}. Then end your turn. You carry on by yourself once they connect it, so do not ask them to tell you.`;
 }
 
-export function connectedText(id: string, name: string): string {
-  return `[bot] The owner connected ${name}. Connection ${JSON.stringify(id)} is ready. Carry on with what you asked it for.`;
+export function connectedText(id: string, name: string, proposal?: Proposal): string {
+  const use = proposal?.provider === "env" ? ` ${programUse(id, proposal.definition)}` : "";
+  return `[bot] The owner connected ${name}. Connection ${JSON.stringify(id)} is ready.${use} Carry on with what you asked it for.`;
 }
 
 type Catalog = { bot: string; waysIn: AddressKind[]; origin?: string; githubGrants?: GithubGrant[] | null; arrival?: Arrival };
@@ -161,7 +163,7 @@ export function connectorList(connections: Settings["connections"], key: unknown
   const items = [...(connections ?? [])];
   const configured = new Set(items.map((c) => c.id));
   if (catalog) {
-    const providers = { ...BUILT_INS, meta: API_PROVIDERS.meta.name, stripe: API_PROVIDERS.stripe.name, api: "Other HTTPS APIs", ...Object.fromEntries(catalog.waysIn.map((kind) => [kind, WAYS[kind].title])) };
+    const providers = { ...BUILT_INS, meta: API_PROVIDERS.meta.name, stripe: API_PROVIDERS.stripe.name, api: "Other HTTPS APIs", env: "Keys for programs on this computer", ...Object.fromEntries(catalog.waysIn.map((kind) => [kind, WAYS[kind].title])) };
     for (const [id, label] of Object.entries(providers)) {
       if (!configured.has(id) && !items.some((c) => c.provider === id)) items.push({ id, label, provider: id, enabled: false, canAsk: [] });
     }
@@ -171,7 +173,7 @@ export function connectorList(connections: Settings["connections"], key: unknown
     const status = !configured.has(c.id) ? "not_connected" : c.pending ? "pending" : c.enabled === false ? "paused" : c.ended ? "ended" : "connected";
     const needsRequest = status === "not_connected" || status === "ended";
     const operations = api ? approvedOperations(api) : c.provider === "meta" || c.provider === "stripe" ? API_PROVIDERS[c.provider].operations : undefined;
-    const use = needsRequest ? (isAddress(c.provider) ? ADDRESS_WANTED : "request_connector") : api ? "call_connector" : builtInUsage(c.provider);
+    const use = needsRequest ? (isAddress(c.provider) ? ADDRESS_WANTED : "request_connector") : api?.provider === "env" ? programUse(c.id, api.definition) : api ? "call_connector" : builtInUsage(c.provider);
     return { kind: "connector", key: c.id, body: {
       provider: c.provider, label: c.label, status, enabled: status === "connected", pending: !!c.pending, use,
       ...(catalog && !needsRequest && { setupUrl: connectionUrl(catalog.origin, catalog.bot, c.id) }),
@@ -201,6 +203,7 @@ function batchHint(api: Proposal, id: string) {
 }
 
 function approvedOperations(api: Proposal) {
+  if (api.provider === "env") return;
   if (api.provider === "api") return { request: "GET, POST, PUT, PATCH or DELETE with a relative path, optional query and JSON body. input.credentials selects the exact approved keys instead of defaults. No URLs, headers or secrets. Returns {status,data}." };
   const operations: Record<string, unknown> = api.provider === "custom" ? api.definition.routes : API_PROVIDERS[api.provider].operations;
   return Object.fromEntries(api.operations.map((op) => [op, operations[op]]));
@@ -233,7 +236,7 @@ export function listing(settings: Pick<Settings, "items" | "runs" | "connections
   const summary = a.summary === true && key === null;
   const access = summary || focus ? connectors.map(({ kind, key, body }) => ({ kind, key, provider: body.provider, status: body.status })) : connectors;
   if (kind === "connector" && key !== null && access.length === 0) {
-    return { ok: false, text: `There is no connection named ${key}. When the service has an API that takes a key or token, ask the owner for one with request_connector.` };
+    return { ok: false, text: `There is no connection named ${key}. When the service gives out keys for its API, command line or database, get one that lasts with request_connector.` };
   }
   if (kind === "connector") return { ok: true, text: JSON.stringify(access) };
   const items = settings.items.filter((item) => (kind === null || item.kind === kind) && (key === null || item.key === key));

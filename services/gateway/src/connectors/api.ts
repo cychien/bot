@@ -2,10 +2,10 @@ import type { BotId, AccountId } from "../identity";
 import type { Env } from "../env";
 import { kek, seal, unseal } from "../seal";
 
-import { authorize, selectBindings, credentialFields, decodeSecrets, suppliedSecrets } from "./credentials";
+import { authorize, selectBindings, credentialFields, decodeSecrets, suppliedSecrets, type ApiAccess, type ProgramKeys } from "./credentials";
 import { requestFor, customResult } from "./custom";
 import { apiRequest, apiResult } from "./request";
-import { API_PROVIDERS, ID, builtIn, readAllowed, validRecipe, type ApiProvider, type ConnectorEdit, type Outcome, type Recipe } from "./recipes";
+import { API_PROVIDERS, ID, builtIn, readAllowed, validRecipe, type ApiProvider, type ConnectorEdit, type Lent, type Outcome, type Recipe } from "./recipes";
 
 export class ConnectorStore {
   constructor(private sql: SqlStorage, private env: Env) {
@@ -38,22 +38,22 @@ export class ConnectorStore {
     } else if (edit.op === "remove" && !builtIn(id)) {
       this.clear(bot, id);
     } else if (edit.op === "connect" && !builtIn(id) && validRecipe(edit.recipe)) {
-      const { definition } = edit.recipe;
-      if (definition && !this.customEgress()) return { error: "API access is unavailable on this Gateway." };
+      const { provider, definition } = edit.recipe;
+      if (definition && provider !== "env" && !this.customEgress()) return { error: "API access is unavailable on this Gateway." };
       const recipe = JSON.stringify(edit.recipe);
       const context = `${account}:connector:${bot}:${id}:`;
       const key = await kek(this.env);
       const before = this.sql.exec<{ recipe: string; sealed: string }>("SELECT recipe, sealed FROM connector_access WHERE bot = ? AND id = ?", bot, id).toArray()[0];
       let text: string;
-      if (edit.recipe.provider === "api") {
-        const access = edit.recipe.definition;
+      if (provider === "api" || provider === "env") {
+        const access = definition;
         const fields = credentialFields(access);
         const supplied = suppliedSecrets(access, edit.secret);
         if (!supplied) return invalid;
         const old: Record<string, string> = {};
         if (edit.previous) {
           const previous = edit.previous;
-          if (previous.provider !== "api" || !before || before.recipe !== JSON.stringify(previous) || previous.definition.host !== access.host) return invalid;
+          if ((previous.provider !== "api" && previous.provider !== "env") || !before || before.recipe !== JSON.stringify(previous) || !sameService(previous.definition, access)) return invalid;
           const prior = credentialFields(previous.definition);
           if (fields.some(f => prior.some(p => p.key === f.key && p.header.toLowerCase() !== f.header.toLowerCase()))) return invalid;
           Object.assign(old, decodeSecrets(previous.definition, await unseal(key, context + before.recipe, before.sealed)));
@@ -76,12 +76,21 @@ export class ConnectorStore {
     return { ok: true };
   }
 
+  /** The variables that a program on the bot's own computer runs with. */
+  async lend(account: AccountId, bot: BotId, id: string): Promise<Lent> {
+    const row = this.sql.exec<{ enabled: number; recipe: string; sealed: string }>("SELECT enabled, recipe, sealed FROM connector_access WHERE bot = ? AND id = ? AND sealed IS NOT NULL", bot, id).toArray()[0];
+    const recipe: Recipe | undefined = row && JSON.parse(row.recipe);
+    if (!row || recipe?.provider !== "env") return { error: `No key for programs is named ${id}. Check list_settings with kind connector.` };
+    if (!row.enabled) return { error: `The owner paused ${id}.` };
+    return { env: decodeSecrets(recipe.definition, await unseal(await kek(this.env), `${account}:connector:${bot}:${id}:${row.recipe}`, row.sealed)) };
+  }
+
   async call(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>, readRecipe?: Recipe): Promise<Outcome> {
     const refused = { error: "This connector or operation is unavailable. Check list_settings." };
     const row = this.sql.exec<{ recipe: string; sealed: string }>("SELECT recipe, sealed FROM connector_access WHERE bot = ? AND id = ? AND enabled = 1 AND sealed IS NOT NULL", bot, id).toArray()[0];
     if (!row) return refused;
     const r: Recipe = JSON.parse(row.recipe);
-    if (!validRecipe(r) || !r.operations.includes(operation)) return refused;
+    if (!validRecipe(r) || r.provider === "env" || !r.operations.includes(operation)) return refused;
     if (readRecipe && (JSON.stringify(readRecipe) !== row.recipe || !readAllowed(r, operation, input))) return refused;
     const current = () => this.sql.exec("SELECT 1 FROM connector_access WHERE bot = ? AND id = ? AND enabled = 1 AND sealed = ?", bot, id, row.sealed).toArray().length > 0;
     const endpoint = r.definition ? null : endpointFor(r.provider, operation, input);
@@ -135,6 +144,10 @@ export class ConnectorStore {
       return { error: "The connector returned no usable response." };
     }
   }
+}
+
+function sameService(a: ApiAccess | ProgramKeys, b: ApiAccess | ProgramKeys): boolean {
+  return "vars" in a || "vars" in b ? JSON.stringify(a) === JSON.stringify(b) : a.host === b.host;
 }
 
 function turnedDown(status: number): { error: string } {

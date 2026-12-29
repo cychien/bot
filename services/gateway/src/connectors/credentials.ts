@@ -5,7 +5,13 @@ export type ApiAccess = {
   fields?: Binding[];
   extra?: (Binding & { reason: string })[];
 };
+/** What programs on the bot's own computer read as environment variables, for a service that no request from here can
+ * reach: one that wants signed requests, its own command line, a database. */
+export type ProgramKeys = { vars: string[] };
 export type Credential = string | Record<string, string>;
+export const HEADER_VALUE_LIMIT = 4096;
+/** Room for a private key or a service account, which have many lines. */
+export const VARIABLE_LIMIT = 16_384;
 
 export function bindings(access: ApiAccess): Binding[] {
   switch (access.auth) {
@@ -18,7 +24,8 @@ export function bindings(access: ApiAccess): Binding[] {
 
 export const allBindings = (access: ApiAccess) => [...bindings(access), ...access.extra ?? []];
 
-export function credentialFields(access: ApiAccess) {
+export function credentialFields(access: ApiAccess | ProgramKeys): Binding[] {
+  if ("vars" in access) return access.vars.map((key) => ({ key, header: "" }));
   return allBindings(access).flatMap(({ key, header }) => header === "Basic"
     ? [{ key: key + ".username", header: "Basic username" }, { key: key + ".password", header: "Basic password" }]
     : [{ key, header }]);
@@ -47,19 +54,44 @@ export function validAccess(d: ApiAccess) {
   return all.length <= 16 && new Set(all.map(f => f.key)).size === all.length;
 }
 
-export function suppliedSecrets(access: ApiAccess, value: unknown): Record<string, string> | null {
+export function validVars({ vars }: ProgramKeys) {
+  return Array.isArray(vars) && vars.length > 0 && vars.length <= 8 && new Set(vars).size === vars.length &&
+    vars.every((name) => typeof name === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(name));
+}
+
+function fits(access: ApiAccess | ProgramKeys, { header }: Binding, part: string): boolean {
+  if ("vars" in access) return part.trim() !== "" && part.length <= VARIABLE_LIMIT && !part.includes("\0");
+  return /^[!-~]+$/.test(part) && part.length <= HEADER_VALUE_LIMIT && (header === "Basic username" ? !part.includes(":") : part.length >= 8);
+}
+
+export function suppliedSecrets(access: ApiAccess | ProgramKeys, value: unknown): Record<string, string> | null {
   const fields = credentialFields(access);
   if (typeof value === "string" && fields.length === 1) value = { [fields[0]!.key]: value };
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   for (const [key, part] of Object.entries(value)) {
     const field = fields.find(f => f.key === key);
-    if (!field || typeof part !== "string" || !/^[!-~]{1,4096}$/.test(part)) return null;
-    if (field.header === "Basic username" ? part.includes(":") : part.length < 8) return null;
+    if (!field || typeof part !== "string" || !fits(access, field, part)) return null;
   }
   return value as Record<string, string>;
 }
 
-export function decodeSecrets(access: ApiAccess, text: string) {
+/** The credentials in a file that the bot wrote: the bare one, or JSON that names each. */
+export function secretsIn(access: ApiAccess | ProgramKeys, file: string): Record<string, string> | null {
+  const fields = credentialFields(access);
+  const complete = (value: unknown) => {
+    const values = suppliedSecrets(access, value);
+    return values && fields.every((f) => Object.hasOwn(values, f.key)) ? values : null;
+  };
+  try {
+    const named = complete(JSON.parse(file));
+    if (named) return named;
+  } catch {
+    // It is the credential itself.
+  }
+  return fields.length === 1 ? complete({ [fields[0]!.key]: file.trim() }) : null;
+}
+
+export function decodeSecrets(access: ApiAccess | ProgramKeys, text: string) {
   const fields = credentialFields(access);
   const values = suppliedSecrets(access, fields.length === 1 ? text : JSON.parse(text));
   if (!values || fields.some(f => !Object.hasOwn(values, f.key))) throw new Error("Missing credentials");

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import type { BotBundle } from "../../chat/src/config.ts";
-import { ConfigSync, type SyncedReport, applyBundle, configUrl, syncPaths } from "../src/sync.ts";
+import { ConfigSync, HOME_VERSION, type SyncedReport, applyBundle, configUrl, syncPaths } from "../src/sync.ts";
 
 const skill = (name: string, text = `---\ndescription: ${name}\n---\n`, extra: { path: string; text: string }[] = []) => ({ name, description: name, files: [{ path: "SKILL.md", text }, ...extra] });
 const bundle = (rev: number, skills: BotBundle["skills"], instructions = "Be brief."): BotBundle => ({ rev, profile: { name: "Brew", job: instructions }, instructions, skills, abilities: [] });
@@ -37,7 +37,7 @@ describe("applyBundle", () => {
     assert.equal(readFileSync(join(skills, "weekly", "references", "notes.md"), "utf8"), "n");
     assert.equal(readlinkSync(join(claude, "weekly")), join(skills, "weekly"));
     assert.equal(readFileSync(join(claude, "weekly", "SKILL.md"), "utf8"), "---\ndescription: weekly\n---\n");
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 28, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: HOME_VERSION, rev: 3, skills: ["weekly", "draft"], abilities: { abilities: [], targets: [], skit: false }, installs: [] });
 
     applyBundle(paths, bundle(4, [skill("weekly")], ""));
     assert.equal(existsSync(join(skills, "draft")), false);
@@ -170,7 +170,30 @@ describe("ConfigSync", () => {
     assert.match(instructions, /recall: "search"/);
     assert.match(instructions, /find it with bucky\.search_context, kind conversation/);
     assert.doesNotMatch(instructions, /only way to access external services|Preserve exact output/);
-    assert.equal(JSON.parse(readFileSync(paths.manifest, "utf8")).homeVersion, 28);
+    assert.equal(JSON.parse(readFileSync(paths.manifest, "utf8")).homeVersion, HOME_VERSION);
+  });
+
+  test("a home that has other words than this box's rules is written again, so a bot never has two versions of them", async () => {
+    const { paths } = machine();
+    applyBundle(paths, bundle(5, []));
+    const manifest = JSON.parse(readFileSync(paths.manifest, "utf8"));
+    let pulled = 0;
+    const synced = async () => {
+      const sync = new ConfigSync(paths, { url: new URL("https://app.example.com/v1/box/config"), token: "t" }, () => {}, () => {}, (async () => (pulled++, Response.json(bundle(5, [])))) as typeof fetch);
+      sync.need(5);
+      while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
+    };
+    await synced();
+    assert.equal(pulled, 0);
+    for (const homeVersion of [28, "0".repeat(64)]) {
+      writeFileSync(paths.manifest, JSON.stringify({ ...manifest, homeVersion }));
+      writeFileSync(paths.home.agents, readFileSync(paths.home.agents, "utf8").replace("You talk with the owner in a chat app.", "You talk with the owner by letter."));
+      assert.match(claudeArgs(paths.home, true)[1]!, /by letter/);
+      await synced();
+      assert.doesNotMatch(claudeArgs(paths.home, true)[1]!, /by letter/);
+      assert.equal(claudeArgs(paths.home, true)[1]!.split(BUCKY_RULES).length, 2);
+    }
+    assert.equal(pulled, 2);
   });
 
   test("pulls the newest revision once, reports it, and answers a revision it holds at once", async () => {
@@ -214,7 +237,7 @@ describe("ConfigSync", () => {
     sync.need(4);
     while (sync.busy()) await new Promise((r) => setTimeout(r, 1));
     assert.deepEqual(reports, [{ t: "synced", rev: 4, ok: false, detail: "Could not apply settings: make install exited with 1: no network" }]);
-    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: 0, rev: 0, skills: [], abilities: { abilities: [], targets: ["verify"], skit: true }, installs: [] });
+    assert.deepEqual(JSON.parse(readFileSync(paths.manifest, "utf8")), { homeVersion: "", rev: 0, skills: [], abilities: { abilities: [], targets: ["verify"], skit: true }, installs: [] });
 
     setup = { code: 0, output: "" };
     writeFileSync(host.skitState, JSON.stringify({ source: { kind: "git" }, selections: ["verify"], instructions_on: false }));

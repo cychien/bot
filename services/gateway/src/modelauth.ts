@@ -41,7 +41,7 @@ export interface MachineLogins {
   openai?: { kind: "api-key" } | { kind: "subscription"; accountId: string; planType: string | null };
 }
 
-export type RuntimeScope = "anthropic" | "openai" | "git" | "tools" | "logs" | "preview";
+export type RuntimeScope = "anthropic" | "openai" | "git" | "tools" | "logs" | "preview" | "keys";
 export type RuntimeLeases = Record<RuntimeScope, string> & { expiresAt: number };
 
 export interface MachineAuth {
