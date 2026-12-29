@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { BUCKY_RULES } from "../../box/src/bucky";
 import { toolGuide, toolSchema } from "../../box/src/toolGuides";
 import { ADDRESS_KINDS, EVENT_KINDS } from "../../gateway/src/connector";
 import { API_PROVIDERS, BUILT_INS } from "../../gateway/src/connectors/recipes";
@@ -29,6 +30,10 @@ describe("what a bot reads before it asks for something", () => {
     expect(strayFields({ trigger: wait })).toBeNull();
     expect(save(wait, { check, acts: true })).toMatchObject({ trigger: { ...wait, timezone: "Asia/Taipei" }, check, conversation: "continue", acts: true });
     expect(save({ on: "schedule", cron: "0 * * * *", once: true, until: wait.until }, { check: "async () => ({ found: '' })" })).toMatchObject({ trigger: { on: "schedule", once: true } });
+  });
+
+  it("knows before it reads any guide that a service can tell it", () => {
+    expect(BUCKY_RULES).toContain("request_connector gives you an address at once that the service can notify");
   });
 
   it("begins with what was asked for", () => {

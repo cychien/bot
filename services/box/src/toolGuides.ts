@@ -10,7 +10,7 @@ const edits = `- Same job, different details: update the original key, even if w
 
 const sources = `- To hear of something, once or every time, take the first of these that can tell you. Being told costs nothing until it happens, while each look uses the owner's compute hours.
   1. An event of a connection, such as new mail, a Slack post or a pull request: a trigger on it.
-  2. An address of yours that the service notifies: a trigger on it. request_connector gives you one, with provider 'webhook' for a URL or 'mail' for a mail address, and with steps if the owner has to enter it there.
+  2. An address of yours that the service notifies: a trigger on it. request_connector gives you one at once, with provider 'webhook' for a URL or 'mail' for a mail address. Enter it there yourself where the service's API takes it, else give steps for the owner.
   3. A check on a schedule, where a rule settles for certain what to look for: trigger { on: 'schedule', cron } with body.check. With once: true and until in its trigger too it waits for one thing and goes on in this chat.
   4. A routine whose runs look themselves, no more often than the job needs.`;
 

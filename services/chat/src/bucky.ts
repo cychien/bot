@@ -171,7 +171,7 @@ export function connectorList(connections: Settings["connections"], key: unknown
     const status = !configured.has(c.id) ? "not_connected" : c.pending ? "pending" : c.enabled === false ? "paused" : c.ended ? "ended" : "connected";
     const needsRequest = status === "not_connected" || status === "ended";
     const operations = api ? approvedOperations(api) : c.provider === "meta" || c.provider === "stripe" ? API_PROVIDERS[c.provider].operations : undefined;
-    const use = needsRequest ? "request_connector" : api ? "call_connector" : builtInUsage(c.provider);
+    const use = needsRequest ? (isAddress(c.provider) ? ADDRESS_WANTED : "request_connector") : api ? "call_connector" : builtInUsage(c.provider);
     return { kind: "connector", key: c.id, body: {
       provider: c.provider, label: c.label, status, enabled: status === "connected", pending: !!c.pending, use,
       ...(catalog && !needsRequest && { setupUrl: connectionUrl(catalog.origin, catalog.bot, c.id) }),
@@ -205,6 +205,8 @@ function approvedOperations(api: Proposal) {
   const operations: Record<string, unknown> = api.provider === "custom" ? api.definition.routes : API_PROVIDERS[api.provider].operations;
   return Object.fromEntries(api.operations.map((op) => [op, operations[op]]));
 }
+
+const ADDRESS_WANTED = "request_connector gives you the address at once. Where the service's API takes it, enter it there yourself, and the owner has nothing to do.";
 
 function builtInUsage(provider: string): string {
   if (provider === "slack") return "Use event triggers. Invite this bot to the channel. Set reply to silent for monitoring, thread for replies.";
