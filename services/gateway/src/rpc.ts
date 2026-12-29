@@ -1,3 +1,4 @@
+import type { Credential } from "./connectors/credentials";
 import type { Recipe, ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
 import { SPRITES, isTemplateSprite } from "./machines/sprites";
@@ -415,6 +416,10 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     return vault(this.env, who.account).editConnector(who.account, bot as BotId, id, edit);
+  }
+
+  async keepConnector(account: AccountId, bot: BotId, id: string, recipe: Recipe, secret: Credential): Promise<{ ok: true } | { error: string }> {
+    return vault(this.env, account).editConnector(account, bot, id, { op: "connect", recipe, secret });
   }
 
   async readConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>, recipe: Recipe): Promise<ConnectorOutcome> {

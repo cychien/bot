@@ -126,27 +126,37 @@ const definitions: readonly { name: BuckyTool; description: string; inputSchema:
   },
   {
     name: "request_connector",
-    description: `Use for missing private access, and to be told at once when something happens at a service. Check list_settings kind connector first. Prefer built-ins. For slack, github or google use the provider as id, also to ask again once its access ended. Meta Ads operations: accounts, campaigns, insights. Stripe: balance.
-For an address of your own that others notify, so that you need not look again and again: provider webhook is a URL that a service posts to. provider mail, where list_settings lists it, is a mail address that anyone can write or forward to and that only receives. Give id, such as typeform-orders, name (the service, as the owner knows it), reason, and in steps what the owner does there, as short numbered Markdown lines with a link. The card adds the address to copy. Leave steps out where you can enter the address yourself, in the service's API or settings: the answer then holds it. Many services first send a test, or a link, code or token to confirm the address, so look at the first thing that comes and finish the setup. A URL does not suit a service that wants a computed answer to each request, such as Zoom.
-For other HTTPS JSON APIs check official docs. For a new connection give provider api, id, reason and definition {host:"api.example.com",auth:"bearer"}. Omit operations. Auth can be bearer, x-api-key, basic (username and password), or headers with fields [{key:"api-key",header:"X-API-Key"},{key:"api-secret",header:"X-API-Secret"}]. Use Authorization for Bearer, Basic for a username/password pair, or credential headers ending in -Key, -Secret, -Token or -Id. Never include values.
-Reuse existing access for new paths. For additional credentials on the same account and host, keep id and request only the missing named fields using auth headers. Never repurpose a saved key name for another header. A different host needs a new id. For distinct accounts or environments on the same host use a new id and separate:true. Ask if ambiguous. When a service refuses the saved key, use the same id and replace:true to ask for a new one. The owner gets a card in this chat with your reason, so make it say what you will do with the access. End your turn after it. You carry on by yourself once they connect. Never ask for credentials in chat.`,
+    description: `Use for missing private access, and to be told at once when something happens at a service. Check list_settings kind connector first. The owner gets a card in this chat with your reason, so say there what you will do with the access. End your turn after it. You carry on by yourself once they connect, and every chat and routine of yours has the access from then on. Never ask for credentials in chat.
+Take the first provider that can do the task:
+- slack, github, google, meta or stripe: built in. For slack, github or google use the provider as id, also to ask again once its access ended. Meta Ads operations: accounts, campaigns, insights. Stripe: balance.
+- api: a key for an HTTPS JSON API. The gateway puts it on your requests, so you never hold it. Check the official docs that this is all the API needs: no signature, OAuth, key in the URL or other required header. Give definition {host:"api.example.com",auth:"bearer"}. Auth can be bearer, x-api-key, basic (username and password), or headers with fields [{key:"api-key",header:"X-API-Key"},{key:"api-secret",header:"X-API-Secret"}]. Use Authorization for Bearer, Basic for a username/password pair, or credential headers ending in -Key, -Secret, -Token or -Id. Omit operations.
+- env: a key for programs on this computer, for all that api cannot send, such as the aws CLI, a deploy tool, a database or an API that needs a signature or more headers. Give name (the service, as the owner knows it) and definition {vars:["AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY"]}, the environment variables that the program reads. Then run it with: with-key <id> <command>.
+Never include values. Who makes the key for api or env:
+- The owner, where one or two pages make it. In steps say what they do, as short numbered Markdown lines. Start with a link to the very page, with the rights filled in where the service has links that do that. The card shows them, so do not repeat them.
+- You, where it takes more than that. Ask the owner to sign in on the screen for it, once. Then make it there or with the service's CLI, and save it with file: a file of yours that holds the key alone, or JSON such as {"AWS_ACCESS_KEY_ID":"...","AWS_SECRET_ACCESS_KEY":"..."}. Have a program write that file without printing the key. It is deleted once the key is saved, and you go on at once. Save a key that the owner wrote in the chat the same way.
+Either way ask for the rights that this task and others like it need, only reading where that is enough, and for no expiry or the longest. Where the service has users or service accounts of their own for programs, make one for you, never a key of a root account.
+Reuse existing access for new paths. For additional credentials on the same account and host, keep id and request only the missing named fields using auth headers. Never repurpose a saved key name for another header. A different host needs a new id. For distinct accounts or environments on the same host use a new id and separate:true. Ask if ambiguous. When a service refuses the saved key, use the same id and replace:true for a new one.
+For an address of your own that others notify, so that you need not look again and again: provider webhook is a URL that a service posts to. provider mail, where list_settings lists it, is a mail address that anyone can write or forward to and that only receives. Give id, such as typeform-orders, name, reason, and in steps what the owner does there. The card adds the address to copy. Leave steps out where you can enter the address yourself, in the service's API or settings: the answer then holds it. Many services first send a test, or a link, code or token to confirm the address, so look at the first thing that comes and finish the setup. A URL does not suit a service that wants a computed answer to each request, such as Zoom.`,
     inputSchema: {
       type: "object", additionalProperties: false, required: ["id", "provider", "reason"],
       properties: {
         id: { type: "string", pattern: "^[a-z][a-z0-9-]{0,39}$" },
-        provider: { enum: ["slack", "github", "google", "meta", "stripe", "api", "webhook", "mail"] },
+        provider: { enum: ["slack", "github", "google", "meta", "stripe", "api", "env", "webhook", "mail"] },
         separate: { type: "boolean" },
         replace: { type: "boolean" },
-        name: { type: "string", maxLength: 40, description: "Only for webhook and mail." },
-        steps: { type: "string", maxLength: 1500, description: "Only for webhook and mail." },
+        name: { type: "string", maxLength: 40, description: "Only for env, webhook and mail." },
+        steps: { type: "string", maxLength: 1500, description: "Only for api, env, webhook and mail." },
+        file: { type: "string", description: "Only for api and env: the path of the file that holds a key you made or were given." },
         definition: {
-          type: "object", additionalProperties: false, required: ["host", "auth"],
+          description: "For api host and auth, for env vars.",
+          type: "object", additionalProperties: false,
           properties: {
             host: { type: "string" }, auth: { enum: ["bearer", "x-api-key", "basic", "headers"] },
             fields: { type: "array", minItems: 1, maxItems: 6, items: {
               type: "object", additionalProperties: false, required: ["key", "header"],
               properties: { key: { type: "string", pattern: "^[a-z][a-z0-9-]{0,39}$" }, header: { type: "string" } },
             } },
+            vars: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", pattern: "^[A-Z][A-Z0-9_]{0,63}$" } },
           },
         },
         operations: { type: "array", items: { type: "string" }, minItems: 1 },

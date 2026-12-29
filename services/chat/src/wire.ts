@@ -278,11 +278,9 @@ export function screenDevice(text: string): ScreenDevice | null {
   return side(f?.width) && side(f.height) ? { width: f.width, height: f.height, scale, video: f.video === true } : null;
 }
 
-/** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
- * tool step is a name and a short summary, never file contents. */
-/** One step of a turn, as the box saw it in Claude Code's stream: the bot's words, a tool call (`id` ties it to its
- * result; `detail` is its input as the owner reads it), or a tool call's output. Boxes from before transcripts send
- * tools with neither `id` nor `detail`, and no results. */
+/** One step of a turn, as the box saw it in the harness's stream: the bot's words, a tool call (`id` ties it to its
+ * result; `detail` is its input as the owner reads it), or a tool call's output. A harness that knows says whether its words
+ * are an `answer`. Boxes from before transcripts send tools with neither `id` nor `detail`, and no results. */
 export type Step =
   | { kind: "text"; text: string; answer?: boolean }
   | { kind: "tool"; name: string; summary: string; id?: string; detail?: string }
@@ -963,7 +961,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "choice" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees" || c === "recall") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "choice" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees" || c === "recall" || c === "keys") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),

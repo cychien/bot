@@ -15,6 +15,7 @@ import { ModelSockets } from "./modelsockets.ts";
 import { type ModelWatch, Unreached, through, unreached } from "./outage.ts";
 import { type Credential, type Scope, type Target, Upstream, endToEnd, identity } from "./upstream.ts";
 
+const KEY_PATH = /^\/v1\/machine\/keys\/[a-z][a-z0-9-]{0,39}$/;
 const LEGACY_PATH = /^\/v1\/(?:status|operations|(?:tickets|grants)\/[tg]_[A-Za-z0-9_-]+|grants(?:\/current(?:\/end)?)?|github\/(?:installation-token|setup-token|deploy-secrets|preview-boot))$/;
 
 // Codex requires HTTPS even on loopback.
@@ -211,6 +212,7 @@ export async function modelBridge(gateway: URL, credential: Credential, watch: (
     if (path === "/mcp" && services) return void toTools(req, res, { url: services.tools, scope: "tools" }, credential, upstream, introductions).catch(() => res.destroy());
     if (path === "/otlp/v1/logs" && services && req.method === "POST") return void handle(services.telemetry, "logs");
     if (path === "/v1/sprites/url-auth" && req.method === "POST") return void handle(new URL(path, gateway), "preview");
+    if (KEY_PATH.test(path) && req.method === "GET") return void handle(new URL(path, gateway), "keys");
     const pathname = path.split("?", 1)[0];
     if (/^\/(?:git\/|github\/api\/repos\/|github\/auto-merge$)/.test(pathname)) return void handle(new URL(path, gateway), "git");
     if (LEGACY_PATH.test(path)) return void handle(new URL(path, gateway), "legacy");

@@ -16,6 +16,7 @@ import { forward } from "./bucky.ts";
 import { type BoxConfig, loadConfig } from "./config.ts";
 import { DeskLink, Doorbell, holdAction } from "./link.ts";
 import { Journal } from "./journal.ts";
+import { handOver, putWithKey } from "./keys.ts";
 import { LandDrain } from "./land.ts";
 import { preparePackages, spawnRun } from "./abilities.ts";
 import { Checks } from "./checks.ts";
@@ -39,7 +40,7 @@ import { Downloads } from "./downloads.ts";
 import { openReplyFile, turnContent } from "./attachments.ts";
 import { attachFile, OpenedFiles } from "./artifacts.ts";
 import { freshFetch } from "./freshfetch.ts";
-import { type BuckyAnswer, type BusyReason, type DeskFrame, type HarnessId, type ModelOption, type SessionRef, type SetupReport, locale } from "../../chat/src/wire.ts";
+import { type BuckyAnswer, type BuckyCall, type BusyReason, type DeskFrame, type HarnessId, type ModelOption, type SessionRef, type SetupReport, locale } from "../../chat/src/wire.ts";
 import { SWITCH_EXIT, type Command, type Answer, type Offer } from "./runtime/control.ts";
 import { linkShellClis } from "./runtime/shellclis.ts";
 import { mayRestart } from "./processes.ts";
@@ -169,8 +170,11 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     { skit: config.skit, skitState, checkout: config.checkout, packages, run: runCommand },
   );
   const runners = new LibraryWatch(config.land.runnerJson, () => link.redial());
-  const linkClis = (paths: Offer["paths"]) => linkShellClis(home, join(config.home, "runtime"), paths);
-  if (retire && !trial) linkClis(config);
+  const shellCommands = (paths: Offer["paths"]) => {
+    linkShellClis(home, join(config.home, "runtime"), paths);
+    putWithKey(home);
+  };
+  if (retire && !trial) shellCommands(config);
   if (!trial) land.sweep();
   const awake = new AwakeLease(config.spriteEnv);
   // Turns reach the supervisor in the order the Desk sent them, each after its attachments are on disk.
@@ -372,12 +376,13 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
   };
   const doorbell = new Doorbell(config.hold.doorbellPort, ring);
   const port = retire ? config.hold.doorbellPort : await doorbell.listen();
+  const sendCall = (call: BuckyCall) => forward(config.desk, config.botToken, call, freshFetch);
   const owner = new OwnerTools(
     (session) => supervisor.inflight(session),
     (frame) => link.emit(frame),
     (call) => track(call.tool === "setup"
       ? setupTool((call.args ?? {}) as Record<string, unknown>)
-      : forward(config.desk, config.botToken, call, freshFetch).then(answer => {
+      : (call.tool === "request_connector" ? handOver(call, home, config.project.dir, sendCall) : sendCall(call)).then(answer => {
           const signal = answer.fileGrant && call.turn ? supervisor.whileRuns(call.turn) : undefined;
           return openReplyFile(config, answer, freshFetch, downloads, signal);
         })),
@@ -424,7 +429,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         offer = null;
         return;
       }
-      linkClis(offer.paths);
+      shellCommands(offer.paths);
       for (const id of offer.changed) models.delete(id);
       tell({ t: "applied", revision: offer.revision });
       offer = null;
@@ -442,7 +447,7 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
     if (msg.t === "serve") {
       trial = false;
       link.serve();
-      linkClis(config);
+      shellCommands(config);
       land.sweep();
       void catalogs();
     }

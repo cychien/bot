@@ -52,7 +52,7 @@ function refused(error: Extract<CallOutcome, { kind: "refused" }>["error"], mess
 }
 
 /** Null when chat cannot say. */
-async function mustAsk(env: Env, account: AccountId, bot: BotId, session: string | null): Promise<boolean | null> {
+export async function mustAsk(env: Env, account: AccountId, bot: BotId, session: string | null): Promise<boolean | null> {
   try {
     return (await env.NOTICES?.mustAsk?.(account, bot, session)) ?? false;
   } catch {

@@ -2,7 +2,7 @@ import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
 import type { InboxPage, LibraryChange, LibraryFile, LibrarySync, LibraryTree, MessageView, NotificationKind, NotificationSettings, SessionPage, TabView, TranscriptStep } from "../../src/clientwire";
 import type { ComposerOffers } from "../../src/abilities";
 import type { ApiProposal } from "../../../gateway/src/connectors/recipes";
-import type { ApiAccess, Credential } from "../../../gateway/src/connectors/credentials";
+import type { ApiAccess, Credential, ProgramKeys } from "../../../gateway/src/connectors/credentials";
 import type { Change, Settings } from "../../src/config";
 import type { CodingRepository, SlackLinkView } from "../../../gateway/src/connector";
 import type { ModelLoginView, ModelProvider, ModelSettings, SignInAnswer, SignInStep } from "../../../gateway/src/modelauth";
@@ -187,7 +187,7 @@ export type ConnectorChange =
   | { op: "connect"; provider?: undefined }
   | { op: "approve" | "decline"; definition: ApiAccess; expansion: ApiProposal; secret?: Credential }
   | { op: "revoke"; definition: ApiAccess; key: string }
-  | { op: "connect"; provider: string; operations: string[]; definition?: ApiAccess; secret: Credential };
+  | { op: "connect"; provider: string; operations: string[]; definition?: ApiAccess | ProgramKeys; secret: Credential };
 
 export function editConnector(bot: string, id: string, change: ConnectorChange): Promise<Settings> {
   return call("POST", `/v1/client/bots/${encodeURIComponent(bot)}/connectors/${encodeURIComponent(id)}`, change);

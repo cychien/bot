@@ -1,3 +1,4 @@
+import type { Credential } from "./connectors/credentials";
 import type { Recipe, ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
 import type { PlanView, PolarPage, ProgramPermit } from "./meter";
 import type { Hold, LivenessReport, MachineOption, MachineRef, MachineSpec, MadeMachine, Placed, ProviderId, WakeAnswer, WakeReason } from "./machine";
@@ -212,6 +213,8 @@ export interface ClientDevice {
 
 export interface GatewayContract extends SlackContract, GithubContract, GoogleContract {
   editConnector(token: string, bot: string, id: string, edit: ConnectorEdit): Promise<{ ok: true } | { error: string }>;
+  /** Keeps a key that the bot made for itself, where `editConnector` takes the owner's. */
+  keepConnector(account: AccountId, bot: BotId, id: string, recipe: Recipe, secret: Credential): Promise<{ ok: true } | { error: string }>;
   readConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>, recipe: Recipe): Promise<ConnectorOutcome>;
   callConnector(account: AccountId, bot: BotId, id: string, operation: string, input: Record<string, unknown>): Promise<ConnectorOutcome>;
   /** One installation token for one repository, decided exactly as `POST /v1/github/installation-token` decides it:

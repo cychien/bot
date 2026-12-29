@@ -91,7 +91,7 @@ export class DeskLink implements Outbound {
         url: this.config.url.href,
         hot: this.hot(),
         repos: landRepos(this.config.land.runnerJson),
-        caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "choice", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze", "unattended", "worktrees", "recall"],
+        caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "choice", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze", "unattended", "worktrees", "recall", "keys"],
         harnesses: this.handlers.harnesses?.() ?? ["claude"],
         ...(rev ? { rev } : {}),
         ...(helloUnrung ? { resumed: true } : {}),

@@ -1,15 +1,16 @@
 import { Key01Icon, Shield01Icon } from "@hugeicons/core-free-icons";
 import { type FormEvent, Fragment, useContext, useEffect, useId, useState } from "react";
+import { API_PROVIDERS } from "../../../gateway/src/connectors/recipes";
 import type { ConnectionInfo, Settings } from "../../src/config";
 import { botInfo, editConnector, explain } from "./api";
 import { CardClose, CardHead, CardState } from "./cardParts";
 import { AddressSetup, addressIcon } from "./Addresses";
 import { APPS, useConnectionAccounts, useConnectionSetup } from "./Connections";
-import { type ConnectionApp, apiHost, credentialInputs, grant } from "./ConnectorAccess";
+import { type ConnectionApp, SecretInput, Steps } from "./ConnectorAccess";
+import { credentialInputs, grant } from "./keyFields";
 import { BotFiles } from "./MessageText";
 import { Button, ButtonAnchor } from "./ui/button";
 import { Dialog } from "./ui/dialog";
-import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 
 interface Props {
@@ -119,7 +120,7 @@ function KeyForm({ bot, connection, offline, onInfo, onDismiss }: { bot: string;
   }
 
   function decline() {
-    if (expansion && proposal.definition) return run("decline", () => editConnector(bot, id, { op: "decline", definition: proposal.definition!, expansion }));
+    if (expansion && proposal.provider === "api") return run("decline", () => editConnector(bot, id, { op: "decline", definition: proposal.definition, expansion }));
     if (connection.pending) return run("decline", () => editConnector(bot, id, { op: "remove" }));
     onDismiss();
   }
@@ -140,32 +141,32 @@ function KeyForm({ bot, connection, offline, onInfo, onDismiss }: { bot: string;
   }
   return (
     <form className="grid min-w-0 gap-2.5" onSubmit={save}>
+      {connection.steps && <Steps>{connection.steps}</Steps>}
       <input type="text" hidden readOnly name="username" autoComplete="username" value={`${bot}/${id}`} />
-      {inputs.map(({ key, label, min }, i) => (
+      {inputs.map(({ key, label, min, max }, i) => (
         <div key={key} className="grid min-w-0 gap-1">
           <label htmlFor={field + i} className="text-13 font-medium text-ink-2">{label}</label>
-          <Input
+          <SecretInput
             id={field + i}
-            type="password"
-            autoComplete="new-password"
             placeholder="Paste it here"
             minLength={min}
-            maxLength={4096}
-            value={values[key] ?? ""}
+            maxLength={max}
             disabled={offline || !!busy}
-            onChange={(event) => setValues({ ...values, [key]: event.target.value })}
+            onValue={(value) => setValues((entered) => ({ ...entered, [key]: value }))}
           />
         </div>
       ))}
       <p className="m-0 text-13 leading-[1.5] text-ink-2 [overflow-wrap:anywhere]">
-        {proposal.provider === "api" ? <>Used only for <b className="font-medium text-ink">{apiHost(proposal)}</b>. Your bot can do there whatever this key allows.</> : <>Read only, on <b className="font-medium text-ink">{apiHost(proposal)}</b>.</>}
+        {proposal.provider === "api" ? <>Used only for <b className="font-medium text-ink">{proposal.definition.host}</b>. Your bot can do there whatever this key allows.</>
+          : proposal.provider === "env" ? "Programs on your bot’s computer use it, so your bot can do whatever this key allows."
+          : <>Read only, on <b className="font-medium text-ink">{API_PROVIDERS[proposal.provider].host}</b>.</>}
       </p>
       {problem && <p role="alert" className="card-problem">{problem}</p>}
       <div className="flex gap-2">
         <Button size="sm" type="submit" variant="primary" loading={busy === "save"} disabled={!ready || offline || !!busy}>Save securely</Button>
         <Button size="sm" loading={busy === "decline"} disabled={offline || !!busy} onClick={() => void decline()}>Not now</Button>
       </div>
-      <p className="m-0 flex items-center gap-1.5 text-12 text-ink-3"><Icon icon={Shield01Icon} size={14} />Stored safely. Your bot never sees it.</p>
+      <p className="m-0 flex items-center gap-1.5 text-12 text-ink-3"><Icon icon={Shield01Icon} size={14} />{proposal.provider === "env" ? "Stored safely, and kept out of the chat." : "Stored safely. Your bot never sees it."}</p>
     </form>
   );
 }
