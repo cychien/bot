@@ -43,25 +43,34 @@ function lineBreaks() {
 }
 
 /** A bot writes an address, a signature or the facts of an event as lines, which Markdown would join. */
-function ownLines() {
+const ownLines = () => replacing(/\n/g, () => ({ type: "break" }));
+
+/** A date, a range, a phone or an invoice number, which a browser would break after a hyphen. */
+const HYPHENED = /(?<![\w.:+@/#?=&%–-])(?=[\w.:+]*[–-])(?=[\w.:+–-]*\d)[\w.:+–-]{3,20}(?![\w.:+@/#?=&%–-])/g;
+const unbroken = () => replacing(HYPHENED, (text) => ({ type: "emphasis", children: [text], position: text.position, data: { hName: "span", hProperties: { className: ["whitespace-nowrap"] } } }));
+
+function replacing(pattern: RegExp, by: (match: Text) => PhrasingContent) {
+  function parts(text: Text): PhrasingContent[] {
+    const result: PhrasingContent[] = [];
+    let at = 0;
+    for (const { index, 0: match } of text.value.matchAll(pattern)) {
+      result.push(cut(text, at, index), by(cut(text, index, index + match.length)));
+      at = index + match.length;
+    }
+    return result.concat(cut(text, at)).filter((part) => part.type !== "text" || part.value);
+  }
   return function walk(node: Nodes) {
     if (!("children" in node)) return;
-    node.children = node.children.flatMap((child): Nodes[] => (child.type === "text" ? lines(child) : [child])) as typeof node.children;
     node.children.forEach(walk);
+    node.children = node.children.flatMap((child): Nodes[] => (child.type === "text" ? parts(child) : [child])) as typeof node.children;
   };
 }
 
-function lines(text: Text): PhrasingContent[] {
-  let at = 0;
-  return text.value.split("\n").flatMap((value, i) => {
-    const line = { ...text, value, position: later(text.position, at) };
-    at += value.length + 1;
-    return i ? [{ type: "break" } as const, line] : [line];
-  });
-}
-
-const later = (position: Text["position"], by: number) =>
-  position && { ...position, start: { ...position.start, offset: (position.start.offset ?? 0) + by } };
+const cut = (text: Text, from: number, to?: number): Text => ({
+  ...text,
+  value: text.value.slice(from, to),
+  position: text.position && { ...text.position, start: { ...text.position.start, offset: (text.position.start.offset ?? 0) + from } },
+});
 
 function Link({ href = "", children, node: _, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
   const bot = useContext(BotFiles);
@@ -155,7 +164,7 @@ export default function RichText({ children, card = false, file = false, growing
   return (
     <Markdown
       components={{ input: Checkbox, a: Link, img: Picture, pre: CodeBlock, table: Table, ...(mentions && { span: Span }) }}
-      remarkPlugins={[GFM, remarkCjkFriendly, bareLinks, lineBreaks, ...(file ? [] : [ownLines])]}
+      remarkPlugins={[GFM, remarkCjkFriendly, bareLinks, lineBreaks, unbroken, ...(file ? [] : [ownLines])]}
       urlTransform={(url) => (workspacePath(url) === null ? defaultUrlTransform(url) : url)}
       rehypePlugins={growing || mentions ? [[inlineText, from, mentions]] : undefined}
       disallowedElements={card ? ["img"] : undefined}
