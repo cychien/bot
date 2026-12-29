@@ -19,7 +19,7 @@ type Row = Document & { vector: ArrayBuffer | null };
 type Search = { query: string; kind?: Kind; limit: number };
 export type Embed = (texts: string[]) => Promise<number[][]>;
 const MODEL = "@cf/baai/bge-m3";
-const REVISION = MODEL + ":5";
+const REVISION = MODEL + ":6";
 const GATEWAY = "@gateway";
 const unavailable = { ok: false, text: "Gateway operation catalog unavailable. Use tools.run with codemode.search or codemode.describe. Do not guess or execute a missing method." };
 export const EXPIRED = { ok: false, text: "This turn is no longer active." };

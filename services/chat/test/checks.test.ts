@@ -519,7 +519,7 @@ describe("a check the bot writes", () => {
   it("is told what it comes to, and that a check would save its owner time", async () => {
     await ask(CAPS);
     expect((await change(tickets({ check: undefined }))).text).toContain(
-      "It runs about 8,030 times a month. At one minute a run that keeps the computer on for about 145 hours. Tell the owner, and give it a check if a program can tell whether there is anything to do.",
+      "It runs about 8,030 times a month. At one minute a run that keeps the computer on for about 145 hours. Tell the owner, and give it a check if a rule settles for certain whether there is anything to do.",
     );
     expect((await change({ ...tickets(), ifVersion: 1 })).text).toContain("Its check runs about 8,030 times a month and keeps the computer on for about 11 hours. Runs it starts add to that. Tell the owner.");
   });
