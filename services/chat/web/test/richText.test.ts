@@ -40,6 +40,13 @@ describe("Markdown in Chinese text", () => {
   });
 });
 
+describe("a line of bold words", () => {
+  it("is the title of a section, with the space of one", () => {
+    expect(html("Two nights.\n\n**住宿**\n\n- Studio")).toContain('<p>Two nights.</p>\n<p class="title"><strong>住宿</strong></p>');
+    expect(html("**住宿** 公園66")).toBe("<p><strong>住宿</strong> 公園66</p>");
+  });
+});
+
 describe("what is written with hyphens", () => {
   const whole = (text: string) => [...html(text).matchAll(/<span class="whitespace-nowrap">([^<]*)<\/span>/g)].map(([, inside]) => inside);
 
