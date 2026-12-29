@@ -448,6 +448,8 @@ export interface TurnView {
   stalled?: Stall;
   stopping?: true;
   retrying?: true;
+  /** It reads nothing while it runs: its reply goes to others, or its conversation moves to another agent after it. */
+  readsNothing?: true;
   /** Its message is on its way into the running turn, or that one is ending for it. */
   sendNow?: true;
 }

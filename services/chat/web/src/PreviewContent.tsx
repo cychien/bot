@@ -75,7 +75,7 @@ function TextPreview({ file, kind, fail, onText }: Props) {
     case "text":
       return <div className={reading}><div className="mx-auto max-w-180 text-15 leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</div></div>;
     case "markdown":
-      return <div className={reading}><article className="reply"><RichText card>{text}</RichText></article></div>;
+      return <div className={reading}><article className="reply"><RichText card file>{text}</RichText></article></div>;
     case "table":
       return <Table text={text} separator={extension(file.name) === "tsv" || file.mime === "text/tab-separated-values" ? "\t" : ","} />;
     case "svg":

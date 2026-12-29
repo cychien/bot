@@ -11,6 +11,7 @@ import { type BackfillMessage, type BoxFrame, type HarnessId, TERMINAL_REDRAW } 
 import type { BoxConfig } from "../src/config.ts";
 import type { Harness } from "../src/harness/harness.ts";
 import { harnesses } from "../src/harness/index.ts";
+import { CARRY_ON } from "../src/home.ts";
 import { claudeMessages, claudeModel, claudeProjectDir, codexMessages, codexModel, saidSince } from "../src/harness/transcripts.ts";
 import { Journal } from "../src/journal.ts";
 import type { Backfill } from "../src/link.ts";
@@ -59,6 +60,16 @@ describe("reading a harness's transcript", () => {
       { id: "a4", role: "bot", text: "Udon.", at: Date.parse(at(10)) },
     ]);
     assert.equal(claudeProjectDir("/home/sprite/.claude", "/home/sprite/.work/brew"), "/home/sprite/.claude/projects/-home-sprite--work-brew");
+  });
+
+  test("what the box said with a message that a turn was cut for is not the owner's words", () => {
+    const claude = (content: unknown) => claudeMessages(JSON.stringify({ type: "user", uuid: "u1", parentUuid: null, timestamp: at(1), message: { role: "user", content } })).map((m) => m.text);
+    const text = (words: string) => ({ type: "text", text: words });
+    assert.deepEqual(claude(`in English\n${CARRY_ON}`), ["in English"]);
+    assert.deepEqual(claude([text("in English"), text(CARRY_ON)]), ["in English"]);
+    assert.deepEqual(claude(CARRY_ON), []);
+    const codex = { timestamp: at(1), type: "response_item", payload: { type: "message", id: "u1", role: "user", content: [CARRY_ON, "in English"].map((words) => ({ type: "input_text", text: words })) } };
+    assert.deepEqual(codexMessages(JSON.stringify(codex)).map((m) => m.text), ["in English"]);
   });
 
   test("Claude Code's follows the session: its own worktree tool moves the file to another folder, and leaving moves it back", () => {

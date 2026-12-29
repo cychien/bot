@@ -177,10 +177,10 @@ export function choiceArgs(choice: ModelChoice): string[] {
   return [...(model === null ? [] : ["--model", model]), ...(choice.effort === null ? [] : ["--effort", choice.effort])];
 }
 
-export function choiceLines(from: ModelChoice, to: ModelChoice): string {
+export function choiceLines(from: ModelChoice, to: ModelChoice, id?: string): string {
   const model = selectedModel(to.model);
   return (
-    (selectedModel(from.model) === model ? "" : controlLine(model === null ? { subtype: "set_model" } : { subtype: "set_model", model })) +
+    (selectedModel(from.model) === model ? "" : controlLine(model === null ? { subtype: "set_model" } : { subtype: "set_model", model }, id)) +
     (from.effort === to.effort ? "" : controlLine({ subtype: "apply_flag_settings", settings: { effortLevel: to.effort } }))
   );
 }
@@ -194,7 +194,7 @@ export type StreamMessage =
   | { type: "models"; models: ModelOption[] }
   /** Any other answer to a control request the box wrote, by its id. `cut`: the turn in flight ends for the messages
    * queued behind it. */
-  | { type: "control"; id: string | null; cut: boolean }
+  | { type: "control"; id: string | null; cut: boolean; failed: boolean }
   | { type: "host-request"; id: string }
   /** Claude Code took up the message written under `uuid`: a turn begins with it, or one that runs reads it between two
    * tool calls. */
@@ -211,6 +211,8 @@ export type StreamMessage =
   | { type: "assistant"; content: readonly ContentBlock[]; subagent: boolean; messageId?: string }
   /** The background tasks the lead started that still run, all of them each time the set changes. */
   | { type: "tasks"; tasks: string[] }
+  /** The running command has run long enough that it can go on in the background. */
+  | { type: "movable" }
   /** One of the lead's background tasks started: `toolUseId` names the tool call that started it. */
   | { type: "task"; id: string; toolUseId: string | null }
   /** A background subagent reported progress. */
@@ -263,6 +265,7 @@ export function parseLine(line: string): StreamMessage | null {
   if (m.type === "system" && m.subtype === "task_started" && typeof m.task_id === "string" && m.is_backgrounded === true && m.owned_by_subagent !== true) {
     return { type: "task", id: m.task_id, toolUseId: typeof m.tool_use_id === "string" ? m.tool_use_id : null };
   }
+  if (m.type === "system" && m.subtype === "task_started" && m.task_type === "local_bash" && m.owned_by_subagent !== true) return { type: "movable" };
   if (m.type === "system" && m.subtype === "task_progress") return { type: "task_progress" };
   if (m.type === "system" && m.subtype === "status" && (m.status === "compacting" || m.status === null)) {
     return { type: "compacting", id: m.status === null ? null : String(m.uuid), failed: m.compact_result === "failed" };
@@ -275,7 +278,7 @@ export function parseLine(line: string): StreamMessage | null {
     const answer = object(response?.response);
     const offered = Array.isArray(answer?.models) ? models(answer.models.map(modelOption)) : null;
     if (offered) return { type: "models", models: offered };
-    return { type: "control", id: typeof response?.request_id === "string" ? response.request_id : null, cut: answer?.send_now === "stopped" };
+    return { type: "control", id: typeof response?.request_id === "string" ? response.request_id : null, cut: answer?.send_now === "stopped", failed: response?.subtype === "error" };
   }
   if (m.type === "command_lifecycle") return m.state === "started" && typeof m.command_uuid === "string" ? { type: "read", uuid: m.command_uuid } : null;
   if (m.type === "user") {
@@ -391,6 +394,7 @@ export function translate(message: StreamMessage, reading: Reading, session: str
     case "tasks":
     case "task":
     case "task_progress":
+    case "movable":
       return { emits: [], reading };
     case "partial": {
       if (turn === null) return { emits: [], reading };

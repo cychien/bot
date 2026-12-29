@@ -69,6 +69,10 @@ interface Case {
   newWork: string;
   /** What becomes of a message offered to a turn that has no chance to read it before it ends. */
   late: "taken" | "left";
+  /** A model it does not start on. */
+  another: string;
+  /** Its turn in flight goes on with a model picked meanwhile; another harness's next turn does. */
+  switchesInTurn: boolean;
   /** It can move a running command to the background, so its turn reads on beside it. */
   movesCommands: boolean;
 }
@@ -89,6 +93,8 @@ const HARNESSES: [string, Case][] = [
       ],
       newWork: "Hologram",
       late: "taken",
+      another: "opus",
+      switchesInTurn: true,
       movesCommands: true,
     },
   ],
@@ -107,6 +113,8 @@ const HARNESSES: [string, Case][] = [
       ],
       newWork: "hologram render",
       late: "left",
+      another: "gpt-6.2-astra",
+      switchesInTurn: false,
       movesCommands: false,
     },
   ],
@@ -376,11 +384,11 @@ for (const [name, the] of HARNESSES) {
 
     it("reads what it was offered at once when asked to, and the running command goes on", async () => {
       const run = new Run(make());
-      await run.working("long:1500", { t2: "in English", t3: "and shorter" });
+      await run.working("long:4000", { t2: "in English", t3: "and shorter" });
       assert.equal(run.session.steerNow!(["t2", "t3"]), true);
       const answering = the.movesCommands ? "t1" : "t2";
-      await run.until("the answer", () => run.finished(answering).length === 1, 1000);
-      assert.match(run.finished(answering)[0]!.reply, /^echo: in English and shorter /);
+      await run.until("the answer", () => run.finished(answering).length === 1, 3000);
+      assert.match(run.finished(answering)[0]!.reply, the.movesCommands ? /^echo: in English and shorter \(/ : /^echo: in English and shorter and goes on \(/);
       assert.deepEqual(run.read(), the.movesCommands ? [["t2", "in", "t1"], ["t3", "in", "t1"]] : [["t2", "next"], ["t3", "in", "t2"]]);
       assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: the.movesCommands ? "done" : "stopped" }]);
       assert.equal(run.session.background(60_000).working, true);
@@ -396,7 +404,7 @@ for (const [name, the] of HARNESSES) {
         run.session.steerNow!(["t2", "t3"]);
         await run.until("t2", () => run.finished("t2").length === 1);
         assert.deepEqual(run.finished("t1").map((e) => e.outcome), [{ kind: "stopped" }]);
-        assert.match(run.finished("t2")[0]!.reply, /^echo: in English and shorter /);
+        assert.match(run.finished("t2")[0]!.reply, /^echo: in English and shorter and goes on \(/);
         assert.deepEqual(run.read(), [["t2", "next"], ["t3", "in", "t2"]]);
         assert.deepEqual(run.steps().filter((s) => s.kind === "result" && s.failed), []);
         await run.session.close("now");
@@ -464,16 +472,46 @@ for (const [name, the] of HARNESSES) {
       assert.deepEqual(run.events.filter((e) => e.t === "own" || e.t === "finished").map((e) => (e as { turn: string }).turn), ["t1", "t2"]);
     });
 
-    it("keeps an offered message to the choice it was written for", async () => {
+    if (the.movesCommands) it("waits until a command that just began can go on in the background, rather than cut the turn", async () => {
       const run = new Run(make());
-      run.session.send({ turn: "t1", content: "steps:2", choice: null });
-      await run.until("work", () => run.steps().some((s) => s.kind === "tool"));
-      run.session.steer!({ turn: "t2", content: "hello", choice: { model: "another", effort: null } });
+      await run.working("young:1500", { t2: "in English" });
+      run.session.steerNow!(["t2"]);
       await run.until("t1", () => run.finished("t1").length === 1);
-      await run.session.close("wait");
-      assert.match(run.finished("t1")[0]!.reply, /^echo: steps:2 /);
-      assert.deepEqual(run.events.filter((e) => e.t === "steered" || e.t === "taken"), []);
+      assert.match(run.finished("t1")[0]!.reply, /^echo: in English \(turn 1 /);
+      assert.deepEqual(run.read(), [["t2", "in", "t1"]]);
+      assert.equal(run.session.background(60_000).working, true);
+      await run.session.close("now");
     });
+
+    if (the.movesCommands) it("asks again for a model that could not be tried", async () => {
+      const run = new Run(make());
+      const choice = { model: "flaky", effort: null };
+      const replies = [];
+      for (const turn of ["t1", "t2"]) {
+        run.session.send({ turn, content: "model?", choice });
+        await run.until(turn, () => run.finished(turn).length === 1);
+        replies.push(/^echo: (\S+)/.exec(run.finished(turn)[0]!.reply)?.[1]);
+      }
+      assert.deepEqual(replies, ["default/auto", "flaky/auto"]);
+      await run.session.close("wait");
+    });
+
+    for (const how of ["with the message", "before it"]) {
+      it(`reads a message in the same turn when a model and effort were picked ${how}, and goes on with them`, async () => {
+        const run = new Run(make());
+        await run.working("steps:4", {});
+        const choice = { model: the.another, effort: "high" };
+        if (how === "before it") run.session.choose!(choice);
+        run.session.steer!({ turn: "t2", content: "model?", choice });
+        await run.until("t1", () => run.finished("t1").length === 1);
+        assert.match(run.finished("t1")[0]!.reply, new RegExp(the.switchesInTurn ? `${the.another}.*high` : "model default effort default"));
+        assert.deepEqual(run.read(), [["t2", "in", "t1"]]);
+        run.session.send({ turn: "t3", content: "model?", choice: null });
+        await run.until("t3", () => run.finished("t3").length === 1);
+        assert.match(run.finished("t3")[0]!.reply, new RegExp(`${the.another}.*high`));
+        await run.session.close("wait");
+      });
+    }
 
     it("shows the work of an agent it started, never its words, and stays working until that agent is done", async () => {
       const run = new Run(make());

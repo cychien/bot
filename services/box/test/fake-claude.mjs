@@ -14,12 +14,12 @@
 // "stepsask:<n>:<question>" asks after the commands of "steps:<n>" and "bgask:<ms>:<question>" in the turn a background
 // job starts, "steps:<n>" runs n commands 100 ms apart and reads what the owner writes
 // meanwhile between two of them (a slash command waits for the turn's end), "long:<ms>" runs one command that can go on in
-// the background, "both:<ms>" that and a tool that cannot, "answer first" says a long answer before it
+// the background, "young:<ms>" one that can only after its first 400 ms, "both:<ms>" that of "long" and a tool that cannot, "answer first" says a long answer before it
 // works, "team" starts a subagent that talks and runs a command, "new work" calls a tool nobody has heard of, "model?"
 // says the model and effort it runs with, "last words?" says what an interrupted turn had written, "deaf" never ends and
 // ignores an interrupt; anything else is echoed.
 // Control requests are answered as Claude Code 2.1.358 does: `initialize` with its models, `set_model` and
-// `apply_flag_settings` by switching what "model?" says, `interrupt` at once, by writing the cut-off message to the
+// `apply_flag_settings` by switching what "model?" says (the model "flaky" fails the first time), `interrupt` at once, by writing the cut-off message to the
 // transcript (a killed process never does) and ending the turn with an error result, and `background_tasks` by moving the
 // running command to the background. What is unread as a turn ends, or is cut, is the next turn, together.
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -100,6 +100,7 @@ function serve() {
     if (message.type === "control_response") return responded?.(message.response);
     if (message.type === "control_request" && message.request.subtype === "interrupt") return interrupt(message);
     if (message.type === "control_request" && message.request.subtype === "background_tasks") return background(message);
+    if (message.type === "control_request" && message.request.subtype !== "initialize") return control(message);
     inbox.push(message);
     if (message.type === "user") lifecycle(message, "queued");
     then(() => {
@@ -117,7 +118,11 @@ let queue = Promise.resolve();
 const then = (next) => (queue = queue.then(next));
 
 const inbox = [];
-const typedOf = (message) => message.message.content.filter((b) => b.type === "text").map((b) => b.text).join(" ");
+const TOLD = /^From Bucky: /;
+/** Its turn was cut for a message, and it was told to go on with its work. */
+let goesOn = false;
+const typedOf = (message) => message.message.content.filter((b) => b.type === "text" && !TOLD.test(b.text)).map((b) => b.text).join(" ");
+const isTold = (message) => message.message.content.some((b) => b.type === "text" && TOLD.test(b.text));
 const plain = (message) => !typedOf(message).startsWith("/");
 const replayOf = (message) => JSON.stringify({ type: "user", message: message.message, isReplay: true, session_id: session, ...(message.uuid ? { uuid: message.uuid } : {}) }) + "\n";
 const lifecycle = (message, state) => message.uuid && process.stdout.write(line({ type: "command_lifecycle", command_uuid: message.uuid, state }));
@@ -154,7 +159,13 @@ async function steps(count, text) {
 
 const respond = (request_id, response) => process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id, ...response } }) + "\n");
 
+let refused = false;
+
 function control({ request_id, request }) {
+  if (request.subtype === "set_model" && request.model === "flaky" && !refused) {
+    refused = true;
+    return process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "error", request_id, error: "Unable to validate model", error_code: "check_failed", model } }) + "\n");
+  }
   if (request.subtype === "set_model") model = request.model ?? "default";
   if (request.subtype === "apply_flag_settings") effort = request.settings.effortLevel ?? "auto";
   respond(request_id, request.subtype === "initialize" ? { response: { commands: [], models: MODELS } } : {});
@@ -231,7 +242,8 @@ function ownTurn(id, work) {
 async function work(message) {
   const blocks = message.message.content;
   const images = blocks.filter((b) => b.type === "image").map((b) => `[${b.source.media_type} ${Buffer.from(b.source.data, "base64").length} bytes]`);
-  const typed = [...images, ...blocks.filter((b) => b.type === "text").map((b) => b.text)].join(" ");
+  goesOn = isTold(message);
+  const typed = [...images, typedOf(message)].filter(Boolean).join(" ");
   let text = typed === "model?" ? `${model}/${effort}` : typed === "last words?" ? (saved().findLast((m) => m.said)?.said ?? "none") : typed;
   turns += 1;
   const replay = replayOf(message);
@@ -267,18 +279,24 @@ async function work(message) {
     out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "clean" }] } });
   }
   if (text.startsWith("steps:")) text = await steps(Number(text.slice(6)), text);
-  if (text.startsWith("long:") || text.startsWith("both:")) {
-    const ms = Number(text.slice(5));
+  if (text.startsWith("long:") || text.startsWith("young:") || text.startsWith("both:")) {
+    const ms = Number(text.split(":")[1]);
     const ended = new Promise((r) => setTimeout(r, ms));
+    const young = text.startsWith("young:");
     const done = use("l1", "Bash", { command: "npm run build" });
     const other = text.startsWith("both:") && use("l2", "mcp__slow__wait", {});
     const moved = new Promise((resolve) => {
-      toBackground = () => {
+      const move = () => {
         toBackground = null;
         out({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "l1", task_type: "local_bash", description: "the build" }] });
         void ended.then(() => ownTurn("l1", async () => "the build ended"));
         resolve(pass(50));
       };
+      if (!young) toBackground = move;
+      else setTimeout(() => {
+        toBackground = move;
+        out({ type: "system", subtype: "task_started", task_id: "l1", tool_use_id: "l1", task_type: "local_bash", description: "the build" });
+      }, 400);
     });
     await Promise.race([pass(ms), moved]);
     toBackground = null;
@@ -381,6 +399,8 @@ async function work(message) {
       await pass(30);
     }
   }
+  if (text === "model?") return result(`${model}/${effort}`);
+  if (goesOn) text += " and goes on";
   out({ type: "assistant", message: { content: [{ type: "text", text: `echo: ${text}` }] } });
   result(`echo: ${text} (turn ${turns} of this process, ${prior + turns} in session)`);
 }
