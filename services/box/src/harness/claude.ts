@@ -3,13 +3,13 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
-import type { ModelChoice, Outcome, TurnId } from "../../../chat/src/wire.ts";
+import type { ModelChoice, Outcome, Step, TurnId } from "../../../chat/src/wire.ts";
 import { Background as Tasks } from "../background.ts";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { FRESH_READING, INITIALIZE_LINE, INTERRUPT_LINE, LIMIT, SEND_NOW_LINE, type Reading, type StreamMessage, childEnv, choiceArgs, choiceLines, controlLine, inTerminal, limitResetsAt, mcpConfig, parseLine, spawnSpec, translate, userLine } from "../claude.ts";
 import { SECRET_ENV } from "../owner.ts";
-import { botHome, claudeArgs } from "../home.ts";
+import { CARRY_ON, botHome, claudeArgs, isCommand } from "../home.ts";
 import { claudeMessages, claudeModel, claudeTranscript, readText } from "./transcripts.ts";
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
@@ -19,6 +19,8 @@ import { NativeInteraction, STOP_GRACE_MS, UNSUPPORTED_REQUEST, sessionEnv, type
 export const END_GRACE_MS = 10_000;
 /** A command moved to the background gives the turn back within a second, which then reads what it was offered. */
 const READ_ON_MS = 1_500;
+/** Claude Code can move a command to the background once it has run for 3 s, and says so then. */
+const MOVABLE_MS = 3_500;
 const TAIL_LIMIT = 4000;
 
 export class ClaudeHarness implements Harness {
@@ -106,15 +108,21 @@ class ClaudeSession implements HarnessSession {
   /** The message that the turn in flight begins with. */
   private asked: string | null = null;
   /** The messages offered to a running turn, until Claude Code reads them. */
-  private offered: { turn: TurnId; uuid: string }[] = [];
+  private offered: { turn: TurnId; uuid: string; command: boolean }[] = [];
   /** Those of them that the turn in flight is to read now, while one is unread: `request` asked for its running command
-   * to go on in the background, and `moved` says that one did. */
-  private push: { turns: Set<TurnId>; request: string; moved: boolean } | null = null;
+   * to go on in the background, `moved` says that one did, and `cut` ends the turn if it still does not read. */
+  private push: { turns: Set<TurnId>; request: string; moved: boolean; cut?: NodeJS.Timeout } | null = null;
+  /** When each command of the turn in flight that still runs began. */
+  private readonly shells = new Map<string, number>();
   /** Claude Code ends the turn in flight for the messages it has not read. */
   private cut = false;
+  /** The box's own words behind the messages a turn was cut for. */
+  private carryOn: string | null = null;
   private readonly interaction = new NativeInteraction();
   private reading: Reading = FRESH_READING;
   private choice: ModelChoice;
+  /** Claude Code tries a model before it takes it, so a switch can fail with the network. */
+  private switching: { request: string; from: string | null } | null = null;
   private active: number;
   /** Claude Code said it started (its first system init): every later init with no turn in flight opens one it started
    * itself. */
@@ -163,22 +171,29 @@ class ClaudeSession implements HarnessSession {
     this.inflight = input.turn;
     this.reading = { ...this.reading, turn: input.turn, started: false };
     this.active = this.now();
-    const choice = input.choice ?? this.choice;
+    this.choose(input.choice ?? this.choice);
     // A message offered to the last turn is already in Claude Code's own queue: written again, it would run twice.
     const queued = this.offered.find((o) => o.turn === input.turn);
     this.asked = queued?.uuid ?? randomUUID();
-    this.child.stdin?.write(choiceLines(this.choice, choice) + (queued ? "" : userLine(input.content, this.asked)));
+    if (!queued) this.child.stdin?.write(userLine(input.content, this.asked));
     this.offered = this.offered.filter((o) => o !== queued);
+  }
+
+  choose(choice: ModelChoice): void {
+    const request = randomUUID();
+    const lines = choiceLines(this.choice, choice, request);
+    if (choice.model !== this.choice.model) this.switching = { request, from: this.switching ? this.switching.from : this.choice.model };
     this.choice = choice;
+    if (lines) this.child.stdin?.write(lines);
   }
 
   /** Claude Code reads the messages written during a turn between two of its tool calls, as its own prompt box does, and
    * runs those it had no chance to read, or a slash command, as the next turn. */
   steer({ turn, content, choice }: TurnInput): void {
     if (this.inflight === null || this.ending !== null || this.offered.some((o) => o.turn === turn)) return;
-    if (choice && (choice.model !== this.choice.model || choice.effort !== this.choice.effort)) return;
+    if (choice) this.choose(choice);
     const uuid = randomUUID();
-    this.offered.push({ turn, uuid });
+    this.offered.push({ turn, uuid, command: isCommand(content) });
     this.child.stdin?.write(userLine(content, uuid));
   }
 
@@ -189,21 +204,38 @@ class ClaudeSession implements HarnessSession {
     if (!held.length || this.inflight === null || this.ending !== null) return false;
     if (this.push) for (const turn of held) this.push.turns.add(turn);
     else {
-      this.push = { turns: new Set(held), request: randomUUID(), moved: false };
-      this.child.stdin?.write(controlLine({ subtype: "background_tasks" }, this.push.request));
+      this.push = { turns: new Set(held), request: "", moved: false };
+      this.moveOn(this.push);
     }
     return true;
   }
 
-  private answered({ id, cut }: Extract<StreamMessage, { type: "control" }>): void {
+  private moveOn(push: NonNullable<ClaudeSession["push"]>): void {
+    push.request = randomUUID();
+    this.child.stdin?.write(controlLine({ subtype: "background_tasks" }, push.request));
+  }
+
+  private answered({ id, cut, failed }: Extract<StreamMessage, { type: "control" }>): void {
     if (cut) this.cut = true;
+    if (this.switching && id === this.switching.request) {
+      if (failed) this.choice = { ...this.choice, model: this.switching.from };
+      this.switching = null;
+      return;
+    }
     const push = this.push;
     if (!push || id !== push.request) return;
-    const sendNow = () => {
-      if (this.push === push && this.ending === null) this.child.stdin?.write(SEND_NOW_LINE);
+    this.cutAfter(push, push.moved ? READ_ON_MS : Math.max(0, ...[...this.shells.values()].map((began) => began + MOVABLE_MS - this.now())));
+  }
+
+  private cutAfter(push: NonNullable<ClaudeSession["push"]>, ms: number): void {
+    const cut = () => {
+      if (this.push !== push || this.ending !== null) return;
+      const carryOn = this.offered.some((o) => o.command) ? "" : userLine(CARRY_ON, (this.carryOn = randomUUID()));
+      this.child.stdin?.write(carryOn + SEND_NOW_LINE);
     };
-    if (push.moved) setTimeout(sendNow, READ_ON_MS).unref();
-    else sendNow();
+    clearTimeout(push.cut);
+    if (ms) push.cut = setTimeout(cut, ms).unref();
+    else cut();
   }
 
   /** Claude Code writes a turn it ends itself to the session; one killed under it is lost from there. */
@@ -259,6 +291,10 @@ class ClaudeSession implements HarnessSession {
     if (message.type === "models") return this.on({ t: "catalog", catalog: { models: message.models, defaultModel: null } });
     if (message.type === "control") return this.answered(message);
     if (message.type === "tasks" && this.push) this.push.moved = true;
+    if (message.type === "movable") {
+      if (this.push && !this.push.moved) this.moveOn(this.push);
+      return;
+    }
     if (message.type === "host-request") {
       this.interaction.requested(this.inflight);
       this.child.stdin?.write(JSON.stringify({
@@ -269,6 +305,7 @@ class ClaudeSession implements HarnessSession {
     // Told to the model about the tools that a stopped turn cut off, not said by them.
     if (message.type === "results" && (this.ending === "stop" || this.cut)) return;
     if (message.type === "read" || message.type === "user") {
+      if (message.uuid !== null && message.uuid === this.carryOn) return;
       const offer = this.offered.find((o) => o.uuid === message.uuid);
       if (offer) return this.heeded(offer);
       if (message.type === "read" && message.uuid !== this.asked) return;
@@ -282,6 +319,7 @@ class ClaudeSession implements HarnessSession {
     const { emits, reading } = translate(message, this.reading, "", this.now());
     this.reading = reading;
     for (const emit of emits) {
+      if (emit.t === "progress") this.commands(emit.steps);
       if (emit.t === "started") this.on({ t: "started", turn: emit.turn, at: emit.at });
       else if (emit.t === "progress" && message.type === "assistant" && message.messageId) this.on({ ...emit, messageId: message.messageId });
       else if (emit.t === "progress" || emit.t === "delta") this.on(emit);
@@ -322,7 +360,15 @@ class ClaudeSession implements HarnessSession {
     this.on({ t: "exited" });
   }
 
+  private commands(steps: Step[]): void {
+    for (const step of steps) {
+      if (step.kind === "tool" && step.name === "Bash" && step.id) this.shells.set(step.id, this.now());
+      else if (step.kind === "result" && step.id && this.shells.delete(step.id) && !this.shells.size && this.push?.cut) this.cutAfter(this.push, READ_ON_MS);
+    }
+  }
+
   private over(): void {
+    this.shells.clear();
     this.inflight = null;
     this.push = null;
     this.cut = false;
