@@ -2,9 +2,8 @@ import type { AttachmentRef, ProcessStep } from "../../src/clientwire";
 import { passageIn } from "../../src/wire";
 import { messagesIn, messagesSoFar } from "./bubbles";
 
-/** What a turn put into the chat, in order. `nth` counts the times the bot spoke; `passing` words came on the way to its
- * reply. An `aside` stays among the steps, unless the owner wrote during the turn, whom it may answer. `growing` ones are
- * still being written. */
+/** What a turn put into the chat, in order. `nth` counts the times the bot spoke; `passing` words told what it was doing
+ * on the way to its reply. `growing` ones are still being written. */
 export type Item =
   | { kind: "words"; key: string; text: string; nth: number; passing: boolean; growing?: true }
   | { kind: "file"; key: string; file: AttachmentRef }
@@ -22,7 +21,6 @@ export function timeline(steps: readonly ProcessStep[], { reply = "", draft = ""
   const lastMessage = reply ? steps.findLastIndex(step => step.kind === "message") : -1;
   let nth = 0;
   let told = 0;
-  let asked = false;
   const say = (messages: string[], passing: boolean, part = "") => {
     const last = items.at(-1);
     if (reply && !passing && last?.kind === "words" && last.passing) {
@@ -37,9 +35,7 @@ export function timeline(steps: readonly ProcessStep[], { reply = "", draft = ""
       items.push({ kind: "file", key: step.file.key, file: step.file });
     } else if (step.kind === "message") {
       items.push({ kind: "message", key: `m${step.id}`, id: step.id });
-      asked ||= step.owner === true;
     } else if (step.kind === "text") {
-      if (step.aside && !asked) continue;
       if (index < lastMessage || !step.answer || !passageIn(reply, step.text)) say(messagesIn(step.text), !step.answer);
       nth++;
     } else if (step.kind === "said") {

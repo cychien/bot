@@ -279,11 +279,10 @@ export function screenDevice(text: string): ScreenDevice | null {
 }
 
 /** One step of a turn, as the box saw it in the harness's stream: the bot's words, a tool call (`id` ties it to its
- * result; `detail` is its input as the owner reads it), or a tool call's output. The harness marks words as an `answer`
- * or not, and as an `aside` where they only tell how the work goes. Boxes from before transcripts send tools with
- * neither `id` nor `detail`, and no results. */
+ * result; `detail` is its input as the owner reads it), or a tool call's output. A harness that knows says whether its words
+ * are an `answer`. Boxes from before transcripts send tools with neither `id` nor `detail`, and no results. */
 export type Step =
-  | { kind: "text"; text: string; answer?: boolean; aside?: true }
+  | { kind: "text"; text: string; answer?: boolean }
   | { kind: "tool"; name: string; summary: string; id?: string; detail?: string }
   | { kind: "result"; id: string; text: string; failed: boolean };
 
@@ -788,7 +787,7 @@ function handoff(value: unknown): Handoff | null {
 
 function step(value: unknown): Step | null {
   const v = object(value);
-  if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT), ...(typeof v.answer === "boolean" && { answer: v.answer }), ...(v.aside === true && { aside: true as const }) };
+  if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT), ...(typeof v.answer === "boolean" && { answer: v.answer }) };
   if (v?.kind === "tool" && typeof v.name === "string" && typeof v.summary === "string") {
     if ((v.id !== undefined && !id(v.id)) || (v.detail !== undefined && typeof v.detail !== "string")) return null;
     return {

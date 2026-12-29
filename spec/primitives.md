@@ -280,12 +280,6 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 ## 對話裡的訊息
 
-Owner 要的是結果，不是過程。Bot 開始工作前和 tool call 之間不寫字，除非 owner 現在就得做什麼，或有一部分結果已經能用。Owner 在執行途中發問時，bot 馬上回答。它不說自己在找什麼、沒找到什麼、接下來試什麼，卡片和最後的回覆裡也一樣。會影響結果的限制照樣要說。
-
-- 規則在 [bucky.ts](../services/box/src/bucky.ts)。
-- Claude Code 每隔幾次沒有文字的 tool call，就會要求 model 說明正在做什麼。[Box](../services/box/src/claude.ts) 關掉這個提醒，因為聊天本來就顯示 bot 在做什麼。
-- Codex 會標出說明過程的文字（`commentary`）。這些文字不出現在聊天，只留在「Show details」。Owner 在執行途中傳過訊息的話，之後的說明照常顯示，因為 Codex 也這樣標出對 owner 的回答。Claude Code 沒有這種標記，所以它寫的文字照常顯示。
-
 Bot 的一次執行在聊天裡是一則接一則的訊息，順序和發生時相同，重新載入後也一樣。
 
 - 兩次 tool call 之間的文字是一則新訊息。同一段文字裡，每個短段落各成一則，最多四則。清單、表格、引用和程式碼跟著前一段。有標題的內容、長段落、信件（開頭是主旨，或以逗號結尾的稱呼），以及用冒號帶出的草稿保持完整，方便閱讀和複製。規則在 [bubbles.ts](../services/chat/web/src/bubbles.ts)。bot 寫的換行照樣換行，只有 Markdown 檔案的預覽才照 Markdown 接成一行。

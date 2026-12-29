@@ -109,9 +109,6 @@ export function childEnv(base: NodeJS.ProcessEnv, auth: ModelAuth, config: BoxCo
   delete env.AUTORUN_BOUNDARY_PID;
   // Its own timers stop when the machine sleeps; later work is a Bucky automation.
   env.CLAUDE_CODE_DISABLE_CRON = "1";
-  // It asks the model to say what it is doing after every few silent tool calls. The chat shows that anyway, and 0 is no
-  // off switch.
-  env.CLAUDE_CODE_SILENT_TURN_REMINDER_TURNS = "1000000";
   if (auth.kind === "native") return { ...env, BOT_GATEWAY_URL: config.gateway.href.replace(/\/$/, ""), BOT_TOKEN: config.botToken };
   for (const key of [...OTHER_ROUTES, ...Object.keys(env).filter((key) => key.startsWith("ANTHROPIC_"))]) delete env[key];
   if (auth.kind === "api-key") {

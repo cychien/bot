@@ -222,24 +222,13 @@ describe("box against a fake Desk", () => {
 
     test(`a short ${harness} answer before a file reaches the owner without the running commentary`, async () => {
       const finding = "D06 和 D07 中間有走道，四個人無法連坐。";
-      const update = "I will check the seat maps before making a file. ".repeat(20).trim();
+      const update = "I will check the seat maps before making a file. ".repeat(20);
       await boot(config(), env({ FAKE_ANSWER: finding, FAKE_UPDATE: update }));
       await desk.until("hello", () => desk.connected);
       const session = { id: S1, fresh: true, harness } as const;
       desk.send({ t: "turn", turn: "c:seats", session, text: "seat map" });
       await desk.until("answered", () => !!desk.finished("c:seats"));
       assert.equal(reply("c:seats"), `${finding}\n\n座位圖已附上。`);
-      if (harness === "codex") {
-        const drafts = desk.of("c:seats").flatMap((f) => (f.t === "delta" ? [f.text] : []));
-        assert.ok(drafts.length > 0 && drafts.every((draft) => finding.startsWith(draft)), `${drafts}`);
-        const plan = "1. Read the seat map. 2. Mark the aisle.";
-        const words = desk.of("c:seats").flatMap((f) => (f.t === "progress" ? f.steps.filter((step) => step.kind === "text") : []));
-        assert.deepEqual(words.slice(0, 3), [
-          { kind: "text", text: update, answer: false, aside: true },
-          { kind: "text", text: plan, answer: false },
-          { kind: "text", text: finding, answer: true },
-        ]);
-      }
     });
 
     test(`a ${harness} reply holds the answer given before more work, and what was on screen when the owner stopped it`, async () => {

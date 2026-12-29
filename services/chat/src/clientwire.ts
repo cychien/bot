@@ -307,9 +307,9 @@ export function storedCard(value: unknown): CardView | { note: string } | null {
   return { note: [title, detail].filter(Boolean).join(": ") + (outcome ? ` (${outcome})` : "") };
 }
 
-/** Where in a turn something else came into the chat: a file the bot handed over, or another message, the owner's own
- * among them. `during` words the bot was still writing, which go before it once they are whole. */
-export type Mark = ({ kind: "file"; file: AttachmentRef } | { kind: "message"; id: number; owner?: true }) & { during?: true };
+/** Where in a turn something else came into the chat: a file the bot handed over, or another message. `during` words the
+ * bot was still writing, which go before it once they are whole. */
+export type Mark = ({ kind: "file"; file: AttachmentRef } | { kind: "message"; id: number }) & { during?: true };
 
 /** What the Desk keeps of a turn as it goes: the box's steps, and its own marks between them. */
 export type TurnStep = Step | Mark;

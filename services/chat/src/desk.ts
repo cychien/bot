@@ -1360,7 +1360,7 @@ export class Desk extends DurableObject<Env> {
       .one().id;
     const view = { id: Number(id), ...message };
     const running = this.sql.exec<{ id: TurnId }>("SELECT t.id FROM turns t JOIN sessions s ON s.id = t.session WHERE t.project = ? AND t.state = 'started' AND coalesce(s.tab, ?) = ? LIMIT 1", m.bot, mainTab(m.bot), tab).toArray()[0];
-    if (running) this.mark(running.id, { kind: "message", id: view.id, ...(view.role === "owner" && { owner: true as const }) });
+    if (running) this.mark(running.id, { kind: "message", id: view.id });
     this.event(m.bot, { kind: "message", message: view }, now);
     if (inbox) this.inboxChanged(now);
     const home = this.tab(message.tab);
