@@ -64,10 +64,12 @@ function readSteers() {
   return read.map(({ content }) => wordsOf(content)).join(" ");
 }
 
-const wordsOf = (content) => content.map((i) => (i.type === "text" ? i.text : `[${i.type}]`)).join(" ");
+const TOLD = /^From Bucky: /;
+const wordsOf = (content) => content.filter((i) => !TOLD.test(i.text)).map((i) => (i.type === "text" ? i.text : `[${i.type}]`)).join(" ");
 
 async function run(turnId, content, clientId, model, effort) {
   let text = wordsOf(content);
+  const goesOn = content.some((i) => TOLD.test(i.text));
   notify("turn/started", { threadId: thread, turn: { id: turnId, status: "inProgress", items: [], error: null } });
   said(content, clientId);
   if (text === "die") return process.stdout.write("", () => process.exit(137));
@@ -188,7 +190,7 @@ async function run(turnId, content, clientId, model, effort) {
     if (text === "ask-group") return done("completed");
   }
   turns += 1;
-  const reply = text === "model?" ? `model ${model ?? "default"} effort ${effort ?? "default"}` : `echo: ${text} (turn ${turns} of this process)`;
+  const reply = text === "model?" ? `model ${model ?? "default"} effort ${effort ?? "default"}` : `echo: ${text}${goesOn ? " and goes on" : ""} (turn ${turns} of this process)`;
   const id = randomUUID();
   notify("item/started", { threadId: thread, turnId, startedAtMs: Date.now(), item: { type: "agentMessage", id, text: "" } });
   for (const part of reply.match(/.{1,8}/g)) notify("item/agentMessage/delta", { threadId: thread, turnId, itemId: id, delta: part });

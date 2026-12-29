@@ -12,7 +12,7 @@ import { AuthError, summary, telemetryEnv } from "../claude.ts";
 import type { BoxConfig } from "../config.ts";
 import type { MachineAuth } from "../machineauth.ts";
 import { CHAT_TOOL_MS, type OwnerChannel, SECRET_ENV } from "../owner.ts";
-import { botHome, codexOverrides } from "../home.ts";
+import { botHome, codexOverrides, withCarryOn } from "../home.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
@@ -24,6 +24,8 @@ const CATALOG_MS = 15_000;
 /** A ChatGPT login from tokens the box holds (`chatgptAuthTokens`) is an experimental method of the app-server. */
 const INITIALIZE = { clientInfo: { name: "bucky-box", version: "1" }, capabilities: { experimentalApi: true, requestAttestation: false } };
 const TAIL_LIMIT = 4000;
+/** Codex mostly reads a message within this by itself, so a turn is not cut for one sooner. */
+const READS_MS = 2_000;
 
 /** What a turn ends with when the model provider's edge refused the request outright with an HTML page: Codex would
  * otherwise retry routing discovery for about 23 s before failing. */
@@ -286,7 +288,7 @@ class CodexSession implements HarnessSession {
   /** Counts what is sent, because one turn can be sent twice and a late answer belongs to the first. */
   private sends = 0;
   /** The messages offered to the turn in flight that nothing says it read; `read` waits for a turn being cut to end. */
-  private offered: (TurnInput & { read?: true })[] = [];
+  private offered: (TurnInput & { at: number; read?: true })[] = [];
   /** The turn in flight is cut for them. */
   private cutting = false;
   private started = false;
@@ -391,11 +393,17 @@ class CodexSession implements HarnessSession {
       });
   }
 
+  /** A running turn keeps its model: Codex can change it only behind `step_model_switching`, still in development. */
+  choose(choice: ModelChoice): void {
+    this.choice = choice;
+  }
+
   /** Codex accepts a message at once, and reads it between two of the turn's steps. */
-  steer(offer: TurnInput): void {
-    const { turn, content, choice } = offer;
+  steer(message: TurnInput): void {
+    const { turn, content, choice } = message;
     if (this.inflight === null || !this.codexTurn || !this.native || this.closing || this.offered.some((o) => o.turn === turn)) return;
-    if (choice && (choice.model !== this.choice.model || choice.effort !== this.choice.effort)) return;
+    if (choice) this.choose(choice);
+    const offer = { ...message, at: this.now() };
     this.offered.push(offer);
     this.call("turn/steer", { threadId: this.native, expectedTurnId: this.codexTurn, clientUserMessageId: turn, input: input(content) }).catch(() => {
       this.offered = this.offered.filter((o) => o !== offer);
@@ -403,11 +411,19 @@ class CodexSession implements HarnessSession {
   }
 
   /** As Esc in Codex's own prompt box: the turn is cut, and what it had not read is the next one. Its running command goes
-   * on in the background. */
+   * on in the background. A message it was offered just now is likely read without that. */
   steerNow(turns: TurnId[]): boolean {
     if (this.inflight === null || !this.codexTurn || this.closing || !this.offered.some((o) => turns.includes(o.turn))) return false;
-    if (!this.cutting) void this.call("turn/interrupt", { threadId: this.native, turnId: this.codexTurn }).catch(() => {});
-    this.cutting = true;
+    const held = this.offered.filter((o) => turns.includes(o.turn));
+    const running = this.codexTurn;
+    const cutNow = () => {
+      if (this.cutting || this.codexTurn !== running || this.closing || !held.some((o) => this.offered.includes(o))) return;
+      this.cutting = true;
+      void this.call("turn/interrupt", { threadId: this.native, turnId: running }).catch(() => {});
+    };
+    const wait = Math.min(...held.map((o) => o.at)) + READS_MS - this.now();
+    if (wait > 0) setTimeout(cutNow, wait).unref();
+    else cutNow();
     return true;
   }
 
@@ -432,7 +448,7 @@ class CodexSession implements HarnessSession {
     this.begun(first.turn, true);
     this.on({ t: "taken", turn: first.turn, at: this.now() });
     for (const offer of rest) this.steered(offer, first.turn);
-    void this.remember(draft).then(() => this.start([first, ...rest]));
+    void this.remember(draft).then(() => this.start([{ ...first, content: withCarryOn(first.content) }, ...rest]));
   }
 
   interrupt(): void {

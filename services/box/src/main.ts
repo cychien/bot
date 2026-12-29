@@ -270,6 +270,8 @@ export async function start(config: BoxConfig, env: NodeJS.ProcessEnv = process.
         intake = track(intake.then(() => take(turn))).catch((error) => console.error(`box: turn ${frame.turn}:`, error));
       } else if (frame.t === "steer-now") {
         intake = track(intake.then(() => supervisor.steerNow(frame))).catch((error) => console.error(`box: turn ${frame.target}:`, error));
+      } else if (frame.t === "choice") {
+        intake = track(intake.then(() => supervisor.choose(frame.session, frame.choice))).catch((error) => console.error(`box: session ${frame.session}:`, error));
       } else if (frame.t === "warm") prewarm(frame.session);
       else if (frame.t === "release") supervisor.letGo(frame.session);
       else if (frame.t === "attach") attach(frame);

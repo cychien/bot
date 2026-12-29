@@ -164,6 +164,8 @@ interface Attachment {
   steer?: boolean;
   /** The box takes several offers at once, and has them read now when told to (its hello's `steer-now` cap). */
   steerNow?: boolean;
+  /** The box moves a working session to another model or effort (its hello's `choice` cap). */
+  choice?: boolean;
   files?: boolean;
   /** The box ends a session's process when told its tab was closed (its hello's `release` cap). */
   release?: boolean;
@@ -661,7 +663,7 @@ export class Desk extends DurableObject<Env> {
     const turns = this.sql
       .exec("SELECT turns.*, sessions.tab FROM turns JOIN sessions ON sessions.id = turns.session WHERE turns.state != 'finished' ORDER BY turns.queued_at, turns.rowid")
       .toArray()
-      .map((r) => turnView(toTurn(r), String(r.tab)));
+      .map((r) => this.turnView(toTurn(r), String(r.tab)));
     if (since !== null && since <= last && (since >= last || (oldest !== null && since >= oldest - 1))) {
       for (const r of this.sql.exec("SELECT seq, body FROM events WHERE seq > ? ORDER BY seq", since)) {
         send(ws, { t: "event", seq: Number(r.seq), ...json<EventBody>(r.body) });
@@ -1183,6 +1185,8 @@ export class Desk extends DurableObject<Env> {
       const switching = planSwitch(from, target, this.runningSessions(project.name, tab.id).includes(session.id));
       this.sql.exec("UPDATE sessions SET model = ?, effort = ?, harness = ? WHERE id = ?", model, effort, target, session.id);
       if (switching.kind === "switch" && reachable(project)) this.warm(project, this.ref(session), now);
+      if (switching.kind === "choice") this.goOnWith(project, session.id);
+      for (const turn of this.openTurnsOf(session.id).filter((t) => t.state === "started")) this.publishTurn(turn);
       if (switching.kind !== "choice" && !session.fresh) {
         const text = switching.kind === "switch" ? `Moved to ${HARNESS_NAMES[target]}.` : `Moves to ${HARNESS_NAMES[target]} after this reply.`;
         this.post({ bot: project.name, session: session.id, role: "note", text }, now);
@@ -2678,8 +2682,17 @@ export class Desk extends DurableObject<Env> {
 
   private publishTurn(turn: Turn): TabId {
     const tab = this.session(turn.session)?.tab ?? mainTab(turn.project);
-    this.event(turn.project, { kind: "turn", turn: turnView(turn, tab) }, Date.now());
+    this.event(turn.project, { kind: "turn", turn: this.turnView(turn, tab) }, Date.now());
     return tab;
+  }
+
+  private turnView(turn: Turn, tab: TabId): TurnView {
+    return { ...turnView(turn, tab), ...(turn.state === "started" && !this.readsOwner(turn) && { readsNothing: true as const }) };
+  }
+
+  /** Whether the running turn can read what the owner writes meanwhile. */
+  private readsOwner(turn: Turn): boolean {
+    return !RUN.test(turn.origin) && (!turn.harness || turn.harness === this.harnessOf(turn.session));
   }
 
   /** The tab's view, told to every device when it opened, was renamed, closed, reopened, or started or stopped running. */
@@ -3272,8 +3285,7 @@ export class Desk extends DurableObject<Env> {
    * have lost what it was offered. */
   private offerUnread(ws: WebSocket, active: Turn, again = false): void {
     const { steer, steerNow } = attachment(ws);
-    if (!steer || active.stopping || RUN.test(active.origin) || this.limitedUntil(Date.now()) !== null) return;
-    if (active.harness && active.harness !== this.harnessOf(active.session)) return;
+    if (!steer || active.stopping || !this.readsOwner(active) || this.limitedUntil(Date.now()) !== null) return;
     const unread = this.beforeTeam(active.session).filter((t) => t.id.startsWith("c:") && (t.state === "queued" || (steerNow && t.state === "sent")));
     for (const next of steerNow ? unread : unread.slice(0, 1)) {
       if (next.steerTarget === active.id && !again) continue;
@@ -3286,6 +3298,14 @@ export class Desk extends DurableObject<Env> {
         ...(over === null ? {} : { unattended: over }),
       });
     }
+  }
+
+  /** Have a working session go on with the model and effort now picked for it. */
+  private goOnWith(project: Project, session: SessionId): void {
+    const ws = this.socket(project.sprite);
+    const active = this.openTurnsOf(session).find((t) => busy([t]));
+    if (!ws || !attachment(ws).choice || !active || (active.harness ?? project.harness) !== this.harnessOf(session)) return;
+    this.send(ws, { t: "choice", session, choice: this.choiceOf(session) });
   }
 
   /** Have the running turn read what the owner sent now, or end so that it runs next. */
@@ -3891,7 +3911,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), recall: !!frame.caps?.includes("recall"), anew: frame.hot.length === 0 });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), choice: !!frame.caps?.includes("choice"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), recall: !!frame.caps?.includes("recall"), anew: frame.hot.length === 0 });
     if (!attachment(ws).worktrees) this.sql.exec("DELETE FROM worktrees WHERE bot = ?", frame.project);
     this.files.awake(frame.project);
     const reached = this.sql.exec<{ id: string }>(
@@ -3996,6 +4016,7 @@ export class Desk extends DurableObject<Env> {
     }
     const open = openTurns();
     for (const active of open.filter((t) => t.state === "started")) {
+      if (p) this.goOnWith(p, active.session);
       this.offerUnread(ws, active, true);
       this.hurry(ws, active);
     }
