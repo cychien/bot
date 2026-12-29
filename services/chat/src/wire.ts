@@ -446,7 +446,7 @@ export type BoxFrame =
   /** The bot asks the owner something mid-turn (its `ask_user` tool): a card with the options to tap, and a push.
    * `context` is what the owner needs to know to answer, in Markdown. What they have to do first waits on the bot's
    * `screen`, or in its `chrome` on their own computer. */
-  | { t: "ask"; seq: number; turn: TurnId; question: string; context?: string; options: string[]; multi: boolean; screen?: true; chrome?: true }
+  | { t: "ask"; seq: number; turn: TurnId; question: string; context?: string; options: string[]; multi: boolean; screen?: true; chrome?: true; share?: ShareKind }
   /** The bot needs the owner and goes on working (its `notify_user` tool): a note in its chat, and a push. */
   | { t: "notify"; seq: number; turn: TurnId; text: string }
   /** One owner-visible event of the land runner's drain, a note in the bot's chat. `id` is the event's own, so a frame
@@ -559,6 +559,12 @@ export type TurnFrame = Extract<DurableBoxFrame, { t: "accepted" | "started" | "
 export const QUESTION_LIMIT = 2000;
 export const CONTEXT_LIMIT = 8000;
 export const OPTIONS_LIMIT = 8;
+export const SHARE_KINDS = ["location", "photo", "files"] as const;
+export type ShareKind = (typeof SHARE_KINDS)[number];
+
+export function shareKind(value: unknown): value is ShareKind {
+  return SHARE_KINDS.some(kind => kind === value);
+}
 
 export const BUCKY_TOOLS = ["read_conversation", "search_context", "list_settings", "change_setting", "undo_change", "setup", "show_card", "update_card", "request_connector", "call_connector", "storage", "batch_read", "log_activity", "report_condition", "finish_silently", "notify_finished"] as const;
 export type BuckyTool = (typeof BUCKY_TOOLS)[number];
@@ -1060,9 +1066,10 @@ export function parseBoxFrame(data: string): BoxFrame | null {
     case "ask": {
       if (!count(f.seq) || !id(f.turn) || typeof f.question !== "string" || f.question.trim() === "" || typeof f.multi !== "boolean") return null;
       if (!Array.isArray(f.options) || f.options.length > OPTIONS_LIMIT || !f.options.every((o) => typeof o === "string" && o.trim() !== "")) return null;
+      if (f.share !== undefined && (!shareKind(f.share) || f.screen || f.chrome || f.options.length || f.multi)) return null;
       const options = (f.options as string[]).map((o) => cut(o, OPTION_LIMIT));
       const context = typeof f.context === "string" && f.context.trim() !== "" ? { context: cut(f.context, CONTEXT_LIMIT) } : {};
-      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), ...context, options, multi: f.multi, ...(f.screen === true ? { screen: true } : {}), ...(f.chrome === true ? { chrome: true } : {}) };
+      return { t: "ask", seq: f.seq, turn: f.turn, question: cut(f.question, QUESTION_LIMIT), ...context, options, multi: f.multi, ...(f.screen === true ? { screen: true } : {}), ...(f.chrome === true ? { chrome: true } : {}), ...(f.share ? { share: f.share } : {}) };
     }
     case "notify":
       if (!count(f.seq) || !id(f.turn) || typeof f.text !== "string" || f.text.trim() === "") return null;

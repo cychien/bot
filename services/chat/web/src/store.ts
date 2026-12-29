@@ -1,5 +1,6 @@
 import { BUILT_IN } from "../../src/abilityFormat";
 import { type AttachmentRef, type BotMention, type BotView, type CardView, type Catalogs, type Command, type LibrarySync, type MessageView, type ModelOption, type Need, type ProcessStep, type ServerFrame, type TabView, type TurnView, SNAPSHOT_MESSAGES, arranged, expireAttachments, fold } from "../../src/clientwire";
+import type { PositionShare } from "../../src/position";
 import type { ComputerView } from "../../src/computerwire";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../../src/sessionLimits";
 import { TEXT_LIMIT } from "../../src/wire";
@@ -12,6 +13,7 @@ export interface Pending {
   text: string;
   attachments: AttachmentRef[];
   mentions?: BotMention[];
+  position?: PositionShare;
   at: number;
   failed: string | null;
 }
@@ -93,7 +95,8 @@ export function saved(state: State): SavedState {
     if (state.complete[tab] && list.length <= SNAPSHOT_MESSAGES) complete[tab] = true;
   }
   const live = Object.fromEntries(Object.entries(state.live).map(([id, turn]) => [id, { ...turn, draft: "" }]));
-  return { ...state, format: FORMAT, seen: {}, messages, complete, live };
+  const pending = state.pending.filter(message => !message.position);
+  return { ...state, format: FORMAT, seen: {}, messages, complete, live, pending };
 }
 
 function without<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {

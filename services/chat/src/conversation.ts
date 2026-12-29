@@ -57,8 +57,8 @@ export function conversationMessage(row: ConversationRow): { role: "owner" | "bo
   const role = row.role === "owner" ? "owner" : "bot";
   const card = row.card && storedCard(JSON.parse(row.card));
   if (card && !("note" in card) && card.ability === BUILT_IN && card.card === "question") {
-    const { question, context, options, multi } = card.data;
-    return { role, text: JSON.stringify({ question, context, options, multi }) };
+    const { question, context, options, multi, share } = card.data;
+    return { role, text: JSON.stringify({ question, context, options, multi, share }) };
   }
   const refs = fileIds(row.id, files(row));
   if (!refs.length) return { role, text: row.text };

@@ -14,10 +14,12 @@ import {
   PencilEdit02Icon,
   PlusIcon,
 } from "@hugeicons/core-free-icons";
-import { Suspense, lazy, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LARGE_UPLOADS, SMALL_FILE_MAX_BYTES, type AttachmentRef, type BotMention, type BotView, type Need, type Catalogs, type Command, type MessageRun, type MessageView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { inlineSkills } from "../../src/skillCommands";
 import { MessageInput, OwnerText } from "./CommandText";
+import { POSITION_LABEL, type PositionShare } from "../../src/position";
+import { Sharing, chooseAttachment } from "./Sharing";
 import { MentionBots } from "./Mention";
 import { TaskResult } from "./TaskResult";
 import { type ComposerCommand, commandSummary, composerCommands, groupedSuggestions } from "./commands";
@@ -123,7 +125,7 @@ interface Props extends SessionProps {
   notice: string | null;
   onNotice: () => void;
   onWake: () => void;
-  onSend: (text: string, attachments: AttachmentRef[], mentions?: BotMention[]) => void;
+  onSend: (text: string, attachments: AttachmentRef[], mentions?: BotMention[], position?: PositionShare) => void;
   onResend: (pending: Pending) => void;
   onDiscard: (pending: Pending) => void;
   onStop: () => void;
@@ -161,6 +163,7 @@ export function Chat(props: Props | (SessionProps & { tab: null })) {
 
 function OpenSession(props: Props & HeaderProps) {
   const { bot, tab, onOpenTab } = props;
+  const attachmentPicker = useRef<HTMLInputElement>(null);
   const narrow = useNarrow();
   return (
     <Tabs.Root render={<section />} className={CHAT} aria-label={`Chat with ${bot.name}`} value={tab.id} onValueChange={onOpenTab}>
@@ -170,7 +173,9 @@ function OpenSession(props: Props & HeaderProps) {
       </ChatHeader>
       <Tabs.Panel key={tab.id} value={tab.id} data-glide={tab.view === "terminal" ? undefined : "thread"} className="flex min-h-0 flex-1">
         <MentionBots value={props.bots}>
-          <FilePreviews><Conversation {...props} /></FilePreviews>
+          <Sharing value={{ picker: attachmentPicker, send: position => props.onSend(POSITION_LABEL, [], undefined, position) }}>
+            <FilePreviews><Conversation {...props} /></FilePreviews>
+          </Sharing>
         </MentionBots>
       </Tabs.Panel>
     </Tabs.Root>
@@ -946,12 +951,12 @@ const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, men
   return (
     <div ref={row} className="owner flex max-w-[min(82%,560px)] flex-col items-end gap-(--between) self-end">
       <Attachments items={attachments} />
-      {text && <OwnerBubble text={text} skills={skills} mentions={mentions} className={unsent?.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : undefined} />}
+      {text && <OwnerBubble text={unsent?.position ? unsent.failed ? "Location not sent" : "Sharing location…" : text} skills={skills} mentions={mentions} className={unsent?.failed ? "shadow-[inset_0_0_0_1px_var(--color-bad)]" : undefined} />}
       {unsent?.failed ? (
         <p className="m-0 px-4 text-right text-12 text-ink-3">
           <span className="text-bad">{unsent.failed}</span>{" "}
           <span className="inline-flex gap-2.5">
-            <TextAction label="Retry" onClick={() => onResend?.(unsent)} />
+            {!unsent.position && <TextAction label="Retry" onClick={() => onResend?.(unsent)} />}
             <TextAction label="Delete" onClick={() => onDiscard?.(unsent)} />
           </span>
         </p>
@@ -1060,7 +1065,7 @@ function Composer(props: {
   const tooMuch = attachmentProblem(uploads);
   const problem = refused ?? tooMuch;
   const area = useRef<HTMLTextAreaElement>(null);
-  const picker = useRef<HTMLInputElement>(null);
+  const { picker } = useContext(Sharing)!;
   const touch = isTouch();
   const uploading = uploads.some((u) => u.ref === null && u.error === null);
   const large = uploads.some((u) => u.size > SMALL_FILE_MAX_BYTES && !u.error);
@@ -1344,7 +1349,7 @@ function Composer(props: {
           strokeWidth={2.25}
           label="Attach files"
           disabled={offline}
-          onClick={() => picker.current?.click()}
+          onClick={() => chooseAttachment(picker.current)}
           className="-ml-px not-hover:text-ink-3/80"
         />
         <span className="flex-1" />

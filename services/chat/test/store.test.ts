@@ -5,10 +5,19 @@ import type { AbilityView } from "../src/abilities";
 import type { Settings, Version } from "../src/config";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../src/sessionLimits";
 import { TEXT_LIMIT, cut } from "../src/wire";
+import { POSITION_LABEL } from "../src/position";
 import { abilityUses } from "../web/src/abilityUses";
 import { activitySummary, change, describe as describe_, latestVersions } from "../web/src/history";
 import { EMPTY, cacheChanges, type SavedState, type State, conversationOf, conversationStarted, landing, liveTurn, markOf, markElsewhere, newestUnread, openTabs, recentSessions, reduce, runningCount, saved as stored, tabLayout, unreadBy } from "../web/src/store";
 import { botStatus } from "../web/src/botStatus";
+
+it("caches ordinary drafts without persisting device positions or replaying them after a reload", () => {
+  const draft = { clientId: "one", bot: "brew", tab: "chat", text: "keep", attachments: [], at: 1, failed: null };
+  const position = { card: "q:here", latitude: 12.345, longitude: 67.89, radius: 100, timestamp: 1 };
+  const state = { ...EMPTY, pending: [draft, { ...draft, clientId: "two", text: POSITION_LABEL, position }] };
+  expect(stored(state).pending).toEqual([draft]);
+  expect(state.pending).toHaveLength(2);
+});
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({

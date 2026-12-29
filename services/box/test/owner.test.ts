@@ -42,6 +42,19 @@ test("ask_user sends the question for the session's running turn and tells the b
   assert.deepEqual(frames.at(-1), { t: "ask", turn: "turn-1", question: "Go?", options: ["Yes"], multi: false });
 });
 
+test("a device request is one input with its own control, never a screen handoff or a choice", () => {
+  const { frames, ask } = harness();
+  const call = (args: object) => (ask({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "ask_user", arguments: { question: "Where should I look?", screen: false, ...args } } }) as { result: { isError?: boolean } }).result;
+  for (const args of [{ share: "contacts" }, { share: "location", screen: true }, { share: "photo", onOwnersComputer: true }, { share: "files", options: ["OK"] }, { share: "folder", multiSelect: true }]) {
+    assert.equal(call(args).isError, true);
+  }
+  assert.equal(frames.length, 0);
+  for (const share of ["location", "files", "photo"]) {
+    assert.ok(!call({ share }).isError);
+    assert.deepEqual(frames.at(-1), { t: "ask", turn: "turn-1", question: "Where should I look?", options: [], multi: false, share });
+  }
+});
+
 test("ask_user carries what the owner needs to know to answer, and says when it is too long instead of cutting it", () => {
   const { frames, ask } = harness();
   const call = (args: object) => (ask({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "ask_user", arguments: args } }) as { result: { isError?: boolean; content: { text: string }[] } }).result;
@@ -63,6 +76,7 @@ test("work the owner left to the bot asks them only for a step nobody else can t
     (answer({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }, S, () => "turn-1", tell, undefined, undefined, true) as { result: { isError?: boolean; content: { text: string }[] } }).result;
   const refused = call("ask_user", { question: "Tabs or spaces?", options: ["Tabs", "Spaces"], screen: false });
   assert.equal(refused.isError, true);
+  assert.equal(call("ask_user", { question: "Where?", screen: false, share: "location" }).isError, true);
   assert.match(refused.content[0]!.text, /^Nothing was asked\. .* decide it yourself/);
   call("ask_user", { question: "Sign in?", screen: true });
   call("ask_user", { question: "Pay?", screen: false, onOwnersComputer: true });

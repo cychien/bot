@@ -19,7 +19,7 @@ type Row = Document & { vector: ArrayBuffer | null };
 type Search = { query: string; kind?: Kind; limit: number };
 export type Embed = (texts: string[]) => Promise<number[][]>;
 const MODEL = "@cf/baai/bge-m3";
-const REVISION = MODEL + ":6";
+const REVISION = MODEL + ":7";
 const GATEWAY = "@gateway";
 const unavailable = { ok: false, text: "Gateway operation catalog unavailable. Use tools.run with codemode.search or codemode.describe. Do not guess or execute a missing method." };
 export const EXPIRED = { ok: false, text: "This turn is no longer active." };
@@ -34,6 +34,13 @@ const capabilities = new Map([
   ["api", "The owner's account on any other service, by API key or token: tasks, notes, tables, time tracking, orders, customers, analytics"],
   ["env", "The owner's account on a service that programs reach with a key: cloud platforms such as AWS, Google Cloud and Azure, databases, hosting, command-line tools, SDKs, signed requests"],
 ]);
+
+export function connectionSources(bot: string, connections: Settings["connections"], waysIn: AddressKind[]) {
+  return connectorList(connections, null, { bot, waysIn }).map(({ key, body: { label, provider, status, operations } }) => ({
+    key, label, provider, status,
+    capability: capabilities.get(provider) ?? Object.keys(operations ?? {}).join(", "),
+  }));
+}
 
 export function parseSearch(args: unknown): Search | null {
   if (!args || typeof args !== "object" || Object.keys(args).some(k => !["query", "kind", "limit"].includes(k))) return null;
