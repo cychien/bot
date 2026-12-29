@@ -1,7 +1,7 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { ownerOnly } from "../../box/src/invocation";
-import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, inChat, localTime, onComputer, oneTime, openToAll, strayFields, waitEnd } from "./automations";
+import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, inChat, localTime, onComputer, oneTime, strayFields, waitEnd } from "./automations";
 import type { CloudAnswer } from "./cloudChecks";
 import { expectedUsage } from "./usage";
 import { type AddressKind, type Arrival, EVENT_KINDS, type GithubGrant, isAddress } from "../../gateway/src/connector";
@@ -171,7 +171,7 @@ export function connectorList(connections: Settings["connections"], key: unknown
     const status = !configured.has(c.id) ? "not_connected" : c.pending ? "pending" : c.enabled === false ? "paused" : c.ended ? "ended" : "connected";
     const needsRequest = status === "not_connected" || status === "ended";
     const operations = api ? approvedOperations(api) : c.provider === "meta" || c.provider === "stripe" ? API_PROVIDERS[c.provider].operations : undefined;
-    const use = needsRequest ? "request_connector" : api ? "call_connector" : builtInUsage(c.provider);
+    const use = needsRequest ? (isAddress(c.provider) ? ADDRESS_WANTED : "request_connector") : api ? "call_connector" : builtInUsage(c.provider);
     return { kind: "connector", key: c.id, body: {
       provider: c.provider, label: c.label, status, enabled: status === "connected", pending: !!c.pending, use,
       ...(catalog && !needsRequest && { setupUrl: connectionUrl(catalog.origin, catalog.bot, c.id) }),
@@ -205,6 +205,8 @@ function approvedOperations(api: Proposal) {
   const operations: Record<string, unknown> = api.provider === "custom" ? api.definition.routes : API_PROVIDERS[api.provider].operations;
   return Object.fromEntries(api.operations.map((op) => [op, operations[op]]));
 }
+
+const ADDRESS_WANTED = "request_connector gives you the address at once. Where the service's API takes it, enter it there yourself, and the owner has nothing to do.";
 
 function builtInUsage(provider: string): string {
   if (provider === "slack") return "Use event triggers. Invite this bot to the channel. Set reply to silent for monitoring, thread for replies.";
@@ -350,9 +352,8 @@ export function changedText(v: Applied, run?: AutomationRun, at: Pick<Workplace,
   const chat = automation?.conversation === "linked" && run?.chat && ` Each run starts from the latest of ${place(at.chat)} and posts its result back there.`;
   const agreed = at.asksFirst ? "" : " If the owner already asked for exactly that, save it again with acts: true.";
   const asks = automation?.acts === false ? ` Its runs ask the owner before they send or change anything elsewhere.${agreed}` : "";
-  const wide = automation && openToAll(automation.trigger) && !automation.check ? ` Every ${trigger?.on === "event" && trigger.event} from anyone starts a run. If a program can tell which of them cannot matter, give it a check, so that no model runs for those.` : "";
   const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it finds something" : `what it finds is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
   const usage = automation && expectedUsage(automation, run?.tookMs);
-  const told = usage ? ` ${usage} Tell the owner${automation.check ? "" : ", and give it a check if a program can tell whether there is anything to do"}.` : "";
-  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${long}${next}${chat || ""}${check}${wide}${asks}${told}${ends}${triedText(tried)}`;
+  const told = usage ? ` ${usage} Tell the owner${automation.check ? "" : ", and give it a check if a rule settles for certain whether there is anything to do"}.` : "";
+  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${long}${next}${chat || ""}${check}${asks}${told}${ends}${triedText(tried)}`;
 }

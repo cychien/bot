@@ -6,6 +6,8 @@ const RULE = /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
 /** A list, a quote, a table, HTML, code, or what goes on with the block before it. */
 const ATTACHED = /^(?: {0,3}(?:[-*+]\s|\d{1,9}[.)]\s|>|\||<)| {2,}|\t)/;
 const INTRODUCES = /[:：]$/;
+/** How a letter begins: its subject, or a greeting that ends in a comma. */
+const LETTER = /^(?:\*{0,2}(?:主旨|主題|標題|件名|subject|title)\*{0,2}[:：]|[^\n]{1,40}[,，]$)/i;
 const MOST = 4;
 
 function blocksOf(text: string): string[] {
@@ -31,8 +33,8 @@ function blocksOf(text: string): string[] {
 }
 
 /** The messages a person would send for `text`: one for each short paragraph, with its list or code. What has headings,
- * a long paragraph, or a draft introduced with a colon stays whole from there on, to read and copy in one piece. More
- * text never changes the messages before the last. */
+ * a long paragraph, a letter, or a draft introduced with a colon stays whole from there on, to read and copy in one
+ * piece. More text never changes the messages before the last. */
 export function messagesIn(text: string): string[] {
   const messages: string[] = [];
   let whole = false;
@@ -43,7 +45,7 @@ export function messagesIn(text: string): string[] {
     const introduced = INTRODUCES.test(before);
     if (!messages.length || (!whole && !attached && !introduced && messages.length < MOST)) messages.push(block);
     else messages[messages.length - 1] += `\n\n${block}`;
-    whole ||= heading || RULE.test(block) || (!attached && (introduced || new TextEncoder().encode(block.trim()).length > LONG_PARAGRAPH_BYTES));
+    whole ||= heading || RULE.test(block) || LETTER.test(block.trim()) || (!attached && (introduced || new TextEncoder().encode(block.trim()).length > LONG_PARAGRAPH_BYTES));
     before = attached ? "" : block.trimEnd();
   }
   return messages;

@@ -66,6 +66,21 @@ ${instructions.replaceAll("</bucky-settings>", "</ bucky-settings>")}
   return [{ type: "text", text }, ...owner];
 }
 
+/** Told with a message that a turn was cut for: a model takes the cut for a Stop, and drops the work. */
+export const CARRY_ON =
+  "From Bucky: the owner's newest message came while you worked, and your turn was cut only so that you read it now. They did not ask you to stop. Answer it or take it into account, then go on with the unfinished work, unless it says otherwise. A step that was cut off may have run in part, so check before you run it again.";
+
+/** A slash command is only one as the first words of its message. */
+export function isCommand(content: string | UserBlock[]): boolean {
+  const first = typeof content === "string" ? content : content[0]?.type === "text" ? content[0].text : "";
+  return first.startsWith("/");
+}
+
+export function withCarryOn(content: string | UserBlock[]): string | UserBlock[] {
+  if (isCommand(content)) return content;
+  return [{ type: "text", text: CARRY_ON }, ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content)];
+}
+
 export function withWorkspace(content: string | UserBlock[], state: string): UserBlock[] {
   const owner: UserBlock[] = typeof content === "string" ? [{ type: "text", text: content }] : content;
   return [{ type: "text", text: `The state of the workspace, from Bucky. The current request follows it.\n${state}` }, ...owner];

@@ -596,6 +596,33 @@ describe("turns", () => {
       expect(box.turns()).toHaveLength(1);
     });
 
+    it("goes on with the model and effort picked meanwhile, and a message still reaches it", async () => {
+      const { box, first } = await running({ ...hello, caps: [...hello.caps, "choice"] });
+      const choices = (to: Box) => to.received.flatMap((f) => (f.t === "choice" ? [[f.session, f.choice]] : []));
+      await phone.send({ t: "model", bot: "brew-site", tab: null, model: "opus", effort: "high" } as never);
+      const picked = { model: "opus", effort: "high" };
+      expect(choices(box)).toEqual([[first.session, picked]]);
+      const second = await ask(box, "in English");
+      expect(box.received.find((f) => f.t === "steer")).toMatchObject({ turn: second.turn, target: first.turn, choice: picked });
+      const back = await Box.connect("bot-brew", { ...hello, caps: [...hello.caps, "choice"] });
+      expect(choices(back)).toEqual([[first.session, picked]]);
+      await back.durable({ t: "steered", ...second, target: first.turn, at: now() });
+      await back.durable({ t: "finished", turn: first.turn, outcome: { kind: "done" }, reply: "Done.", usage: null, at: now() });
+      await phone.send({ t: "model", bot: "brew-site", tab: null, model: "opus", effort: "low" } as never);
+      expect(choices(back)).toHaveLength(1);
+    });
+
+    it("is shown to wait for the end of a turn whose conversation moves to another agent, which hears of no model", async () => {
+      const both = { caps: [...hello.caps, "choice"], harnesses: ["claude" as const, "codex" as const] };
+      const { box, first } = await running(both as never);
+      const reads = () => phone.events().flatMap((e) => (e.kind === "turn" && e.turn.id === first.turn ? [e.turn.readsNothing ?? false] : [])).at(-1);
+      expect(reads()).toBe(false);
+      await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-6.3-astra", effort: null, harness: "codex" } as never);
+      expect(reads()).toBe(true);
+      await phone.send({ t: "model", bot: "brew-site", tab: null, model: "gpt-6.3-astra", effort: "low", harness: "codex" } as never);
+      expect(box.received.filter((f) => f.t === "choice" || f.t === "steer")).toEqual([]);
+    });
+
     it.each([["steer-now", hello], ["stop", { ...hello, caps: ["config", "steer"] }], ["stop", { ...hello, caps: ["config"] }]] as const)("ends a turn that cannot read it, by a $0, and runs next without being cut itself", async (order, caps) => {
       const { box, first } = await running(caps as typeof hello);
       const second = await ask(box, "in English");

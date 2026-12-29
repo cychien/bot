@@ -125,7 +125,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze", "unattended", "worktrees", "recall"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "choice", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze", "unattended", "worktrees", "recall"], harnesses: ["claude", "codex"] });
   });
 
   test("a reconnect says which settings it runs", async () => {
@@ -194,7 +194,7 @@ describe("box against a fake Desk", () => {
     assert.equal(reply("c:edit"), `echo: Follow the skill in ${guide}. (turn 1 of this process)`);
   });
 
-  test("a rejected steer, changed model or stale target never consumes a queued message", async () => {
+  test("a rejected steer or stale target never consumes a queued message", async () => {
     await boot();
     await desk.until("hello", () => desk.connected);
     const session = { id: S1, fresh: true, harness: "codex" } as const;
@@ -202,7 +202,6 @@ describe("box against a fake Desk", () => {
     await desk.until("active", () => desk.of("c:one").some(f => f.t === "started"));
     const offer = { t: "steer", target: "c:one", session: S1, turn: "c:two", text: "reject", choice: { model: null, effort: null } } as const;
     desk.send({ ...offer, target: "c:old", text: "wrong turn" });
-    desk.send({ ...offer, choice: { model: "other", effort: null }, text: "wrong model" });
     desk.send(offer);
     await desk.until("done", () => !!desk.finished("c:one"));
     assert.equal(reply("c:one"), "echo: slow:300 (turn 1 of this process)");
@@ -361,14 +360,31 @@ describe("box against a fake Desk", () => {
 
     test(`a ${harness} turn that cannot read a message now is stopped for it`, async () => {
       await building();
-      desk.send({ ...offer, choice: { model: "opus", effort: null } });
       desk.send({ t: "steer-now", session: S1, target: "c:gone", turns: ["c:english"] });
       desk.send({ t: "steer-now", session: S1, target: "c:build", turns: ["c:english"] });
       await desk.until("stopped", () => !!desk.finished("c:build"));
       assert.deepEqual(desk.finished("c:build")!.outcome, { kind: "stopped" });
-      desk.send({ t: "turn", turn: "c:english", session, text: "in English", choice: { model: "opus", effort: null } });
-      await desk.until("the answer", () => !!desk.finished("c:english"));
-      assert.match(reply("c:english"), /^echo: in English /);
+      desk.send({ t: "turn", turn: "c:english", session, text: "in English", choice });
+      desk.send({ t: "turn", turn: "c:next", session, text: "next", choice });
+      await desk.until("the answers", () => !!desk.finished("c:next"));
+      assert.match(reply("c:english"), /^echo: in English and goes on \(/);
+      assert.match(reply("c:next"), /^echo: next \(/);
+    });
+
+    test(`${harness} reads a message after a model and effort were picked meanwhile, and what waits behind it runs on them`, async () => {
+      await boot();
+      await desk.until("hello", () => desk.connected);
+      const picked = { model: harness === "claude" ? "opus" : "gpt-6.2-astra", effort: "high" };
+      const said = new RegExp(`${picked.model}.*high`);
+      desk.send({ t: "turn", turn: "c:build", session, text: "steps:4", choice });
+      desk.send({ t: "turn", turn: "c:behind", session, text: "model?", choice });
+      await desk.until("building", () => desk.of("c:build").some((f) => f.t === "progress"));
+      desk.send({ t: "choice", session: S1, choice: picked });
+      desk.send({ ...offer, text: "model?", choice: picked });
+      await desk.until("both", () => !!desk.finished("c:behind"));
+      assert.match(reply("c:build"), harness === "claude" ? said : /model default effort default/);
+      assert.match(reply("c:behind"), said);
+      assert.deepEqual(ran("c:english"), ["steered"]);
     });
 
     test(`a Stop ends the ${harness} turn and all that waits, however far it came`, async () => {

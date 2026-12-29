@@ -113,8 +113,10 @@ async function standIn(t, step) {
     if (path === "/model/anthropic/v1/messages" && req.headers.authorization === "Bearer fake-claude") {
       let body = "";
       req.setEncoding("utf8").on("data", chunk => body += chunk).on("end", () => {
+        const request = JSON.parse(body);
+        if (!request.stream) return json({ id: "msg_" + randomUUID(), type: "message", role: "assistant", model: request.model, content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: { input_tokens: 1, output_tokens: 1 } });
         models.requests.set("claude", body);
-        claudeStream(res, commandFor(body, JSON.parse(body).messages));
+        claudeStream(res, commandFor(body, request.messages));
       });
       return;
     }
@@ -306,6 +308,50 @@ test("either CLI reads what is sent now in the middle of a command, and never wh
       assert.equal(outcome("c:next"), "done", harness);
       assert.deepEqual(of("c:late"), [], harness);
       assert.ok(!models.asked.some(body => body.includes("never read this")), harness);
+    } finally {
+      await supervisor.shutdown();
+      journal.close();
+    }
+  }));
+});
+
+test("either CLI reads a message in the same turn when a model and effort were picked in the middle of a command, and goes on with them", async t => {
+  await Promise.all([["codex", codexModel, "gpt-5.5"], ["claude", claudeModel, "claude-opus-4-6"]].map(async ([harness, model, another]) => {
+    const home = newHome(t);
+    mkdirSync(join(home, ".claude"));
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }));
+    const models = await standIn(t, "sleep 3");
+    const auth = await signIn(t, models);
+    const { config, env } = installed(auth, home);
+    const journal = Journal.open(join(home, "journal.jsonl"));
+    const events = [];
+    const supervisor = new Supervisor(config, journal, { emit: event => events.push(event), delta() {} }, undefined, Date.now, env);
+    supervisor.offer({ url: models.gateway.origin, secret: "test" });
+    supervisor.useMachineAuth(session => auth.current(session));
+    const session = randomUUID();
+    const until = async (what, holds) => {
+      for (const start = Date.now(); !holds(); await delay(50)) assert.ok(Date.now() - start < 20_000, `${harness}: no ${what} in time\n${JSON.stringify(events)}`);
+    };
+    const ranOn = body => {
+      const request = JSON.parse(body);
+      return { model: request.model, effort: request.reasoning?.effort ?? request.output_config?.effort };
+    };
+    try {
+      supervisor.turn({ t: "turn", session: { id: session, harness, fresh: true }, turn: "c:build", text: TAKE_A_STEP, choice: { model, effort: "high" } });
+      await until("step", () => events.some(event => event.t === "progress" && event.steps.some(step => step.kind === "tool")));
+      const choice = { model: another, effort: "low" };
+      supervisor.choose(session, choice);
+      supervisor.steer({ t: "steer", session, target: "c:build", turn: "c:english", text: "in English", choice }, "in English");
+      await until("answer", () => events.some(event => event.t === "finished"));
+      const [first] = models.asked.filter(body => body.includes(TAKE_A_STEP));
+      const read = models.asked.find(body => body.includes("in English"));
+      assert.deepEqual(ranOn(first), { model, effort: "high" }, harness);
+      assert.deepEqual(ranOn(read), harness === "claude" ? choice : { model, effort: "high" }, harness);
+      assert.deepEqual(events.filter(event => event.t === "steered" || event.t === "finished").map(event => [event.t, event.turn, event.outcome?.kind]),
+        [["steered", "c:english", undefined], ["finished", "c:build", "done"]], harness);
+      supervisor.turn({ t: "turn", session: { id: session, harness, fresh: false }, turn: "c:next", text: "and shorter", choice });
+      await until("next answer", () => events.some(event => event.t === "finished" && event.turn === "c:next"));
+      assert.deepEqual(ranOn(models.asked.findLast(body => body.includes("and shorter"))), choice, harness);
     } finally {
       await supervisor.shutdown();
       journal.close();

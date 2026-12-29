@@ -18,7 +18,7 @@ import { withInformation } from "./harness/information.ts";
 import { withOtherChats } from "./harness/otherChats.ts";
 import { route } from "./harness/route.ts";
 import { homedir } from "node:os";
-import { type BotHome, botHome, sessionInstructions, withCurrentSettings, withWorkspace } from "./home.ts";
+import { type BotHome, botHome, sessionInstructions, withCarryOn, withCurrentSettings, withWorkspace } from "./home.ts";
 import { withSkillCommand } from "./manual.ts";
 import { largeOf, readAhead } from "./readahead.ts";
 import { TurnReply } from "./reply.ts";
@@ -94,7 +94,7 @@ export const HOT_LIMIT = 6;
  * machine takes a second or two longer to resume for each GB its processes hold. */
 const RESTING = 2;
 /** A harness that was to have a message read now has done it by then. */
-const READ_NOW_MS = 5_000;
+const READ_NOW_MS = 8_000;
 /** A model that is back sooner was never missed. */
 const BLIP_MS = 1_500;
 /** Its machine costs money while it waits, so after this long the harness hears of the outage and ends the turn. */
@@ -106,6 +106,8 @@ const MOST_DECISIONS = 3;
 
 export class Supervisor implements ModelWatch {
   private readonly hot = new Map<SessionId, Hot>();
+  /** Messages that a turn was cut for, until they run. */
+  private readonly cutFor = new Set<TurnId>();
   private conserving = false;
   /** Sessions the owner's terminal holds: nothing here opens a process for them until released. */
   private readonly held = new Set<SessionId>();
@@ -167,10 +169,22 @@ export class Supervisor implements ModelWatch {
     const hot = this.hot.get(session);
     const unread = () => (hot?.inflight === target && hot.ending === null ? turns.filter((turn) => !this.journal.turn(turn)) : []);
     if (!hot || !unread().length) return;
-    if (!hot.process.steerNow?.(unread())) return this.cut(hot);
+    const cutForThem = () => {
+      for (const turn of unread()) this.cutFor.add(turn);
+      this.cut(hot);
+    };
+    if (!hot.process.steerNow?.(unread())) return cutForThem();
     setTimeout(() => {
-      if (unread().length) this.cut(hot);
+      if (unread().length) cutForThem();
     }, READ_NOW_MS).unref();
+  }
+
+  /** The owner picked another model or effort: work under way goes on with it, and so does what waits behind that. */
+  choose(session: SessionId, choice: ModelChoice): void {
+    const hot = this.hot.get(session);
+    if (!hot) return;
+    hot.waiting = hot.waiting.map((frame) => ({ ...frame, choice }));
+    if (hot.inflight !== null && hot.ending === null) hot.process.choose?.(choice);
   }
 
   /** A turn from the Desk, on the harness it names (none: Claude Code).
@@ -578,6 +592,7 @@ export class Supervisor implements ModelWatch {
         if (hot.settings.update) input = withCurrentSettings(input, hot.settings.update);
       }
     }
+    if (this.cutFor.delete(frame.turn)) input = withCarryOn(input);
     hot.process.send({ turn: frame.turn, content: input, choice: frame.choice ?? null });
   }
 

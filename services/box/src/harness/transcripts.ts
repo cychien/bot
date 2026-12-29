@@ -4,6 +4,7 @@
 import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { BackfillMessage } from "../../../chat/src/wire.ts";
+import { CARRY_ON } from "../home.ts";
 
 /** Claude Code's folder for a working directory: every character but a letter or digit becomes "-". */
 export function claudeProjectDir(configDir: string, cwd: string): string {
@@ -112,8 +113,9 @@ const INJECTED = /^\s*(?:<(?:command-|local-command|bash-|system-reminder|enviro
 /** A run of the bot's text messages, kept as one message: the bot's reply to what came before it. */
 class Messages {
   readonly list: BackfillMessage[] = [];
-  owner(id: string, text: string, when: number): void {
-    if (text.trim() === "" || INJECTED.test(text)) return;
+  owner(id: string, blocks: string[], when: number): void {
+    const text = blocks.map((block) => block.replace(CARRY_ON, "").trim()).findLast(Boolean);
+    if (text === undefined || INJECTED.test(text)) return;
     this.list.push({ id, role: "owner", text, at: when });
   }
   bot(id: string, text: string, when: number): void {
@@ -160,7 +162,7 @@ export function claudeMessages(text: string): BackfillMessage[] {
     const message = line.message as { role?: unknown; content?: unknown } | undefined;
     if (line.type === "user" && message?.role === "user") {
       const said = texts(message.content, "text");
-      if (said.length) out.owner(String(line.uuid), said.at(-1)!, at(line));
+      if (said.length) out.owner(String(line.uuid), said, at(line));
     } else if (line.type === "assistant" && message?.role === "assistant") {
       const said = texts(message.content, "text").join("\n\n");
       out.bot(String(line.uuid), said, at(line));
@@ -211,7 +213,7 @@ export function codexMessages(text: string): BackfillMessage[] {
     const id = typeof p.id === "string" && p.id !== "" ? p.id : `line-${n}`;
     if (p.role === "user") {
       const said = texts(p.content, "input_text");
-      if (said.length && !INJECTED.test(said[0]!)) out.owner(id, said.at(-1)!, at(line));
+      if (said.length && !INJECTED.test(said[0]!)) out.owner(id, said, at(line));
     } else if (p.role === "assistant") {
       out.bot(id, texts(p.content, "output_text").join("\n\n"), at(line));
     }

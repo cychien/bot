@@ -79,7 +79,7 @@ const all: Operation[] = [
     name: "gmail-send",
     provider: "gmail",
     method: "POST",
-    summary: "Send a plain-text mail from the connected Gmail; with thread_id and in_reply_to (the Message-ID header), as a reply in that thread. Answers with threadId: if anything is left to do once they reply, save a one-time trigger on it in this turn (search_context change_setting.trigger)",
+    summary: "Send a plain-text mail from the connected Gmail; with thread_id and in_reply_to (the Message-ID header), as a reply in that thread. Answers with its threadId. If anything is left to do once they answer, save a one-time trigger for that in this turn (search_context change_setting.trigger)",
     fields: {
       to: { check: emails, required: true },
       cc: { check: emails },

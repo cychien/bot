@@ -122,20 +122,20 @@ test("lists bucky's tools and relays a call with the session's running turn", as
   assert.deepEqual(sent, [CALL, { id: "8", turn: "c:turn-1", tool: "undo_change", args: { change: 3 } }]);
 });
 
-test("execute preserves the original session, tool and arguments and refuses extra authority", async () => {
+test("execute preserves the original session, tool and arguments and takes nothing but a Bucky tool", async () => {
   const sent: BuckyCall[] = [];
   const run = async (args: object) => {
     const message = { id: 7, method: "tools/call", params: { name: "execute", arguments: args } };
     const reply = await buckyAnswer(message, S, () => "c:turn-1", async call => (sent.push(call), { ok: true, text: "OK" }));
     return (reply as { result: { isError?: boolean } }).result.isError;
   };
-  const tools = ["request_connector", "call_connector", "storage", "batch_read", "log_activity", "report_condition", "show_card", "update_card", "setup", "undo_change"];
+  const tools = ["request_connector", "call_connector", "storage", "batch_read", "log_activity", "report_condition", "show_card", "update_card", "setup", "undo_change", "change_setting", "finish_silently"];
   for (const tool of tools) {
     const args = { key: "a/b" };
     assert.equal(await run({ tool, args }), undefined);
     assert.deepEqual(sent.at(-1), { id: "7", turn: "c:turn-1", tool, args });
   }
-  for (const tool of ["execute", "change_setting", "finish_silently", "gmail.gmailSend", "__proto__"]) {
+  for (const tool of ["execute", "gmail.gmailSend", "__proto__"]) {
     assert.equal(await run({ tool, args: {} }), true);
   }
   for (const args of [{}, { args: [] }, { args: null }, { args: {}, turn: "other" }]) {
