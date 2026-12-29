@@ -8,6 +8,8 @@ import type { BotId } from "../../gateway/src/identity";
 
 const NAME_LIMIT = 40;
 const STEPS_LIMIT = 1500;
+export const NAME_PROBLEM = `Give the service's name in up to ${NAME_LIMIT} characters.`;
+export const STEPS_PROBLEM = `Give the owner's steps in up to ${STEPS_LIMIT.toLocaleString("en-US")} characters, or leave steps out.`;
 const A_MINUTE = 60;
 
 /** Where this Bucky can be reached from outside. */
@@ -52,14 +54,17 @@ export interface AddressRequest {
   steps: string | null;
 }
 
+export const validName = (name: unknown): name is string => typeof name === "string" && !!name.trim() && name.length <= NAME_LIMIT && !/https?:\/\/|[\u0000-\u001f]/i.test(name);
+export const validSteps = (steps: unknown): steps is string | null => steps === null || (typeof steps === "string" && !!steps.trim() && steps.length <= STEPS_LIMIT);
+
 export function addressRequest(args: Record<string, unknown>): AddressRequest | string {
   const { id, provider, name, reason: given, steps = null, ...rest } = args;
   if (Object.keys(rest).length) return `For a ${provider} give only id, provider, name, reason and steps.`;
   if (typeof id !== "string" || !ID.test(id) || builtIn(id) || isAddress(id)) return "Use a lowercase id that names the service and what it tells, such as typeform-orders.";
-  if (typeof name !== "string" || !name.trim() || name.length > NAME_LIMIT || /https?:\/\/|[\u0000-\u001f]/i.test(name)) return `Give the service's name in up to ${NAME_LIMIT} characters.`;
+  if (!validName(name)) return NAME_PROBLEM;
   const reason = plainReason(given);
   if (!reason) return "Give a short reason.";
-  if (steps !== null && (typeof steps !== "string" || !steps.trim() || steps.length > STEPS_LIMIT)) return `Give the owner's steps in up to ${STEPS_LIMIT.toLocaleString("en-US")} characters, or leave steps out.`;
+  if (!validSteps(steps)) return STEPS_PROBLEM;
   return { id, provider: provider as AddressKind, name: name.trim(), reason, steps: steps && steps.trim() };
 }
 

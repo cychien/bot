@@ -275,13 +275,12 @@ export function screenDevice(text: string): ScreenDevice | null {
   return side(f?.width) && side(f.height) ? { width: f.width, height: f.height, scale, video: f.video === true } : null;
 }
 
-/** One step of visible progress. A text step is Claude Code's latest text block (the Desk streams it as the draft); a
- * tool step is a name and a short summary, never file contents. */
-/** One step of a turn, as the box saw it in Claude Code's stream: the bot's words, a tool call (`id` ties it to its
- * result; `detail` is its input as the owner reads it), or a tool call's output. Boxes from before transcripts send
- * tools with neither `id` nor `detail`, and no results. */
+/** One step of a turn, as the box saw it in the harness's stream: the bot's words, a tool call (`id` ties it to its
+ * result; `detail` is its input as the owner reads it), or a tool call's output. The harness marks words as an `answer`
+ * or not, and as an `aside` where they only tell how the work goes. Boxes from before transcripts send tools with
+ * neither `id` nor `detail`, and no results. */
 export type Step =
-  | { kind: "text"; text: string; answer?: boolean }
+  | { kind: "text"; text: string; answer?: boolean; aside?: true }
   | { kind: "tool"; name: string; summary: string; id?: string; detail?: string }
   | { kind: "result"; id: string; text: string; failed: boolean };
 
@@ -786,7 +785,7 @@ function handoff(value: unknown): Handoff | null {
 
 function step(value: unknown): Step | null {
   const v = object(value);
-  if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT), ...(typeof v.answer === "boolean" && { answer: v.answer }) };
+  if (v?.kind === "text" && typeof v.text === "string") return { kind: "text", text: cut(v.text, TEXT_LIMIT), ...(typeof v.answer === "boolean" && { answer: v.answer }), ...(v.aside === true && { aside: true as const }) };
   if (v?.kind === "tool" && typeof v.name === "string" && typeof v.summary === "string") {
     if ((v.id !== undefined && !id(v.id)) || (v.detail !== undefined && typeof v.detail !== "string")) return null;
     return {
@@ -956,7 +955,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees" || c === "recall") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees" || c === "recall" || c === "keys") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),

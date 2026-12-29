@@ -1,10 +1,11 @@
 import { Key01Icon } from "@hugeicons/core-free-icons";
-import { type ComponentType, type ReactNode, useId, useState } from "react";
-import { credentialFields, type Binding } from "../../../gateway/src/connectors/credentials";
+import { type ComponentProps, type ComponentType, type ReactNode, useId, useState } from "react";
 import { API_PROVIDERS } from "../../../gateway/src/connectors/recipes";
 import type { ConnectionInfo, Settings } from "../../src/config";
 import { editConnector, explain, type ConnectorChange } from "./api";
 import type { AccountStatus, Authorization } from "./connectionState";
+import { credentialInputs, grant } from "./keyFields";
+import RichText from "./RichText";
 import { Button } from "./ui/button";
 import { Dialog, DialogActions } from "./ui/dialog";
 import { Field, Input } from "./ui/field";
@@ -115,29 +116,27 @@ export function ApiConnections({ review, ...props }: ConnectionProps & { review:
   ));
 }
 
-/** The credentials a connection waits for, or holds: those it asks to add, where it asks for more access. */
-export function credentialInputs({ proposal, expansion }: Pick<ConnectionInfo, "proposal" | "expansion">) {
-  const { provider, definition } = proposal!;
-  if (!definition) return [{ key: "credential", label: API_PROVIDERS[provider].credential, min: 8 }];
-  const current = credentialFields(definition);
-  const fields = expansion ? credentialFields(expansion.definition).filter((f) => !current.some((old) => old.key === f.key)) : current;
-  return fields.map((f) => ({ key: f.key, label: fieldLabel(f), min: f.header === "Basic username" ? 1 : 8 }));
-}
+/** What the owner does at the service, in the bot's words. */
+export const Steps = ({ children }: { children: string }) => <div className="card-detail jr-markdown"><RichText card>{children}</RichText></div>;
 
-/** What the gateway is told once the owner entered them. */
-export function grant({ proposal, expansion }: Pick<ConnectionInfo, "proposal" | "expansion">, secrets: Record<string, string>): ConnectorChange {
-  const { provider, operations, definition } = proposal!;
-  if (expansion && definition) return { op: "approve", definition, expansion, secret: secrets };
-  return { op: "connect", provider, operations, definition, secret: provider === "api" ? secrets : Object.values(secrets)[0]! };
-}
-
-export function apiHost({ provider, definition }: NonNullable<ConnectionInfo["proposal"]>): string {
-  return definition ? definition.host : API_PROVIDERS[provider].host;
-}
-
-function fieldLabel({ key, header }: Binding) {
-  if (header === "Authorization" && key === "token") return "API key or token";
-  return key.replace(/^basic\b/, "").replace(/[-.]/g, " ").trim().replace(/^./, s => s.toUpperCase()).replace(/\bapi\b/i, "API");
+/** A field for a secret. Pasted, one of several lines, such as a private key, keeps them, which an input alone drops. */
+export function SecretInput({ name, onValue, ...props }: Omit<ComponentProps<typeof Input>, "type" | "value" | "onChange"> & { onValue?: (value: string) => void }) {
+  const [value, setValue] = useState("");
+  function take(next: string) {
+    setValue(next);
+    onValue?.(next);
+  }
+  return (
+    <>
+      <Input {...props} type="password" autoComplete="new-password" value={value} onChange={(event) => take(event.target.value)} onPaste={(event) => {
+        const pasted = event.clipboardData.getData("text").trim();
+        if (!pasted.includes("\n")) return;
+        event.preventDefault();
+        take(pasted);
+      }} />
+      {name && <input type="hidden" name={name} value={value} />}
+    </>
+  );
 }
 
 function Access({ connection: c, review, ...props }: ConnectionProps & { connection: ConnectionInfo; review: boolean }) {
@@ -147,15 +146,16 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
   const [error, setError] = useState("");
   const field = useId();
   const { provider, operations, definition, reason } = c.proposal!;
-  const api = definition ? { name: "Custom API", host: definition.host, operations: {} } : API_PROVIDERS[provider];
+  const api = definition ? null : API_PROVIDERS[provider];
   const expansion = dialog === "edit" ? c.expansion : undefined;
   const additional = expansion?.definition.extra?.slice(provider === "api" ? definition.extra?.length ?? 0 : 0);
   const inputs = credentialInputs({ proposal: c.proposal, expansion });
   const partial = !expansion && !c.pending && inputs.length > 1;
-  const descriptions: Record<string, string> = api.operations;
+  const descriptions: Record<string, string> = api?.operations ?? {};
   const access = provider === "custom" && operations.some((op) => definition.routes[op]?.method === "POST") ? "Can send data" : "Read only";
-  const duplicate = provider === "api" && props.info.connections?.some(other => other.id !== c.id && other.proposal?.definition?.host === definition.host);
-  const title = provider === "api" ? (duplicate ? c.id + " · " : "") + definition.host : api.name + " · " + c.id;
+  const service = provider === "api" ? definition.host : provider === "env" ? c.label : null;
+  const duplicate = service !== null && props.info.connections?.some((other) => other.id !== c.id && other.label === c.label);
+  const title = service === null ? (api?.name ?? "Custom API") + " · " + c.id : (duplicate ? c.id + " · " : "") + service;
   const removing = dialog === "remove";
   const problem = error && <Problem>{error}</Problem>;
 
@@ -179,25 +179,25 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
       <Row
         lead={<RowIcon icon={Key01Icon} />}
         title={title}
-        detail={c.pending ? "Needs your permission" : c.expansion ? "Additional access requested" : c.enabled === false ? "Paused" : c.waiting ? "Needs a new key" : provider === "api" ? reason : definition?.host ?? access}
+        detail={c.pending ? "Needs your permission" : c.expansion ? "Additional access requested" : c.enabled === false ? "Paused" : c.waiting ? "Needs a new key" : service !== null ? reason : provider === "custom" ? definition.host : access}
         disabled={props.offline}
         onClick={() => { setRevoke(null); setError(""); setDialog("edit"); }}
         trail={(c.pending || c.waiting || c.expansion) && <RowAction>Review</RowAction>}
         actions={!c.pending && <ConnectorToggle {...props} id={c.id} />}
       />
       <Dialog open={dialog !== null} onOpenChange={(open) => { if (!open && !busy) setDialog(null); }}
-        title={<span className="[overflow-wrap:anywhere]">{removing ? "Remove " + title + "?" : revoke ? "Remove " + revoke + "?" : expansion ? "Review additional access" : provider === "api" && c.pending ? "Connect " + title : c.waiting ? "New key for " + title : title}</span>}
-        description={removing ? "This deletes the connection and all saved credentials for this bot." : revoke ? "Only this credential will be removed. Other keys will keep working." : expansion && <span className="[overflow-wrap:anywhere]">{title}</span>}
+        title={<span className="[overflow-wrap:anywhere]">{removing ? "Remove " + title + "?" : revoke ? "Remove " + revoke + "?" : expansion ? "Review additional access" : service !== null && c.pending ? "Connect " + title : c.waiting ? "New key for " + title : title}</span>}
+        description={removing ? "This deletes the connection and all saved credentials for this bot. The key itself works until you delete it where it was made." : revoke ? "Only this credential will be removed. Other keys will keep working." : expansion && <span className="[overflow-wrap:anywhere]">{title}</span>}
         footer={
           <>
-            {expansion && definition ? (
+            {expansion && provider === "api" ? (
               <Button variant="danger-ghost" disabled={busy} onClick={() => void save({ op: "decline", definition, expansion })}>Decline</Button>
             ) : !removing && !revoke && (
               <Button variant="danger-ghost" disabled={busy} onClick={() => setDialog("remove")}>{c.pending ? "Decline" : partial ? "Disconnect" : "Remove"}</Button>
             )}
             <Button variant="ghost" disabled={busy} onClick={() => revoke ? setRevoke(null) : setDialog(null)}>Cancel</Button>
-            {removing || (revoke && definition)
-              ? <Button variant="danger" loading={busy} onClick={() => void save(revoke && definition ? { op: "revoke", definition, key: revoke } : { op: "remove" })}>Remove</Button>
+            {removing || revoke
+              ? <Button variant="danger" loading={busy} onClick={() => void save(revoke && provider === "api" ? { op: "revoke", definition, key: revoke } : { op: "remove" })}>Remove</Button>
               : <Button form={field + "-form"} type="submit" loading={busy} disabled={props.offline} variant="primary">{expansion ? "Allow access" : c.pending ? "Connect" : partial ? "Save changes" : "Replace key"}</Button>}
           </>
         }>
@@ -218,8 +218,11 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
               {provider === "api" ? <>
                 <b className="font-medium">All granted permissions on {definition.host}</b>
                 <span className="text-ink-2">Your bot can use these credentials alone or together, including to change or delete data if permitted. Give it only the access it needs.</span>
+              </> : provider === "env" ? <>
+                <b className="font-medium">All that this key allows</b>
+                <span className="text-ink-2">Programs on your bot’s computer use it, including to change or delete data if permitted. Give it only the access it needs.</span>
               </> : <>
-                <b className="font-medium">{access} · {api.host}</b>
+                <b className="font-medium">{access} · {provider === "custom" ? definition.host : api!.host}</b>
                 {provider === "custom" ? operations.map((op) => {
                   const route = definition.routes[op]!;
                   const inputs = Object.entries(route.inputs).map(([key, type]) => key + " (" + type + ")");
@@ -240,13 +243,14 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
               </div>
             )}
             {provider === "custom" && <Hint>Confirm that this domain belongs to the provider before entering a restricted key. The bot can repeat these requests.{access === "Can send data" && " POST requests may change data."}</Hint>}
+            {c.steps && <Steps>{c.steps}</Steps>}
             <input type="text" hidden readOnly name="username" autoComplete="username" value={props.info.scope + "/" + c.id} />
             {partial && <Hint>Leave saved credentials blank to keep them.</Hint>}
-            {inputs.map(({ key, label, min }, index) => {
+            {inputs.map(({ key, label, min, max }, index) => {
               const extra = !expansion && provider === "api" && definition.extra?.find(f => f.key === key.split(".")[0]);
               return (
                 <Field key={key} htmlFor={field + index} label={label} required={!partial}>
-                  <Input id={field + index} name={"secret-" + key} type="password" minLength={min} maxLength={4096} autoComplete="new-password" required={!partial} placeholder={partial ? "Saved" : undefined} />
+                  <SecretInput id={field + index} name={"secret-" + key} minLength={min} maxLength={max} required={!partial} placeholder={partial ? "Saved" : undefined} />
                   {extra && !key.endsWith(".password") && (
                     <div className="flex items-center justify-between gap-2">
                       <Hint>{extra.reason}</Hint>
@@ -256,7 +260,7 @@ function Access({ connection: c, review, ...props }: ConnectionProps & { connect
                 </Field>
               );
             })}
-            <Hint>The Gateway stores credentials. The bot receives only the results.</Hint>
+            <Hint>{provider === "env" ? "The Gateway stores credentials and keeps them out of your chats." : "The Gateway stores credentials. The bot receives only the results."}</Hint>
           </form>
         ) : problem}
       </Dialog>

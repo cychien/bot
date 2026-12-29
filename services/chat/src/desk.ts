@@ -40,9 +40,10 @@ import { findChats, GONE, NOT_THEIRS, otherChats, placeInOtherChat, readOtherCha
 import { storage } from "./storage";
 import { plainLine, plainLines } from "./plainLine";
 import { readBatch } from "./readBatch";
-import { API_PROVIDERS, BUILT_INS, builtIn, extendAccess, plainReason, proposal, readAllowed, type ApiProposal, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
+import { API_PROVIDERS, BUILT_INS, builtIn, extendAccess, plainReason, proposal, readAllowed, type ApiProposal, type ConnectorEdit, type Proposal } from "../../gateway/src/connectors/recipes";
 import { randomBase32 } from "../../gateway/src/util";
-import { Crowds, WAYS, addressAskedText, addressRequest, addressSetText, addressText, arrivalEvent, newAddress, waysIn } from "./addresses";
+import { Crowds, NAME_PROBLEM, STEPS_PROBLEM, WAYS, addressAskedText, addressRequest, addressSetText, addressText, arrivalEvent, newAddress, validName, validSteps, waysIn } from "./addresses";
+import { OLD_BOX, keptText, keyFileProblem, keyIn, programUse } from "./keys";
 import { selectBindings } from "../../gateway/src/connectors/credentials";
 import { type ConnectionInfo, type Item, type Settings } from "./config";
 import { directAsk, eventRunKey, fired, repliesTo, runInput, standing, type Standing } from "./rules";
@@ -177,6 +178,8 @@ interface Attachment {
   check?: boolean;
   /** The box tells its harness how the bot's other chats stand (its hello's `recall` cap). */
   recall?: boolean;
+  /** The box runs programs with keys that the owner keeps, and hands over those that the bot made (its hello's `keys` cap). */
+  keys?: boolean;
   /** The box's machine may be frozen the moment it has nothing to do (its hello's `freeze` cap). */
   freeze?: boolean;
   /** The box gives each change to a repository a folder of its own (its hello's `worktrees` cap). */
@@ -1353,7 +1356,7 @@ export class Desk extends DurableObject<Env> {
       .one().id;
     const view = { id: Number(id), ...message };
     const running = this.sql.exec<{ id: TurnId }>("SELECT t.id FROM turns t JOIN sessions s ON s.id = t.session WHERE t.project = ? AND t.state = 'started' AND coalesce(s.tab, ?) = ? LIMIT 1", m.bot, mainTab(m.bot), tab).toArray()[0];
-    if (running) this.mark(running.id, { kind: "message", id: view.id });
+    if (running) this.mark(running.id, { kind: "message", id: view.id, ...(view.role === "owner" && { owner: true as const }) });
     this.event(m.bot, { kind: "message", message: view }, now);
     if (inbox) this.inboxChanged(now);
     const home = this.tab(message.tab);
@@ -1571,9 +1574,10 @@ export class Desk extends DurableObject<Env> {
         ...(r.waiting ? { waiting: true } : {}),
         ...(r.ended ? { ended: true } : {}),
         ...(r.expansion ? { expansion: json<ApiProposal>(r.expansion) } : {}),
+        ...(r.waiting && r.steps ? { steps: String(r.steps) } : {}),
         ...(isAddress(r.provider) && {
           address: WAYS[r.provider].at(this.env, this.account(), String(r.address)) ?? undefined, reason: String(r.reason),
-          ...(r.waiting && r.steps ? { steps: String(r.steps) } : {}), ...(r.heard_at !== null && { heardAt: Number(r.heard_at) }),
+          ...(r.heard_at !== null && { heardAt: Number(r.heard_at) }),
         }),
         ...(r.proposal ? { proposal: json<NonNullable<ConnectionInfo["proposal"]>>(r.proposal) } : {}),
       };
@@ -1589,7 +1593,7 @@ export class Desk extends DurableObject<Env> {
     return { bot, origin: this.env.APP_ORIGIN, waysIn: waysIn(this.env) };
   }
 
-  private requestConnector(bot: string, turn: Turn, args: Record<string, unknown>): BuckyAnswer {
+  private async requestConnector(bot: string, turn: Turn, args: Record<string, unknown>): Promise<BuckyAnswer> {
     if (typeof args.provider === "string" && builtIn(args.provider)) {
       if (args.id !== args.provider || Object.keys(args).some((k) => !["id", "provider", "reason"].includes(k))) return { ok: false, text: "Use only the provider name as id, provider and a reason." };
       const [item] = connectorList(this.connections(bot), args.provider, this.catalog(bot));
@@ -1598,20 +1602,32 @@ export class Desk extends DurableObject<Env> {
       const reason = plainReason(args.reason);
       return reason ? this.awaitConnection(bot, turn, args.provider, `Connect ${BUILT_INS[args.provider]}${again ? " again" : ""}`, reason) : { ok: false, text: "Give a short reason." };
     }
-    if (isAddress(args.provider)) return this.requestAddress(bot, turn, args);
-    const { separate = false, replace = false, ...request } = args;
+    return isAddress(args.provider) ? this.requestAddress(bot, turn, args) : this.requestKey(bot, turn, args);
+  }
+
+  /** A box puts what the file of a request held in `secret`: a key that the bot made itself. Older boxes send the path. */
+  private async requestKey(bot: string, turn: Turn, args: Record<string, unknown>): Promise<BuckyAnswer> {
+    const { separate = false, replace = false, name, steps = null, file, secret, ...request } = args;
+    const box = this.socket(this.project(bot)!.sprite);
+    if (file !== undefined || (args.provider === "env" && !(box && attachment(box).keys))) return { ok: false, text: OLD_BOX };
+    if (!validSteps(steps)) return { ok: false, text: STEPS_PROBLEM };
+    if (secret !== undefined && turn.asksFirst) return { ok: false, text: ASK_FIRST };
+    const connections = this.connections(bot);
     if (replace) {
-      const saved = this.connections(bot).find((c) => c.id === args.id && c.proposal && !c.pending && c.enabled !== false);
+      const saved = connections.find((c) => c.id === args.id && c.proposal && !c.pending && c.enabled !== false);
       const reason = plainReason(args.reason);
       if (!saved || !reason) return { ok: false, text: "Use replace only with the id of a connected service from list_settings and a short reason." };
-      return this.awaitConnection(bot, turn, saved.id, `New key for ${saved.label}`, reason);
+      if (secret !== undefined) return this.keepKey(bot, turn, saved.id, saved.label, saved.proposal!, secret);
+      return this.awaitKey(bot, turn, saved.id, `New key for ${saved.label}`, reason, steps);
     }
     if (typeof separate !== "boolean" || (separate && args.provider !== "api")) return { ok: false, text: "Use separate only for a different account or environment." };
     const asked = proposal(request);
-    if (!asked) return { ok: false, text: "Use a lowercase id, short reason and supported provider. For api give a public host and supported auth. Never include a credential." };
+    if (!asked) return { ok: false, text: 'Use a lowercase id, short reason and supported provider. For api give a public host and supported auth. For env give definition {vars:["NAME"]}. Never include a credential.' };
+    if (asked.provider === "env" && !validName(name)) return { ok: false, text: NAME_PROBLEM };
     const id = String(args.id);
-    const connections = this.connections(bot);
     const existing = connections.find((c) => c.id === id);
+    const listed = (key: string): BuckyAnswer => ({ ok: true, text: JSON.stringify(connectorList(connections, key, this.catalog(bot))[0]) });
+    const keepsOther = (key: string): BuckyAnswer => ({ ok: false, text: `Nothing was saved, as ${key} holds a key already. Use its id with replace: true to put yours in its place${asked.provider === "api" ? ", or a new id with separate: true for another account" : ""}.` });
     if (asked.provider === "api") {
       if (separate && existing) return { ok: false, text: "Choose a new id for a separate account or environment." };
       const matches = connections.filter(c => c.proposal?.provider === "api" && c.proposal.definition.host === asked.definition.host);
@@ -1622,25 +1638,57 @@ export class Desk extends DurableObject<Env> {
         if (active?.provider !== "api" || active.definition.host !== asked.definition.host) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
         const next = extendAccess(active, asked);
         if (!next) return { ok: false, text: "Cannot change a saved credential’s header. Check the approved names in list_settings." };
+        if (secret !== undefined && !match.pending) return keepsOther(match.id);
         if (next !== active) {
           if (!existing || match.pending) return { ok: false, text: "Use the exact id of a previously approved connection for additional credentials." };
           if (match.expansion && JSON.stringify(match.expansion.definition) !== JSON.stringify(next.definition)) return { ok: false, text: "A different request is waiting for review. Check list_settings." };
           if (!match.expansion) this.sql.exec("UPDATE connections SET expansion = ? WHERE bot = ? AND id = ?", JSON.stringify(next), bot, id);
-          const { text } = this.awaitConnection(bot, turn, id, `More access to ${asked.definition.host}`, asked.reason);
+          const { text } = this.awaitKey(bot, turn, id, `More access to ${asked.definition.host}`, asked.reason, steps);
           return { ok: true, text: `Existing access is unchanged. ${text}` };
         }
-        if (match.pending) return this.awaitConnection(bot, turn, match.id, `Connect ${match.label}`, active.reason);
-        const [item] = connectorList(connections, match.id, this.catalog(bot));
-        return { ok: true, text: JSON.stringify(item) };
+        if (secret !== undefined) return this.keepKey(bot, turn, match.id, match.label, active, secret);
+        return match.pending ? this.awaitKey(bot, turn, match.id, `Connect ${match.label}`, active.reason, steps) : listed(match.id);
       }
     }
-    if (existing && (!existing.pending || JSON.stringify(existing.proposal) !== JSON.stringify(asked))) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
-    const name = asked.definition ? asked.definition.host : API_PROVIDERS[asked.provider].name;
-    if (!existing) {
-      if (connections.length >= MOST_CONNECTIONS) return TOO_MANY_CONNECTIONS;
-      this.sql.exec("INSERT INTO connections (bot, id, provider, label, proposal, pending, enabled, at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)", bot, id, asked.provider, name, JSON.stringify(asked), Date.now());
-    }
-    return this.awaitConnection(bot, turn, id, `Connect ${name}`, asked.reason);
+    if (asked.provider === "env" && existing?.provider === "env" && !existing.pending) return secret === undefined ? listed(id) : keepsOther(id);
+    const askedAgain = existing?.pending && (JSON.stringify(existing.proposal) === JSON.stringify(asked) || (existing.provider === "env" && asked.provider === "env"));
+    if (existing && !askedAgain) return { ok: false, text: "That id is taken. Check list_settings before requesting another." };
+    if (!existing && connections.length >= MOST_CONNECTIONS) return TOO_MANY_CONNECTIONS;
+    const label = asked.provider === "env" ? String(name).trim() : asked.definition ? asked.definition.host : API_PROVIDERS[asked.provider].name;
+    if (secret !== undefined) return this.keepKey(bot, turn, id, label, asked, secret);
+    this.saveKey(bot, id, label, asked, true);
+    return this.awaitKey(bot, turn, id, `Connect ${label}`, asked.reason, steps);
+  }
+
+  private saveKey(bot: string, id: string, label: string, proposal: Proposal, pending: boolean): void {
+    this.sql.exec(
+      `INSERT INTO connections (bot, id, provider, label, proposal, pending, enabled, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (bot, id) DO UPDATE SET label = excluded.label, proposal = excluded.proposal, pending = excluded.pending, enabled = excluded.enabled`,
+      bot, id, proposal.provider, label, JSON.stringify(proposal), pending ? 1 : 0, pending ? 0 : 1, Date.now(),
+    );
+  }
+
+  private awaitKey(bot: string, turn: Turn, id: string, title: string, reason: string, steps: string | null): BuckyAnswer {
+    this.sql.exec("UPDATE connections SET steps = ? WHERE bot = ? AND id = ?", steps, bot, id);
+    return this.awaitConnection(bot, turn, id, title, reason, undefined, requestedText(id, connectionUrl(this.env.APP_ORIGIN, bot, id), steps));
+  }
+
+  /** Keeps a key that the bot made itself where those are that the owner enters, who sees it there and can remove it. */
+  private async keepKey(bot: string, turn: Turn, id: string, label: string, proposal: Proposal, secret: unknown): Promise<BuckyAnswer> {
+    const { reason: _, ...recipe } = proposal;
+    const key = typeof secret === "string" ? keyIn(recipe, secret) : null;
+    if (!key) return { ok: false, text: keyFileProblem(recipe) };
+    const kept = await this.env.GATEWAY.keepConnector(this.account(), bot as BotId, id, recipe, key);
+    if ("error" in kept) return { ok: false, text: kept.error };
+    const now = Date.now();
+    this.saveKey(bot, id, label, proposal, false);
+    const [asked] = this.sql.exec<{ session: string | null }>("SELECT session FROM chat_messages WHERE bot = ? AND inbox = 'connection' AND inbox_ref = ?", bot, id).toArray();
+    if (asked?.session === turn.session) this.takeRequest(bot, id, "Connected", now);
+    else this.connectionReviewed(bot, id, true);
+    this.discovery.invalidate(bot, id);
+    this.post({ bot, session: turn.session, turn: turn.id, role: "note", text: `Saved a key for ${label} to Connections` }, now);
+    this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
+    return { ok: true, text: keptText(id, recipe) };
   }
 
   /** An address of the bot's own. Asked for again it stays the same, as services may have it already. */
@@ -1721,7 +1769,7 @@ export class Desk extends DurableObject<Env> {
     }
     const connection = this.connections(bot).find((c) => c.id === id);
     if (!session || !request.turn || !connection) return true;
-    const text = connection.address ? addressSetText(id, connection.label, connection.heardAt !== undefined) : connectedText(id, connection.label);
+    const text = connection.address ? addressSetText(id, connection.label, connection.heardAt !== undefined) : connectedText(id, connection.label, connection.proposal);
     this.carryOn(request.turn, { id: `connected:${request.message}`, session: session.id, project: bot, text }, now);
     this.dispatch(session.id, now);
     return true;
@@ -2155,6 +2203,7 @@ export class Desk extends DurableObject<Env> {
     if (call.tool === "request_connector") return this.requestConnector(bot, turn, args);
     if (call.tool === "call_connector") {
       const connection = this.connections(bot).find((c) => c.id === args.id);
+      if (connection?.proposal?.provider === "env") return { ok: false, text: programUse(connection.id, connection.proposal.definition) };
       if (!connection?.proposal || connection.enabled === false || connection.pending || typeof args.operation !== "string" || !connection.proposal.operations.includes(args.operation)) {
         const id = typeof args.id === "string" && builtIn(args.id) ? args.id : connection?.id;
         const url = connectionUrl(this.env.APP_ORIGIN, bot, id);
@@ -3891,7 +3940,7 @@ export class Desk extends DurableObject<Env> {
       this.ensureMain(frame.project, null, now);
       this.tabChanged(mainTab(frame.project));
     }
-    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), recall: !!frame.caps?.includes("recall"), anew: frame.hot.length === 0 });
+    ws.serializeAttachment({ ...attachment(ws), config: !!frame.caps?.includes("config"), terminal: !!frame.caps?.includes("terminal"), nativeStart: !!frame.caps?.includes("native-start"), information: !!frame.caps?.includes("info"), setup: !!frame.caps?.includes("setup"), warm: !!frame.caps?.includes("warm"), steer: !!frame.caps?.includes("steer"), steerNow: !!frame.caps?.includes("steer-now"), files: !!frame.caps?.includes("files"), release: !!frame.caps?.includes("release"), rest: !!frame.caps?.includes("rest"), screen: !!frame.caps?.includes("screen"), companion: !!frame.caps?.includes("companion"), check: !!frame.caps?.includes("check"), freeze: !!frame.caps?.includes("freeze"), worktrees: !!frame.caps?.includes("worktrees"), recall: !!frame.caps?.includes("recall"), keys: !!frame.caps?.includes("keys"), anew: frame.hot.length === 0 });
     if (!attachment(ws).worktrees) this.sql.exec("DELETE FROM worktrees WHERE bot = ?", frame.project);
     this.files.awake(frame.project);
     const reached = this.sql.exec<{ id: string }>(

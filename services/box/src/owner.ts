@@ -55,7 +55,7 @@ export const TOOLS = [
   {
     name: "open_screen",
     description:
-      "Turn on this computer's screen, which the owner can watch and use from the chat, and learn how to drive it. With url, the page opens there in Chrome, which keeps its pages and sign-ins between turns. Use it for a site that refuses a headless browser, for desktop programs, and whenever the owner wants to watch. To reach the owner's account on a service, first check bucky.list_settings with kind connector: a connection or an API key comes before a sign-in here.",
+      "Turn on this computer's screen, which the owner can watch and use from the chat, and learn how to drive it. With url, the page opens there in Chrome, which keeps its pages and sign-ins between turns. Use it for a site that refuses a headless browser, for desktop programs, and whenever the owner wants to watch. To reach the owner's account on a service, first check bucky.list_settings with kind connector: a connection or a key comes before a sign-in here, as those last and sign-ins end.",
     inputSchema: {
       type: "object",
       properties: {

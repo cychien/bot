@@ -106,6 +106,26 @@ test("Coding checks publication terms with the original query and publishes on t
   ]);
 });
 
+test("a program's key is asked for with a lease of its own, in the name of the chat that asks", async t => {
+  const calls: string[] = [];
+  const gateway = createServer((req, res) => {
+    if (req.url === "/v1/machine/auth") return res.end(JSON.stringify({ git: {}, leases: { git: "git-test", keys: "keys-test", expiresAt: Date.now() + 300_000 } }));
+    calls.push([req.method, req.url, req.headers.authorization, req.headers["x-bot-session"]].join(" "));
+    res.end(JSON.stringify({ env: { TOKEN: "roses" } }));
+  });
+  gateway.listen(0, "127.0.0.1");
+  await once(gateway, "listening");
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  const auth = await GatewayAuth.start(new URL("http://127.0.0.1:" + (gateway.address() as AddressInfo).port), "bk1.test");
+  t.after(() => auth.close());
+  const client = auth.client({} as BoxConfig);
+  const ask = (path: string, init: RequestInit = {}) => fetch(new URL(path, client.gateway), { ...init, headers: { authorization: "Bearer " + client.botToken, "x-bot-session": "s-1", ...init.headers } });
+  assert.deepEqual(await (await ask("/v1/machine/keys/aws")).json(), { env: { TOKEN: "roses" } });
+  for (const [path, init] of [["/v1/machine/keys/aws", { method: "POST" }], ["/v1/machine/keys/"], ["/v1/machine/keys/aws/more"], ["/v1/machine/keys/..%2fauth"]] as const) assert.equal((await ask(path, init)).status, 404);
+  assert.notEqual((await ask("/v1/machine/keys/aws", { headers: { authorization: "Bearer guess" } })).status, 200);
+  assert.deepEqual(calls, ["GET /v1/machine/keys/aws Bearer keys-test s-1"]);
+});
+
 test("an open CLI renews its credentials once for concurrent Git, MCP, logs and WebSocket traffic", async t => {
   let count = 0;
   const calls: string[] = [];

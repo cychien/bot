@@ -73,6 +73,20 @@ describe("a turn as it happened", () => {
     expect(saved.process.steps).toEqual(inOrder);
     expect(saved.attachments).toEqual([file]);
   });
+
+  it("knows the words that only tell how the work goes, and which messages the owner wrote", async () => {
+    const { box, phone } = await working();
+    await box.send({ t: "progress", turn: "c:c1", steps: [{ kind: "text", text: "No key is here, so I try the browser.", answer: false, aside: true }] });
+    await phone.send({ t: "send", bot: "brew-site", clientId: "c2", text: "How long will it take?" });
+    await box.durable({ t: "ask", turn: "c:c1", question: "Ship it?", options: ["Yes", "No"], multi: false });
+    await tick(0);
+    const steps = (await device()).frames[0]!.turns.find((turn: { id: string }) => turn.id === "c:c1").steps;
+    expect(steps).toEqual([
+      { kind: "text", text: "No key is here, so I try the browser.", answer: false, aside: true },
+      { kind: "message", id: expect.any(Number), owner: true },
+      { kind: "message", id: expect.any(Number) },
+    ]);
+  });
 });
 
 describe("dismissing a question", () => {

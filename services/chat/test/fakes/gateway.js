@@ -12,6 +12,8 @@ const sessions = new Map([["cs_phone", "iPhone Safari"]]);
 const accountOf = (token) => (token.startsWith("cs2.") ? token.split(".")[1] : "owner");
 
 const setupPermits = [];
+// The keys that bots made themselves, as the Desk had them kept.
+const keptKeys = [];
 
 let pool = null;
 let ownerLogin = null;
@@ -84,6 +86,15 @@ export class GatewayRpc extends WorkerEntrypoint {
   async editConnector(token, bot, id, edit) {
     if (!(await this.signedIn(token))) return { error: "Signed out" };
     return { ok: true };
+  }
+
+  async keepConnector(account, bot, id, recipe, secret) {
+    keptKeys.push({ account, bot, id, recipe, secret });
+    return { ok: true };
+  }
+
+  async kept() {
+    return keptKeys;
   }
 
   async readConnector(account, bot, id, operation, input) {
@@ -456,6 +467,7 @@ export class GatewayRpc extends WorkerEntrypoint {
 
   async restore() {
     replies.length = 0;
+    keptKeys.length = 0;
     replyFailures = 0;
     slackLinks.length = 0;
     githubConnections.clear();

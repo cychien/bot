@@ -1,5 +1,7 @@
 // The Desk's world, faked at its edges: the Sprites' doorbells and the push services behind a spy on fetch, a box and
 // the owner's devices as WebSockets the spec holds, and the clock under the spec's hand.
+import type { Credential } from "../../gateway/src/connectors/credentials";
+import type { Recipe } from "../../gateway/src/connectors/recipes";
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { vi } from "vitest";
@@ -146,6 +148,8 @@ export function gateway(): {
   poolSeen(): Promise<{ op: string; machine: { origin: string }; warm: string | null }[]>;
   refuseBots(keys: string[]): Promise<void>;
   bots(): Promise<(string | number | null)[][]>;
+  /** The keys that bots made themselves, as the Desk had them kept. */
+  kept(): Promise<{ account: string; bot: string; id: string; recipe: Recipe; secret: Credential }[]>;
   /** The account owner signed in to GitHub as `login`, or not at all. */
   signOwnerIn(login: string | null): Promise<void>;
   permits(): Promise<[string, string][]>;

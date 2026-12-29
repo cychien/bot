@@ -412,7 +412,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     if (b.op === "connect" && active && b.provider === c.provider && JSON.stringify(b.operations) === JSON.stringify(active.operations)
       && JSON.stringify(b.definition) === JSON.stringify(active.definition)) {
       const { reason: _, ...recipe } = active;
-      if (recipe.provider === "api") {
+      if (recipe.provider === "api" || recipe.provider === "env") {
         const secret = suppliedSecrets(recipe.definition, b.secret);
         if (!secret || !Object.keys(secret).length || (c.pending && credentialFields(recipe.definition).some(f => !secret[f.key]))) return invalid();
         edit = { op: "connect", recipe, secret, ...(!c.pending && { previous: recipe }) };

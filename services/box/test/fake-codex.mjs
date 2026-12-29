@@ -38,6 +38,13 @@ const answer = (id, result) => write({ id, result });
 const refuse = (id, code, message) => write({ id, error: { code, message } });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const item = (threadId, it, state = "completed") => notify(`item/${state}`, { threadId, turnId: "t", item: it });
+/** A message as Codex streams it: its phase is known before its first word. */
+const say = (threadId, text, phase) => {
+  const id = randomUUID();
+  item(threadId, { type: "agentMessage", id, text: "", phase }, "started");
+  for (const part of text.match(/[^]{1,8}/g)) notify("item/agentMessage/delta", { threadId, turnId: "t", itemId: id, delta: part });
+  item(threadId, { type: "agentMessage", id, text, phase });
+};
 const threadFile = (id) => join(state, `${id}.thread`);
 const wordsFile = (id) => join(state, `${id}.words`);
 
@@ -119,8 +126,9 @@ async function run(turnId, content, clientId, model, effort) {
     return done("completed");
   }
   if (text === "seat map") {
-    item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_UPDATE, phase: "commentary" });
-    item(thread, { type: "agentMessage", id: randomUUID(), text: process.env.FAKE_ANSWER, phase: "partial_answer" });
+    say(thread, process.env.FAKE_UPDATE, "commentary");
+    item(thread, { type: "plan", id: randomUUID(), text: "1. Read the seat map. 2. Mark the aisle." });
+    say(thread, process.env.FAKE_ANSWER, "partial_answer");
     item(thread, { type: "fileChange", id: "map", changes: [{ path: "seats.png" }], status: "completed" });
     item(thread, { type: "agentMessage", id: randomUUID(), text: "座位圖已附上。", phase: "final_answer" });
     return done("completed");

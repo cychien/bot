@@ -284,8 +284,10 @@ test("a managed box ends what its launcher keeps open before it says that the ma
 });
 
 test("box downloads during work and switches only after the autonomous result and journal acks", async (t) => {
-  const { desk, until, reports, box } = await machine(t, "update");
+  const { desk, until, reports, box, home } = await machine(t, "update");
+  const withKey = () => readFileSync(join(home, ".local/bin/with-key"), "utf8");
   await until("waiting");
+  assert.match(withKey(), /\/runtime\/base\/services\/box\/src\/withkey\.ts' "\$@"$/m);
   assert.equal(desk.connections, 1);
   await desk.until("foreground", () => !!desk.finished("one"));
   desk.ack = false;
@@ -302,6 +304,7 @@ test("box downloads during work and switches only after the autonomous result an
   assert.match(desk.finished("two")!.reply, /[23] in session/);
   assert.equal(reports.at(-1)!.box, version);
   assert.equal(JSON.parse(readFileSync(join(box, "runtime/state.json"), "utf8")).previous.box, base);
+  assert.match(withKey(), /\/runtime\/slots\/box-[0-9a-f]{64}\/services\/box\/src\/withkey\.ts' "\$@"$/m);
 });
 
 test("a superseded release is discarded before the box retires", async (t) => {

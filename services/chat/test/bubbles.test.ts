@@ -73,6 +73,26 @@ describe("a turn in the chat", () => {
     expect(seen(timeline(steps, { draft: "One more thing.\n\nIt" }))).toEqual(["Checking.", "Here is the report.", "r.html", 7, "One more thing.", "It"]);
   });
 
+  it("leaves asides about how the work goes among the steps", () => {
+    const words = (text: string, answer: boolean) => ({ kind: "text" as const, text, answer, ...(!answer && { aside: true as const }) });
+    const read = { kind: "tool" as const, id: "t", name: "Read", summary: "a.ts" };
+    const steps = [words("No key was found, so I will look in the browser.", false), read, words("Your bill is $212.", true), read, words("Checking the total.", false)];
+    const live = steps.map((step) => (step.kind === "tool" ? tool : step));
+    expect(seen(timeline(live, {}))).toEqual(["Your bill is $212."]);
+    expect(seen(timeline(live, { draft: "It is" }))).toEqual(["Your bill is $212.", "It is"]);
+    const reply = "Your bill is $212.\n\nIt is mostly EC2.";
+    const process = processOf([...steps, words("It is mostly EC2.", true)], reply)!;
+    expect(seen(timeline(process.steps, { reply }))).toEqual(["Your bill is $212.", "It is mostly EC2."]);
+    expect(process.steps.flatMap((step) => (step.kind === "text" ? [step.text] : []))).toEqual(["No key was found, so I will look in the browser.", "Checking the total."]);
+  });
+
+  it("shows them once the owner wrote during the turn, as they may be the answer", () => {
+    const aside = (text: string): ProcessStep => ({ kind: "text", text, answer: false, aside: true });
+    const after = (mark: ProcessStep) => seen(timeline([aside("Looking."), tool, mark, aside("About ten minutes."), tool], {}));
+    expect(after({ kind: "message", id: 7, owner: true })).toEqual([7, "About ten minutes."]);
+    expect(after({ kind: "message", id: 7 })).toEqual([7]);
+  });
+
   it("keeps each message's key when the turn ends, so none is drawn anew", () => {
     const reply = "Fixed.\n\nWant me to ship it?";
     const live = timeline([text("Checking."), tool, text(reply)], {});

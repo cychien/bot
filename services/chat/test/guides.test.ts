@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { BUCKY_RULES } from "../../box/src/bucky";
 import { toolGuide, toolSchema } from "../../box/src/toolGuides";
 import { ADDRESS_KINDS, EVENT_KINDS } from "../../gateway/src/connector";
-import { API_PROVIDERS, BUILT_INS } from "../../gateway/src/connectors/recipes";
+import { API_PROVIDERS, BUILT_INS, proposal } from "../../gateway/src/connectors/recipes";
 import { addressRequest } from "../src/addresses";
 import { parseAutomation, strayFields } from "../src/automations";
 import { T0 } from "./harness";
@@ -10,10 +10,17 @@ import { T0 } from "./harness";
 describe("what a bot reads before it asks for something", () => {
   it("offers every connection that Bucky can make", () => {
     const { properties } = toolSchema("request_connector")!.inputSchema as { properties: { provider: { enum: string[] } } & Record<string, unknown> };
-    expect(new Set(properties.provider.enum)).toEqual(new Set([...Object.keys(BUILT_INS), ...Object.keys(API_PROVIDERS), "api", ...ADDRESS_KINDS]));
+    expect(new Set(properties.provider.enum)).toEqual(new Set([...Object.keys(BUILT_INS), ...Object.keys(API_PROVIDERS), "api", "env", ...ADDRESS_KINDS]));
     const asked = { id: "typeform-orders", provider: "webhook", name: "Typeform", reason: "Tell you about each new order.", steps: "1. Open your form." };
     expect(Object.keys(properties)).toEqual(expect.arrayContaining(Object.keys(asked)));
     expect(addressRequest(asked)).toEqual(asked);
+  });
+
+  it("gives examples of keys that are taken as they stand", () => {
+    const guide = toolGuide("request_connector")!;
+    const examples = [...guide.matchAll(/definition (\{.+?\})/g)].map(([, shown]) => JSON.parse(shown!.replace(/([{,])(\w+):/g, '$1"$2":')));
+    expect(examples.map((definition) => ("vars" in definition ? "env" : "api"))).toEqual(["api", "env"]);
+    for (const definition of examples) expect(proposal({ id: "service", provider: "vars" in definition ? "env" : "api", reason: "Read the bill.", definition })).toMatchObject({ definition });
   });
 
   it("names every event a trigger can listen to", () => {

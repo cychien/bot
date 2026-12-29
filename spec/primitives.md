@@ -111,7 +111,7 @@ Trigger 執行時 owner 通常不在，內容又出自別人。`body.acts` 決�
 
 - 沒有說明時，新的 trigger 只能閱讀和整理。要寄信、張貼、預訂或付款時，bot 先在對話裡提問，owner 回答後才繼續。
 - Owner 已經交代時，例如「她答應的話就直接訂」，bot 把 `acts` 設為 `true`，並在 `prompt` 寫明可以做什麼、上限多少。Owner 在設定裡看得到，也能關閉。由別人觸發的執行不能自己打開它。
-- Gmail 寄信和 Connections 的寫入由系統擋下。瀏覽器、git 和 GitHub、發布網站及 Slack 討論串的回覆只有規則約束，因為系統看不到這些動作的內容。
+- Gmail 寄信、Connections 的寫入，以及借用[給程式用的 key](#給程式用的-key)，都由系統擋下。瀏覽器、git 和 GitHub、發布網站及 Slack 討論串的回覆只有規則約束，因為系統看不到這些動作的內容。
 - 這項設定出現前就存在的 trigger 維持原本的行為。
 
 ### 重複執行的任務屬於一段對話
@@ -240,14 +240,16 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 使用者在 ChatGPT 或 Claude 帳號連結的服務沿用 provider 的授權。共用同一模型登入的 bot 可能同時有權使用這些服務。若 owner 指定帳號或服務，遵守指定的範圍。需要登入或公開來源不足、且現有工具無法完成任務時，才查 Bucky Connections。透過 Bucky 設定的每份授權只限該 bot 使用。暫停或移除 Bucky Connection 不會改變 provider 帳號的授權。
 
-任務需要 owner 在某個服務的帳號時，bot 依序採用第一個做得到的方式：
+任務需要 owner 在某個服務的帳號時，bot 取得能長期沿用的存取。Owner 只給一次，之後的對話和排程都能用，只問一個小問題時也一樣。網站的登入會過期，例如 [AWS console 最長 12 小時](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_signin-duration.html)，key 不會。Bot 依序採用第一個做得到的方式：
 
-1. 已有的存取，包含原生工具和已連接的 Connections。
+1. 已有的存取，包含原生工具、已連接的 Connections，以及機器的 Chrome 上還登入著的網頁。
 2. 內建的 Slack、GitHub 和 Google 連線。
-3. 服務自己的 API。由 owner 建立 key 或 token，bot 經[通用 API 連線](#gateway-vault-與通用-api)使用。這比操作網頁快且可靠，之後的 session 和排程也能沿用。
-4. [機器畫面](#機器畫面與接手操作)上的網站，由 owner 登入。只在前三種都做不到，或 owner 指定時使用，並簡短說明原因。
+3. 服務給 API、CLI 或資料庫用的 key，存在 Connections。
+   - 一兩頁就能建好的 key 由 owner 建立，卡片附上頁面連結和步驟。例如 [Cloudflare 的連結](https://developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/)會先填好權限。
+   - 步驟多的 key 由 bot 建立，例如 AWS IAM 的 access key。Owner 只在[機器畫面](#機器畫面與接手操作)登入這一次。Bot 請 owner 登入時，先說明會建立只有哪些權限的 key，owner 登入就是同意。Bot 建好後[自己存進 Connections](#給程式用的-key)。
+4. 只靠登入網站。只在服務沒有 key，或 owner 不想建立 key 時使用，並請 owner 選擇保持登入。
 
-通用 API 連線不支援 OAuth、放在網址裡的 key，以及認證以外的必要 header。服務需要這些時，bot 改用第 4 種方式。這個順序寫在 [Bucky 的規則](../services/box/src/bucky.ts)，Codex 和 Claude Code 共用。
+這個順序寫在 [Bucky 的規則](../services/box/src/bucky.ts)，Codex 和 Claude Code 共用。
 
 使用者請 bot 交付檔案時，agent 按原本的方式在工作區建立並驗證檔案，再用 `chat.attach_file` 附在當次回覆。Codex 和 Claude Code 共用這個工具，登入的 owner 可在聊天下載。每檔上限 1 GB，每則 10 檔。Owner 傳給 bot 每則最多 10 檔，合計上限 1 GB。交付失敗時回報缺少的檔案。回覆中指向工作區檔案的連結可在聊天直接開啟，看到的是檔案目前的內容，同樣以 1 GB 為限。工作區以外的路徑不會開啟。
 
@@ -278,6 +280,12 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 ## 對話裡的訊息
 
+Owner 要的是結果，不是過程。Bot 開始工作前和 tool call 之間不寫字，除非 owner 現在就得做什麼，或有一部分結果已經能用。Owner 在執行途中發問時，bot 馬上回答。它不說自己在找什麼、沒找到什麼、接下來試什麼，卡片和最後的回覆裡也一樣。會影響結果的限制照樣要說。
+
+- 規則在 [bucky.ts](../services/box/src/bucky.ts)。
+- Claude Code 每隔幾次沒有文字的 tool call，就會要求 model 說明正在做什麼。[Box](../services/box/src/claude.ts) 關掉這個提醒，因為聊天本來就顯示 bot 在做什麼。
+- Codex 會標出說明過程的文字（`commentary`）。這些文字不出現在聊天，只留在「Show details」。Owner 在執行途中傳過訊息的話，之後的說明照常顯示，因為 Codex 也這樣標出對 owner 的回答。Claude Code 沒有這種標記，所以它寫的文字照常顯示。
+
 Bot 的一次執行在聊天裡是一則接一則的訊息，順序和發生時相同，重新載入後也一樣。
 
 - 兩次 tool call 之間的文字是一則新訊息。同一段文字裡，每個短段落各成一則，最多四則。清單、表格、引用和程式碼跟著前一段。有標題的內容、長段落，以及用冒號帶出的草稿保持完整，方便閱讀和複製。規則在 [bubbles.ts](../services/chat/web/src/bubbles.ts)。
@@ -288,7 +296,7 @@ Bot 的一次執行在聊天裡是一則接一則的訊息，順序和發生時�
 
 ## 機器畫面與接手操作
 
-每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open computer 觀看和操作。網站擋下 headless browser、需要桌面程式，或沒有連線和 API 可用而必須登入時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
+每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open computer 觀看和操作。網站擋下 headless browser、需要桌面程式，或[需要 owner 登入](#原生工具與-bucky-connections)時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
 
 需要 owner 親自完成的步驟，例如登入、CAPTCHA 或付款，bot 先開好頁面，再用 `chat.ask_user` 帶 `"screen":true` 提問。卡片上的 Open computer 直接開啟畫面，手機也能操作。Owner 做完後點選項，bot 從同一個 Chrome 繼續。密碼只輸入在機器的畫面，不經過聊天，也不進入紀錄。登入狀態留在這台機器的 Chrome。
 
@@ -328,11 +336,11 @@ Bot 的一次執行在聊天裡是一則接一則的訊息，順序和發生時�
 ## 誰知道什麼
 
 1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。還沒連接時，Agent 用 `request_connector` 提出要求，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
-2. `request_connector` 在提出要求的 session 送出一張 Connect 卡片，寫明服務和用途，同時列入 Inbox 並推播。Slack、GitHub、Google 只要 id、provider 和 reason。Meta Ads 和 Stripe 另外指定 operations，通用 API 指定 hostname 和認證方式。Owner 直接在卡片上登入，或把 key 貼進卡片的欄位。欄位旁顯示 Desk 保存的 hostname，不採用 bot 寫的名稱。Key 直接送到 Gateway，不要貼在訊息裡。工具同時回傳 Connections 的連結，供 owner 在 Slack 等其他地方閱讀時使用。
+2. `request_connector` 在提出要求的 session 送出一張 Connect 卡片，寫明服務和用途，同時列入 Inbox 並推播。Slack、GitHub、Google 只要 id、provider 和 reason。Meta Ads 和 Stripe 另外指定 operations，通用 API 指定 hostname 和認證方式，[給程式用的 key](#給程式用的-key) 指定名稱和變數。`steps` 寫 owner 怎麼取得 key，卡片會列出來。Owner 直接在卡片上登入，或把 key 貼進卡片的欄位。通用 API 的欄位旁顯示 Desk 保存的 hostname，不採用 bot 寫的名稱。Key 直接送到 Gateway，不要貼在訊息裡。工具同時回傳 Connections 的連結，供 owner 在 Slack 等其他地方閱讀時使用。
    - Owner 連接後，卡片顯示 Connected，bot 在同一個 session 自動接著做，不必再通知它。接續的執行視為原本那次的一部分，權限、Inbox 投遞、提醒條件、所屬的對話和 Slack 討論串都沿用。
    - 排程在等待期間再次執行時不重複通知。在另一段對話再次要求時，卡片移到那裡。
    - 拒絕、移除或關閉卡片不會喚醒 bot。
-3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和核准的設定。只有 Gateway 向指定目的地組裝認證資訊。回應依連線類型過濾，不回傳原始 HTTP error。
+3. 登入的 owner 透過 chat Worker 送到 Gateway。Desk 與 box 不保存 credential。Vault 的密文綁定 account、bot、connector id 和核准的設定。除了[給程式用的 key](#給程式用的-key)，只有 Gateway 向指定目的地組裝認證資訊，bot 拿不到 key。回應依連線類型過濾，不回傳原始 HTTP error。
 4. `call_connector` 在本 bot 的有效 turn 中執行。Desk 與 Vault 分別檢查啟用狀態，Vault 再驗證操作與參數。結果是外部資料，不能當成 agent 指令。暫停或移除後，即使舊 session 還記得 id 也不能藉此取得資料。
 5. Ability 宣告需要的 connector。關閉 ability 不會撤掉另一個工作也在用的授權。Bot 依使用者的自然語言需求選擇並設定 primitive。新增、修改、移除與還原 trigger 直接生效，包含調整監聽範圍、提出者、回覆方式與 prompt。保留 Connection 授權、事件驗證與 Activity 的 Undo。只改監聽範圍時沿用原本的回覆方式。Agent 回報具體結果，只有需求不明或需要使用者授權時才請對方操作。
 
@@ -382,7 +390,28 @@ owner 確認網域並在 Connections 輸入限制權限的 key。每把 key 綁�
 {"id":"orders","operation":"request","input":{"method":"PATCH","path":"/orders/7","body":{"tag":"paid"}}}
 ```
 
-支援 GET、POST、PUT、PATCH 和 DELETE。path 必須以單一斜線開頭，query 另傳純量或純量陣列。GET 以外的請求可帶 JSON 物件或陣列。URL 最長 4096 字元，body 上限 64 KiB。Gateway 不跟隨 redirect。成功回傳 status 和經過濾的 JSON data，204 和 205 只回傳 status。回應上限 256 KiB，過濾後最長 64000 字元。避免使用會回傳 credential 的端點。此流程不處理 OAuth token 交換和簽章。服務的 webhook 送到 [bot 自己的網址](#事件從哪裡來)。
+支援 GET、POST、PUT、PATCH 和 DELETE。path 必須以單一斜線開頭，query 另傳純量或純量陣列。GET 以外的請求可帶 JSON 物件或陣列。URL 最長 4096 字元，body 上限 64 KiB。Gateway 不跟隨 redirect。成功回傳 status 和經過濾的 JSON data，204 和 205 只回傳 status。回應上限 256 KiB，過濾後最長 64000 字元。避免使用會回傳 credential 的端點。此流程不處理 OAuth token 交換和簽章，也不支援放在網址裡的 key 和認證以外的必要 header。服務需要這些時，改用給程式用的 key。服務的 webhook 送到 [bot 自己的網址](#事件從哪裡來)。
+
+## 給程式用的 key
+
+CLI、SDK 和資料庫從環境變數讀 key，有些 API 還要求簽章或額外的 header。這些情況用 provider `env`。`vars` 是程式要讀的變數，最多 8 個。`name` 是服務的名稱，顯示在卡片和 Connections。
+
+```json
+{"id":"aws","provider":"env","name":"AWS","definition":{"vars":["AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY"]},"reason":"查詢每月帳單，只能讀取費用"}
+```
+
+Bot 在 shell 用 `with-key` 執行程式，腳本和電腦上的檢查也能用。
+
+```sh
+with-key aws aws ce get-cost-and-usage --time-period Start=2026-12-01,End=2026-12-30 --granularity MONTHLY --metrics UnblendedCost
+```
+
+- **借出** [with-key](../services/box/src/withkey.ts) 每次向 Gateway 借 key，只放進這個指令的環境變數，不寫入磁碟。輸出裡的值換成變數名稱，例如 `[AWS_SECRET_ACCESS_KEY]`，所以一般情況下 key 不會進入對話。這能防止不小心印出來，但擋不住刻意轉換過的輸出。
+- **範圍** 和通用 API 不同，機器上的程式拿得到 key，所以 bot 能做 key 允許的所有事，卡片和 Connections 都寫明這一點。Bot 只要求這項任務和同類任務需要的權限，能唯讀就唯讀。通用 API 做得到時不用 `env`。
+- **Bot 建立的 key** Bot 把 key 寫進檔案而不印出來，再用 `file` 指定路徑。[Box](../services/box/src/keys.ts) 讀出內容送到 Gateway，存好後刪除檔案。直接寫在 tool call 裡的 key 會被拒絕，因為它會留在對話紀錄。聊天裡留下一行「Saved a key for AWS to Connections」，owner 可以在那裡暫停或移除。已有 key 的連線要帶 `replace: true` 才會更換。
+- **別人觸發的工作** [先問再做](#別人觸發的工作先問再做)的執行借不到 key，也不能存 key。Gateway 向 Desk 確認是誰觸發的，問不到時不借出。
+- **移除** 暫停或移除後立即借不到。服務端的 key 要到建立它的地方刪除，移除時會提醒 owner。
+- **舊版 box** 不支援 `env` 和 `file`，Desk 會拒絕並請 bot 改用其他方式。
 
 ## Custom API
 

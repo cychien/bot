@@ -1,6 +1,7 @@
 // The bot's settings from the Desk (its profile, shared role, abilities, memories, and skills): pulled as one
 // bundle whenever the Desk names a newer revision, and written into the bot's home, ~/.agents, which every harness
 // reads (home.ts). Claude Code finds the skills through links in ~/.claude/skills.
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AbilityInstall } from "../../chat/src/abilities.ts";
@@ -25,12 +26,14 @@ export interface SyncPaths {
   oldRules: string;
 }
 
-const HOME_VERSION = 28;
+/** Raised when a home is laid out in another way. New words in the rules count by themselves. */
+const HOME_LAYOUT = 28;
+export const HOME_VERSION = createHash("sha256").update(JSON.stringify([HOME_LAYOUT, BUCKY_RULES, MEMORY_RULES])).digest("hex");
 const NATIVE_SKILL_LIMIT = 128;
 const NATIVE_DESCRIPTION_LIMIT = 12_000;
 
 interface Manifest {
-  homeVersion: number;
+  homeVersion: string;
   rev: number;
   skills: string[];
   abilities: AbilityRecord;
@@ -55,13 +58,13 @@ function readManifest(path: string): Manifest {
     const value = JSON.parse(readFileSync(path, "utf8")) as Partial<Manifest>;
     return {
       rev: Number.isSafeInteger(value.rev) ? value.rev! : 0,
-      homeVersion: value.homeVersion ?? 0,
+      homeVersion: String(value.homeVersion ?? ""),
       skills: Array.isArray(value.skills) ? value.skills.filter((s) => typeof s === "string") : [],
       abilities: value.abilities && Array.isArray(value.abilities.abilities) && Array.isArray(value.abilities.targets) ? { ...value.abilities, skit: value.abilities.skit === true } : NO_ABILITIES,
       installs: Array.isArray(value.installs) ? value.installs : [],
     };
   } catch {
-    return { homeVersion: 0, rev: 0, skills: [], abilities: NO_ABILITIES, installs: [] };
+    return { homeVersion: "", rev: 0, skills: [], abilities: NO_ABILITIES, installs: [] };
   }
 }
 

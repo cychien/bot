@@ -292,6 +292,8 @@ class CodexSession implements HarnessSession {
   private started = false;
   /** The message being written; empty once Codex has all of it. */
   private draft = "";
+  /** It tells how the work goes, which the owner finds only among the steps, so none of it shows as it is written. */
+  private aside = false;
   private reply = "";
   private steps = new Set<string>();
   private readonly questions = new Set<string>();
@@ -547,12 +549,14 @@ class CodexSession implements HarnessSession {
         return;
       }
       case "item/started":
-        if (item?.type === "agentMessage") this.draft = "";
-        else if (item?.type === "userMessage") this.heeded(item);
+        if (item?.type === "agentMessage") {
+          this.draft = "";
+          this.aside = item.phase === "commentary";
+        } else if (item?.type === "userMessage") this.heeded(item);
         else if (item) this.worked(item, false);
         return;
       case "item/agentMessage/delta":
-        if (this.inflight === null) return;
+        if (this.inflight === null || this.aside) return;
         this.draft += String(p.delta ?? "");
         this.on({ t: "delta", turn: this.inflight, text: this.draft });
         return;
@@ -572,11 +576,11 @@ class CodexSession implements HarnessSession {
             return;
           }
           const answer = item.phase === "partial_answer" || item.phase === "final_answer";
-          const update = item.phase === "commentary" || item.type === "plan";
+          const aside = item.phase === "commentary";
           this.draft = "";
           if (!item.text.trim()) return;
-          if (item.phase !== "commentary") this.reply = item.text;
-          this.step({ kind: "text", text: item.text, ...((answer || update) && { answer }) });
+          if (!aside) this.reply = item.text;
+          this.step({ kind: "text", text: item.text, ...((answer || aside || item.type === "plan") && { answer }), ...(aside && { aside }) });
         } else this.worked(item, true);
         return;
       case "thread/tokenUsage/updated": {

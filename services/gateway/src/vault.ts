@@ -199,6 +199,10 @@ export class Vault extends DurableObject<Env> {
     return this.connectors.call(account, bot, id, operation, input);
   }
 
+  async lendConnector(account: AccountId, bot: BotId, id: string) {
+    return this.connectors.lend(account, bot, id);
+  }
+
   async endBot(bot: BotId, account?: AccountId): Promise<void> {
     this.pulls.forget(bot);
     this.ctx.storage.sql.exec("DELETE FROM coding_setup WHERE bot = ?", bot);

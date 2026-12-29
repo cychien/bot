@@ -279,8 +279,8 @@ export async function runtimeLeases(env: Env, caller: MachineCaller, now: number
   const keys = await tokenKeys(env);
   const expiresAt = Math.min(now + LEASE_MS, caller.expiresAt ?? Infinity);
   const issue = (scope: RuntimeScope) => signedValue(keys, ["bks1", keys.current, caller.who.account, caller.who.bot, caller.epoch, scope, expiresAt].join("."));
-  const [anthropic, openai, git, tools, logs, preview] = await Promise.all([issue("anthropic"), issue("openai"), issue("git"), issue("tools"), issue("logs"), issue("preview")]);
-  return { expiresAt, anthropic, openai, git, tools, logs, preview };
+  const [anthropic, openai, git, tools, logs, preview, lent] = await Promise.all([issue("anthropic"), issue("openai"), issue("git"), issue("tools"), issue("logs"), issue("preview"), issue("keys")]);
+  return { expiresAt, anthropic, openai, git, tools, logs, preview, keys: lent };
 }
 
 async function runtimeCaller(env: Env, token: string, scope: RuntimeScope | "machine", now: number) {

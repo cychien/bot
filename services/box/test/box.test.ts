@@ -125,7 +125,7 @@ describe("box against a fake Desk", () => {
   test("dials with the bot token and says hello with its project, Sprite, URL, and no hot sessions", async () => {
     await boot();
     await desk.until("hello", () => desk.frames.length > 0);
-    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze", "unattended", "worktrees", "recall"], harnesses: ["claude", "codex"] });
+    assert.deepEqual(desk.frames[0], { t: "hello", v: 1, project: "brew-site", sprite: "brew-site", url: "http://127.0.0.1:9/", hot: [], repos: [], caps: ["config", "terminal", "info", "setup", "warm", "steer", "steer-now", "native-start", "files", "release", "rest", "screen", "companion", "check", "freeze", "unattended", "worktrees", "recall", "keys"], harnesses: ["claude", "codex"] });
   });
 
   test("a reconnect says which settings it runs", async () => {
@@ -223,13 +223,24 @@ describe("box against a fake Desk", () => {
 
     test(`a short ${harness} answer before a file reaches the owner without the running commentary`, async () => {
       const finding = "D06 和 D07 中間有走道，四個人無法連坐。";
-      const update = "I will check the seat maps before making a file. ".repeat(20);
+      const update = "I will check the seat maps before making a file. ".repeat(20).trim();
       await boot(config(), env({ FAKE_ANSWER: finding, FAKE_UPDATE: update }));
       await desk.until("hello", () => desk.connected);
       const session = { id: S1, fresh: true, harness } as const;
       desk.send({ t: "turn", turn: "c:seats", session, text: "seat map" });
       await desk.until("answered", () => !!desk.finished("c:seats"));
       assert.equal(reply("c:seats"), `${finding}\n\n座位圖已附上。`);
+      if (harness === "codex") {
+        const drafts = desk.of("c:seats").flatMap((f) => (f.t === "delta" ? [f.text] : []));
+        assert.ok(drafts.length > 0 && drafts.every((draft) => finding.startsWith(draft)), `${drafts}`);
+        const plan = "1. Read the seat map. 2. Mark the aisle.";
+        const words = desk.of("c:seats").flatMap((f) => (f.t === "progress" ? f.steps.filter((step) => step.kind === "text") : []));
+        assert.deepEqual(words.slice(0, 3), [
+          { kind: "text", text: update, answer: false, aside: true },
+          { kind: "text", text: plan, answer: false },
+          { kind: "text", text: finding, answer: true },
+        ]);
+      }
     });
 
     test(`a ${harness} reply holds the answer given before more work, and what was on screen when the owner stopped it`, async () => {

@@ -3,8 +3,7 @@ import { useId, useState } from "react";
 import type { ConnectionInfo, Settings } from "../../src/config";
 import { ago } from "./ago";
 import { type ConnectorChange, editConnector, explain } from "./api";
-import { type ConnectionProps, ConnectorToggle } from "./ConnectorAccess";
-import RichText from "./RichText";
+import { type ConnectionProps, ConnectorToggle, Steps } from "./ConnectorAccess";
 import { Button } from "./ui/button";
 import { CopyButton } from "./ui/copy";
 import { Dialog } from "./ui/dialog";
@@ -56,8 +55,6 @@ export function AddressSetup({ bot, connection, offline, onInfo, onDismiss }: { 
     </div>
   );
 }
-
-const Steps = ({ children }: { children: string }) => <div className="card-detail jr-markdown"><RichText card>{children}</RichText></div>;
 
 /** In Bot info: the bot's own addresses, each under the name that the bot gave it. */
 export function Addresses({ review, ...props }: ConnectionProps & { review: string | null }) {

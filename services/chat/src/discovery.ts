@@ -32,6 +32,7 @@ const capabilities = new Map([
   ["github", "Track repository issues, code changes, pull requests, review approvals and merge status"],
   ...Object.entries(WAYS).map(([kind, { purpose }]): [string, string] => [kind, purpose]),
   ["api", "The owner's account on any other service, by API key or token: tasks, notes, tables, time tracking, orders, customers, analytics"],
+  ["env", "The owner's account on a service that programs reach with a key: cloud platforms such as AWS, Google Cloud and Azure, databases, hosting, command-line tools, SDKs, signed requests"],
 ]);
 
 export function parseSearch(args: unknown): Search | null {
