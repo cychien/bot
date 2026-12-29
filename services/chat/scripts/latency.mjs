@@ -49,7 +49,7 @@ function box(endpoint) {
     spriteEnv: null, home: join(root, "box"), checkout: root, skit: [process.execPath, fake("skit")],
     land: { command: [process.execPath, fake("land")], runnerJson: join(root, "runner.json") },
   }, {
-    HOME: root, PATH: process.env.PATH, CLAUDE_CODE_OAUTH_TOKEN: "test",
+    HOME: root, PATH: process.env.PATH, FAKE_LATENCY: "1", CLAUDE_CODE_OAUTH_TOKEN: "test",
     FAKE_CLAUDE_STATE: root, FAKE_CLAUDE_LOG: join(root, "claude.log"),
     FAKE_CODEX_STATE: root, FAKE_CODEX_LOG: join(root, "codex.log"),
   });

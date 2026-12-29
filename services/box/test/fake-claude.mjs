@@ -121,7 +121,7 @@ const inbox = [];
 const TOLD = /^From Bucky: /;
 /** Its turn was cut for a message, and it was told to go on with its work. */
 let goesOn = false;
-const typedOf = (message) => message.message.content.filter((b) => b.type === "text" && !TOLD.test(b.text)).map((b) => b.text).join(" ");
+const typedOf = (message) => message.message.content.filter((b) => b.type === "text" && !TOLD.test(b.text) && !(process.env.FAKE_LATENCY && b.text?.endsWith("</other-chats>"))).map((b) => b.text).join(" ");
 const isTold = (message) => message.message.content.some((b) => b.type === "text" && TOLD.test(b.text));
 const plain = (message) => !typedOf(message).startsWith("/");
 const replayOf = (message) => JSON.stringify({ type: "user", message: message.message, isReplay: true, session_id: session, ...(message.uuid ? { uuid: message.uuid } : {}) }) + "\n";
