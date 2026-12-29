@@ -100,6 +100,13 @@ function Picture({ src = "", alt, node: _, ...props }: ImgHTMLAttributes<HTMLIma
   return path === null ? <img {...props} src={src} alt={alt} /> : <Link href={src}>{alt || path}</Link>;
 }
 
+/** A line of bold words is how bots mostly write the title of a section. */
+function Paragraph({ node, ...props }: HTMLAttributes<HTMLParagraphElement> & ExtraProps) {
+  const [only, more] = node?.children ?? [];
+  const title = !more && only?.type === "element" && only.tagName === "strong";
+  return <p {...props} className={title ? "title" : undefined} />;
+}
+
 function CodeBlock({ node, children, ...props }: HTMLAttributes<HTMLPreElement> & ExtraProps) {
   const code = node?.children[0];
   const names = code?.type === "element" ? code.properties.className : undefined;
@@ -163,7 +170,7 @@ export default function RichText({ children, card = false, file = false, growing
   const from = growing ? Math.max(0, children.length - REVEAL_TAIL) : null;
   return (
     <Markdown
-      components={{ input: Checkbox, a: Link, img: Picture, pre: CodeBlock, table: Table, ...(mentions && { span: Span }) }}
+      components={{ input: Checkbox, p: Paragraph, a: Link, img: Picture, pre: CodeBlock, table: Table, ...(mentions && { span: Span }) }}
       remarkPlugins={[GFM, remarkCjkFriendly, bareLinks, lineBreaks, unbroken, ...(file ? [] : [ownLines])]}
       urlTransform={(url) => (workspacePath(url) === null ? defaultUrlTransform(url) : url)}
       rehypePlugins={growing || mentions ? [[inlineText, from, mentions]] : undefined}

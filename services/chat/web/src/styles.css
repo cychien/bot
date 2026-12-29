@@ -534,6 +534,7 @@ button.file-body { cursor: pointer; }
 .reply :is(p, ul, ol) { margin: 8px 0; }
 .reply strong { font-weight: 600; }
 .reply :is(h1, h2, h3, h4, h5, h6) { margin: 20px 0 6px; font-size: var(--text-15); font-weight: 600; line-height: 1.4; text-wrap: balance; }
+.reply > p:where(.title) { margin: 20px 0 6px; }
 .reply h1 { font-size: var(--text-18); }
 .reply h2 { font-size: var(--text-16); }
 .reply :is(ul, ol) { padding-left: 22px; }
