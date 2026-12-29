@@ -1,8 +1,9 @@
 import type { ElementContent, Root } from "hast";
-import type { Nodes } from "mdast";
+import type { Nodes, PhrasingContent, Text } from "mdast";
 import { type AnchorHTMLAttributes, type HTMLAttributes, type ImgHTMLAttributes, type TableHTMLAttributes, use, useContext } from "react";
 import Markdown, { defaultUrlTransform, type ExtraProps } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import remarkCjkFriendly from "remark-cjk-friendly";
+import remarkGfm, { type Options } from "remark-gfm";
 import type { BotMention } from "../../src/clientwire";
 import { bareLinks } from "./bareLinks";
 import { settled } from "./bubbles";
@@ -29,6 +30,9 @@ function Span({ node, ...props }: HTMLAttributes<HTMLSpanElement> & ExtraProps) 
 
 const REVEAL_TAIL = 320;
 
+/** One tilde is a range or "about" in a chat, such as 10:00~12:00. Only two strike words out. */
+const GFM: [typeof remarkGfm, Options] = [remarkGfm, { singleTilde: false }];
+
 /** Markdown has no line break inside a table cell, so agents write <br> there. Every other tag stays text. */
 function lineBreaks() {
   return function walk(node: Nodes) {
@@ -38,15 +42,35 @@ function lineBreaks() {
   };
 }
 
-/** A draft that the owner is asked about keeps the lines it was written in, as Markdown would join them. */
-function ownLines() {
+/** A bot writes an address, a signature or the facts of an event as lines, which Markdown would join. */
+const ownLines = () => replacing(/\n/g, () => ({ type: "break" }));
+
+/** A date, a range, a phone or an invoice number, which a browser would break after a hyphen. */
+const HYPHENED = /(?<![\w.:+@/#?=&%–-])(?=[\w.:+]*[–-])(?=[\w.:+–-]*\d)[\w.:+–-]{3,20}(?![\w.:+@/#?=&%–-])/g;
+const unbroken = () => replacing(HYPHENED, (text) => ({ type: "emphasis", children: [text], position: text.position, data: { hName: "span", hProperties: { className: ["whitespace-nowrap"] } } }));
+
+function replacing(pattern: RegExp, by: (match: Text) => PhrasingContent) {
+  function parts(text: Text): PhrasingContent[] {
+    const result: PhrasingContent[] = [];
+    let at = 0;
+    for (const { index, 0: match } of text.value.matchAll(pattern)) {
+      result.push(cut(text, at, index), by(cut(text, index, index + match.length)));
+      at = index + match.length;
+    }
+    return result.concat(cut(text, at)).filter((part) => part.type !== "text" || part.value);
+  }
   return function walk(node: Nodes) {
     if (!("children" in node)) return;
-    node.children = node.children.flatMap((child): Nodes[] =>
-      child.type === "text" ? child.value.split("\n").flatMap((value, i): Nodes[] => (i ? [{ type: "break" }, { type: "text", value }] : [{ type: "text", value }])) : [child]) as typeof node.children;
     node.children.forEach(walk);
+    node.children = node.children.flatMap((child): Nodes[] => (child.type === "text" ? parts(child) : [child])) as typeof node.children;
   };
 }
+
+const cut = (text: Text, from: number, to?: number): Text => ({
+  ...text,
+  value: text.value.slice(from, to),
+  position: text.position && { ...text.position, start: { ...text.position.start, offset: (text.position.start.offset ?? 0) + from } },
+});
 
 function Link({ href = "", children, node: _, ...props }: AnchorHTMLAttributes<HTMLAnchorElement> & ExtraProps) {
   const bot = useContext(BotFiles);
@@ -74,6 +98,13 @@ function Link({ href = "", children, node: _, ...props }: AnchorHTMLAttributes<H
 function Picture({ src = "", alt, node: _, ...props }: ImgHTMLAttributes<HTMLImageElement> & ExtraProps) {
   const path = workspacePath(src);
   return path === null ? <img {...props} src={src} alt={alt} /> : <Link href={src}>{alt || path}</Link>;
+}
+
+/** A line of bold words is how bots mostly write the title of a section. */
+function Paragraph({ node, ...props }: HTMLAttributes<HTMLParagraphElement> & ExtraProps) {
+  const [only, more] = node?.children ?? [];
+  const title = !more && only?.type === "element" && only.tagName === "strong";
+  return <p {...props} className={title ? "title" : undefined} />;
 }
 
 function CodeBlock({ node, children, ...props }: HTMLAttributes<HTMLPreElement> & ExtraProps) {
@@ -133,14 +164,14 @@ function inlineText(from: number | null, mentions?: ReturnType<typeof replyMenti
   };
 }
 
-/** `growing` is for words still being written, `draft` for ones to be sent as they stand. */
-export default function RichText({ children, card = false, draft = false, growing = false }: { children: string; card?: boolean; draft?: boolean; growing?: boolean }) {
+/** `growing` is for words still being written, `file` for a document, whose lines may be wrapped at a width. */
+export default function RichText({ children, card = false, file = false, growing = false }: { children: string; card?: boolean; file?: boolean; growing?: boolean }) {
   const mentions = !card && children.includes("@") ? replyMentions(use(MentionBots), use(TurnMentions)) : undefined;
   const from = growing ? Math.max(0, children.length - REVEAL_TAIL) : null;
   return (
     <Markdown
-      components={{ input: Checkbox, a: Link, img: Picture, pre: CodeBlock, table: Table, ...(mentions && { span: Span }) }}
-      remarkPlugins={[remarkGfm, bareLinks, lineBreaks, ...(draft ? [ownLines] : [])]}
+      components={{ input: Checkbox, p: Paragraph, a: Link, img: Picture, pre: CodeBlock, table: Table, ...(mentions && { span: Span }) }}
+      remarkPlugins={[GFM, remarkCjkFriendly, bareLinks, lineBreaks, unbroken, ...(file ? [] : [ownLines])]}
       urlTransform={(url) => (workspacePath(url) === null ? defaultUrlTransform(url) : url)}
       rehypePlugins={growing || mentions ? [[inlineText, from, mentions]] : undefined}
       disallowedElements={card ? ["img"] : undefined}
