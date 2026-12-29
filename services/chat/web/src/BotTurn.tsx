@@ -244,7 +244,7 @@ export function outcomeNote(outcome: MessageView["outcome"]): string | null {
     case "done":
       return null;
     case "stopped":
-      return outcome.by ? "Stopped here to read your message." : "Stopped.";
+      return outcome.by ? "Paused here to read your message." : "Stopped.";
     case "error":
       if (workspaceUnauthorized(outcome.message) || outcome.message === CODEX_SIGN_IN) return CODEX_SIGN_IN;
       return `Error: ${outcome.message}`;

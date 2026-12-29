@@ -628,7 +628,7 @@ function Conversation(props: Props) {
           onContinueNative={current && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined}
         />
       ) : m.role === "owner" ? (
-        <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} mentions={m.mentions} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
+        <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} mentions={m.mentions} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow, later: live?.turn.readsNothing } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
       ) : (
         <Message key={key} joining={joins(m)} inTurn={inTurn} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
@@ -918,7 +918,7 @@ const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, men
   /** Set until the server has the message. */
   unsent?: Pending;
   /** Set while the running turn has not read it. */
-  unread?: { by: string; sendNow?: true };
+  unread?: { by: string; sendNow?: true; later?: true };
   offline?: boolean;
   joining?: boolean;
   onResend?: (pending: Pending) => void;
@@ -943,7 +943,7 @@ const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, men
         <Waits key={unsent.at} after={SENDING_SHOWN_MS}>{offline ? "Sends when you’re back online" : "Sending…"}</Waits>
       ) : waited && (
         <Waits after={UNREAD_SHOWN_MS}>
-          {unread && (unread.sendNow ? "Sending now…" : <>{unread.by} hasn’t read this yet <TextAction label="Send now" title="Send now (Esc)" disabled={offline} onClick={() => onSendNow?.()} /></>)}
+          {unread && (unread.sendNow ? "Sending now…" : <>{unread.by} {unread.later ? "will read this when it’s done" : "hasn’t read this yet"} <TextAction label="Send now" title="Send now (Esc)" disabled={offline} onClick={() => onSendNow?.()} /></>)}
         </Waits>
       )}
     </div>

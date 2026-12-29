@@ -108,12 +108,15 @@ export interface HarnessSession {
   readonly closing?: boolean;
   /** Start a turn. One at a time: the supervisor sends the next after `finished`. */
   send(turn: TurnInput): void;
+  /** What the session runs on: from the next step of the turn in flight where the harness can, else from the next turn. */
+  choose?(choice: ModelChoice): void;
   /** Offer a message to the turn in flight, which reads all it was offered between two of its steps. `steered` says that
    * it read one and `taken` that one became the next turn; with neither, the harness did not take it and it is sent again
    * as a turn. */
   steer?(turn: TurnInput): void;
   /** Have the offered messages read now rather than after the running step: within the turn in flight where the harness
-   * can, else that turn finishes `stopped` and they are the next one, together. False when it holds none of them. */
+   * can, else that turn finishes `stopped` and they are the next one, together, told to go on with its work. False when
+   * it holds none of them. */
   steerNow?(turns: TurnId[]): boolean;
   /** Stop the turn in flight (the owner's Stop); it finishes `stopped` and the session stays resumable. */
   interrupt(): void;

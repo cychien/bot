@@ -134,6 +134,9 @@ export type DeskFrame =
   /** The owner does not wait for the running turn's next step: it reads `turns` now, or ends so that they run next. Only
    * for a box with the `steer-now` cap, which also takes more than one offer at a time. */
   | { t: "steer-now"; session: SessionId; target: TurnId; turns: TurnId[] }
+  /** The owner picked another model or effort while the session works, which goes on with it as soon as its agent can. Only for a
+   * box with the `choice` cap. */
+  | { t: "choice"; session: SessionId; choice: ModelChoice }
   | { t: "warm"; session: SessionRef }
   | { t: "sync"; rev: number }
   /** Stop the session's running turn now (the owner's Stop): its process is ended; the transcript stays resumable. */
@@ -854,6 +857,10 @@ export function parseDeskFrame(data: string): DeskFrame | null {
       if (!id(f.session) || !id(f.turn) || !id(f.target) || f.target === f.turn || typeof f.text !== "string" || !choice || !attachments) return null;
       return { t: "steer", turn: f.turn, target: f.target, session: f.session, text: f.text, choice, ...(attachments.length ? { attachments } : {}), ...(typeof f.unattended === "boolean" ? { unattended: f.unattended } : {}) };
     }
+    case "choice": {
+      const choice = modelChoice(f.choice);
+      return id(f.session) && choice ? { t: "choice", session: f.session, choice } : null;
+    }
     case "steer-now":
       return id(f.session) && id(f.target) && Array.isArray(f.turns) && f.turns.length > 0 && f.turns.every(id) ? { t: "steer-now", session: f.session, target: f.target, turns: f.turns } : null;
     case "turn": {
@@ -956,7 +963,7 @@ export function parseBoxFrame(data: string): BoxFrame | null {
         url: f.url,
         hot: f.hot as string[],
         repos: slugs,
-        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees" || c === "recall") } : {}),
+        ...(Array.isArray(f.caps) ? { caps: f.caps.filter((c): c is string => c === "config" || c === "terminal" || c === "info" || c === "setup" || c === "warm" || c === "steer" || c === "steer-now" || c === "choice" || c === "native-start" || c === "files" || c === "release" || c === "rest" || c === "screen" || c === "companion" || c === "check" || c === "freeze" || c === "unattended" || c === "worktrees" || c === "recall") } : {}),
         ...(harnesses ? { harnesses } : {}),
         ...(count(f.rev) && f.rev ? { rev: f.rev } : {}),
         ...(f.resumed === true ? { resumed: true } : {}),
