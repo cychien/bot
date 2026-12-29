@@ -1,5 +1,5 @@
 import type { BuckyAnswer, BuckyCall, TurnId } from "../../chat/src/wire.ts";
-import { advertisedTools, deferredTools, toolDefinitions } from "./toolGuides.ts";
+import { advertisedTools, toolDefinitions } from "./toolGuides.ts";
 
 export type Rpc = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
 type ToolCall = { id: string | number; name: string; args: Record<string, unknown> };
@@ -39,12 +39,11 @@ export async function buckyAnswer(message: Rpc, session: string, turnOf: (sessio
   const r = rpc(message, "bucky", advertisedTools);
   if ("done" in r) return r.done;
   const wrapped = r.name === "execute";
-  const tool = wrapped
-    ? Object.keys(r.args).every(k => k === "tool" || k === "args") && deferredTools.find(name => name === r.args.tool)
-    : toolDefinitions.find(t => t.name === r.name)?.name;
+  const named = !wrapped ? r.name : Object.keys(r.args).every(k => k === "tool" || k === "args") ? r.args.tool : undefined;
+  const tool = toolDefinitions.find(t => t.name === named)?.name;
   const args = wrapped ? r.args.args : r.args;
   const turn = turnOf(session);
-  const answer = !tool ? { ok: false, text: wrapped ? "Choose a deferred Bucky tool. Check search_context by tool name." : `No tool named ${r.name}.` }
+  const answer = !tool ? { ok: false, text: wrapped ? "Give the name of a Bucky tool in tool and its arguments in args, and nothing else. Check search_context by tool name." : `No tool named ${r.name}.` }
     : wrapped && !turn ? { ok: false, text: "This turn is no longer active." }
     : !args || typeof args !== "object" || Array.isArray(args) ? { ok: false, text: "Supply the tool's arguments as an object in args." }
     : await send({ id: String(r.id), turn, tool, args });

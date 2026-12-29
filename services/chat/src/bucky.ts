@@ -1,7 +1,7 @@
 // The bot's own `bucky` tools, as the Desk answers them: what it may see of its settings, and the words of a change it
 // made. The change itself goes through `Versions.apply` like the info column's, so the two can never disagree.
 import { ownerOnly } from "../../box/src/invocation";
-import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, inChat, localTime, onComputer, oneTime, openToAll, strayFields, waitEnd } from "./automations";
+import { AUTOMATION_ID, type AutomationBody, type AutomationRun, type Clock, type Trigger, describeTrigger, inChat, localTime, onComputer, oneTime, strayFields, waitEnd } from "./automations";
 import type { CloudAnswer } from "./cloudChecks";
 import { expectedUsage } from "./usage";
 import { type AddressKind, type Arrival, EVENT_KINDS, type GithubGrant, isAddress } from "../../gateway/src/connector";
@@ -350,9 +350,8 @@ export function changedText(v: Applied, run?: AutomationRun, at: Pick<Workplace,
   const chat = automation?.conversation === "linked" && run?.chat && ` Each run starts from the latest of ${place(at.chat)} and posts its result back there.`;
   const agreed = at.asksFirst ? "" : " If the owner already asked for exactly that, save it again with acts: true.";
   const asks = automation?.acts === false ? ` Its runs ask the owner before they send or change anything elsewhere.${agreed}` : "";
-  const wide = automation && openToAll(automation.trigger) && !automation.check ? ` Every ${trigger?.on === "event" && trigger.event} from anyone starts a run. If a program can tell which of them cannot matter, give it a check, so that no model runs for those.` : "";
   const check = automation?.check ? ` Its check runs first, and ${automation.prompt ? "a run starts only when it finds something" : `what it finds is the ${automation.alert ? "alert" : "result"}, without a run`}.` : "";
   const usage = automation && expectedUsage(automation, run?.tookMs);
-  const told = usage ? ` ${usage} Tell the owner${automation.check ? "" : ", and give it a check if a program can tell whether there is anything to do"}.` : "";
-  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${long}${next}${chat || ""}${check}${wide}${asks}${told}${ends}${triedText(tried)}`;
+  const told = usage ? ` ${usage} Tell the owner${automation.check ? "" : ", and give it a check if a rule settles for certain whether there is anything to do"}.` : "";
+  return `Done: ${summarize(v).title} (change ${v.id}).${waits}${long}${next}${chat || ""}${check}${asks}${told}${ends}${triedText(tried)}`;
 }
