@@ -28,9 +28,18 @@ describe("messages in a text", () => {
     expect(messagesIn(`Short.\n\n${LONG}\n\nShort again.`)).toEqual(["Short.", `${LONG}\n\nShort again.`]);
   });
 
+  it("keeps a letter whole without words before it, by its subject or a greeting that ends in a comma", () => {
+    const letter = "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。\n\n謝謝";
+    expect(messagesIn(letter)).toEqual([letter]);
+    expect(messagesIn(`寫好了。\n\n${letter}`)).toEqual(["寫好了。", letter]);
+    expect(messagesIn("**Subject:** Class moved\n\nHi all\n\nSee you on Friday.")).toEqual(["**Subject:** Class moved\n\nHi all\n\nSee you on Friday."]);
+    expect(messagesIn("Dear Parents,\n\nThe class is cancelled.\n\nBest regards,\n\nMei")).toEqual(["Dear Parents,\n\nThe class is cancelled.\n\nBest regards,\n\nMei"]);
+    expect(messagesIn("費用：4,800 元\n\n要我報名嗎？")).toEqual(["費用：4,800 元", "要我報名嗎？"]);
+  });
+
   it("only ever adds to the last message it showed, however the text grows", () => {
     const text = `Found it.\n\nTwo ways:\n\n- fix the cart\n- drop it\n\n---\n\n\`\`\`ts\nconst a = 1;\n\nconst b = 2;\n\`\`\`\n\n1. or\n\nWhich one?\n\n## Why\n\n${LONG}\n\nOk?`;
-    for (const whole of [text, text.slice(text.indexOf("- fix")), text.replace("ways:", "ways.").replace("---\n\n", "")]) {
+    for (const whole of [text, text.slice(text.indexOf("- fix")), text.replace("ways:", "ways.").replace("---\n\n", ""), "Done.\n\nSubject: Class moved\n\nHi all,\n\nSee you.\n\nMei"]) {
       let shown: string[] = [];
       for (let end = 1; end <= whole.length; end++) {
         const now = messagesSoFar(whole.slice(0, end));
