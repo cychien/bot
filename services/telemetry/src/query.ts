@@ -38,11 +38,11 @@ export async function events(db: D1Database, scope: Scope, query: EventQuery): P
   return { rows, next: last && results.length > EVENTS_PAGE ? `${last.ts}:${last.id}` : null };
 }
 
-const QUARTER_MS = 900_000;
+const MINUTE_MS = 60_000;
 
 export async function messages(db: D1Database, scope: Scope, { since, until }: { since: number; until: number }): Promise<MessageCount[]> {
   const { results } = await scoped(db, scope,
-    `ts / ${QUARTER_MS} * ${QUARTER_MS} AS at, COUNT(*) AS messages`,
+    `ts / ${MINUTE_MS} * ${MINUTE_MS} AS at, COUNT(*) AS messages`,
     "event = 'chat.turn' AND source = 'desk' AND ts >= ?4 AND ts < ?5",
     "GROUP BY 1 ORDER BY 1",
     [since, until],

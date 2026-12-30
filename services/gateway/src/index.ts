@@ -16,7 +16,7 @@ import { PasskeyError, assertionOptions, gatewaySite, register, registrationOpti
 import type { CellId, ProviderId } from "./machine";
 import { machinePool, machineSettings } from "./machinepool";
 import { SPRITES } from "./machines/sprites";
-import { type Signups, activityPage, adminPage, approvalPage, costsPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
+import { type Signups, adminPage, approvalPage, costsPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { betaRuns, freePlaces, invites, issueInvite, leaveWaitlist, letIn, revokeInvite, setFreePlaces, waitlist } from "./directory";
 import { mailInvite } from "./invitemail";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
@@ -29,6 +29,7 @@ import { GITHUB_SIGNED_IN } from "./connectors/github";
 import { polarWebhook, switchBeta } from "./billing";
 import { GOOGLE_CONNECTED } from "./connectors/google";
 import { KEYS_PATH, lendKey } from "./connectors/lend";
+import { usagePage } from "./usagePage";
 
 export { Ledger };
 export { Vault } from "./vault";
@@ -212,7 +213,7 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
         now: Date.now(),
       });
     }
-    if (path === "/admin/usage" && request.method === "GET") return activityPage(await activityReport(env, Date.now()));
+    if (path === "/admin/usage" && request.method === "GET") return usagePage(await activityReport(env, Date.now()));
     if (path === "/admin/costs" && request.method === "GET") {
       return costsPage(await costReport(env, monthNamed(new URL(request.url).searchParams.get("month"), Date.now())));
     }

@@ -121,7 +121,7 @@ Compute hours go by what a bot's machine costs: `HOUR_USD` of it is an hour (`sr
 
 ## Who keeps using Bucky
 
-`/admin/usage` shows for every account but the founder's on how many days it wrote to a bot, by week since it joined, and its messages a day beside the hours its machines were on. The messages are telemetry's `chat.turn` rows, one for each message a person sent that started a reply: an automation's runs are not among them, nor is a message a bot took in while it was already at work. They outlive a deleted bot. The hours are the Ledger's and include automations.
+`/admin/usage` answers in Chinese, for its one reader, whether the people invited keep coming back. For every account but the founder's it shows the messages sent each day, when in the day its machines were on and whether anybody wrote then, and on how many days it wrote in each week since it joined. The messages are telemetry's `chat.turn` rows, one for each message a person sent that started a reply: an automation's runs are not among them, nor is a message a bot took in while it was already at work. They outlive a deleted bot. The machine time is the Ledger's and includes automations.
 
 ## Changing the ledger
 

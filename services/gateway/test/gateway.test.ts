@@ -1453,37 +1453,43 @@ describe("the owner's pages", () => {
     expect((await gateway("/admin/usage")).status).toBe(401);
     expect((await asOwner("/admin/usage", {}, { email: "someone@example.com" })).status).toBe(403);
     await env.DIRECTORY.prepare("DELETE FROM accounts WHERE id <> 'owner'").run();
-    expect(text(await read())).toContain("0 of 0 accounts wrote to a bot in the last 7 days. Days with a message, by week since joining Nobody has joined yet.");
+    expect(text(await read())).toContain("還沒有可以看的帳號");
 
     const [dana, eva, finn] = ["aaaaaaaaaaaaaaaa", "abbbbbbbbbbbbbbb", "accccccccccccccc"].map((id) => accountId(id)) as [AccountId, AccountId, AccountId];
     const join = env.DIRECTORY.prepare("INSERT INTO accounts (id, email, name, created_at) VALUES (?, ?, '', ?)");
     await env.DIRECTORY.batch([
-      join.bind(dana, "dana&co@example.com", begins(8) + DAY - 1),
-      join.bind(eva, "eva@example.com", begins(8)),
+      join.bind(dana, "d<n&a@example.com", begins(15)),
+      join.bind(eva, "eva@example.com", begins(8) + DAY - 1),
       join.bind(finn, "finn@example.com", begins(0)),
     ]);
+    const M = 60_000;
     await telemetry.setMessages(accountId("owner"), [{ at: begins(1), messages: 99 }]);
-    await telemetry.setMessages(dana, [{ at: begins(8) + DAY - 900_000, messages: 2 }, { at: begins(7), messages: 1 }, { at: begins(1), messages: 3 }, { at: begins(1) + 900_000, messages: 1 }]);
-    await telemetry.setMessages(eva, [{ at: begins(8), messages: 5 }]);
-    await ledger(env, dana).recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: begins(1) - 3_600_000, toMs: begins(1) + 1_800_000 });
+    await telemetry.setMessages(dana, [{ at: begins(9) + DAY - M, messages: 9 }, { at: begins(8), messages: 1 }, { at: begins(1) + 10 * M, messages: 1 }, { at: begins(1) + 12 * M, messages: 2 }]);
+    await telemetry.setMessages(eva, [{ at: begins(8) + DAY - M, messages: 5 }]);
+    const on = (seq: number, bot: string, fromMs: number, minutes: number) => ledger(env, dana).recordWork({ bot, generation: 1, seq, fromMs, toMs: fromMs + minutes * M });
+    await on(1, "garden", begins(1) - 60 * M, 5);
+    await on(2, "garden", begins(1) - 30 * M, 45);
+    await on(1, "fern", begins(1) + 16 * M, 14);
+    await on(2, "fern", begins(1) + 600 * M, 60);
 
     const html = await read();
     const page = text(html);
-    expect(page).toContain("Days are counted in Asia/Taipei.");
-    expect(page).toContain("1 of 3 accounts wrote to a bot in the last 7 days. In the 7 days before, 2 of 2 did.");
-    expect(page).toContain("Account Week 1 Week 2 eva@example.com 1 of 7 days 5 messages 0 of 2 days 0 messages dana&amp;co@example.com 2 of 7 days 3 messages 1 of 2 days 4 messages finn@example.com 0 of 1 day 0 messages ");
-    expect(page).toContain("Last message yesterday.");
-    expect(page).toContain("Last message 8 days ago.");
-    expect(page).toContain("No message yet.");
+    expect(page).toContain("最近 7 天，3 個帳號裡有 1 個在用，但 d&lt;n&amp;a 的訊息比前 7 天少了一半以上 ");
+    expect(page).toContain("Asia/Taipei 時區。不含你自己的帳號。");
+    expect(page).toContain("帳號 第 1 週 第 2 週 第 3 週 d&lt;n&amp;a 1 / 7 天 9 則 1 / 7 天 1 則 1 / 2 天 3 則 eva 1 / 7 天 5 則 0 / 2 天 0 則 finn 0 / 1 天 0 則 ");
     expect(page).not.toContain("99");
-    expect(html).toContain("4 messages\nMachines on 0.5 h");
-    expect(html).toContain("0 messages\nMachines on 1.0 h");
+    expect(html).not.toContain("d<n");
+    expect(html).toMatch(/data-tip="3 則訊息\n\d\d-\d\d（.）\n機器開著 1\.5 小時"/);
+    expect(html).toContain('data-tip="3 則訊息\n00:00 開始，機器開著 30 分鐘"');
+    expect(html).toContain('data-tip="沒有人發訊息\n10:00 開始，機器開著 60 分鐘"');
+    expect(html).toContain('data-tip="沒有人發訊息\n23:00 開始，機器開著 5 分鐘"');
+    expect(html).toContain('data-tip="沒有人發訊息\n23:30 開始，機器開著 30 分鐘"');
 
     await telemetry.setMessages(eva, "down");
     const partly = text(await read());
-    expect(partly).toContain("The messages of 1 account cannot be read right now, so it is left out.");
-    expect(partly).toContain("1 of 2 accounts wrote to a bot");
-    expect(partly).not.toContain("eva@example.com");
+    expect(partly).toContain("現在讀不到 eva 的訊息，所以沒有列出來。");
+    expect(partly).toContain("最近 7 天，2 個帳號裡有 1 個在用");
+    expect(partly.match(/eva/g)).toHaveLength(1);
   });
 
   it("begin a day at the owner's midnight, also where clocks change or are off by a quarter hour", () => {
