@@ -4,9 +4,13 @@ import { get } from "node:https";
 import { text as read } from "node:stream/consumers";
 import { connect as secure } from "node:tls";
 import { Companion } from "../../../services/box/src/companion/companion.ts";
+import { DRAFT_MS } from "../../../services/box/src/link.ts";
 import { samples } from "./samples.mjs";
 import { showScreen } from "./screen.mjs";
 import { Terminals } from "./terminal.mjs";
+
+/** How many letters a model adds between two drafts: never the same number twice. */
+const BURSTS = [14, 31, 8, 44, 22, 3, 27];
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -144,11 +148,13 @@ class Turn {
     if (this.ended) throw STOPPED;
   }
 
-  async write(text, { answer = true } = {}) {
-    for (let end = 0; end < text.length; ) {
-      end = Math.min(text.length, end + 6);
+  /** `rest`: for how long it stops in the middle, as a model does that thinks. */
+  async write(text, { answer = true, rest = 0 } = {}) {
+    for (let end = 0, burst = 0; end < text.length; burst += 1) {
+      const half = end < text.length / 2;
+      end = Math.min(text.length, end + BURSTS[burst % BURSTS.length]);
       this.bot.send({ t: "delta", turn: this.id, text: text.slice(0, end) });
-      await this.pause(30);
+      await this.pause(DRAFT_MS + (half && end >= text.length / 2 ? rest : 0));
     }
     this.say(text, answer);
   }
@@ -219,6 +225,7 @@ async function hello(turn) {
 
 const SCRIPTS = [
   [/markdown/i, (turn) => turn.write(samples.markdown)],
+  [/story/i, (turn) => turn.write(samples.story, { rest: /slow/i.test(turn.text) ? 4000 : 0 })],
   [/\b(long|work)\b/i, async (turn) => {
     const isLong = /long/i.test(turn.text);
     turn.reads = true;

@@ -78,8 +78,21 @@ export function greet(name: string): string {
 
 Tell me when to ship.`;
 
+const story = `The traffic on Wednesday fell because one page was gone. The guide to pour-over coffee answered with an error from nine in the morning until late in the evening, and it brings a third of all visits.
+
+我查了三個地方：伺服器的紀錄、上週的部署，還有搜尋引擎的報告。問題出在星期三早上的那次更新，它把舊的網址改掉了，卻沒有把人帶到新的網址。
+
+Here is what I did:
+
+1. Sent the old address to the new one, so every link works again.
+2. Asked the search engine to read the page once more.
+3. Added a check that opens the ten most read pages after each deploy.
+
+The visits should be back within a few days. I look again on Friday and tell you **only if they are not**.`;
+
 export const samples = {
   markdown,
+  story,
   "chart.png": chart,
   "report.pdf": pdf(["Six months of sales", "January to June 2026", "Every month but March grew."]),
   "sales.csv": Buffer.from(`month,orders,revenue\n${["January", "February", "March", "April", "May", "June"].map((m, i) => `${m},${Math.round(BARS[i] * 400)},${Math.round(BARS[i] * 91000)}`).join("\n")}\n`),

@@ -42,7 +42,7 @@ struct InboxView: View {
         .listStyle(.plain)
         .background(Color.page)
         .overlay { if page?.items.isEmpty != false { empty } }
-        .navigationTitle("Inbox").toolbarTitleDisplayMode(.inlineLarge)
+        .tabTitle("Inbox")
         .toolbar {
             #if os(macOS)
             ToolbarItem(placement: .principal) { filter($route.isInboxFiltered) }

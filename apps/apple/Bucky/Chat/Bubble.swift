@@ -9,9 +9,14 @@ struct Joints: Hashable {
 
 extension View {
     func bubble(_ side: ChatRow.Side, _ joints: Joints, isFailed: Bool = false) -> some View {
+        bubbleRoom().bubbleShape(side, joints, isFailed: isFailed)
+    }
+
+    func bubbleRoom() -> some View { padding(.horizontal, 15).padding(.vertical, 9) }
+
+    func bubbleShape(_ side: ChatRow.Side, _ joints: Joints, isFailed: Bool = false) -> some View {
         let shape = joints.shape(Radius.bubble, side)
-        return padding(.horizontal, 15).padding(.vertical, 9)
-            .foregroundStyle(side == .owner ? Color.ownInk : Color.ink)
+        return foregroundStyle(side == .owner ? Color.ownInk : Color.ink)
             .background(side == .owner ? Color.ownBubble : Color.bubble, in: shape)
             .overlay { if isFailed { shape.strokeBorder(Color.bad, lineWidth: 1.5) } }
             .contentShape(.interaction, shape)
@@ -38,17 +43,56 @@ struct ReplyBubble: View {
     let text: String
     var mentions: [Mention] = []
     var joints = Joints()
+    /// The bot is still writing it.
     var isGrowing = false
+    /// The size of what stood in its place, if it came while the chat was on screen.
+    @State var arrival: CGSize?
 
     @Environment(\.showDetails) private var showDetails
+    @Environment(\.accessibilityReduceMotion) private var isCalm
+    @State private var reveal = Reveal()
+    @State private var isSettled = false
+
+    private var isMoving: Bool { !isCalm && (isGrowing || !isSettled && (arrival != nil || reveal.hasBegun)) }
 
     var body: some View {
-        RichTextView(text: isGrowing ? Bubbles.settled(text) : text)
+        Growing(isGrowing: isMoving, from: arrival) {
+            Group {
+                if isMoving { RichBlocksView(blocks: reveal.blocks(of: text, isGrowing: isGrowing, arrives: arrival != nil)) } else { RichTextView(text: isGrowing ? Bubbles.settled(text) : text) }
+            }
+            .transition(.identity)
             .transformEnvironment(\.namedBots) { $0.selected = mentions }
-            .bubble(.bot, joints)
-            .modifier(MessageMenu(text: text, showDetails: showDetails))
-            .frame(maxWidth: 620, alignment: .leading)
-            .accessibilityElement(children: .contain)
+            .bubbleRoom()
+        }
+        .bubbleShape(.bot, joints)
+        .clipShape(joints.shape(Radius.bubble, .bot))
+        .modifier(MessageMenu(text: text, showDetails: showDetails))
+        .frame(maxWidth: 620, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .task(id: isGrowing) {
+            if isSettled { isSettled = false }
+            guard !isGrowing, isMoving, (try? await Task.sleep(for: .seconds(TextReveal.fade + TextReveal.stagger))) != nil else { return }
+            isSettled = true
+        }
+    }
+}
+
+/// The words of a bubble as they come, read once for each time that they change.
+private final class Reveal {
+    private var words = TextReveal()
+    private var last: (text: String, isGrowing: Bool, blocks: [RichBlock])?
+
+    var hasBegun: Bool { last != nil }
+
+    /// Words that were there before the chat was opened need no entrance, unlike those of a bubble that `arrives`.
+    func blocks(of text: String, isGrowing: Bool, arrives: Bool) -> [RichBlock] {
+        if let last, last.text == text, last.isGrowing == isGrowing { return last.blocks }
+        let read = RichText.blocks(isGrowing ? Bubbles.settled(text) : text)
+        let now = Date.now.timeIntervalSinceReferenceDate
+        if last == nil, !arrives { _ = read.revealed(by: &words, now: now - 1, isGrowing: isGrowing) }
+        let blocks = read.revealed(by: &words, now: now, isGrowing: isGrowing)
+        last = (text, isGrowing, blocks)
+        return blocks
     }
 }
 

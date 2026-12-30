@@ -53,10 +53,10 @@ struct NamingText: View {
             var before = AttributedString(words[from..<sign.lowerBound])
             if before.characters.last?.isWhitespace == false { before[before.index(beforeCharacter: before.endIndex)...].kern = 0.14 * letters }
             let room = Text(verbatim: "@").kerning(side - 0.66 * letters).foregroundStyle(.clear).customAttribute(Sign(at: at))
-            said = Text("\(said)\(Text(before))\(room)")
+            said = Text("\(said)\(Text(writing: before))\(room)")
             from = sign.upperBound
         }
-        return Text("\(said)\(Text(AttributedString(words[from...])))")
+        return Text("\(said)\(Text(writing: AttributedString(words[from...])))")
     }
 
     private func signs(in texts: Text.LayoutKey.Value, _ room: GeometryProxy) -> [(at: Int, start: CGPoint)] {

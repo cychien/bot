@@ -16,7 +16,7 @@ public enum RichBlock: Hashable, Sendable {
     case heading(Int, AttributedString)
     case list([Item])
     case quote([RichBlock])
-    case code(language: String?, String)
+    case code(language: String?, AttributedString)
     case table(header: [AttributedString], rows: [[AttributedString]], alignments: [Alignment])
     case image(URL, alt: String)
     case rule
@@ -99,7 +99,7 @@ public enum RichText {
             case let quote as BlockQuote: return [.quote(blocks(quote.children))]
             case let list as UnorderedList: return [.list(list.listItems.map { item($0, .bullet) })]
             case let list as OrderedList: return [.list(list.listItems.enumerated().map { item($1, .number(Int(list.startIndex) + $0)) })]
-            case let block as CodeBlock: return [.code(language: block.language?.isEmpty == false ? block.language : nil, written(String(block.code.hasSuffix("\n") ? block.code.dropLast() : block.code[...])))]
+            case let block as CodeBlock: return [.code(language: block.language?.isEmpty == false ? block.language : nil, AttributedString(written(String(block.code.hasSuffix("\n") ? block.code.dropLast() : block.code[...]))))]
             case let html as HTMLBlock: return [.paragraph(AttributedString(written(html.rawHTML).trimmed))]
             case is ThematicBreak: return [.rule]
             case let table as Markdown.Table:

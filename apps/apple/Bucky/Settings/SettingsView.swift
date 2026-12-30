@@ -23,8 +23,7 @@ struct SettingsView: View {
             NotificationSection()
             Section { DangerButton(title: "Sign out", question: "Sign out of Bucky?", hint: "Your bots keep working. Messages that were not sent yet are lost.", answer: "Sign out") { Task { await app.signOut() } } }
         }
-        .navigationTitle("Settings")
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .tabTitle("Settings")
         .task(id: app.store.infoRevision[BotInfo.everyBot]) { await settings.load() }
         .task(id: app.isOnline) {
             guard app.isOnline else { return }

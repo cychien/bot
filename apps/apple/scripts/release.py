@@ -5,6 +5,7 @@
   release.py dmg                      A Mac app without Apple's signature, for a machine that cannot wait for one.
 """
 import datetime
+import os
 import pathlib
 import plistlib
 import re
@@ -19,6 +20,7 @@ LOCAL = HERE / "Config/Local.xcconfig"
 KEYS = pathlib.Path.home() / ".appstoreconnect/private_keys"
 OUT = HERE / "build"
 PLATFORMS = {"ios": "iOS", "mac": "macOS"}
+XCODE = {"DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", **os.environ}
 
 
 def build_number():
@@ -29,7 +31,7 @@ def build_number():
 def run(name, *command):
     log = OUT / f"{name}.log"
     with log.open("w") as out:
-        failed = subprocess.run(command, cwd=HERE, stdout=out, stderr=subprocess.STDOUT).returncode
+        failed = subprocess.run(command, cwd=HERE, env=XCODE, stdout=out, stderr=subprocess.STDOUT).returncode
     if failed:
         errors = dict.fromkeys(line.strip() for line in log.read_text(errors="replace").splitlines() if "error:" in line)
         raise SystemExit("\n".join([f"{name} failed, see {log}", *list(errors)[:10]]))
@@ -45,6 +47,21 @@ def archive(platform, build, *more):
         f"CURRENT_PROJECT_VERSION={build}", *more,
     )
     return path
+
+
+def declare(app, team):
+    """Xcode signs an iPhone build for development only for a team with a registered iPhone. An unsigned one carries no
+    entitlements, and the upload signs with those it finds: so they go in with a signature of nobody."""
+    for bundle, wanted in [*((extension, "Extension") for extension in sorted(app.glob("PlugIns/*.appex"))), (app, "App")]:
+        text = (HERE / f"Config/{wanted}.entitlements").read_text()
+        for name, value in {
+            "AppIdentifierPrefix": f"{team}.", "BUCKY_BUNDLE_ID": "com.hirebucky.app", "BUCKY_APP_GROUP": "group.com.hirebucky.app",
+        }.items():
+            text = text.replace(f"$({name})", value)
+        with tempfile.NamedTemporaryFile("w", suffix=".entitlements") as entitlements:
+            entitlements.write(text)
+            entitlements.flush()
+            run("ios-declare", "codesign", "--force", "--sign", "-", "--entitlements", entitlements.name, str(bundle))
 
 
 def signer():
@@ -71,7 +88,11 @@ def testflight(platforms):
     build = build_number()
 
     def send(platform):
-        made = archive(platform, build, *access)
+        if platform == "ios":
+            made = archive(platform, build, "CODE_SIGNING_ALLOWED=NO")
+            declare(made / "Products/Applications/Bucky.app", team)
+        else:
+            made = archive(platform, build, *access)
         with tempfile.NamedTemporaryFile(suffix=".plist") as options:
             plistlib.dump({"method": "app-store-connect", "destination": "upload", "teamID": team, "signingStyle": "automatic"}, options)
             options.flush()
