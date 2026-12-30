@@ -68,10 +68,16 @@ Once, before the first release:
    `AuthKey_<ID>.p8` in `~/.appstoreconnect/private_keys/`. The key signs too, so Xcode needs no account.
 2. Copy `Config/Local.xcconfig.example` to `Config/Local.xcconfig`, and write the team's ID and the key's issuer ID.
    Git ignores the copy.
-3. In App Store Connect, make the app: iOS and macOS, bundle ID `com.hirebucky.app`.
-4. In its TestFlight tab, make an internal group with automatic distribution. Its testers are users of the App Store
+3. At developer.apple.com > Identifiers, register `com.hirebucky.app`, `com.hirebucky.app.share` and
+   `com.hirebucky.app.notifications`, and the App Group `group.com.hirebucky.app`. Give each of the three the group, and
+   the first one Push Notifications and Communication Notifications. A key may not touch App Groups, so without this the
+   upload fails with "Authentication failed".
+4. Register the Mac that builds as a device of the team. An iPhone needs no registration.
+5. In App Store Connect, make the app: iOS and macOS, bundle ID `com.hirebucky.app`. It goes by HireBucky there, because
+   the name Bucky was taken.
+6. In its TestFlight tab, make an internal group with automatic distribution. Its testers are users of the App Store
    Connect account, 100 at most, and their builds wait for no review.
-5. Notices need the three `APNS_` secrets of the chat Worker, see [services/README.md](../../services/README.md).
+7. Notices need the three `APNS_` secrets of the chat Worker, see [services/README.md](../../services/README.md).
 
 `release.py dmg` makes a Mac app without Apple's signature. macOS opens it only after Open Anyway in System Settings. It
 has no notices, takes nothing from the share menu and does not update itself, and the signed app does not take over its

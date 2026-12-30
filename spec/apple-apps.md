@@ -6,7 +6,7 @@
 
 **做法**　一個 SwiftUI App，介面用系統的 Liquid Glass。它和 web 用同一組 API，伺服器只為推播和登入多了幾條路。
 
-**狀態**　程式完成，在模擬器和這台 Mac 上實測過。還沒有簽署，沒有在真的 iPhone 上跑過，也還沒收過 Apple 送來的推播。見[還沒驗證的部分](#還沒驗證的部分)。
+**狀態**　程式完成，在模擬器和這台 Mac 上實測過。2026-12-30 起在 TestFlight 上。沒有在真的 iPhone 上跑過，也還沒收過 Apple 送來的推播。見[還沒驗證的部分](#還沒驗證的部分)。
 
 如何執行、測試和發布見 [apps/apple](../apps/apple/README.md)。
 
@@ -60,7 +60,7 @@ iPhone、iPad 和 Mac 都走 TestFlight，一個指令上傳：[release.py](../a
 
 家人放在內部測試群組，不必等 Apple 審查，但每個人都要先成為 App Store Connect 帳號的使用者。不想給帳號時改用外部群組，第一個版本要先通過 Beta App Review。
 
-拿到憑證之前，Mac 可以先裝沒有 Apple 簽署的 DMG。它沒有通知和分享選單，也不會自己更新。
+急著給沒有 TestFlight 的 Mac 時，可以用沒有 Apple 簽署的 DMG。它沒有通知和分享選單，也不會自己更新。
 
 ## 還沒驗證的部分
 
@@ -68,7 +68,6 @@ iPhone、iPad 和 Mac 都走 TestFlight，一個指令上傳：[release.py](../a
 - Apple 實際送達的推播。Worker 送出的內容有測試，但本機的 workerd 不支援 HTTP/2，要等 key 設好後在正式環境確認一次。
 - Mac 的通知、分享選單和共用 keychain，都需要簽署。
 - 用 passkey 核准的正式頁面。
-- 簽署和上傳 TestFlight。指令寫好了，還沒有憑證可以跑。
 - 借網路給正式的 bot。協定用本機的 Desk 和 box 的程式測過。
 - 沒有 CI 會編譯這個 App。macOS runner 要另外付費，加上 workflow 也需要 owner 動手。
 
