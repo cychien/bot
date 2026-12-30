@@ -1,5 +1,5 @@
 import { accountId, type Identity } from "../../gateway/src/identity";
-import { EVENTS_PAGE, type EventPage, type EventQuery, type EventRow, type Scope } from "./contract";
+import { EVENTS_PAGE, type EventPage, type EventQuery, type EventRow, type MessageCount, type Scope } from "./contract";
 import { json } from "./util";
 
 export function scoped(db: D1Database, scope: Scope, select: string, where: string, tail: string, binds: unknown[]) {
@@ -36,6 +36,18 @@ export async function events(db: D1Database, scope: Scope, query: EventQuery): P
   }));
   const last = rows.at(-1);
   return { rows, next: last && results.length > EVENTS_PAGE ? `${last.ts}:${last.id}` : null };
+}
+
+const QUARTER_MS = 900_000;
+
+export async function messages(db: D1Database, scope: Scope, { since, until }: { since: number; until: number }): Promise<MessageCount[]> {
+  const { results } = await scoped(db, scope,
+    `ts / ${QUARTER_MS} * ${QUARTER_MS} AS at, COUNT(*) AS messages`,
+    "event = 'chat.turn' AND source = 'desk' AND ts >= ?4 AND ts < ?5",
+    "GROUP BY 1 ORDER BY 1",
+    [since, until],
+  ).all<MessageCount>();
+  return results;
 }
 
 export async function botEvents(request: Request, db: D1Database, who: Identity) {

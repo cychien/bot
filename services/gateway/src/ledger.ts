@@ -1224,6 +1224,12 @@ export class Ledger extends DurableObject<Env> {
     return { bots: [...bots.values()], spaceMs: this.spaceMs(from, to) };
   }
 
+  /** How long the account's bots' machines were on, added up, between each two moments that follow each other. */
+  async onMs(moments: number[]): Promise<number[]> {
+    const now = Date.now();
+    return moments.slice(1).map((to, i) => this.clock(moments[i]!, to, now).reduce((ms, { ended, running }) => ms + ended + running, 0));
+  }
+
   /** Awake seconds per bot within [fromMs, toMs), each stretch clipped to it. */
   async awakeSeconds(fromMs: number, toMs: number): Promise<{ bot: string; seconds: number }[]> {
     return this.sql

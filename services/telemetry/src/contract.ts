@@ -96,10 +96,18 @@ export interface LatencyRecord {
   attrs: Record<string, string | number | boolean | null>;
 }
 
+/** Messages a person sent that a bot began to answer, by the quarter hour that starts at `at`. Every time zone's days
+ * begin on one. */
+export interface MessageCount {
+  at: number;
+  messages: number;
+}
+
 export interface TelemetryContract {
   recordLatency(record: LatencyRecord): Promise<void>;
   recordCall(call: CallRecord): Promise<void>;
   usage(range: UsageRange, scope?: Scope): Promise<UsageSummary>;
   events(scope: Scope, query: EventQuery): Promise<EventPage>;
+  messages(scope: Scope, range: { since: number; until: number }): Promise<MessageCount[]>;
   ingestLogs(request: Request, machine: string, who?: Identity): Promise<Response>;
 }

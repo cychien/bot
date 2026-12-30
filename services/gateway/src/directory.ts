@@ -40,9 +40,10 @@ export async function accountExists(env: Env, account: AccountId): Promise<boole
   return (await env.DIRECTORY.prepare("SELECT 1 AS here FROM accounts WHERE id = ?").bind(account).first("here")) === 1;
 }
 
-export async function allAccounts(env: Env): Promise<{ id: AccountId; name: string }[]> {
-  const { results } = await env.DIRECTORY.prepare("SELECT id, email, name FROM accounts ORDER BY created_at, id").all<{ id: string; email: string; name: string }>();
-  return results.map(({ id, email, name }) => ({ id: accountId(id), name: email || name }));
+export async function allAccounts(env: Env): Promise<{ id: AccountId; name: string; joinedAt: number }[]> {
+  const { results } = await env.DIRECTORY.prepare("SELECT id, email, name, created_at AS joinedAt FROM accounts ORDER BY created_at, id")
+    .all<{ id: string; email: string; name: string; joinedAt: number }>();
+  return results.map(({ id, email, name, joinedAt }) => ({ id: accountId(id), name: email || name, joinedAt }));
 }
 
 export async function betaRuns(env: Env): Promise<boolean> {

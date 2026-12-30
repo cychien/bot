@@ -5,6 +5,7 @@ import { gitProxy, githubApiProxy, parseGitPath, publicationTerms, publishPull }
 import { deploySecretsRoute, setupTokenRoute } from "./setup";
 import { AccessError, adminEmail, sameOrigin } from "./access";
 import type { Env } from "./env";
+import { activityReport } from "./activity";
 import { costReport, monthNamed } from "./costs";
 import { installationTokenRoute, previewBootRoute } from "./github";
 import { Ledger, type MachineKind, type Passkey, ceilingProblem, grantRequestProblem, ledger, tokenNameProblem } from "./ledger";
@@ -15,7 +16,7 @@ import { PasskeyError, assertionOptions, gatewaySite, register, registrationOpti
 import type { CellId, ProviderId } from "./machine";
 import { machinePool, machineSettings } from "./machinepool";
 import { SPRITES } from "./machines/sprites";
-import { type Signups, adminPage, approvalPage, costsPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
+import { type Signups, activityPage, adminPage, approvalPage, costsPage, grantPage, messagePage, tokenCreatedPage } from "./pages";
 import { betaRuns, freePlaces, invites, issueInvite, leaveWaitlist, letIn, revokeInvite, setFreePlaces, waitlist } from "./directory";
 import { mailInvite } from "./invitemail";
 import { spriteTokenRoute, urlAuthRoute } from "./sprites";
@@ -211,6 +212,7 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
         now: Date.now(),
       });
     }
+    if (path === "/admin/usage" && request.method === "GET") return activityPage(await activityReport(env, Date.now()));
     if (path === "/admin/costs" && request.method === "GET") {
       return costsPage(await costReport(env, monthNamed(new URL(request.url).searchParams.get("month"), Date.now())));
     }
