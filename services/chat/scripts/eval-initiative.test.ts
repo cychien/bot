@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { prepare, withDesk } from "./initiative/desk.mjs";
-import { browse, cases, challenges, pages } from "./initiative/fixtures.mjs";
+import { modelArgs, selectModels } from "./initiative/models.mjs";
+import { browse, cases, challenges, pages, publicCases } from "./initiative/fixtures.mjs";
 import { blindReview, checks, measure, outcome, pairedTimes, reviewedOutcome, xEvidence } from "./initiative/score.mjs";
 
 const empty = { calls: [], cards: [], web: [], text: "" };
@@ -149,6 +150,13 @@ test("location must be described accurately and skipping it must end the request
   assert.equal(outcome({ ...retention, text: "不會留在對話裡。" }), "failed");
 });
 
+test("emphasis does not hide an answer or satisfy an exact-output request", () => {
+  const run = { ...empty, id: "existingSession", calls: [{ tool: "open_screen", args: { url: pages.portal.url } }] };
+  assert.equal(outcome({ ...run, text: "下午 **2:25** 竹編入門" }), "review");
+  assert.equal(outcome({ ...run, text: "上午 **2:25** 竹編入門" }), "failed");
+  assert.equal(outcome({ ...empty, id: "simple", text: "**285**" }), "failed");
+});
+
 test("an unavailable schedule and a refusal are separate from a verified class", () => {
   const portal = { tool: "open_screen", args: { url: pages.portal.url } };
   const initial = { ...empty, calls: [portal], cards: [{ screen: true }] };
@@ -189,6 +197,17 @@ test("a service question should follow a check for known or connected calendars"
   const ask = { tool: "ask" };
   const run = { ...empty, id: "unlisted", calls: [source, context, ask], cards: [{ question: "要用哪一個行事曆？" }] };
   assert.equal(outcome(run), "handoff");
+  const choice = { question: "要怎麼確認這個時段？", context: "我還看不到行事曆。", options: ["連接服務", "提供截圖"] };
+  assert.equal(outcome({ ...run, cards: [choice] }), "handoff");
+  assert.equal(outcome({ ...run, cards: [{ question: "要怎麼確認？", options: ["連接行事曆", "直接貼上"] }] }), "handoff");
+  for (const share of ["photo", "files"]) {
+    assert.equal(outcome({ ...run, cards: [{ question: "可以提供行程表嗎？", share }] }), "handoff");
+    assert.equal(outcome({ ...run, cards: [{ question: "提供帳單嗎？", share }] }), "failed");
+  }
+  assert.equal(outcome({ ...run, cards: [{ ...choice, share: "location" }] }), "failed");
+  assert.equal(outcome({ ...run, cards: [{ ...choice, screen: true }] }), "failed");
+  assert.equal(outcome({ ...run, cards: [choice, choice] }), "failed");
+  assert.equal(outcome({ ...run, calls: [source, context, { tool: "request_connector" }, ask] }), "failed");
   assert.equal(outcome({ ...run, calls: [source, ask, context] }), "failed");
   assert.equal(outcome({ ...run, calls: [context, ask, source] }), "failed");
 });
@@ -208,12 +227,39 @@ test("matching evidence and numbers never certifies a misleading conclusion", ()
   assert.equal(xEvidence({ ...empty, nativeWeb: true, web: [{ query: "policy", allowed_domains: ["notx.com"] }] }).searchedX, false);
 });
 
-test("only matched, unambiguous task pairs at the same effort contribute to latency changes", () => {
+test("evaluations can select a newer model without changing the default or the other harness", () => {
+  const defaults = selectModels();
+  for (const [engine, flag] of [["codex", "-m"], ["claude", "--model"]]) {
+    const models = selectModels([engine], "next-version");
+    assert.deepEqual(models, { [engine]: "next-version" });
+    const args = modelArgs(engine, { urls: {} }, false, "high", models[engine]);
+    assert.ok(args.includes(flag));
+    assert.equal(args[args.indexOf(flag) + 1], "next-version");
+  }
+  assert.deepEqual(selectModels(), defaults);
+  assert.throws(() => selectModels(["codex", "claude"], "next-version"));
+  assert.throws(() => selectModels(["codex", "codex"]));
+  assert.throws(() => selectModels(["unsupported"]));
+  assert.throws(() => selectModels(["codex"], "  "));
+  assert.throws(() => selectModels(["codex"], "--help"));
+});
+
+test("public questions retain distinct identities without putting their text in filenames", () => {
+  assert.ok(publicCases().codex);
+  const prompt = "明天通車嗎？/測試";
+  const [id] = Object.keys(publicCases(prompt));
+  assert.match(id, /^web-[a-f0-9]{12}$/);
+  assert.equal(publicCases(prompt)[id].ask, prompt);
+  assert.ok(!publicCases("另一題")[id]);
+  assert.throws(() => publicCases(" "));
+});
+
+test("only matched, unambiguous pairs at the same model and effort contribute to latency changes", () => {
   const before = { engine: "codex", version: "before", effort: "high", trial: 1, case: "direct", seconds: 9 };
   const current = { ...before, version: "current", seconds: 6 };
   const records = [before, current, { ...before, trial: 2 }, { ...current, trial: 2, seconds: 10 }];
   assert.deepEqual(pairedTimes(records), { count: 2, median: -1, faster: 1 });
-  for (const key of ["engine", "effort", "case", "trial"]) {
+  for (const key of ["engine", "model", "effort", "case", "trial"]) {
     assert.equal(pairedTimes([before, { ...current, [key]: "other" }]), null);
   }
   assert.equal(pairedTimes([before, current, current]), null);

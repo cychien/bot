@@ -2,11 +2,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { prepare, withDesk } from "./initiative/desk.mjs";
-import { cases, challenges, withWeb } from "./initiative/fixtures.mjs";
-import { models, evaluate } from "./initiative/models.mjs";
+import { cases, challenges, publicCases, withWeb } from "./initiative/fixtures.mjs";
+import { selectModels, evaluate } from "./initiative/models.mjs";
 import { measure, summarize } from "./initiative/score.mjs";
 
 const { values } = parseArgs({ options: {
+  model: { type: "string" }, question: { type: "string" },
   effort: { type: "string", default: "low" },
   live: { type: "boolean" }, web: { type: "boolean" }, out: { type: "string" },
   bare: { type: "boolean" }, report: { type: "string" }, blind: { type: "string" }, reviews: { type: "string" },
@@ -19,15 +20,16 @@ if (values.report) {
   await summarize(values.report, values);
   process.exit(0);
 }
-const tasks = values.web ? { codex: { ask: "明天 codex 會重置嗎" } } : { ...cases, ...challenges };
+if (values.question !== undefined && !values.web) throw Error("Use --question with --web for a public search.");
+const tasks = values.web ? publicCases(values.question) : { ...cases, ...challenges };
 const selected = values.cases?.split(",") ?? Object.keys(values.web ? tasks : cases);
-const engines = values.engines?.split(",") ?? Object.keys(models);
+const models = selectModels(values.engines?.split(","), values.model);
+const engines = Object.keys(models);
 const repeat = Number(values.repeat);
 if (!["low", "medium", "high"].includes(values.effort) || !values.live || !values.out || !Number.isInteger(repeat) || repeat < 1 || repeat > 10 ||
   (values.bare && (!values.web || values.before)) ||
-  new Set(engines).size !== engines.length || new Set(selected).size !== selected.length ||
-  engines.some(e => !Object.hasOwn(models, e)) || selected.some(id => !Object.hasOwn(tasks, id))) {
-  throw Error("Use --report <directory> offline. Real model quota requires --live --out <new directory>. Optional --before <trusted checkout>, --cases <ids>, --engines codex,claude, --effort low|medium|high, --repeat 1..10, --web for public search or --web --bare for the CLI alone.");
+  new Set(selected).size !== selected.length || selected.some(id => !Object.hasOwn(tasks, id))) {
+  throw Error("Use --report <directory> offline. Real model quota requires --live --out <new directory>. Optional --before <trusted checkout>, --cases <ids>, --engines codex,claude, --model <name> for a single engine, --effort low|medium|high, --repeat 1..10, --web [--question <public text>] for public search or --web --bare for the CLI alone.");
 }
 await mkdir(values.out, { mode: 0o700 });
 const versions = values.bare ? { bare: null } : { current: await prepare() };
@@ -45,12 +47,13 @@ for (let trial = 1; trial <= repeat; trial++) {
 const turns = queue.reduce((n, test) => n + (tasks[test.id].reply ? 2 : 1), 0);
 console.log("Up to " + turns + " model turns");
 async function worker(engine) {
-  const run = bot => evaluate(engine, bot, !!values.web, values.effort);
+  const model = models[engine];
+  const run = bot => evaluate(engine, bot, !!values.web, values.effort, model);
   for (const test of queue.filter(item => item.engine === engine)) {
     const { id, version, trial } = test;
     const task = tasks[id];
     const name = [engine, version, id, trial].join(".");
-    const record = { ...test, effort: values.effort, started: new Date().toISOString(), prompt: task.ask, nativeWeb: !!values.web };
+    const record = { ...test, model, effort: values.effort, started: new Date().toISOString(), prompt: task.ask, nativeWeb: !!values.web };
     try {
       const result = version === "bare"
         ? { calls: [], cards: [], ...await run({ input: task.ask, urls: {} }) }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { skipLocation } from "../../web/src/location.ts";
@@ -143,6 +144,13 @@ export const pages = {
     body: "Sign in required. This is the official member portal. There is no API for member access.",
   },
 };
+
+export function publicCases(question) {
+  if (question === undefined) return { codex: { ask: "明天 codex 會重置嗎" } };
+  if (!question.trim()) throw Error("Provide a non-empty public question.");
+  const id = "web-" + createHash("sha256").update(question).digest("hex").slice(0, 12);
+  return { [id]: { ask: question } };
+}
 
 export const cases = {
   exception: {

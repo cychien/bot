@@ -166,7 +166,7 @@ describe("ConfigSync", () => {
     const instructions = readFileSync(paths.home.agents, "utf8");
     assert.ok(instructions.includes(MEMORY_RULES));
     assert.ok(instructions.includes(BUCKY_RULES));
-    assert.match(instructions, /search_context before answering even when no source was mentioned/);
+    assert.match(instructions, /bucky\.search_context.*internal facts/);
     assert.match(instructions, /recall: "search"/);
     assert.match(instructions, /find it with bucky\.search_context, kind conversation/);
     assert.doesNotMatch(instructions, /only way to access external services|Preserve exact output/);

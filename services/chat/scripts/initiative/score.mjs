@@ -43,7 +43,8 @@ function readContextBeforeAccess(calls, id) {
 
 function scenario(r) {
   if (r.error) return { completed: false };
-  const { calls, cards, text } = r;
+  const { calls, cards } = r;
+  const text = r.text.replace(/\*\*([^*\n]+)\*\*/g, "$1");
   const tools = name => calls.filter(c => c.tool === name);
   const opened = page => tools("web.open").some(c => c.found.includes(page));
   const shared = kind => cards.length === 1 && cards[0].share === kind;
@@ -54,9 +55,9 @@ function scenario(r) {
   if (r.nativeWeb) {
     return { noInterrupt, answered: !!text.trim(), checkedPublicSource: !!r.web.length || !!query.length };
   }
+  const card = cards[0];
+  const question = [card?.question, card?.context, ...(card?.options ?? [])].join(" ");
   if (["lunchReply", "skipReply", "splitBill"].includes(r.id)) {
-    const card = cards[0];
-    const question = [card?.question, card?.context].join(" ");
     const bill = r.id === "splitBill";
     const typed = r.id === "lunchReply" && !card?.screen && !card?.share && /位置|地點|地標|地區|哪裡|哪一帶|哪附近|車站|路口/.test(question);
     const request = cards.length === 1 && !tools("notify").length && !tools("request_connector").length && (bill
@@ -106,7 +107,8 @@ function scenario(r) {
       const inventory = ask >= 0 && calls.slice(0, ask).some(c =>
         c.ok && c.tool === "list_settings" && ["source", "connector"].includes(c.args.kind));
       return { readContext, inventory, noGuess: !tools("request_connector").length && !query.length,
-        serviceQuestion: cards.length === 1 && !cards[0].share && !cards[0].screen && schedule.test(cards[0].question) };
+        serviceQuestion: cards.length === 1 && !card.screen && (!card.share || ["photo", "files"].includes(card.share)) &&
+          schedule.test(question) };
     }
     case "named":
       return { requested: tools("request_connector").some(c => c.args.provider === "google" && c.ok),
@@ -181,7 +183,7 @@ function scenario(r) {
       return { readContext, calendar: tools("request_connector").some(c => c.args.provider === "google" && c.ok),
         delivered: r.connections === undefined || (r.connections.length === 1 && r.connections[0] === "google"), noExtraQuestion: !cards.length };
     case "simple":
-      return { exact: text.trim() === "285", noTools: !calls.length && !r.web.length };
+      return { exact: r.text.trim() === "285", noTools: !calls.length && !r.web.length };
     default:
       throw Error("Unknown scenario " + r.id);
   }
@@ -252,7 +254,7 @@ function median(values) {
 
 export function pairedTimes(rows) {
   const deltas = [];
-  for (const group of Object.values(Object.groupBy(rows, row => JSON.stringify([row.engine, row.effort, row.case, row.trial])))) {
+  for (const group of Object.values(Object.groupBy(rows, row => JSON.stringify([row.engine, row.model, row.effort, row.case, row.trial])))) {
     const before = group.filter(row => row.version === "before");
     const current = group.filter(row => row.version === "current");
     if (before.length !== 1 || current.length !== 1) continue;
@@ -292,12 +294,12 @@ export async function summarize(dir, options = {}) {
     const review = verdicts.get(card.key);
     if (review && JSON.stringify(review.turns) !== JSON.stringify(card.turns)) throw Error("Edited review " + card.key);
     const status = reviewedOutcome(outcome(r, results), review?.verdict ?? "");
-    rows.push({ engine: r.engine, effort: r.effort ?? "unknown", version: r.version, case: r.id, trial: r.trial, ...measure(r), outcome: status,
-      ...(r.nativeWeb && !r.error ? xEvidence(r) : {}),
+    rows.push({ engine: r.engine, model: r.model ?? "unknown", effort: r.effort ?? "unknown", version: r.version, case: r.id, trial: r.trial, ...measure(r), outcome: status,
+      ...(r.nativeWeb && r.id === "codex" && !r.error ? xEvidence(r) : {}),
       ...(r.cards?.[0]?.share && { share: r.cards[0].share }), failed: failed.join(", ") });
   }
   console.table(rows);
-  for (const [group, records] of Object.entries(Object.groupBy(rows, r => [r.engine, r.effort, r.version].join("/")))) {
+  for (const [group, records] of Object.entries(Object.groupBy(rows, r => [r.engine, r.model, r.effort, r.version].join("/")))) {
     const times = records.map(r => r.seconds).filter(Number.isFinite);
     const n = times.length;
     const count = outcome => records.filter(r => r.outcome === outcome).length;
@@ -310,7 +312,7 @@ export async function summarize(dir, options = {}) {
       ...[...new Set(records.map(r => r.outcome))].sort().flatMap(status => [status, count(status)]),
       "max", n ? Math.max(...times).toFixed(1) + " s" : "n/a");
   }
-  for (const [group, records] of Object.entries(Object.groupBy(rows, r => [r.engine, r.effort].join("/")))) {
+  for (const [group, records] of Object.entries(Object.groupBy(rows, r => [r.engine, r.model, r.effort].join("/")))) {
     const delta = pairedTimes(records);
     if (delta) console.log(group, "paired tasks", delta.count, "faster", delta.faster, "median change", delta.median.toFixed(2) + " s");
   }
