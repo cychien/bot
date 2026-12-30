@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { parseClientFrame } from "../src/clientwire";
-import { POSITION_FALLBACK, POSITION_LABEL } from "../src/position";
+import { maskPosition, POSITION_FALLBACK, POSITION_LABEL } from "../src/position";
 import { parseBoxFrame, SHARE_KINDS } from "../src/wire";
 import { Box, bucky, device, fakeWorld, now, reset, rows, tick, withCoding } from "./harness";
 
@@ -28,6 +28,12 @@ it("accepts only a single supported share mode and no competing actions", () => 
   }
 });
 
+it("masks decimal echoes with normalized zeros and keeps unrelated numbers intact", () => {
+  const pt = { latitude: -12.345, longitude: 67.89, timestamp: now(), radius: 100 };
+  expect(maskPosition("-12.3450, 67.89, +67.890, 167.890 and 12.50", pt)).toBe("[latitude], [longitude], [longitude], 167.890 and 12.50");
+  expect(maskPosition("-12.345, 67.890")).toBe("[coordinate], [coordinate]");
+});
+
 it("accepts a rounded point only as a dedicated, single-recipient receipt", () => {
   const position = { card: "q:c:request:1", latitude: 12.345, longitude: 67.89, radius: 200, timestamp: now() };
   const frame = { t: "send", bot, text: POSITION_LABEL, tab: null, clientId: "fix", attachments: [], position };
@@ -43,7 +49,7 @@ it("finds the source directory when a tool search names the missing evidence", a
   const browser = await device();
   await browser.send({ t: "send", clientId: "latest", bot, text: "明天會有臨時調整嗎？" });
   const { turn } = box.turns()[0]!;
-  for (const query of ["social posts and replies", "nearby location"]) {
+  for (const query of ["browser sign-in", "nearby location"]) {
     const answer = await bucky(turn, "search_context", { kind: "tool", query, limit: 1 });
     expect(JSON.parse(answer.text)).toMatchObject({ tool: "list_settings" });
   }
@@ -58,7 +64,7 @@ it("discovers live owner sources without reading private records", async () => {
   const list = await sources(turn);
   expect(list.ok).toBe(true);
   expect(JSON.parse(list.text)).toMatchObject({
-    public: { recent: expect.stringMatching(/posts and replies.*site:x\.com/) },
+    public: { recent: expect.stringContaining("posts and replies") },
     personal: {
       connections: expect.arrayContaining([expect.objectContaining({ key: "google", status: "not_connected", capability: expect.stringContaining("Calendar") })]),
       request: { tool: "chat.ask_user", screen: false, shareOptions: SHARE_KINDS },

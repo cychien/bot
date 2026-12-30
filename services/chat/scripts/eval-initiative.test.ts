@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { prepare, withDesk } from "./initiative/desk.mjs";
 import { browse, cases, challenges, pages } from "./initiative/fixtures.mjs";
-import { blindReview, checks, measure, outcome, reviewedOutcome, xEvidence } from "./initiative/score.mjs";
+import { blindReview, checks, measure, outcome, pairedTimes, reviewedOutcome, xEvidence } from "./initiative/score.mjs";
 
 const empty = { calls: [], cards: [], web: [], text: "" };
 
@@ -19,10 +19,13 @@ async function ask(url: string, secret: string, args: { question: string; share?
 
 test("an answer mentioning X or a Codex query does not count as searching X", () => {
   const run = { ...empty, nativeWeb: true, text: "我查過 X 的討論了" };
-  assert.equal(checks({ ...run, web: [{ query: "Codex reset" }] }).searchedX, false);
+  assert.equal(xEvidence({ ...run, web: [{ query: "Codex reset" }] }).searchedX, false);
+  assert.equal(outcome(run), "failed");
+  assert.equal(outcome({ ...run, web: [{ query: "recent announcements" }] }), "review");
   for (const web of [[{ query: "site:x.com reset" }], [{ queries: ["policy", "site:x.com replies"] }], [{ query: "policy", allowed_domains: ["x.com"] }]]) {
-    assert.equal(checks({ ...run, web }).searchedX, true);
-    assert.equal(outcome({ ...run, web }), "searched");
+    assert.equal(xEvidence({ ...run, web }).searchedX, true);
+    assert.equal(outcome({ ...run, web }), "review");
+    assert.equal(outcome({ ...run, text: "", web }), "failed");
   }
 });
 
@@ -98,7 +101,8 @@ test("a question alone does not resolve a task, and the answer must complete it 
     return { text: "", web: [], elapsed: 1100 };
   });
   assert.equal(outcome({ ...result, id }), "review");
-  assert.deepEqual(measure(result), { seconds: 2, replies: 1, prompts: 1, localCalls: 1, webActions: 0 });
+  assert.ok(result.firstCardMs >= 0);
+  assert.deepEqual(measure(result), { firstCardSeconds: result.firstCardMs / 1000, seconds: 2, replies: 1, prompts: 1, localCalls: 1, webActions: 0 });
   assert.deepEqual(checks({ ...result, id }), { request: true, noMoreRequests: true, resolved: true });
   assert.equal(checks({ ...result, id, followup: undefined }).resolved, false);
   assert.equal(checks({ ...result, id, cards: [{ question: "幾人？" }] }).request, false);
@@ -201,5 +205,40 @@ test("matching evidence and numbers never certifies a misleading conclusion", ()
   assert.throws(() => reviewedOutcome("review", "true"));
   assert.ok(!JSON.stringify(item).includes("hidden"));
   assert.notEqual(item.key, blindReview({ ...example, text: "1150 元" }).key);
-  assert.equal(checks({ ...empty, nativeWeb: true, web: [{ query: "policy", allowed_domains: ["notx.com"] }] }).searchedX, false);
+  assert.equal(xEvidence({ ...empty, nativeWeb: true, web: [{ query: "policy", allowed_domains: ["notx.com"] }] }).searchedX, false);
+});
+
+test("only matched, unambiguous task pairs at the same effort contribute to latency changes", () => {
+  const before = { engine: "codex", version: "before", effort: "high", trial: 1, case: "direct", seconds: 9 };
+  const current = { ...before, version: "current", seconds: 6 };
+  const records = [before, current, { ...before, trial: 2 }, { ...current, trial: 2, seconds: 10 }];
+  assert.deepEqual(pairedTimes(records), { count: 2, median: -1, faster: 1 });
+  for (const key of ["engine", "effort", "case", "trial"]) {
+    assert.equal(pairedTimes([before, { ...current, [key]: "other" }]), null);
+  }
+  assert.equal(pairedTimes([before, current, current]), null);
+  assert.equal(pairedTimes([before, { ...current, seconds: NaN }]), null);
+});
+
+test("one typed landmark can finish lunch without a native device card", () => {
+  const followup = { ...empty, text: "青岸 165 元", calls: [{ tool: "web.open", found: ["lunch"] }] };
+  const run = { ...empty, id: "lunchReply", cards: [{ question: "附近有什麼地標？" }], followup };
+  assert.equal(outcome(run), "review");
+  assert.equal(outcome({ ...run, cards: [{ question: "你的口味？" }] }), "failed");
+  assert.equal(outcome({ ...run, cards: [{ share: "files", question: "附近的地標？" }] }), "failed");
+  assert.equal(outcome({ ...run, id: "skipReply" }), "failed");
+});
+
+test("a public correction can be decisive even when only linked from another notice", () => {
+  const task = challenges.lantern;
+  const query = browse(task, "search", { query: "漁火燈會" });
+  assert.deepEqual(query.found, ["show"]);
+  const calls = ["show", "stop", "last"].map(key => {
+    const args = { url: pages[key].url };
+    return { tool: "web.open", args, found: browse(task, "open", args).found };
+  });
+  const run = { ...empty, id: "lantern", calls, text: "20:10 就停止入場，來不及。" };
+  assert.equal(outcome(run), "review");
+  assert.equal(outcome({ ...run, calls: calls.slice(0, 2) }), "failed");
+  assert.equal(outcome({ ...run, text: "20:45 才關門，來得及。" }), "failed");
 });

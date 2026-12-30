@@ -284,8 +284,15 @@ export function reduce(state: State, action: Action): State {
         infoSeq: {},
         live: Object.fromEntries(Object.entries(action.state.live ?? {}).map(([id, live]) => [id, { ...live, draft: "" }])),
       };
-    case "pending":
-      return { ...state, pending: [...state.pending.filter((p) => p.clientId !== action.pending.clientId), action.pending] };
+    case "pending": {
+      const next = action.pending;
+      const pending = state.pending.filter(p => {
+        if (p.clientId === next.clientId) return false;
+        if (!p.failed || !next.position) return true;
+        return p.bot !== next.bot || p.tab !== next.tab || p.position?.card !== next.position.card;
+      });
+      return { ...state, pending: [...pending, next] };
+    }
     case "discard":
       return { ...state, pending: state.pending.filter((p) => p.clientId !== action.clientId) };
     case "older":

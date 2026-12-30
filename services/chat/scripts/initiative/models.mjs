@@ -4,9 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export const models = { codex: "gpt-6.3-astra", claude: "claude-sonnet-5-6" };
-const effort = "low";
 
-function options(engine, { urls, rules }, live) {
+function options(engine, { urls, rules }, live, effort) {
   if (engine === "claude") {
     const mcpServers = Object.fromEntries(Object.entries(urls).map(([key, url]) => [key, {
       type: "http", url, headers: { Authorization: "Bearer ${EVAL_LOCAL_TOKEN}" },
@@ -46,12 +45,12 @@ function readEvents(engine, events) {
   return { model: models.codex, text, web, denied, error };
 }
 
-export async function evaluate(engine, bot, live = false) {
+export async function evaluate(engine, bot, live, effort) {
   const cwd = await mkdtemp(join(tmpdir(), "bucky-turn-"));
   const start = Date.now();
   try {
     const env = Object.fromEntries(["HOME", "PATH", "USER", "LANG", "TMPDIR", "SHELL", "LOGNAME"].filter(k => process.env[k]).map(k => [k, process.env[k]]));
-    const child = spawn(engine, options(engine, bot, live), {
+    const child = spawn(engine, options(engine, bot, live, effort), {
       cwd, timeout: 135_000, stdio: "pipe",
       env: { ...env, EVAL_LOCAL_TOKEN: bot.secret, TZ: "Asia/Taipei", CLAUDE_CODE_DISABLE_CRON: "1", DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" },
     });

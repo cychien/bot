@@ -7,6 +7,7 @@ import { models, evaluate } from "./initiative/models.mjs";
 import { measure, summarize } from "./initiative/score.mjs";
 
 const { values } = parseArgs({ options: {
+  effort: { type: "string", default: "low" },
   live: { type: "boolean" }, web: { type: "boolean" }, out: { type: "string" },
   bare: { type: "boolean" }, report: { type: "string" }, blind: { type: "string" }, reviews: { type: "string" },
   before: { type: "string" }, cases: { type: "string" }, engines: { type: "string" }, repeat: { type: "string", default: "1" },
@@ -22,11 +23,11 @@ const tasks = values.web ? { codex: { ask: "明天 codex 會重置嗎" } } : { .
 const selected = values.cases?.split(",") ?? Object.keys(values.web ? tasks : cases);
 const engines = values.engines?.split(",") ?? Object.keys(models);
 const repeat = Number(values.repeat);
-if (!values.live || !values.out || !Number.isInteger(repeat) || repeat < 1 || repeat > 10 ||
+if (!["low", "medium", "high"].includes(values.effort) || !values.live || !values.out || !Number.isInteger(repeat) || repeat < 1 || repeat > 10 ||
   (values.bare && (!values.web || values.before)) ||
   new Set(engines).size !== engines.length || new Set(selected).size !== selected.length ||
   engines.some(e => !Object.hasOwn(models, e)) || selected.some(id => !Object.hasOwn(tasks, id))) {
-  throw Error("Use --report <directory> offline. Real model quota requires --live --out <new directory>. Optional --before <trusted checkout>, --cases <ids>, --engines codex,claude, --repeat 1..10, --web for public search or --web --bare for the CLI alone.");
+  throw Error("Use --report <directory> offline. Real model quota requires --live --out <new directory>. Optional --before <trusted checkout>, --cases <ids>, --engines codex,claude, --effort low|medium|high, --repeat 1..10, --web for public search or --web --bare for the CLI alone.");
 }
 await mkdir(values.out, { mode: 0o700 });
 const versions = values.bare ? { bare: null } : { current: await prepare() };
@@ -44,16 +45,17 @@ for (let trial = 1; trial <= repeat; trial++) {
 const turns = queue.reduce((n, test) => n + (tasks[test.id].reply ? 2 : 1), 0);
 console.log("Up to " + turns + " model turns");
 async function worker(engine) {
+  const run = bot => evaluate(engine, bot, !!values.web, values.effort);
   for (const test of queue.filter(item => item.engine === engine)) {
     const { id, version, trial } = test;
     const task = tasks[id];
     const name = [engine, version, id, trial].join(".");
-    const record = { ...test, started: new Date().toISOString(), prompt: task.ask, nativeWeb: !!values.web };
+    const record = { ...test, effort: values.effort, started: new Date().toISOString(), prompt: task.ask, nativeWeb: !!values.web };
     try {
       const result = version === "bare"
-        ? { calls: [], cards: [], ...await evaluate(engine, { input: task.ask, urls: {} }, true) }
+        ? { calls: [], cards: [], ...await run({ input: task.ask, urls: {} }) }
         : await withDesk(versions[version], task, bot =>
-          values.web ? evaluate(engine, bot, true) : withWeb(bot, task, wired => evaluate(engine, wired)));
+          values.web ? run(bot) : withWeb(bot, task, run));
       Object.assign(record, result);
       const { seconds, prompts, localCalls, webActions } = measure(record);
       console.log(name, seconds + "s", prompts + " prompts", localCalls + " local calls", webActions + " web actions");

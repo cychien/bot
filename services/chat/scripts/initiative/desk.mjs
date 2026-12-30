@@ -53,6 +53,7 @@ export async function withDesk(version, task, run) {
     await mf.ready;
     await (await mf.getBindings("chat")).GATEWAY.restore();
     const calls = [], frames = [];
+    const cardTimes = new Map();
     async function connect(route, headers, receive) {
       const response = await mf.dispatchFetch(origin + route, { headers: { ...headers, upgrade: "websocket" } });
       const socket = response.webSocket;
@@ -71,7 +72,10 @@ export async function withDesk(version, task, run) {
     });
     const emit = frame => box({ ...frame, seq: ++seq });
     box({ t: "hello", v: 1, project: bot, sprite: bot, hot: [], repos: [], caps: ["screen", "config"], url: "https://http--brew-site--default--bot-979.sprites.app" });
-    const client = await connect("/v1/client/connect", { origin, cookie: "__Host-session=cs_phone" }, frame => frames.push(frame));
+    const client = await connect("/v1/client/connect", { origin, cookie: "__Host-session=cs_phone" }, frame => {
+      frames.push(frame);
+      if (frame.message?.card?.state === "open") cardTimes.set(frame, performance.now());
+    });
     const wait = async check => {
       for (let n = 0; n < 500; n++) {
         if (check()) return;
@@ -135,14 +139,16 @@ export async function withDesk(version, task, run) {
     const { url, secret } = await tools.listen();
     const urls = { chat: url + "/mcp/" + session, bucky: url + "/bucky/" + session };
     async function answer(input) {
-      const from = frames.length, firstCall = calls.length;
+      const from = frames.length, firstCall = calls.length, start = performance.now();
       const result = await run({ calls, rules: version.rules, input, urls, secret });
       emit({ t: "finished", turn: turn.turn, reply: result.text, usage: null, outcome: { kind: "done" }, at: Date.now() });
       await wait(() => frames.some(f => f.kind === "turn" && f.turn.id === turn.turn && f.turn.state === "finished"));
-      const shown = frames.slice(from).map(f => f.message?.card).filter(card => card?.state === "open");
+      const opened = frames.slice(from).filter(frame => cardTimes.has(frame));
+      const firstCardMs = opened.length ? Math.round(cardTimes.get(opened[0]) - start) : undefined;
+      const shown = opened.map(frame => frame.message.card);
       const cards = shown.filter(card => card.card === "question").map(card => card.data);
       const connections = shown.filter(card => card.card === "connect").map(card => card.data.id);
-      return { ...result, calls: calls.slice(firstCall), cards, connections };
+      return { ...result, firstCardMs, calls: calls.slice(firstCall), cards, connections };
     }
     const initial = await answer(turn.text);
     if (!task.reply || initial.cards.length !== 1) return initial;

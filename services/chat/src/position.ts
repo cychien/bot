@@ -17,8 +17,15 @@ export function positionMessage(point: Point) {
 export const POSITION_FALLBACK = "The one-time location is unavailable. Continue without assuming where I am.";
 export const freshPosition = (point: Point, now: number) => Math.abs(now - point.timestamp) <= 5 * 60_000;
 
-export function maskPosition(text: string, point: Point) {
-  return text.replaceAll(point.latitude.toFixed(3), "[latitude]").replaceAll(point.longitude.toFixed(3), "[longitude]");
+export function maskPosition(text: string, point?: Point) {
+  return text.replace(/(?<!\d)[+-]?\d{1,3}\.\d+/g, value => {
+    const n = Number(value);
+    // A Desk restart may lose the fix after the model has received it.
+    if (!point) return Math.abs(n) <= 180 && /\.\d{2,}/.test(value) ? "[coordinate]" : value;
+    if (n === point.latitude) return "[latitude]";
+    if (n === point.longitude) return "[longitude]";
+    return value;
+  });
 }
 
 function valid(latitude: number, longitude: number, timestamp: number) {

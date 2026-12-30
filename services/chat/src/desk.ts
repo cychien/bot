@@ -2132,11 +2132,11 @@ export class Desk extends DurableObject<Env> {
       now: new Date(now).toISOString(),
       ownerTimeZone: this.setting("agent_timezone"),
       public: {
-        policy: "Search official docs and announcements.",
-        recent: "Search independently for first-hand posts and replies by responsible people on X (site:x.com), status updates, release notes and issue threads. Verify original dates and scope.",
+        policy: "Official documentation and announcements.",
+        recent: "First-hand updates may appear in operating notices, release notes, issue threads or social posts and replies.",
       },
       personal: {
-        history: "read_conversation for this chat and attachments. For personal plans or preferences check search_context kind memory even if conversation search found nothing. See also skills and saved records.",
+        history: "read_conversation for this chat and attachments. search_context kind memory for saved plans and preferences. See also skills and saved records.",
         connections: connectionSources(turn.project, this.connections(turn.project), waysIn(this.env)),
         access: "not_connected means available to set up. If no service was named, check relevant memory and existing grants. If still unknown, ask which source to use via chat.ask_user before requesting access. Check grants and operations by connector key. Never reactivate paused access or repeat pending requests.",
         browser: box?.screen ? "chat.open_screen for the bot's browser. Check existing sign-ins before requesting one." : null,
@@ -2372,6 +2372,11 @@ export class Desk extends DurableObject<Env> {
       this.sql.exec("UPDATE projects SET synced_detail = ? WHERE name = ?", detail, project.name);
       this.post({ bot: project.name, role: "note", text: detail }, Date.now());
     }
+  }
+
+  private positionFilter(turn: Pick<Turn, "id" | "text">) {
+    const point = this.positions.get(turn.id);
+    return point || turn.text === POSITION_FALLBACK ? (text: string) => maskPosition(text, point) : null;
   }
 
   private boxText(bot: string, turn: string, text: string): string {
@@ -3596,14 +3601,14 @@ export class Desk extends DurableObject<Env> {
       return this.send(ws, { t: "ack", seq: frame.seq });
     }
     if (frame.t === "delta") {
-      const route = this.sql.exec<{ bot: string; tab: string | null; reply_to: string | null }>(
-        `SELECT t.project AS bot, s.tab, t.reply_to FROM turns t
+      const route = this.sql.exec<{ bot: string; tab: string | null; reply_to: string | null; location: number }>(
+        `SELECT t.project AS bot, s.tab, t.reply_to, t.text = ? AS location FROM turns t
          JOIN projects p ON p.name = t.project JOIN sessions s ON s.id = t.session
-         WHERE t.id = ? AND p.sprite = ? AND t.state = 'started'`, frame.turn, sprite,
+         WHERE t.id = ? AND p.sprite = ? AND t.state = 'started'`, POSITION_FALLBACK, frame.turn, sprite,
       ).toArray()[0];
       if (!route) return;
       const point = this.positions.get(frame.turn);
-      const text = point ? maskPosition(frame.text, point) : frame.text;
+      const text = point || route.location ? maskPosition(frame.text, point) : frame.text;
       this.drafts.set(frame.turn, text);
       this.toClients({ t: "delta", turn: frame.turn, bot: route.bot, tab: route.tab ?? mainTab(route.bot), text });
       if (route.reply_to) this.mirror(frame.turn, text, false, now);
@@ -3616,10 +3621,10 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "progress") {
       if (project && turn && turn.project === project.name && turn.state === "started") {
         if (frame.steps.some((step) => step.kind === "text")) this.drafts.delete(turn.id);
-        const point = this.positions.get(turn.id);
-        const updates = point ? frame.steps.map(step => step.kind === "tool"
-          ? { ...step, summary: maskPosition(step.summary, point), ...(step.detail && { detail: maskPosition(step.detail, point) }) }
-          : { ...step, text: maskPosition(step.text, point) }) : frame.steps;
+        const visible = this.positionFilter(turn);
+        const updates = visible ? frame.steps.map(step => step.kind === "tool"
+          ? { ...step, summary: visible(step.summary), ...(step.detail && { detail: visible(step.detail) }) }
+          : { ...step, text: visible(step.text) }) : frame.steps;
         const steps = keepSteps(turn.steps, updates);
         this.sql.exec("UPDATE turns SET steps = ? WHERE id = ?", JSON.stringify(steps), turn.id);
         this.toClients({ t: "step", turn: turn.id, bot: project.name, tab: this.session(turn.session)?.tab ?? mainTab(project.name), steps: updates.map(light) });
@@ -3676,8 +3681,17 @@ export class Desk extends DurableObject<Env> {
 
   /** `printed`: a check wrote the reply, and no harness has it. */
   private advanceTurn(turn: Turn, frame: TurnFrame, now: number, printed = false): void {
-    const point = this.positions.get(turn.id);
-    const next = advance(turn, point && frame.t === "finished" ? { ...frame, reply: maskPosition(frame.reply, point) } : frame);
+    if (frame.t === "finished") {
+      const visible = this.positionFilter(turn);
+      if (visible) {
+        const outcome = frame.outcome;
+        frame = {
+          ...frame, reply: visible(frame.reply),
+          outcome: outcome.kind === "error" ? { ...outcome, message: visible(outcome.message) } : outcome,
+        };
+      }
+    }
+    const next = advance(turn, frame);
     if (next === turn) return;
     if (next.timing && (next.state === "accepted" || next.state === "started")) next.timing = { ...next.timing, [next.state]: now };
     // What waited for this turn to read it, or to end for it, runs next in any case.
@@ -3859,8 +3873,9 @@ export class Desk extends DurableObject<Env> {
     const request = frame.t === "ask" && frame.share ? frame.share : frame.seq;
     const key = `${sprite}:${frame.t}:${frame.turn}:${request}`;
     if (this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", key, now).rowsWritten === 0) return;
+    const visible = this.positionFilter(turn) ?? (text => text);
     if (frame.t === "notify") {
-      const note = this.post({ bot: project.name, session: turn.session, turn: turn.id, role: "note", via: turn.harness ?? this.harnessOf(turn.session), inbox: turn.unattended === undefined ? "notice" : "blocked", text: frame.text }, now);
+      const note = this.post({ bot: project.name, session: turn.session, turn: turn.id, role: "note", via: turn.harness ?? this.harnessOf(turn.session), inbox: turn.unattended === undefined ? "notice" : "blocked", text: visible(frame.text) }, now);
       this.written(turn.id, turn.session, note.id, now);
       return;
     }
@@ -3869,8 +3884,8 @@ export class Desk extends DurableObject<Env> {
       ability: BUILT_IN,
       card: "question",
       data: {
-        question: frame.question, ...(frame.context ? { context: frame.context } : {}),
-        options: frame.options.map(option => plainLine(option) || option), multi: frame.multi,
+        question: visible(frame.question), ...(frame.context ? { context: visible(frame.context) } : {}),
+        options: frame.options.map(option => visible(plainLine(option) || option)), multi: frame.multi,
         ...(frame.screen ? { screen: true } : {}), ...(frame.chrome ? { chrome: true } : {}),
         ...(frame.share ? { share: frame.share } : {}),
       },

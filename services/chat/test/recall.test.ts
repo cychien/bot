@@ -87,18 +87,51 @@ async function asksInSlack(box: Box, id: string, text: string): Promise<string> 
   return turn;
 }
 
-describe("the list of other chats beside the owner's message", () => {
+async function shareLocation() {
+  const { box, phone } = await linked();
+  const fix = approximateLocation({ coords: { latitude: 12.345455, longitude: 67.890234, accuracy: 42 }, timestamp: now() });
+  if (!("message" in fix)) throw Error("Expected a location");
+  const lunch = await write(phone, "lunch", "Where can I eat?");
+  await begin(box, lunch);
+  const seq = await box.durable({ t: "ask", turn: lunch, question: "Approximate location?", share: "location", options: [], multi: false });
+  await end(box, lunch, "");
+  const position = { ...fix.point, card: `q:${lunch}:${seq}` };
+  const sent = await write(phone, "lunch", POSITION_LABEL, { position });
+  await begin(box, sent);
+  return { box, phone, sent, position };
+}
+
+describe("one-time location", () => {
+  it.each(["active", "lost"])("keeps a location out of error and live output when the in-memory position is %s", async mode => {
+    const { box, phone, sent } = await shareLocation();
+    if (mode === "lost") await runInDurableObject(desk(env), instance => instance["positions"].clear());
+    await box.send({ t: "delta", turn: sent, text: "Near 12.345, 67.890" });
+    await box.send({ t: "progress", turn: sent, steps: [{ kind: "tool", name: "map", summary: "12.345", detail: "67.890" }] });
+    await box.durable({ t: "notify", turn: sent, text: "Working near 12.345, 67.890" });
+    await end(box, sent, "Near 12.345, 67.890", { kind: "error", message: "Lookup failed for 12.345, 67.890" });
+    expect(JSON.stringify(await rows("SELECT reply, steps, outcome FROM turns WHERE id = ?", sent))).not.toMatch(/12\.345|67\.890/);
+    expect(JSON.stringify(await rows("SELECT text, card FROM chat_messages WHERE turn = ?", sent))).not.toMatch(/12\.345|67\.890/);
+    expect(JSON.stringify(phone.frames)).not.toMatch(/12\.345|67\.890/);
+  });
+
+  it.each(["ask", "notify"])("masks the current position in %s before publishing or storing it", async kind => {
+    const { box, phone, sent } = await shareLocation();
+    if (kind === "notify") {
+      await box.durable({ t: "notify", turn: sent, text: "Lunch near 12.345, 67.890" });
+    } else {
+      await box.durable({ t: "ask", turn: sent, question: "Near 12.345?", context: "At 67.890", options: ["12.345, 67.890", "Other"], multi: false });
+    }
+    const saved = JSON.stringify(await rows("SELECT text, card FROM chat_messages WHERE turn = ?", sent));
+    for (const text of [saved, JSON.stringify(phone.frames)]) {
+      expect(text).toContain("[latitude]");
+      expect(text).toContain("[longitude]");
+      expect(text).not.toMatch(/12\.345|67\.890/);
+    }
+    await end(box, sent, "Done.");
+  });
+
   it("delivers a shared position to the requested turn without copying it into other chats or searchable history", async () => {
-    const { box, phone } = await linked();
-    const fix = approximateLocation({ coords: { latitude: 12.345455, longitude: 67.890234, accuracy: 42 }, timestamp: now() });
-    if (!("message" in fix)) throw Error("Expected a location");
-    const lunch = await write(phone, "lunch", "Where can I eat?");
-    await begin(box, lunch);
-    const seq = await box.durable({ t: "ask", turn: lunch, question: "Approximate location?", share: "location", options: [], multi: false });
-    await end(box, lunch, "");
-    const position = { ...fix.point, card: `q:${lunch}:${seq}` };
-    const sent = await write(phone, "lunch", POSITION_LABEL, { position });
-    await begin(box, sent);
+    const { box, phone, sent, position } = await shareLocation();
     await box.send({ t: "delta", turn: sent, text: "Near 12.345, 67.890" });
     await box.send({ t: "progress", turn: sent, steps: [{ kind: "tool", name: "lookup", summary: "12.345", detail: "67.890" }] });
     expect(JSON.stringify(await rows("SELECT text FROM turns WHERE id = ?", sent))).not.toContain("12.345");
@@ -123,6 +156,21 @@ describe("the list of other chats beside the owner's message", () => {
     expect(JSON.stringify(await rows("SELECT text FROM turns WHERE id = ?", shared.turn))).not.toContain("12.345");
   });
 
+  it("masks late notifications after completion without redacting another turn", async () => {
+    const { box, phone, sent } = await shareLocation();
+    await end(box, sent, "Done.");
+    const next = await write(phone, "lunch", "How much?");
+    await begin(box, next);
+    await box.durable({ t: "notify", turn: sent, text: "Near 12.345, 67.890" });
+    await end(box, next, "The price is 12.50.");
+    const notes = await rows("SELECT text FROM chat_messages WHERE turn = ? AND role = 'note'", sent);
+    expect(notes).toEqual([{ text: "Near [coordinate], [coordinate]" }]);
+    expect(JSON.stringify(phone.frames)).not.toMatch(/12\.345|67\.890/);
+    expect(JSON.stringify(phone.frames)).toContain("The price is 12.50.");
+  });
+});
+
+describe("the list of other chats beside the owner's message", () => {
   it("tells a new chat what the owner asked for in the others, newest first, and nothing that the bot replied", async () => {
     const { box, phone } = await linked();
     const first = await talk(box, phone, "a", "幫我寫工作坊的宣傳貼文", "**寫好了**，定價 1,200 元，早鳥 1,000 元。");
