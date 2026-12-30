@@ -58,7 +58,7 @@ export class SlackStore {
 
   /** Make the bot's own app in `team`, and the address the owner installs it at. A connection still installing is
    * replaced, its app deleted; one that is installed must be removed first. */
-  async attach(bot: BotId, name: string, team: string, origin: string, now: number): Promise<{ url: string } | { error: string }> {
+  async attach(bot: BotId, name: string, team: string, origin: string, now: number, app = false): Promise<{ url: string } | { error: string }> {
     const prior = this.row(bot);
     if (prior?.state === "ok") return { error: "This bot already has Slack. Remove it first." };
     const config = await this.configToken(team, now);
@@ -75,7 +75,7 @@ export class SlackStore {
       bot, team, hook, nonce, label, await this.seal(`slack_connections:${bot}`, secrets), now,
     );
     const url = new URL(authorizeUrl);
-    url.searchParams.set("state", `${this.account()}.${nonce}`);
+    url.searchParams.set("state", `${this.account()}.${nonce}${app ? ".app" : ""}`);
     url.searchParams.set("redirect_uri", redirectUrl(origin));
     return { url: url.href };
   }

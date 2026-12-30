@@ -488,12 +488,13 @@ function AloneField({ open, hours, onChange, disabled }: { open: boolean; hours:
   useEffect(() => {
     if (open && hours === undefined) void plan().then((view) => setUnlimited(view.includedSeconds === null), () => {});
   }, [open]);
+  const most = hours ?? (unlimited ? 0 : ALONE_MS / HOUR_MS);
   return (
-    <Field label="Works alone for" htmlFor={id} hint="With nobody here, it then pauses and asks you before it goes on.">
+    <Field label="Works alone for" htmlFor={id} hint={most ? "With nobody here, it then pauses and asks you before it goes on." : "With nobody here, it goes on until it is done."}>
       <Select
         id={id}
         label="Works alone for"
-        value={String(hours ?? (unlimited ? 0 : ALONE_MS / HOUR_MS))}
+        value={String(most)}
         onChange={(value) => onChange(Number(value))}
         options={ALONE_HOURS.map((option) => ({ value: String(option), label: option ? `Up to ${option} compute hours` : "As long as it takes" }))}
         disabled={disabled}

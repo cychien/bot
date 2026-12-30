@@ -8,7 +8,8 @@ import { machinePool } from "./machinepool";
 // "gateway", entrypoint: "GatewayRpc" }]`), which only the account's owner can deploy. It holds no logic of
 // its own: each method is the function a public route already runs.
 import { FOUNDER, accountId, sessionAccount, type AccountId, type BotId, type SignedIn } from "./identity";
-import { type SignInRefusal, googleConfigured, googleFinish, googleStart, nextPath } from "./signin";
+import { type SignInRefusal, googleConfigured, googleFinish, googleStart } from "./signin";
+import { nextPath } from "./signinText";
 import { boundCaller, identify, issueBotToken, machineLocator, revokeBot, runtimeIdentity } from "./tokens";
 import { accountPlan, betaRuns } from "./directory";
 import { PLANS, type PlanLimits, type PlanView, type PolarPage, type ProgramPermit, periodAt, planView } from "./meter";
@@ -54,7 +55,7 @@ import type { CodingRepository } from "./connector";
 import { setupCommand } from "./setup";
 import { spending } from "./spending";
 import { DEFAULT_BOT, MODEL_PROVIDERS, labelOf, parsePasted, type ModelLoginView, type ModelProvider, type ModelSettings, type SignInAnswer, type SignInStep } from "./modelauth";
-import { LINK_TTL_MS, installUrl, ownerSignInUrl, signLinkState, signOwnerState, type InstalledRepo } from "./connectors/github";
+import { LINK_TTL_MS, installUrl, ownerSignInUrl, signLinkState, signOwnerState, type InstalledRepo, type LinkState } from "./connectors/github";
 import { GOOGLE_PRODUCTS, type GoogleProduct, connectUrl, signGoogleState } from "./connectors/google";
 import { sha256 } from "./util";
 import { vault } from "./vault";
@@ -62,6 +63,8 @@ import { githubDelivered } from "./hooks";
 import type { ReplyHandle, ReplyTarget, SlackLinkView } from "./connector";
 
 const APP_SIGN_IN = "app-sign-in";
+
+const linkState = (account: AccountId, bot: string, app: boolean): LinkState => ({ account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS, ...(app && { app }) });
 
 export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract {
   async installationToken(repo: string, access: Access, caller: RpcCaller): Promise<Minted | Refusal> {
@@ -445,13 +448,13 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return linked;
   }
 
-  async slackAttach(token: string, bot: string, name: string, team: string): Promise<{ url: string } | ClientRefusal> {
+  async slackAttach(token: string, bot: string, name: string, team: string, app = false): Promise<{ url: string } | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     const origin = this.env.SLACK_CALLBACK_ORIGIN ?? this.env.GATEWAY_ORIGIN;
     if (!origin) return { error: "This gateway has no public address (GATEWAY_ORIGIN), so Slack cannot reach it." };
-    return vault(this.env, who.account).slackAttach(who.account, bot as BotId, String(name).trim() || bot, String(team), origin);
+    return vault(this.env, who.account).slackAttach(who.account, bot as BotId, String(name).trim() || bot, String(team), origin, app);
   }
 
   async slackDetach(token: string, bot: string): Promise<{ ok: true } | ClientRefusal> {
@@ -470,12 +473,12 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return vault(this.env, account).automaticPull(bot, repo, number, head);
   }
 
-  async githubLinks(token: string, bot: string) {
+  async githubLinks(token: string, bot: string, app = false) {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     const settings = await vault(this.env, who.account).githubSettings(bot as BotId);
-    const state = this.env.STATE_KEY ? await signLinkState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS }) : null;
+    const state = this.env.STATE_KEY ? await signLinkState(this.env, linkState(who.account, bot, app)) : null;
     return { ...settings, installUrl: state ? installUrl(this.env, state) : null };
   }
 
@@ -487,11 +490,11 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
   }
 
   /** Where the owner signs in to GitHub as themselves, coming back to `bot`'s settings. */
-  async githubOwnerLink(token: string, bot: string): Promise<{ url: string } | ClientRefusal> {
+  async githubOwnerLink(token: string, bot: string, app = false): Promise<{ url: string } | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot) || !this.env.STATE_KEY) return { error: "No such bot." };
-    const state = await signOwnerState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS });
+    const state = await signOwnerState(this.env, linkState(who.account, bot, app));
     const url = ownerSignInUrl(this.env, this.env.GATEWAY_ORIGIN ?? "", state);
     return url ? { url } : { error: "This Bucky has no GitHub sign-in." };
   }
@@ -546,14 +549,14 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     return vault(this.env, who.account).githubDetach(bot as BotId);
   }
 
-  async googleLinks(token: string, bot: string, products: string[] = [...GOOGLE_PRODUCTS]): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | ClientRefusal> {
+  async googleLinks(token: string, bot: string, products: string[] = [...GOOGLE_PRODUCTS], app = false): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | ClientRefusal> {
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     if (!BOT_ID.test(bot)) return { error: "No such bot." };
     if (!isProducts(products) || products.length === 0) return { error: "Pick Gmail, Calendar, or Drive." };
     const links = await vault(this.env, who.account).googleLinks(who.account);
     if (!this.env.STATE_KEY || !this.env.GATEWAY_ORIGIN) return { links, connectUrl: null };
-    const state = await signGoogleState(this.env, { account: who.account, bot: bot as BotId, expiresAt: Date.now() + LINK_TTL_MS });
+    const state = await signGoogleState(this.env, linkState(who.account, bot, app));
     return { links, connectUrl: connectUrl(this.env, this.env.GATEWAY_ORIGIN, state, products) };
   }
 

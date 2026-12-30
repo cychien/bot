@@ -1,5 +1,5 @@
 import { HourglassIcon, LeftToRightListBulletIcon, PauseIcon, WifiDisconnected01Icon } from "@hugeicons/core-free-icons";
-import { type ReactNode, type RefObject, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type Ref, type RefObject, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AttachmentRef, type BotMention, type MessageView, type Process, RETRY_COOLDOWN_MS } from "../../src/clientwire";
 import { CODEX_SIGN_IN, NATIVE_CONTINUATION, workspaceUnauthorized } from "../../src/wire";
 import { momentWithin } from "./ago";
@@ -147,6 +147,7 @@ interface Props {
   outcome?: MessageView["outcome"];
   /** The turn began while its conversation was on screen. */
   joining?: boolean;
+  anchor?: Ref<HTMLElement> | undefined;
   /** Draws a message that came into the chat during the turn; null when this device does not have it. */
   message?: (id: number) => ReactNode;
   /** What the owner sent since, which the server does not have yet. */
@@ -156,14 +157,14 @@ interface Props {
   onContinueNative?: () => void;
 }
 
-export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, reply, draft, files, progress, startedAt, outcome, joining = false, message, unsent, onRetry, onBilling, onContinueNative }: Props) {
+export const BotTurn = memo(function BotTurn({ turn, mentions, bot, process, reply, draft, files, progress, startedAt, outcome, joining = false, anchor, message, unsent, onRetry, onBilling, onContinueNative }: Props) {
   const [all, setAll] = useState(false);
   const [open, setOpen] = useState(false);
   const watching = useRef(false);
   useEffect(() => {
     watching.current = true;
   }, []);
-  const article = useJoining<HTMLElement>(joining);
+  const article = useJoining<HTMLElement>(joining, undefined, anchor);
   const joins = watching.current;
   const dots = useRef<Size | null>(null);
 

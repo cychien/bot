@@ -108,6 +108,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   .thread > .turn:has(> .owner:last-child) + :is(.owner, .turn:has(> .owner:first-child)),
   .thread > .turn:has(> .said:last-child) + .turn:has(> .said:first-child)
 ) { margin-top: calc(var(--between) - var(--aside)); }
+.thread > .run-link + * { margin-top: calc(var(--between) - var(--aside)); }
 /* What one side says in a row reads as one block: the corners between its pieces are almost square. */
 :is(
   .turn > .said + .said,

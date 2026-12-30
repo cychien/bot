@@ -167,8 +167,9 @@ export interface SlackLinkView {
 export interface SlackContract {
   slackLinks(token: string): Promise<SlackLinkView[] | { error: string }>;
   slackLink(token: string, refreshToken: string, replaceForBot?: string): Promise<SlackLinkView | { error: string }>;
-  /** Makes the bot's Slack app and answers where the owner installs it. */
-  slackAttach(token: string, bot: string, name: string, team: string): Promise<{ url: string } | { error: string }>;
+  /** Makes the bot's Slack app and answers where the owner installs it. With `app`, here and below, a link leads back
+   * into Bucky's own app instead of to the web. */
+  slackAttach(token: string, bot: string, name: string, team: string, app?: boolean): Promise<{ url: string } | { error: string }>;
   slackDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
   /** A run's reply where its event came from, as the bot's own app: posted with no handle, edited with one. Called by
    * the Desk, which names its own account. */
@@ -202,7 +203,7 @@ export type GithubGrant = Pick<GithubRepoInfo, "slug" | "access">;
 export interface GoogleContract {
   /** The account's Google grants, and where to grant one more for `products`, all of them unless named (consent comes
    * back to `bot`'s settings). */
-  googleLinks(token: string, bot: string, products?: string[]): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | { error: string }>;
+  googleLinks(token: string, bot: string, products?: string[], app?: boolean): Promise<{ links: { subject: string; label: string; products: string[] }[]; connectUrl: string | null } | { error: string }>;
   googleAttach(token: string, bot: string, subject: string, products: string[]): Promise<{ subject: string; label: string; products: string[] } | { error: string }>;
   googleConnection(token: string, bot: string): Promise<{ subject: string; label: string; products: string[] } | null | { error: string }>;
   googleDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
@@ -213,7 +214,7 @@ export interface GithubContract {
   githubGrants(account: AccountId, bot: BotId): Promise<GithubGrant[] | null>;
   githubAutoMerge(account: AccountId, bot: BotId, repo: string, number: number, head: string): Promise<boolean>;
   /** The account's linked installations, and where to install the App to add one (it comes back to `bot`'s settings). */
-  githubLinks(token: string, bot: string): Promise<{ links: GithubLinkInfo[]; installUrl: string | null; login: string | null; selected: boolean } | { error: string }>;
+  githubLinks(token: string, bot: string, app?: boolean): Promise<{ links: GithubLinkInfo[]; installUrl: string | null; login: string | null; selected: boolean } | { error: string }>;
   githubSelect(token: string, bot: string, login: string): Promise<{ login: string; count: number } | { error: string }>;
   githubRepos(token: string, installation: number, bot?: string): Promise<(GithubRepoInfo & { private: boolean })[] | { error: string }>;
   githubAttach(token: string, bot: string, installation: number, repos: { id: number; access: "read" | "write" }[], login?: string): Promise<{ label: string; repos: GithubRepoInfo[] } | { error: string }>;
@@ -222,7 +223,7 @@ export interface GithubContract {
   githubDetach(token: string, bot: string): Promise<{ ok: true } | { error: string }>;
   /** The owner's own GitHub sign-in (their login, or null), where they sign in. */
   githubOwner(token: string): Promise<{ login: string } | null | { error: string }>;
-  githubOwnerLink(token: string, bot: string): Promise<{ url: string } | { error: string }>;
+  githubOwnerLink(token: string, bot: string, app?: boolean): Promise<{ url: string } | { error: string }>;
   /** A webhook the relay verified with GITHUB_WEBHOOK_SECRET, by its `X-GitHub-Event` name, the digest of its signed
    * body, and the body. Handed to every bot whose connection grants the repository; how many it reached. */
   githubEvent(event: string, delivery: string, body: string): Promise<{ bots: number }>;

@@ -16,16 +16,23 @@ export interface World {
   rings: { url: string; auth: string | null; body: unknown; at: number }[];
   /** Web Push requests, their bodies still encrypted. */
   pushes: { endpoint: string; headers: Headers; body: Uint8Array }[];
+  /** What went to Bucky's apps on Apple devices. */
+  apple: { url: string; headers: Headers; payload: { aps: Record<string, unknown> } & Record<string, unknown> }[];
 }
 
 export function fakeWorld(): World {
   const pushes: World["pushes"] = [];
   const rings: World["rings"] = [];
+  const apple: World["apple"] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.startsWith("https://push.example/")) {
       pushes.push({ endpoint: url, headers: new Headers(init?.headers), body: new Uint8Array(init!.body as ArrayBuffer) });
       return new Response(null, { status: url.includes("/gone/") ? 410 : 201 });
+    }
+    if (/^https:\/\/api\.(sandbox\.)?push\.apple\.com\/3\/device\//.test(url)) {
+      apple.push({ url, headers: new Headers(init?.headers), payload: JSON.parse(String(init!.body)) });
+      return url.endsWith("dead") ? Response.json({ reason: "Unregistered" }, { status: 410 }) : new Response(null, { status: 200 });
     }
     if (url.endsWith("/doorbell")) {
       rings.push({ url, auth: new Headers(init?.headers).get("authorization"), body: init?.body ? JSON.parse(String(init.body)) : null, at: Date.now() });
@@ -33,7 +40,7 @@ export function fakeWorld(): World {
     }
     throw new Error(`unexpected fetch ${url}`);
   });
-  return { rings, pushes };
+  return { rings, pushes, apple };
 }
 
 let clock = T0;

@@ -140,6 +140,10 @@ const COLUMNS = [
   ["turns", "others_at", "INTEGER"],
   ["tabs", "seen", "INTEGER"],
   ["push_subs", "session", "TEXT"],
+  // The bundle ID of an app on an Apple device; a browser has none.
+  ["push_subs", "topic", "TEXT"],
+  // The last message of the chat that such apps were told of, until the owner saw it.
+  ["tabs", "told", "INTEGER"],
   ["turns", "wait", "TEXT"],
   // A bot's own address (addresses.ts): what no one can guess of it, why the bot asked for it, how the owner enters it
   // at the service, and what came there last.

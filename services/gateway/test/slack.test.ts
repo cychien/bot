@@ -144,6 +144,15 @@ describe("linking a workspace and giving a bot its own Slack app", () => {
     expect(await rpc.slackAttach(session, "garden", "Garden", "T1")).toEqual({ error: "This bot already has Slack. Remove it first." });
   });
 
+  it("leads an owner who set out from Bucky's own app back into it", async () => {
+    const session = await ledger(env).createClientSession("phone");
+    await rpc.slackLink(session, "xoxe-1-AAA");
+    const { url } = (await rpc.slackAttach(session, "garden", "Garden", "T1", true)) as { url: string };
+    const done = await gateway(`/hooks/slack/installed?code=good&state=${new URL(url).searchParams.get("state")}`);
+    expect([done.status, done.headers.get("location")]).toEqual([302, "bucky://connected?bot=garden"]);
+    expect(told).toHaveLength(1);
+  });
+
   it("replaces only the connected workspace's token without reinstalling its app", async () => {
     await connected();
     const session = await ledger(env).createClientSession("phone");

@@ -7,6 +7,8 @@ export interface LinkState {
   account: AccountId;
   bot: BotId;
   expiresAt: number;
+  /** The owner set out from Bucky's own app, and goes back there instead of to the web. */
+  app?: true;
 }
 
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");

@@ -221,8 +221,8 @@ export class Vault extends DurableObject<Env> {
     return this.slack(account).link(refresh, Date.now(), replaceForBot);
   }
 
-  async slackAttach(account: AccountId, bot: BotId, name: string, team: string, origin: string): Promise<{ url: string } | { error: string }> {
-    return this.slack(account).attach(bot, name, team, origin, Date.now());
+  async slackAttach(account: AccountId, bot: BotId, name: string, team: string, origin: string, app: boolean): Promise<{ url: string } | { error: string }> {
+    return this.slack(account).attach(bot, name, team, origin, Date.now(), app);
   }
 
   async slackInstalled(account: AccountId, nonce: string, code: string, origin: string): Promise<{ bot: BotId; label: string } | { error: string }> {

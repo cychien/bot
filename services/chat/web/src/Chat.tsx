@@ -14,7 +14,7 @@ import {
   PencilEdit02Icon,
   PlusIcon,
 } from "@hugeicons/core-free-icons";
-import { Suspense, lazy, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type Ref, Suspense, lazy, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LARGE_UPLOADS, SMALL_FILE_MAX_BYTES, type AttachmentRef, type BotMention, type BotView, type Need, type Catalogs, type Command, type MessageRun, type MessageView, type TabView, type TurnView, TAB_TITLE_LIMIT, attachmentProblem } from "../../src/clientwire";
 import { inlineSkills } from "../../src/skillCommands";
 import { MessageInput, OwnerText } from "./CommandText";
@@ -556,7 +556,7 @@ function Conversation(props: Props) {
     scroll.current.measure(box);
     place.current.take(box);
     if (!row.querySelector(".card") && !stillness()) {
-      row.animate([{ backgroundColor: "rgb(244 197 57 / 18%)" }, { backgroundColor: "transparent" }], { duration: 1600 });
+      row.animate(["rgb(244 197 57 / 18%)", "rgb(244 197 57 / 0%)"].map((color) => ({ backgroundColor: color, boxShadow: `0 0 0 8px ${color}`, borderRadius: "8px" })), { duration: 1600 });
     }
   }, [props.targetMessage, messages, earlier]);
 
@@ -623,10 +623,13 @@ function Conversation(props: Props) {
     const retry = current && m.outcome?.recovery === "available" && !bot.paused && !pending.length ? m.turn : null;
     const resumed = m.outcome?.recovery && m.outcome.kind !== "stopped" && (!lastReply || (busy && m.outcome.recovery === "available"));
     const outcome = resumed ? null : m.outcome;
+    const isTarget = m.id === props.targetMessage;
+    const anchor = isTarget ? target : undefined;
     const drawnRow =
       task ? (
         <TaskResult
           key={key}
+          anchor={anchor}
           message={m}
           mention={mentions?.find(tag => tag.bot === task.bot)}
           bot={props.bots.find(b => b.id === task.bot)}
@@ -635,29 +638,28 @@ function Conversation(props: Props) {
         />
       ) : m.role === "bot" ? (
         <BotTurn
-          key={key} joining={joins(m)} turn={m.turn} mentions={mentions} bot={bot.name} process={m.process}
+          key={key} anchor={anchor} joining={joins(m)} turn={m.turn} mentions={mentions} bot={bot.name} process={m.process}
           reply={m.text} files={m.attachments} outcome={outcome}
           message={m.process?.steps.some((step) => step.kind === "message") ? within : undefined}
           onRetry={retry ? () => props.onRetry(retry) : undefined}
           onContinueNative={current && (m.outcome?.kind === "native-required" || m.outcome?.nativeUnavailable) ? continueNative : undefined}
         />
       ) : m.role === "owner" ? (
-        <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} mentions={m.mentions} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow, later: live?.turn.readsNothing } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
+        <OwnerMessage key={key} anchor={anchor} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} mentions={m.mentions} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow, later: live?.turn.readsNothing } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
       ) : (
-        <Message key={key} joining={joins(m)} inTurn={inTurn} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} onAutomation={openAutomation} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
+        <Message key={key} anchor={anchor} joining={joins(m)} inTurn={inTurn} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} onAutomation={openAutomation} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
-    const line = m.run && m.run.tab !== before?.run?.tab ? (
-      <div key={key} className="flex min-w-0 flex-col gap-(--between)">
-        <RunLink run={m.run} onOpen={() => props.onOpenTab(m.run!.tab)} />
+    const beginsRun = m.run && m.run.tab !== before?.run?.tab;
+    const endsEarlier = isTarget && earlier && messages.length > 0;
+    if (!beginsRun && !endsEarlier) return drawnRow;
+    // No element may stand around a row: its corners go by the rows beside it.
+    return (
+      <Fragment key={key}>
+        {beginsRun && <RunLink run={m.run!} onOpen={() => props.onOpenTab(m.run!.tab)} />}
         {drawnRow}
-      </div>
-    ) : drawnRow;
-    return m.id === props.targetMessage ? (
-      <div key={key} ref={target} className="flex w-full min-w-0 flex-col rounded-md">
-        {line}
-        {earlier && messages.length > 0 && <p className="note mt-6">More recent messages</p>}
-      </div>
-    ) : line;
+        {endsEarlier && <p className="note">More recent messages</p>}
+      </Fragment>
+    );
   }
   const rows = (earlier ? [earlier, ...messages] : messages).filter((m) => !inTurns.has(m.id)).map((m, i, all) => row(m, all[i - 1]));
   const unsent = pending.map((p) => (
@@ -889,8 +891,8 @@ void AbilityCard.ahead();
 
 const ChatAutomation = part(() => import("./ChatAutomation").then((m) => m.ChatAutomation));
 
-const Message = memo(function Message({ message, joining, inTurn, said, onAnswer, onScreen, onChrome, onAutomation, offline, active }: { active: boolean; message: MessageView; joining: boolean; inTurn: boolean; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; onChrome: CardHost["openChrome"]; onAutomation: CardHost["openAutomation"]; offline: boolean }) {
-  const row = useJoining<HTMLDivElement>(joining);
+const Message = memo(function Message({ message, anchor, joining, inTurn, said, onAnswer, onScreen, onChrome, onAutomation, offline, active }: { active: boolean; message: MessageView; anchor: Ref<HTMLElement> | undefined; joining: boolean; inTurn: boolean; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; onChrome: CardHost["openChrome"]; onAutomation: CardHost["openAutomation"]; offline: boolean }) {
+  const row = useJoining<HTMLDivElement>(joining, undefined, anchor);
   if (!message.card && !message.spoken) return <div ref={row} className="note">{linked(message.text)}</div>;
   const content = message.card ? (
     <Suspense fallback={<p className="note">{cardLine(message.card)}</p>}>
@@ -918,7 +920,7 @@ function RunLink({ run, onOpen }: { run: MessageRun; onOpen: () => void }) {
       type="button"
       title="Open this run"
       onClick={onOpen}
-      className="m-0 -ml-1 flex min-h-6.5 max-w-full cursor-pointer items-center gap-1.75 self-start rounded-sm border-0 bg-transparent px-1 py-0 font-sans text-14 leading-normal text-ink-3 outline-none hover:text-ink-2 focus-visible:shadow-focus pointer-coarse:min-h-9"
+      className="run-link m-0 -ml-1 flex min-h-6.5 max-w-full cursor-pointer items-center gap-1.75 self-start rounded-sm border-0 bg-transparent px-1 py-0 font-sans text-14 leading-normal text-ink-3 outline-none hover:text-ink-2 focus-visible:shadow-focus pointer-coarse:min-h-9"
     >
       <Icon icon={run.kind === "repair" ? GitPullRequestIcon : Clock01Icon} size={15} className="shrink-0" />
       <span className="truncate">{run.title}</span>
@@ -931,7 +933,7 @@ const SENDING_SHOWN_MS = 400;
 /** A bot between two steps reads a message at once. */
 const UNREAD_SHOWN_MS = 2_000;
 
-const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, mentions, unsent, unread, offline = false, joining = false, onResend, onDiscard, onSendNow }: {
+const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, mentions, unsent, unread, offline = false, joining = false, anchor, onResend, onDiscard, onSendNow }: {
   text: string;
   attachments: AttachmentRef[];
   skills: ReadonlySet<string>;
@@ -942,11 +944,12 @@ const OwnerMessage = memo(function OwnerMessage({ text, attachments, skills, men
   unread?: { by: string; sendNow?: true; later?: true };
   offline?: boolean;
   joining?: boolean;
+  anchor?: Ref<HTMLElement> | undefined;
   onResend?: (pending: Pending) => void;
   onDiscard?: (pending: Pending) => void;
   onSendNow?: () => void;
 }) {
-  const row = useJoining<HTMLDivElement>(joining, "100% 100%");
+  const row = useJoining<HTMLDivElement>(joining, "100% 100%", anchor);
   const waited = useLinger(unread !== undefined, CLOSE_MS);
   return (
     <div ref={row} className="owner flex max-w-[min(82%,560px)] flex-col items-end gap-(--between) self-end">

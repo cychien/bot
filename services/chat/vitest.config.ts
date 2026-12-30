@@ -40,6 +40,13 @@ export default defineConfig({
           // A key pair made for the specs alone.
           VAPID_PUBLIC_KEY: "BErPnDphQZLtJKz5Jynd0OaUzWCBFJodbU77GQxj7ZT-t87eVikl-_94hpz0d1bWEaq3bI4tz14_iijizMv2hQw",
           VAPID_PRIVATE_KEY: "4_5F7xJi2_iqjgEhB-3xMrE9Q341_U3F17fnNEiMsKE",
+          APNS_KEY: `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgbyQIWChX45CvCs0q
+PeFNbiUh34+YUtf8imp4Nu+Ns9ShRANCAAR0QYJFvvQLT07hgNdoNayiCByUyHYh
+cw47Mn0jLqqyVeGV9y8fRGuRkfLeNgA8daUDiKEBY2LLeAovXD5W33OX
+-----END PRIVATE KEY-----`,
+          APNS_KEY_ID: "ABC123DEFG",
+          APNS_TEAM_ID: "TEAM123456",
         },
         workers: [
           { name: "gateway", modules: true, scriptPath: here("./test/fakes/gateway.js"), compatibilityDate: "2026-11-01" },

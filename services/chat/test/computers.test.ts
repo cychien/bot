@@ -23,8 +23,8 @@ afterEach(() => {
 });
 
 /** The app's own link, on which it says what it lends. */
-async function computer(says: Partial<{ id: string; name: string; lends: string[]; ready: boolean }> = {}) {
-  const { ws: link, frames } = await socket("cs_phone", "", "/v1/client/computer");
+async function computer(says: Partial<{ id: string; name: string; lends: string[]; ready: boolean }> = {}, query = "") {
+  const { ws: link, frames } = await socket("cs_phone", query, "/v1/client/computer");
   const ws = link!;
   const got = frames as ToComputer[];
   let closed: string | null = null;
@@ -43,11 +43,13 @@ const shown = (d: Awaited<ReturnType<typeof device>>) => d.frames.filter((f) => 
 
 describe("the app's sign-in", () => {
   it("takes a code from a signed-in browser and answers with a session of the app's own", async () => {
-    const asked = await call("/v1/client/app/code", { method: "POST", session: "cs_phone", body: JSON.stringify({ challenge: "secret" }) });
-    expect(await asked.json()).toEqual({ code: "owner.secret" });
-    expect((await call("/v1/client/app/code", { method: "POST", body: JSON.stringify({ challenge: "secret" }) })).status).toBe(401);
+    const challenge = "2bb80d537b1da3e38bd30361aa855686bde0eacd7162fef6a25fe97bf527a25b"; // SHA-256 of "secret"
+    const asked = await call("/v1/client/app/code", { method: "POST", session: "cs_phone", body: JSON.stringify({ challenge }) });
+    const { code } = (await asked.json()) as { code: string };
+    expect(code).toBe(`owner.${challenge}`);
+    expect((await call("/v1/client/app/code", { method: "POST", body: JSON.stringify({ challenge }) })).status).toBe(401);
 
-    const open = (verifier: string, origin: string | null = APP) => call("/v1/client/app/session", { method: "POST", origin, body: JSON.stringify({ code: "owner.secret", verifier, device: "Mac app" }) });
+    const open = (verifier: string, origin: string | null = APP) => call("/v1/client/app/session", { method: "POST", origin, body: JSON.stringify({ code, verifier, device: "Mac app" }) });
     expect((await open("guess")).status).toBe(400);
     expect((await open("secret", "https://evil.example.net")).status).toBe(403);
     const signed = await open("secret");
@@ -228,5 +230,21 @@ describe("what a computer is told to show", () => {
       t: "notice", bot: "brew-site", title: "brew-site · go", body: "Asks: Which account?",
       url: `/bots/brew-site/tabs/main%3Abrew-site?message=${items[0]!.id}`,
     }]));
+  });
+
+  it("is told nothing, nor counted as told, when its app hears of notices another way", async () => {
+    const box = await Box.connect("bot-brew");
+    const [electron, native] = [await computer({ id: LAPTOP, name: "Laptop" }), await computer({}, "?notices=off")];
+    const { devices } = (await (await call("/v1/client/notifications", { session: "cs_phone" })).json()) as { devices: { name: string }[] };
+    expect(devices.map(({ name }) => name)).toEqual(["Laptop"]);
+
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "c-1", text: "go" });
+    const { turn } = box.turns().at(-1)!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "The site is up.", usage: null, at: now() });
+    await vi.waitFor(() => expect(electron.got).toMatchObject([{ t: "notice", body: "Finished: The site is up." }]));
+    await phone.send({ t: "forget-computer", id: MAC });
+    await vi.waitFor(() => expect(native.got).toEqual([{ t: "forgotten" }]));
   });
 });

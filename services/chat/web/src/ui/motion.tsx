@@ -1,4 +1,4 @@
-import { Component, createRef, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Component, createRef, type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { cx } from "./cx";
 
 export const CLOSE_MS = 150;
@@ -183,8 +183,9 @@ export function shrink(el: HTMLElement, before: number): Animation | undefined {
   return motion;
 }
 
-export function useJoining<T extends HTMLElement>(joining: boolean, corner?: string) {
+export function useJoining<T extends HTMLElement>(joining: boolean, corner?: string, anchor?: Ref<HTMLElement>) {
   const row = useRef<T>(null);
+  useImperativeHandle(anchor, () => row.current!, []);
   useLayoutEffect(() => {
     if (!joining || !row.current) return;
     const motion = join(row.current, corner);

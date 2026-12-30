@@ -92,7 +92,9 @@ import {
 } from "./model";
 import { approvalAsked, hoursUsedLine, limitedLine, resumesLine, spaceLine } from "./render";
 import type { LandReview } from "../../relay/src/env";
-import { type PushSubscription, type Vapid, sendPush } from "./webpush";
+import type { AppleDevice } from "./apns";
+import { Pushes, PUSHES_TABLE } from "./pushes";
+import type { PushSubscription } from "./webpush";
 import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSION, SEED_MESSAGES, accepted as consumedTurn, commitPage, planSwitch, prepareTurn, switchedTo, takeForTerminal, wrote } from "./context";
 import { companion, newCompanionTicket } from "./companion";
 import { Finished, UNTOLD_TABLE } from "./finished";
@@ -318,7 +320,7 @@ const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS land_events (id TEXT PRIMARY KEY, at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS deleted_event_runs (id TEXT PRIMARY KEY, bot TEXT NOT NULL)`,
   COMPUTERS_TABLE,
-  `CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, device TEXT NOT NULL, at INTEGER NOT NULL)`,
+  PUSHES_TABLE,
   `CREATE TABLE IF NOT EXISTS chat_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, bot TEXT NOT NULL, session TEXT, role TEXT NOT NULL,
      text TEXT NOT NULL, turn TEXT, outcome TEXT, client_id TEXT UNIQUE, at INTEGER NOT NULL)`,
   `CREATE INDEX IF NOT EXISTS chat_messages_bot ON chat_messages (bot, id)`,
@@ -405,6 +407,7 @@ export class Desk extends DurableObject<Env> {
   /** The checks that run in the cloud now. */
   private readonly looking = new Set<string>();
   private readonly computers: Computers;
+  private readonly pushes: Pushes;
   private readonly untold: Finished;
   private readonly crowds = new Crowds();
   private readonly discovery: ContextIndex;
@@ -444,6 +447,7 @@ export class Desk extends DurableObject<Env> {
     this.checks = new Checks(this.sql);
     this.cloudChecks = new CloudChecks(env.READ_LOADER);
     this.computers = new Computers(ctx);
+    this.pushes = new Pushes(ctx, env);
     this.untold = new Finished(this.sql);
     this.discovery = new ContextIndex(ctx, env.CONTEXT_AI ? workersEmbed(env.CONTEXT_AI) : undefined, () => env.GATEWAY.operations());
     this.versions = new Versions(ctx.storage, (bot) => this.connections(bot), () => this.ownerSignIns(), () => this.setting("agent_timezone"));
@@ -521,7 +525,7 @@ export class Desk extends DurableObject<Env> {
     const pair = new WebSocketPair();
     if (new URL(request.url).pathname === "/v1/client/computer") {
       this.computers.accept(pair[1]);
-      pair[1].serializeAttachment({ ...client, computer: null } satisfies ClientAttachment & ComputerLink);
+      pair[1].serializeAttachment({ ...client, computer: null, ...(params.get("notices") === "off" && { quiet: true }) } satisfies ClientAttachment & ComputerLink);
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     this.ctx.acceptWebSocket(pair[1], [CLIENT_TAG]);
@@ -568,7 +572,7 @@ export class Desk extends DurableObject<Env> {
         if (left && left !== focus?.bot) this.liveness(left);
         if (!focus) break;
         this.sql.exec("UPDATE tabs SET away = 0 WHERE id = ? AND away = 1", focus.tab);
-        if (here) this.seen(focus.bot, focus.tab, now);
+        if (here) this.seen(focus.bot, focus.tab, now, (ws.deserializeAttachment() as ClientAttachment).session);
         if (frame.composing || (frame.opened && this.wakesOnOpening(focus.bot, now))) {
           this.touched(focus.bot, now);
           focus.pendingWarm = this.prewake(focus.bot, focus.tab, now);
@@ -654,11 +658,12 @@ export class Desk extends DurableObject<Env> {
   }
 
   /** The owner has a tab in front of them, so all that the Inbox lists of it is read. */
-  private seen(bot: string, tab: TabId, now: number): void {
+  private seen(bot: string, tab: TabId, now: number, by?: string): void {
     const read = this.sql.exec("UPDATE chat_messages SET inbox_read = 1 WHERE inbox IS NOT NULL AND inbox_read = 0 AND bot = ? AND tab = ?", bot, tab);
     if (read.rowsWritten) this.inboxChanged(now);
     const last = num(this.sql.exec("SELECT MAX(id) AS id FROM chat_messages WHERE tab = ?", tab).one().id);
     if (last !== null && this.sql.exec("UPDATE tabs SET seen = ?1 WHERE id = ?2 AND COALESCE(seen, 0) < ?1", last, tab).rowsWritten) this.tabChanged(tab);
+    if (last !== null) this.pushes.seen({ tab, id: last }, placeOf(bot, tab), needs(this.sql).length, by);
   }
 
   /** A device's hello: the events after `since` when the log still holds them, else a snapshot. */
@@ -750,7 +755,9 @@ export class Desk extends DurableObject<Env> {
   }
 
   private inboxChanged(now: number): void {
-    this.event("*", { kind: "inbox", unread: unreadCount(this.sql), needs: needs(this.sql) }, now);
+    const open = needs(this.sql);
+    this.event("*", { kind: "inbox", unread: unreadCount(this.sql), needs: open }, now);
+    this.pushes.opened(open.length);
   }
 
   /** A turn's transcript, every step with its tool call's input and output; null for a turn this Desk does not have. */
@@ -4365,25 +4372,15 @@ export class Desk extends DurableObject<Env> {
     this.toClients({ t: "library", sync: this.librarySync() });
   }
 
-  /** A device's push subscription, kept until its push service says it is gone. */
-  subscribe(sub: PushSubscription, { device, session }: Pick<SignedIn, "device" | "session">): void {
-    this.sql.exec(
-      "INSERT INTO push_subs (endpoint, p256dh, auth, device, at, session) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, device = excluded.device, session = excluded.session",
-      sub.endpoint,
-      sub.p256dh,
-      sub.auth,
-      device,
-      Date.now(),
-      session,
-    );
+  subscribe(to: PushSubscription | AppleDevice, { device, session }: Pick<SignedIn, "device" | "session">): void {
+    this.pushes.add(to, device, session, Date.now());
   }
 
   notifications(session: string): NotificationSettings {
-    const pushed = this.sql.exec<{ name: string; session: string | null }>("SELECT device AS name, session FROM push_subs ORDER BY at").toArray();
     return {
       needs: this.notifies("needs"),
       finished: this.notifies("finished"),
-      devices: [...pushed, ...this.computers.told(Date.now())].map((device) => ({ name: device.name, current: device.session === session })),
+      devices: [...this.pushes.devices(), ...this.computers.told(Date.now())].map((device) => ({ name: device.name, current: device.session === session })),
     };
   }
 
@@ -4398,53 +4395,41 @@ export class Desk extends DurableObject<Env> {
   }
 
   unsubscribe(endpoint: string): void {
-    this.sql.exec("DELETE FROM push_subs WHERE endpoint = ?", endpoint);
+    this.pushes.remove(endpoint);
+  }
+
+  /** What the account's chats say is no longer for a device that signed out. */
+  signedOut(session: string): void {
+    this.pushes.signedOut(session);
   }
 
   private pushInbox(message: MessageView): void {
     const { text, card, outcome } = message;
     let line = text.trim().split("\n", 1)[0]!;
+    let answers: string[] = [];
     if (card) {
       const { repo, number } = card.data;
       const label = card.card === "question" ? "Asks" : card.card === "connect" ? "Needs you" : card.card === "approval" ? "Needs your OK" : repo && number ? `Review ${repo}#${number}` : "Review";
       line = `${label}: ${cardLine(card)}`;
+      answers = tapAnswers(card);
     } else if (outcome) {
       line = finishedLine(text, outcome);
     }
-    this.pushMessage(message, line);
+    this.pushMessage(message, line, { answers });
   }
 
   /** `here`: the sign-ins of the devices the owner uses now, which spare the others when one of them can be notified.
    * `together`: a chat's later push takes the place of its earlier one. */
-  private pushMessage({ bot, tab, id, run }: MessageView, line: string, { here = null, together = false }: { here?: ReadonlySet<string> | null; together?: boolean } = {}): void {
+  private pushMessage({ bot, tab, id, run }: MessageView, line: string, { here = null, together = false, answers }: { here?: ReadonlySet<string> | null; together?: boolean; answers?: string[] } = {}): void {
     const about = run?.title ?? this.tab(tab)?.title;
     const name = this.project(bot)?.label ?? bot;
-    const place = `/bots/${encodeURIComponent(bot)}/tabs/${encodeURIComponent(tab)}`;
-    const message = { bot, title: about ? `${name} · ${about}` : name, body: cut(line.replace(/\s+/g, " ").trim(), 160), url: `${place}?message=${id}`, ...(together && { tag: place }) };
+    const place = placeOf(bot, tab);
+    const notice = { bot, title: about ? `${name} · ${about}` : name, body: cut(line.replace(/\s+/g, " ").trim(), 160), url: `${place}?message=${id}`, ...(together && { tag: place }) };
     const now = Date.now();
-    const subs = this.sql.exec("SELECT * FROM push_subs").toArray();
-    const reached = [...subs, ...this.computers.told(now)].some(({ session }) => typeof session === "string" && here?.has(session));
+    const reached = [...this.pushes.devices(), ...this.computers.told(now)].some(({ session }) => session && here?.has(session));
     const only = here && reached ? here : undefined;
-    this.computers.tell(message, now, only);
-    const vapid = this.vapid();
-    if (!vapid) return;
-    for (const r of subs) {
-      if (only && !only.has(String(r.session))) continue;
-      const sub = { endpoint: String(r.endpoint), p256dh: String(r.p256dh), auth: String(r.auth) };
-      this.ctx.waitUntil(
-        sendPush(sub, message, vapid)
-          .then((status) => {
-            if (status === 404 || status === 410) this.unsubscribe(sub.endpoint);
-            else if (status >= 300) console.log(JSON.stringify({ "event.name": "chat.push_refused", status, device: r.device }));
-          })
-          .catch((error: Error) => console.log(JSON.stringify({ "event.name": "chat.push_failed", message: error.message }))),
-      );
-    }
-  }
-
-  private vapid(): Vapid | null {
-    const { VAPID_PUBLIC_KEY: publicKey, VAPID_PRIVATE_KEY: privateKey, APP_ORIGIN: subject } = this.env;
-    return publicKey && privateKey && subject ? { publicKey, privateKey, subject } : null;
+    this.computers.tell(notice, now, only);
+    this.pushes.tell({ ...notice, name, about, answers }, { tab, id }, needs(this.sql).length, only);
   }
 
   private pullCards(bot: string, repo: string, number: number) {
@@ -5541,6 +5526,19 @@ function waitingShare(wake: SqlStorageValue | undefined): number | null {
   if (wake == null) return null;
   const answer = json<WakeAnswer>(wake);
   return answer.kind === "queued" && answer.behind === "account" && typeof answer.share === "number" ? answer.share : null;
+}
+
+function placeOf(bot: string, tab: TabId): string {
+  return `/bots/${encodeURIComponent(bot)}/tabs/${encodeURIComponent(tab)}`;
+}
+
+const TAP_ANSWERS = 4;
+
+/** The options of a question that a notice can offer: one to pick, with nothing to do or hand over first. */
+function tapAnswers({ card, data }: CardView): string[] {
+  const { options, multi, share, screen, chrome } = data;
+  if (card !== "question" || multi || share || screen || chrome || !Array.isArray(options)) return [];
+  return options.length <= TAP_ANSWERS ? options.map(String) : [];
 }
 
 function toTab(r: Row): Tab {

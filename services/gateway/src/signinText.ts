@@ -15,6 +15,11 @@ export type SignInReason = keyof typeof SIGN_IN_REFUSALS;
 
 export type SignInRefusal = { error: string; reason: SignInReason };
 
+/** Where to go after signing in: a path on the client's own origin, nothing else. */
+export function nextPath(value: unknown): string {
+  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value.slice(0, 512) : "/";
+}
+
 export function signInRefusal(reason: string | null): string | null {
   return reason && Object.hasOwn(SIGN_IN_REFUSALS, reason) ? SIGN_IN_REFUSALS[reason as SignInReason] : null;
 }

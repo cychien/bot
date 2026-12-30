@@ -4,7 +4,7 @@
 import { accountOfGoogle, claimFounder, type GoogleProfile, signUp } from "./directory";
 import type { Env } from "./env";
 import type { AccountId } from "./identity";
-import { SIGN_IN_REFUSALS, type SignInReason, type SignInRefusal } from "./signinText";
+import { SIGN_IN_REFUSALS, type SignInReason, type SignInRefusal, nextPath } from "./signinText";
 import { base64url } from "./util";
 
 export const SIGN_IN_TTL_MS = 10 * 60_000;
@@ -48,11 +48,6 @@ function google(env: Env): Google | null {
 
 export function googleConfigured(env: Env): boolean {
   return google(env) !== null;
-}
-
-/** Where to go after signing in: a path on the client's own origin, nothing else. */
-export function nextPath(value: unknown): string {
-  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.includes("\\") ? value.slice(0, 512) : "/";
 }
 
 async function stateKey(env: Env): Promise<CryptoKey> {

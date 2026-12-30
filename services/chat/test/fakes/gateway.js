@@ -186,7 +186,8 @@ export class GatewayRpc extends WorkerEntrypoint {
   }
 
   async appSession(code, verifier, device) {
-    if (code !== `owner.${verifier}`) return { error: "That sign-in expired. Start again from the Bucky app." };
+    const proof = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+    if (code !== `owner.${Array.from(proof, (byte) => byte.toString(16).padStart(2, "0")).join("")}`) return { error: "That sign-in expired. Start again from the Bucky app." };
     sessions.set("cs2.owner." + "m".repeat(43), device);
     return { session: "cs2.owner." + "m".repeat(43) };
   }
@@ -358,9 +359,9 @@ export class GatewayRpc extends WorkerEntrypoint {
     return link;
   }
 
-  async slackAttach(token, bot, name, team) {
+  async slackAttach(token, bot, name, team, app) {
     botCalls.push(["slackAttach", bot, name, team]);
-    return team === "T1" ? { url: `https://slack.com/oauth/v2/authorize?client_id=C1&state=owner.n1` } : { error: "Link this Slack workspace first." };
+    return team === "T1" ? { url: `https://slack.com/oauth/v2/authorize?client_id=C1&state=owner.n1${app ? ".app" : ""}` } : { error: "Link this Slack workspace first." };
   }
 
   async slackDetach(token, bot) {
@@ -368,9 +369,9 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { ok: true };
   }
 
-  async githubLinks(token, bot) {
+  async githubLinks(token, bot, app) {
     if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
-    return { login: githubIdentities.get(bot) ?? ownerLogin, selected: githubIdentities.has(bot), links: [{ installation: 77, label: "cychien" }], installUrl: `https://github.com/apps/bucky/installations/new?state=${bot}` };
+    return { login: githubIdentities.get(bot) ?? ownerLogin, selected: githubIdentities.has(bot), links: [{ installation: 77, label: "cychien" }], installUrl: `https://github.com/apps/bucky/installations/new?state=${bot}${app ? ".app" : ""}` };
   }
 
   async githubSelect(token, bot, login) {
@@ -412,8 +413,8 @@ export class GatewayRpc extends WorkerEntrypoint {
     return ownerLogin === null ? null : { login: ownerLogin };
   }
 
-  async githubOwnerLink(token, bot) {
-    return { url: `https://github.com/login/oauth/authorize?state=${bot}` };
+  async githubOwnerLink(token, bot, app) {
+    return { url: `https://github.com/login/oauth/authorize?state=${bot}${app ? ".app" : ""}` };
   }
 
   async signOwnerIn(login) {
@@ -427,10 +428,10 @@ export class GatewayRpc extends WorkerEntrypoint {
     return { ok: true };
   }
 
-  async googleLinks(token, bot, products) {
+  async googleLinks(token, bot, products, app) {
     if (!sessions.has(token)) return { error: "Sign in again: this device's session ended." };
     const scope = products ? `&products=${products.join(",")}` : "";
-    return { links: [{ subject: "g-1", label: "ana@example.com", products: ["gmail", "calendar"] }], connectUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${bot}${scope}` };
+    return { links: [{ subject: "g-1", label: "ana@example.com", products: ["gmail", "calendar"] }], connectUrl: `https://accounts.google.com/o/oauth2/v2/auth?state=${bot}${app ? ".app" : ""}${scope}` };
   }
 
   async googleAttach(token, bot, subject, products) {
