@@ -6,6 +6,7 @@ import { JSONUIProvider, Renderer, type Spec, defineRegistry, useBoundProp, useS
 import { schema } from "@json-render/react/schema";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { ApprovalCard } from "./ApprovalCard";
+import { AutomationCard } from "./AutomationCard";
 import { CardHead } from "./cardParts";
 import { ConnectCard } from "./ConnectCard";
 import { QuestionCard } from "./QuestionCard";
@@ -36,6 +37,7 @@ const catalog = defineCatalog(schema, {
     Question: { props: z.object({ question: text, context: text, options: z.array(z.string()).nullish(), multi: z.boolean().nullish(), screen: z.boolean().nullish(), chrome: z.boolean().nullish(), value: z.unknown() }), description: "Bucky's question; emits choose, dismiss, screen and chrome" },
     Connect: { props: z.object({ id: text, title: text, reason: text, address: text }), description: "Bucky's request for a connection; emits dismiss" },
     Approval: { props: z.object({ title: text, detail: text, machine: text, url: text }), description: "Bucky's request for the owner's approval" },
+    Automation: { props: z.object({ title: text, on: text, when: text, at: z.number().nullish(), timezone: text, paused: z.boolean().nullish() }), description: "An automation the bot set up; emits open" },
     Heading: { props: z.object({ text }), description: "A heading" },
     Text: { props: z.object({ text, tone }), description: "A line of text" },
     Markdown: { props: z.object({ text }), description: "Markdown, without raw HTML or images" },
@@ -59,6 +61,7 @@ const catalog = defineCatalog(schema, {
 /** The options the owner picked in a question, once they answered with them. */
 const Picked = createContext<string[] | null>(null);
 const Said = createContext<string | null>(null);
+const Resolving = createContext(false);
 type CardState = { id: string; open: boolean; outcome: string | null; screenClosed: boolean; chromeHere: boolean | null; offline: boolean };
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
 
@@ -123,6 +126,16 @@ const { registry } = defineRegistry(catalog, {
     Approval: ({ props }) => {
       const { open, outcome } = useStateValue<CardState>("/card")!;
       return <ApprovalCard title={shown(props.title)} detail={shown(props.detail)} machine={shown(props.machine)} url={/^https?:/.test(shown(props.url)) ? props.url! : null} open={open} outcome={outcome} />;
+    },
+    Automation: ({ props: { title, on, when, at, timezone, paused }, emit }) => {
+      const { open, outcome } = useStateValue<CardState>("/card")!;
+      const opening = useContext(Resolving);
+      return (
+        <AutomationCard
+          title={shown(title)} on={on === "once" || on === "event" ? on : "schedule"} when={when ?? null} at={at ?? null} timezone={timezone ?? null} paused={paused === true}
+          open={open} outcome={outcome} opening={opening} onOpen={() => emit("open")}
+        />
+      );
     },
     Heading: ({ props }) => <h3>{shown(props.text)}</h3>,
     Text: ({ props }) => <p className={`card-detail jr-tone-${props.tone ?? "normal"}`}>{shown(props.text)}</p>,
@@ -297,6 +310,8 @@ export interface CardHost {
   openScreen: (() => void) | null;
   /** Shows the bot's Chrome on this Mac. Null where it has none, undefined until that is known. */
   openChrome: (() => void) | null | undefined;
+  /** Opens one of the bot's automations over the chat. */
+  openAutomation: (key: string) => Promise<void>;
   offline: boolean;
 }
 
@@ -337,23 +352,25 @@ export function AbilityCard({ card: latest, said, host }: CardProps) {
   const [resolving, setResolving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const found = cardView(card.ability, card.card);
+  const row = card.ability === BUILT_IN && card.card === "automation";
   const pullRequest = card.ability === "coding" && card.card === "change-ready";
   const showsOutcome = (card.ability === BUILT_IN && card.card !== "change") || (pullRequest && card.outcome === "Merged");
   const open = host.active && card.state === "open";
   const chromeHere = host.openChrome === undefined ? null : host.openChrome !== null;
   const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, open, outcome: card.outcome, screenClosed: host.openScreen !== null, chromeHere, offline: host.offline } satisfies CardState, result: {}, ui: {} }), [card, open, host.openScreen, host.offline, chromeHere]);
   const handlers = useMemo(() => {
-    const remote = (action: string) => async (params: Record<string, unknown>) => {
+    const resolve = async (work: Promise<void>) => {
       setProblem(null);
       setResolving(true);
       try {
-        await cardAction(card.id, action, params);
+        await work;
       } catch (error) {
         setProblem(explain(error));
       } finally {
         setResolving(false);
       }
     };
+    const remote = (action: string) => (params: Record<string, unknown>) => resolve(cardAction(card.id, action, params));
     return {
       "bucky.send": async (params: Record<string, unknown>) => {
         const said = Array.isArray(params.send) ? params.send.join(", ") : filled(shown(params.send), state);
@@ -369,6 +386,7 @@ export function AbilityCard({ card: latest, said, host }: CardProps) {
       },
       "bucky.screen": async () => host.openScreen?.(),
       "bucky.chrome": async () => host.openChrome?.(),
+      "bucky.automation": (params: Record<string, unknown>) => resolve(host.openAutomation(shown(params.key))),
       "bucky.resolve": remote("bucky.resolve"),
       "bucky.undo": remote("bucky.undo"),
       "bucky.command": async () => setProblem("This button is not available yet."),
@@ -377,16 +395,16 @@ export function AbilityCard({ card: latest, said, host }: CardProps) {
 
   if (!found) return <p className="note">{card.data.title ? shown(card.data.title) : "This card is no longer available."}</p>;
   return (
-    <article className="card" aria-label={found.title} inert={!host.active || (host.offline && open) || resolving || phase === "ticking" ? true : undefined}>
+    <article className={cx("card", row && "row-card")} aria-label={found.title} inert={!host.active || (host.offline && open) || resolving || phase === "ticking" ? true : undefined}>
       <SmoothHeight duration={FOLD_MS}>
         <div className="flex flex-col gap-3">
-          <Said value={said}><Picked value={picked}>
+          <Resolving value={resolving}><Said value={said}><Picked value={picked}>
             <JSONUIProvider key={JSON.stringify([card, host.openScreen !== null, host.offline, chromeHere])} registry={registry} initialState={state} handlers={handlers}>
               <Renderer spec={found.view as unknown as Spec} registry={registry} />
             </JSONUIProvider>
-          </Picked></Said>
+          </Picked></Said></Resolving>
           {!host.active && card.state === "open" && <p className="card-outcome">This ability is off.</p>}
-          {open && problem && <p className="card-problem">{problem}</p>}
+          {open && problem && <p className={cx("card-problem", row && "px-3 pb-2.5")}>{problem}</p>}
           {card.outcome && !showsOutcome && <p className={`card-outcome ${card.state}`}>{card.outcome}</p>}
         </div>
       </SmoothHeight>

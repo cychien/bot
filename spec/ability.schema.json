@@ -890,6 +890,7 @@
                   "Question",
                   "Connect",
                   "Approval",
+                  "Automation",
                   "Text",
                   "Markdown",
                   "Badge",
@@ -976,6 +977,7 @@
             "bucky.undo",
             "bucky.screen",
             "bucky.chrome",
+            "bucky.automation",
             "setState"
           ]
         },

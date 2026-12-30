@@ -259,7 +259,7 @@ describe("the bot's own settings", () => {
     expect((await desk(env).bundleFor(legacyIdentity("brew-site")))?.abilities).toMatchObject([{ id: "coding" }]);
   });
 
-  it("runs a routine and records it in Activity without posting a card", async () => {
+  it("runs a routine and records it in Activity without a card to undo it", async () => {
     const { box, phone } = await asked("every morning at 01:05 UTC, summarize my inbox");
     const answer = await bucky({ id: "1", tool: "change_setting", args: { change: morning() } });
     const id = (await info("brew-site")).history[0]!.id;

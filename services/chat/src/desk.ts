@@ -50,7 +50,7 @@ import { directAsk, eventRunKey, fired, repliesTo, runInput, standing, type Stan
 import { type Outbox, nextPost, posted, replyChanged } from "./replies";
 import { ASK_FIRST, type AddressKind, type Arrival, type CodingEvent, type ConnectionHealth, type ConnectionView, type ConnectorEvent, EVENT_KINDS, type Principal, type Received, type ReplyTarget, type Triggered, isAddress } from "../../gateway/src/connector";
 import { type Applied, type Trial, type Workplace, changedText, cloudCheckIn, cloudCheckProblem, chatUrl, connectedText, connectionUrl, connectorList, listing, parseBuckyCall, requestOf, requestedChange, requestedText } from "./bucky";
-import { type Automation, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, checkInfo, dateText, dueNow, isTimeUp, nothingCame, onceAt, onComputer, oneTime, runText, sendsToInbox, timeUpText, waitEnd } from "./automations";
+import { type Automation, type AutomationCardData, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, automationCardData, checkInfo, dateText, dueNow, isTimeUp, nothingCame, onceAt, onComputer, oneTime, runText, sendsToInbox, timeUpText, waitEnd } from "./automations";
 import { type Answer, Checks, type WaitingCheck, askId, trialEvent } from "./checks";
 import { type CloudAnswer, CloudChecks, type ProgramOwner } from "./cloudChecks";
 import { backfillInbox, inboxPage, needs, unreadCount } from "./inbox";
@@ -1848,7 +1848,7 @@ export class Desk extends DurableObject<Env> {
     this.sql.exec("UPDATE turns SET wait = ?, silent_completion = 0 WHERE id = ?", JSON.stringify({ ...wait, over: true } satisfies Waited), turn.id);
     const version = this.versions.versionOf(bot, wait.automation);
     if (version !== null && version !== wait.version) return { ok: true, text: "That wait is over. You changed the trigger since this run began, so it waits for what it says now. Remove it if nothing is left to wait for." };
-    if (version !== null) this.versions.ran(bot, wait.automation, now);
+    if (version !== null) this.automationOver(bot, wait.automation, "Done", now);
     this.dropWaitRuns(bot, wait.automation, now);
     this.tabChanged(this.session(turn.session)!.tab);
     this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, now);
@@ -1909,6 +1909,7 @@ export class Desk extends DurableObject<Env> {
       if (applied.kind === "automation") {
         const now = Date.now();
         if (applied.body === null) this.dropWaitRuns(scope, applied.key, now);
+        this.refreshAutomationCards(scope, applied.key, "Removed", now);
         for (const chat of new Set([applied.before, applied.body].map((body) => (body as Automation | null)?.chat))) if (chat) this.tabChanged(chat);
         this.runChecks(scope, now, applied.key);
         this.workDropped(scope, now);
@@ -2253,12 +2254,55 @@ export class Desk extends DurableObject<Env> {
     }
     if (result.unchanged) return { ok: true, text: "This setting already matches. Nothing changed." };
     if (applied.kind !== "automation" || !applied.body) return { ok: true, text: changedText(applied) };
+    this.showAutomation(bot, turn, applied.key, Date.now());
     return { ok: true, text: changedText(applied, this.versions.settings(bot)!.runs.find((r) => r.id === applied.key), workplace, tried) };
   }
 
   private recordActivity(bot: string, ability: string, id: string, text: string, at: number): void {
     if (!this.sql.exec("INSERT OR IGNORE INTO ability_activity(bot, ability, id, text, at) VALUES (?, ?, ?, ?, ?)", bot, ability, id, text, at).rowsWritten) return;
     this.event(bot, { kind: "info", bot, rev: Number(this.projectRow(bot)?.rev ?? 0) }, at);
+  }
+
+  /** The bot set up or changed an automation: its card goes where the bot did so, once a turn. */
+  private showAutomation(bot: string, turn: Turn, key: string, now: number): void {
+    const id = `auto:${turn.id}:${key}`;
+    const data = this.automationCard(bot, key);
+    if (!data || this.automationCards(bot, key).some((row) => row.card_id === id)) return;
+    this.post({ bot, session: turn.session, turn: turn.id, role: "card", card: { id, ability: BUILT_IN, card: "automation", data, state: "open", outcome: null } }, now);
+  }
+
+  private automationCard(bot: string, key: string): AutomationCardData | null {
+    const [row] = this.sql.exec("SELECT * FROM automations WHERE bot = ? AND id = ?", bot, key).toArray();
+    if (!row) return null;
+    const { automation } = toAutomationRow(row);
+    const { trigger } = automation;
+    const address = trigger.on === "event" ? this.connections(bot).find((c) => c.id === trigger.connection && c.address) : undefined;
+    return automationCardData(automation, address?.label);
+  }
+
+  private automationCards(bot: string, key: string): Row[] {
+    return this.sql.exec("SELECT * FROM chat_messages WHERE bot = ? AND card_id GLOB 'auto:*' AND json_extract(card, '$.data.key') = ?", bot, key).toArray();
+  }
+
+  /** Cards already in the chat say what their automation is now, or how it ended once it is gone. */
+  private refreshAutomationCards(bot: string, key: string, ended: string, now: number): void {
+    const rows = this.automationCards(bot, key);
+    if (!rows.length) return;
+    const data = this.automationCard(bot, key);
+    for (const row of rows) {
+      const shown = json<CardView>(row.card);
+      if (!data && shown.state === "closed") continue;
+      const card = JSON.stringify({ ...shown, data: data ?? shown.data, state: data ? "open" : "closed", outcome: data ? null : ended } satisfies CardView);
+      if (card === row.card) continue;
+      this.sql.exec("UPDATE chat_messages SET card = ? WHERE id = ?", card, row.id);
+      this.event(bot, { kind: "message", message: toMessageView({ ...row, card }) }, now);
+    }
+  }
+
+  /** A one-time automation is over, and gone. */
+  private automationOver(bot: string, key: string, how: "Done" | "Time is up", now: number): void {
+    this.versions.ran(bot, key, now);
+    this.refreshAutomationCards(bot, key, how, now);
   }
 
   private supersede(bot: string, latest: Applied, now: number): void {
@@ -3661,7 +3705,10 @@ export class Desk extends DurableObject<Env> {
     let first = true;
     let result: MessageView | null = null;
     const unsaid = automation && done && turn.silentCompletion && own?.automation === null && !turn.reportTo;
-    if (unsaid && turn.wait) this.passedOver(turn.wait, turn.project, now);
+    if (unsaid) {
+      if (turn.wait) this.passedOver(turn.wait, turn.project, now);
+      for (const { id } of this.sql.exec<{ id: number }>("SELECT id FROM chat_messages WHERE bot = ? AND turn = ? AND card_id GLOB 'auto:*'", turn.project, turn.id).toArray()) this.withdraw(id, now);
+    }
     for (const text of unsaid ? [] : messageParts(textToPost)) {
       const said = { bot: turn.project, role: "bot" as const, text, outcome, attachments: first ? files : undefined };
       const reply = this.post({ ...said, tab, session: turn.session, turn: turn.id, process: first ? process : null, inbox: first && !chat ? inbox : null, run: printed ? run : null }, now);
@@ -5054,7 +5101,7 @@ export class Desk extends DurableObject<Env> {
     const opened = isTimeUp(run)
       ? this.openRun(project, automation, automation.title, `${automation.title} · time is up`, { id: run.key, text: timeUpText(automation), info: [] }, now)
       : this.openScheduledRun(project, run, now);
-    if (run.next === null && oneTime(automation.trigger)) this.versions.ran(bot, automation.id, now);
+    if (run.next === null && oneTime(automation.trigger)) this.automationOver(bot, automation.id, isTimeUp(run) ? "Time is up" : "Done", now);
     return opened;
   }
 
@@ -5165,7 +5212,7 @@ export class Desk extends DurableObject<Env> {
         : cause ? this.openEventRun(project, cause.event, automation, cause.standing, now, result)
         : this.openScheduledRun(project, { ...check, key }, now, result);
       const printed = !automation.prompt && result && result.error === undefined ? result.output : null;
-      if (automation.trigger.on === "once" || (printed !== null && oneTime(automation.trigger))) this.versions.ran(bot, automation.id, now);
+      if (automation.trigger.on === "once" || (printed !== null && oneTime(automation.trigger))) this.automationOver(bot, automation.id, "Done", now);
       return { opened, printed };
     });
     if (opened && printed !== null) {

@@ -71,13 +71,17 @@ export const ROW_PADDING = "px-3 py-2 pointer-coarse:px-4 pointer-coarse:py-2.5"
 
 const PEBBLES = { routine, trigger, skill, worktree };
 
+export function Pebble({ kind, size = 32 }: { kind: keyof typeof PEBBLES; size?: number }) {
+  return <img src={PEBBLES[kind]} alt="" width={size} height={size} className="block shrink-0" />;
+}
+
 type RowIconProps = { kind: keyof typeof PEBBLES | "ability"; image?: string } | { icon: IconData } | { logo: ComponentType<{ size: number }> };
 
 export function RowIcon(props: RowIconProps) {
   const [broken, setBroken] = useState<string | null>(null);
   const image = "image" in props && props.image !== broken ? props.image : undefined;
   if (!image && "kind" in props && props.kind !== "ability") {
-    return <img src={PEBBLES[props.kind]} alt="" width={32} height={32} className="block shrink-0" />;
+    return <Pebble kind={props.kind} />;
   }
   const ability = !image && "kind" in props;
   const size = 19;

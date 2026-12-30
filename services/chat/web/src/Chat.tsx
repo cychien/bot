@@ -34,13 +34,15 @@ import { stillness } from "./bubbleMotion";
 import { BotFiles } from "./MessageText";
 import { Attachments, FilePreviews } from "./FilePreview";
 import { ModelPicker } from "./ModelPicker";
+import type { Settings } from "../../src/config";
+import type { OpenedAutomation } from "./AutomationDialog";
 import type { useNotifications } from "./notifications";
 import { NotifyOffer } from "./NotifyOffer";
 import { clearDraft, editDraft, isWritten, useDraft } from "./drafts";
 import { useBotsChrome } from "./macApp";
 import { botSuggestions, moveMentions } from "./mentions";
 import { modelCommand } from "./models";
-import { chatHistory, composerOffers } from "./api";
+import { botInfo, chatHistory, composerOffers } from "./api";
 import { cardLine } from "../../src/catalog";
 import { BUILT_IN } from "../../src/abilityFormat";
 import type { ComposerOffers } from "../../src/abilities";
@@ -450,6 +452,13 @@ function Conversation(props: Props) {
     onSend(text, attachments, mentions);
   }, [onSend]);
   const answer = useCallback((text: string) => send(text, []), [send]);
+  const [automation, setAutomation] = useState<(OpenedAutomation & { info: Settings }) | null>(null);
+  const openAutomation = useCallback(async (key: string) => {
+    const [info] = await Promise.all([botInfo(bot.id), ChatAutomation.ahead()]);
+    const routine = info.items.find((i) => i.kind === "automation" && i.key === key);
+    if (routine?.kind !== "automation") throw new Error("This automation was removed.");
+    setAutomation({ routine, info });
+  }, [bot.id]);
   const reading = useRef<Element | null>(null);
   const drawnTo = useRef<number | null>(null);
   const [heldBefore] = useState(() => new Set([live?.turn.id, ...pending.map((p) => p.clientId)]));
@@ -630,7 +639,7 @@ function Conversation(props: Props) {
       ) : m.role === "owner" ? (
         <OwnerMessage key={key} joining={joins(m)} text={m.text} attachments={m.attachments} skills={skills} mentions={m.mentions} unread={m === unread ? { by: bot.name, sendNow: props.unread.get(m.turn!)?.sendNow, later: live?.turn.readsNothing } : undefined} offline={offline} onSendNow={m === unread ? props.onSendNow : undefined} />
       ) : (
-        <Message key={key} joining={joins(m)} inTurn={inTurn} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
+        <Message key={key} joining={joins(m)} inTurn={inTurn} message={m} said={m.card?.ability === BUILT_IN ? saidAfter(m, messages, pending) : null} onAnswer={answer} onScreen={props.screen ? null : props.onScreen} onChrome={showChrome} onAutomation={openAutomation} offline={offline} active={!m.card || m.card.ability === BUILT_IN || actions.active.includes(m.card.ability)} />
       );
     const line = m.run && m.run.tab !== before?.run?.tab ? (
       <div key={key} className="flex min-w-0 flex-col gap-(--between)">
@@ -784,6 +793,11 @@ function Conversation(props: Props) {
           onSendNow={props.unread.size > 0 ? props.onSendNow : undefined}
         />
       )}
+      {automation && (
+        <Suspense>
+          <ChatAutomation bot={bot.id} chat={tab.id} seq={props.infoSeq} opened={automation} offline={offline} onOpenTab={props.onOpenTab} />
+        </Suspense>
+      )}
     </BotFiles>
   );
 }
@@ -868,12 +882,14 @@ const TerminalView = lazy(() => import("./Terminal").then((m) => ({ default: m.T
 const AbilityCard = part<CardProps>(() => import("./Cards").then((m) => m.AbilityCard, () => ({ card }) => <p className="note">{cardLine(card)} · Reload to view card</p>));
 void AbilityCard.ahead();
 
-const Message = memo(function Message({ message, joining, inTurn, said, onAnswer, onScreen, onChrome, offline, active }: { active: boolean; message: MessageView; joining: boolean; inTurn: boolean; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; onChrome: CardHost["openChrome"]; offline: boolean }) {
+const ChatAutomation = part(() => import("./ChatAutomation").then((m) => m.ChatAutomation));
+
+const Message = memo(function Message({ message, joining, inTurn, said, onAnswer, onScreen, onChrome, onAutomation, offline, active }: { active: boolean; message: MessageView; joining: boolean; inTurn: boolean; said: string | null; onAnswer: (text: string) => void; onScreen: (() => void) | null; onChrome: CardHost["openChrome"]; onAutomation: CardHost["openAutomation"]; offline: boolean }) {
   const row = useJoining<HTMLDivElement>(joining);
   if (!message.card && !message.spoken) return <div ref={row} className="note">{linked(message.text)}</div>;
   const content = message.card ? (
     <Suspense fallback={<p className="note">{cardLine(message.card)}</p>}>
-      <AbilityCard card={message.card} said={said} host={{ active, send: onAnswer, openScreen: onScreen, openChrome: onChrome, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
+      <AbilityCard card={message.card} said={said} host={{ active, send: onAnswer, openScreen: onScreen, openChrome: onChrome, openAutomation: onAutomation, compose: (text) => window.dispatchEvent(new CustomEvent(COMPOSE, { detail: text })), offline }} />
     </Suspense>
   ) : (
     <Bubble>{message.text}</Bubble>

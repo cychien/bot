@@ -325,7 +325,7 @@ The state a view reads:
 | `/result/<command>` | The last result of that command run from this card: `{ ok, output, at }`. |
 | `/ui` | Scratch state the view's own inputs write with `$bindState`; it is kept per card. |
 
-A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. `bucky.screen` takes none and opens the bot's screen beside the chat. `bucky.chrome` takes none and brings the bot's Chrome on this Mac to the front. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
+A view uses json-render's `$state`, `$item`, `$index`, `$bindState`, `repeat`, and `visible` conditions. Its events call these actions, one per effect: `bucky.send`, `bucky.compose`, `bucky.skill`, `bucky.command`, `bucky.open`, `bucky.resolve`, `bucky.undo`, with the effect's keys as `params`. `bucky.screen` takes none and opens the bot's screen beside the chat. `bucky.chrome` takes none and brings the bot's Chrome on this Mac to the front. `bucky.automation` takes the `key` of an automation and opens it over the chat. json-render resolves each param's top level (`$state`, `$item`) when the event fires, so every value an effect reads is a top-level param. `bucky.send` takes a list as well as text, and sends its items joined by commas. json-render's `confirm` on a binding asks before it runs.
 
 ### The component catalog
 
@@ -365,9 +365,10 @@ Every card in the chat is an ability's card. What Bucky shows on its own comes f
 | `question` | `question`, `context` (longtext), `options` (list), `multi`, `screen`, `chrome` (toggles) | a question: its options as a lettered list with a field for any other answer, which it `send`s. The X dismisses just this question without sending anything or resuming the bot. With `screen` or `chrome` it asks for something only the owner can do, and has a button that opens the bot's screen or its Chrome on this Mac |
 | `connect` | `id`, `title`, `reason` | a request for a connection. The owner signs in or saves the key on the card, and the bot carries on by itself. The key goes straight to the gateway's vault, and the card names the host from the request the Desk keeps |
 | `approval` | `title`, `detail` (longtext), `machine`, `url` | a paid call or run budget that waits. Its button opens the gateway's own approve page, where the owner decides |
+| `automation` | `key`, `title`, `on` (`schedule`, `once` or `event`), `when`, `at` (number), `timezone`, `paused` (toggle) | an automation the bot set up or changed in that turn, once per turn. The Desk keeps every card of an automation up to date with what it is now, and closes it as Removed, Done or Time is up once it is gone. The card opens the automation over the chat |
 | `change` | `title`, `detail`, `version` (number), `pending` (legacy toggle) | Legacy cards stay in storage for compatibility. Chat hides them. Changes apply directly and the owner can undo them in Bot info > Activity. |
 
-The first three draw themselves with a component of their own, `Question`, `Connect` and `Approval`, which only this ability uses. The pull request review card is Coding's `change-ready`.
+The first four draw themselves with a component of their own, `Question`, `Connect`, `Approval` and `Automation`, which only this ability uses. The pull request review card is Coding's `change-ready`.
 
 ## Conditions
 

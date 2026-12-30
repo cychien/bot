@@ -12,7 +12,7 @@ import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire
 import type { Change, Profile, Settings, Version } from "../../src/config";
 import { ALONE_MS, HOUR_MS } from "../../../gateway/src/meter";
 import { HARNESSES, HARNESS_NAMES, type HarnessId } from "../../src/wire";
-import { ApiError, type Apply, botInfo, changeInfo, COULD_NOT_SAVE, plan } from "./api";
+import { type Apply, COULD_NOT_SAVE, plan } from "./api";
 import { RETURN_KEY, returningAbility } from "./abilitySettings";
 import { Automations } from "./Automations";
 import { connectionLink, Connections } from "./Connections";
@@ -36,6 +36,7 @@ import { Menu, MenuItem, MenuSeparator } from "./ui/menu";
 import { Select } from "./ui/select";
 import { BarButton } from "./ui/page";
 import { Blank, Expandable, Group, Hint, Problem } from "./ui/panel";
+import { useBotSettings } from "./useBotSettings";
 import { Worktrees } from "./Worktrees";
 
 const SECTIONS = [
@@ -92,11 +93,8 @@ export interface BotPanelProps {
 export function BotPanel(props: BotPanelProps) {
   const { bot, seq, offline, onSay } = props;
   const [{ section, resume, link }, select] = useState(() => linkedSection(bot.id));
-  const [info, setInfo] = useState<Settings | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const { info, problem, busy, receive, apply, setProblem } = useBotSettings(bot.id, seq);
   const tabList = useRef<HTMLElement>(null);
-  const received = useRef(0);
   const narrow = useNarrow();
 
   useLayoutEffect(() => {
@@ -123,39 +121,6 @@ export function BotPanel(props: BotPanelProps) {
     query.delete("review");
     history.replaceState(history.state, "", url);
   }, []);
-
-  useEffect(() => {
-    let live = true;
-    const before = received.current;
-    botInfo(bot.id).then(
-      (next) => live && receive(next, before),
-      (error: Error) => live && received.current === before && setProblem(error.message),
-    );
-    return () => {
-      live = false;
-    };
-  }, [bot.id, seq]);
-
-  function receive(next: Settings, before = received.current) {
-    // Connector changes can share a revision with a settings read already in flight.
-    const stale = before !== received.current;
-    received.current++;
-    setInfo(current => current && (current.rev > next.rev || (stale && current.rev === next.rev)) ? current : next);
-  }
-
-  async function apply(change: Change): Promise<string | null> {
-    if (!info) return COULD_NOT_SAVE;
-    setBusy(true);
-    setProblem(null);
-    try {
-      receive(await changeInfo(bot.id, info.rev, change));
-      return null;
-    } catch (error) {
-      return error instanceof ApiError ? error.message : COULD_NOT_SAVE;
-    } finally {
-      setBusy(false);
-    }
-  }
 
   /** A switch has no room for bad news, so the page shows it. */
   const toggle = async (change: Change) => setProblem(await apply(change));
