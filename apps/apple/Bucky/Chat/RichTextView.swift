@@ -31,7 +31,7 @@ struct RichBlocksView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { at, block in
-                RichBlockView(block: block).padding(.top, at == 0 ? 0 : block.isHeading ? spacing + 8 : spacing)
+                RichBlockView(block: block).padding(.top, at == 0 ? 0 : block.isHeading ? spacing + 8 : spacing).transition(.identity)
             }
         }
     }
@@ -74,6 +74,7 @@ struct WordsView: View {
 
     var body: some View {
         text
+            .writes(words)
             .font(font)
             .lineSpacing(4)
             .fixedSize(horizontal: false, vertical: true)
@@ -82,7 +83,7 @@ struct WordsView: View {
 
     @ViewBuilder private var text: some View {
         let mentions = bots.found(in: String(words.characters)).filter { !isLiteral($0) }
-        if mentions.isEmpty { Text(styled) } else { NamingText(words: styled, mentions: mentions) }
+        if mentions.isEmpty { Text(writing: styled) } else { NamingText(words: styled, mentions: mentions) }
     }
 
     /// Code and links name nobody.
@@ -117,27 +118,36 @@ private struct ListItemView: View {
 
     @ViewBuilder private var marker: some View {
         switch item.marker {
-        case .bullet: Text("•")
-        case .number(let n): Text("\(n).").monospacedDigit()
+        case .bullet: sign("•")
+        case .number(let n): sign("\(n).").monospacedDigit()
         case .task(let done): Image(systemName: done ? "checkmark.square.fill" : "square").imageScale(.small).accessibilityLabel(done ? "Done" : "Not done")
         }
     }
 }
 
+private extension ListItemView {
+    /// Fades in with the first word after it.
+    func sign(_ text: String) -> some View {
+        var sign = AttributedString(text)
+        if case .paragraph(let words) = item.blocks.first { sign[AppearsAttribute.self] = words.runs.first?[AppearsAttribute.self] }
+        return Text(writing: sign).writes(sign)
+    }
+}
+
 private struct CodeBlockView: View {
     let language: String?
-    let code: String
+    let code: AttributedString
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language ?? "Code").font(.note).foregroundStyle(Color.inkFaint)
                 Spacer()
-                CopyButton(text: code)
+                CopyButton(text: String(code.characters))
             }
             .padding(.leading, 14).padding(.trailing, 6).padding(.top, 4)
             ScrollView(.horizontal) {
-                Text(code).font(.code).lineSpacing(3).textSelection(.enabled)
+                Text(writing: code).writes(code).font(.code).lineSpacing(3).textSelection(.enabled)
                     .fixedSize()
                     .padding(.horizontal, 14).padding(.bottom, 12).padding(.top, 4)
             }

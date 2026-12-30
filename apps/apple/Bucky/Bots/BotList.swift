@@ -37,15 +37,33 @@ struct BotList: View {
 
 struct Wordmark: View {
     var body: some View {
-        HStack(spacing: 10) {
-            Image("BuckyMark").resizable().scaledToFit().frame(height: 34)
-            Text("Bucky").font(.title.weight(.bold))
+        HStack(spacing: 8) {
+            Image("BuckyMark").resizable().scaledToFit().frame(height: 26)
+            Text("Bucky").font(.pageTitle)
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Bucky")
         .accessibilityAddTraits(.isHeader)
     }
+}
+
+extension View {
+    /// The name of a page that a tab opens, in the size of the wordmark on the first one.
+    func tabTitle(_ title: String) -> some View {
+        #if os(iOS)
+        navigationTitle(title).toolbarTitleDisplayMode(.inline).toolbar(removing: .title)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Text(title).font(.pageTitle).fixedSize().accessibilityAddTraits(.isHeader) }.sharedBackgroundVisibility(.hidden)
+            }
+        #else
+        navigationTitle(title).toolbarTitleDisplayMode(.inlineLarge)
+        #endif
+    }
+}
+
+private extension Font {
+    static let pageTitle = Font.title2.weight(.bold)
 }
 
 struct OfflineLine: View {

@@ -31,7 +31,7 @@ private func short(_ blocks: [RichBlock]) -> [String] {
                 return "\(marker) \(short(item.blocks).joined(separator: "|"))"
             }.joined(separator: "; ")
         case .quote(let blocks): "> \(short(blocks).joined(separator: "|"))"
-        case .code(let language, let code): "```\(language ?? "") \(code)"
+        case .code(let language, let code): "```\(language ?? "") \(String(code.characters))"
         case .table(let header, let rows, let alignments): "\(([header] + rows).map { $0.map(short).joined(separator: ",") }.joined(separator: ";")) \(alignments)"
         case .image(let url, let alt): "![\(alt)](\(url))"
         case .rule: "---"

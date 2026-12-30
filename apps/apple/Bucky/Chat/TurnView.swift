@@ -17,6 +17,8 @@ struct TurnView: View {
     @State private var showsAll = false
     @State private var showsWork = false
     @State private var wroteJustNow = false
+    @State private var isOnScreen = false
+    @State private var showedDots = false
 
     /// Between two messages a bot often stops for less than this, too short to show that it is writing.
     private static let lull = Duration.milliseconds(500)
@@ -36,6 +38,7 @@ struct TurnView: View {
                 let next = at + 1 < shown.count ? shown[at + 1] : nil
                 view(of: piece, Joints(above: previous.map { $0.side == piece.side } ?? joints.above, below: next.map { $0.side == piece.side } ?? (isTyping ? piece.side == .bot : joints.below)))
                     .padding(.top, previous == nil ? 0 : previous?.side == piece.side ? Spacing.messages : Spacing.sides)
+                    .joins(isOnScreen && !piece.isWords)
                     .transition(.arrives(from: piece.side == .owner ? .bottomTrailing : .bottomLeading))
             }
             if let progress {
@@ -44,6 +47,7 @@ struct TurnView: View {
                 } else if isTyping {
                     TypingLine(status: progress.isQuiet ? nil : progress.status, startedAt: startedAt, joints: Joints(above: shown.last.map { $0.side == .bot } ?? joints.above), onDetails: turn.hasWork ? { showsWork = true } : nil)
                         .padding(.top, shown.isEmpty ? 0 : shown.last?.side == .bot ? Spacing.messages : Spacing.sides)
+                        .joins(isOnScreen)
                         .transition(.arrives(from: .bottomLeading))
                 }
             } else if note != nil || turn.outcome?.nativeUnavailable == true {
@@ -56,6 +60,8 @@ struct TurnView: View {
         }
         .animation(.snappy(duration: 0.28), value: shown.map(\.id))
         .animation(.snappy(duration: 0.22), value: isTyping)
+        .onChange(of: isTyping, initial: true) { _, now in showedDots = now }
+        .onAppear { isOnScreen = true }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.showDetails, turn.hasWork ? { showsWork = true } : nil)
         .sheet(isPresented: $showsWork) { WorkView(turn: turn, bot: bot, isLive: progress != nil, startedAt: startedAt) }
@@ -65,6 +71,12 @@ struct TurnView: View {
                 if !Task.isCancelled { wroteJustNow = false }
             }
         }
+    }
+
+    /// What a bubble that comes now grows out of. One that was only folded away does not.
+    private func arrival(of item: TimelineItem) -> CGSize? {
+        guard isOnScreen, !TurnTimeline.isFolded(item, TurnTimeline.foldedBefore(turn.items).before) else { return nil }
+        return showedDots ? TypingDots.bubble : CGSize(width: TypingDots.bubble.width, height: 0)
     }
 
     private var note: String? {
@@ -82,6 +94,8 @@ struct TurnView: View {
 
         let id: String
         let content: Content
+
+        var isWords: Bool { if case .item(let item) = content { item.words != nil } else { false } }
 
         var side: ChatRow.Side {
             switch content {
@@ -104,7 +118,7 @@ struct TurnView: View {
         switch piece.content {
         case .item(let item):
             switch item.content {
-            case .words(let words): ReplyBubble(text: words, mentions: turn.mentions, joints: joints, isGrowing: item.isGrowing)
+            case .words(let words): ReplyBubble(text: words, mentions: turn.mentions, joints: joints, isGrowing: item.isGrowing, arrival: arrival(of: item))
             case .file(let file): AttachmentsView(files: [file], joints: joints)
             case .message: EmptyView()
             }
@@ -157,6 +171,8 @@ struct TypingLine: View {
 }
 
 private struct TypingDots: View {
+    static let bubble = CGSize(width: 61, height: 40)
+
     @Environment(\.accessibilityReduceMotion) private var isCalm
 
     var body: some View {

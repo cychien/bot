@@ -13,8 +13,7 @@ struct ConversationView: View {
     @State private var hold = Hold.end
     @State private var landing = Landing()
     @State private var board = SuggestionBoard()
-    @State private var window = ScrollWindow()
-    @State private var offset = Offset()
+    @State private var scroll = Scroll()
     @State private var isScrolling = false
     @State private var hasNews = false
     @State private var loading = Loading.idle
@@ -25,8 +24,12 @@ struct ConversationView: View {
 
     private enum Loading { case idle, loading, failed }
 
-    /// Changes with every frame of a scroll, so no view may follow it.
-    private final class Offset { var y: CGFloat = 0 }
+    /// Changes with every frame of a scroll or of a growing reply, so no view may follow it.
+    private final class Scroll {
+        var place = ScrollPlace()
+        /// The last row of the chat as it was drawn before.
+        var last: String?
+    }
 
     /// What stays in view whatever grows, comes in, or covers a part. Only the owner's own scrolling changes that.
     private enum Hold { case end, landing, nothing }
@@ -45,6 +48,7 @@ struct ConversationView: View {
                     RowView(row: row, bot: bot, session: session, joints: joints(row, previous, at + 1 < rows.count ? rows[at + 1] : nil))
                         .background { if let id = row.message, id == flashed { Flash() } }
                         .padding(.top, gap(row, after: previous))
+                        .joins(isNew(row, at, in: rows))
                 }
             }
             .frame(maxWidth: 760)
@@ -53,6 +57,7 @@ struct ConversationView: View {
             .background { PagePlaceFinder(place: pagePlace) }
             .coordinateSpace(.named(Landing.space))
         }
+        .onChange(of: rows.last?.id, initial: true) { _, last in scroll.last = last }
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(.top, for: .alignment)
         .defaultScrollAnchor(hold == .end ? .bottom : .top, for: .sizeChanges)
@@ -68,11 +73,10 @@ struct ConversationView: View {
             if now { hasNews = false }
             if isScrolling { hold = now ? .end : .nothing }
         }
-        .onScrollGeometryChange(for: ScrollWindow.self, of: ScrollWindow.init) { _, now in
-            window = now
-            if !isScrolling { keep() }
+        .onScrollGeometryChange(for: ScrollPlace.self, of: ScrollPlace.init) { before, now in
+            scroll.place = now
+            if !isScrolling, now.window != before.window { keep() }
         }
-        .onScrollGeometryChange(for: CGFloat.self, of: \.contentOffset.y) { _, now in offset.y = now }
         .onChange(of: landing.place) { _, place in if place != nil, !isScrolling { keep() } }
         .onChange(of: landing.writing) { _, place in if place != nil, !isScrolling { keep() } }
         .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top < 900 } action: { _, isNear in isNearStart = isNear }
@@ -105,6 +109,12 @@ struct ConversationView: View {
         .onChange(of: app.isOnline) { _, online in if online, loading == .failed { loading = .idle; older() } }
     }
 
+    /// It came after what was last drawn, not with the chat or a page of it.
+    private func isNew(_ row: ChatRow, _ at: Int, in rows: [ChatRow]) -> Bool {
+        guard hold == .end, let last = scroll.last, let before = rows.lastIndex(where: { $0.id == last }) else { return false }
+        return at > before
+    }
+
     private func toLatest() {
         hasNews = false
         hold = .end
@@ -113,12 +123,13 @@ struct ConversationView: View {
 
     private func keep() {
         if let field = landing.writing {
-            if let y = window.y(clearing: field, from: offset.y) { position.scrollTo(y: y) }
+            if let y = scroll.place.window.y(clearing: field, from: scroll.place.y) { position.scrollTo(y: y) }
             return
         }
         switch hold {
-        case .end: position.scrollTo(edge: .bottom)
-        case .landing: if let place = landing.place { position.scrollTo(y: window.y(showing: place)) }
+        // The scroll view's own anchor follows a growing reply. Doing that here too would lay out the whole chat twice.
+        case .end: if !scroll.place.isAtEnd { position.scrollTo(edge: .bottom) }
+        case .landing: if let place = landing.place { position.scrollTo(y: scroll.place.window.y(showing: place)) }
         case .nothing: break
         }
     }
@@ -250,6 +261,17 @@ private nonisolated struct ScrollWindow: Equatable {
     }
 }
 
+private nonisolated struct ScrollPlace: Equatable {
+    var window = ScrollWindow()
+    var y: CGFloat = 0
+
+    init() {}
+
+    init(_ geometry: ScrollGeometry) { (window, y) = (ScrollWindow(geometry), geometry.contentOffset.y) }
+
+    var isAtEnd: Bool { abs(window.end - y) < 0.5 }
+}
+
 private struct Flash: View {
     @State private var isOver = false
 
@@ -318,13 +340,17 @@ private struct TurnRowView: View {
     @Environment(\.chat) private var chat
 
     var body: some View {
+        if let drawn { drawn }
+    }
+
+    private var drawn: TurnView? {
         if case .turn(let turn) = row.content {
             let (shown, retry) = ending(of: turn)
-            TurnView(turn: shown, bot: bot, joints: joints, onRetry: retry, retryLabel: turn.outcome?.kind == "stopped" ? "Continue" : "Try again", onTerminal: goesOnInTerminal(turn) ? { app.openTerminal(of: session) } : nil)
-        } else if let conversation = chat?.conversation, let live = conversation.shown {
-            let progress = TurnProgress.of(bot, live, running: app.store.runningCount(of: bot.id), writing: !live.draft.isEmpty, offline: app.connection == .offline, lost: app.isLost(bot))
-            TurnView(turn: .live(live, messages: conversation.messages), bot: bot, progress: progress, startedAt: live.turn.startedAt, unsent: conversation.pending, joints: joints, onRetry: retry(live.turn, progress))
+            return TurnView(turn: shown, bot: bot, joints: joints, onRetry: retry, retryLabel: turn.outcome?.kind == "stopped" ? "Continue" : "Try again", onTerminal: goesOnInTerminal(turn) ? { app.openTerminal(of: session) } : nil)
         }
+        guard let conversation = chat?.conversation, let live = conversation.shown else { return nil }
+        let progress = TurnProgress.of(bot, live, running: app.store.runningCount(of: bot.id), writing: !live.draft.isEmpty, offline: app.connection == .offline, lost: app.isLost(bot))
+        return TurnView(turn: .live(live, messages: conversation.messages), bot: bot, progress: progress, startedAt: live.turn.startedAt, unsent: conversation.pending, joints: joints, onRetry: retry(live.turn, progress))
     }
 
     private func retry(_ turn: Turn, _ progress: TurnProgress) -> (() -> Void)? {
