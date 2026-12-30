@@ -1,0 +1,140 @@
+[
+ {
+  "before": "ask @Ana now",
+  "after": "please ask @Ana now",
+  "mentions": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 4
+   }
+  ],
+  "moved": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 11
+   }
+  ]
+ },
+ {
+  "before": "ask @Ana now",
+  "after": "ask @An now",
+  "mentions": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 4
+   }
+  ],
+  "moved": []
+ },
+ {
+  "before": "👋 @Ana",
+  "after": "👋👋 @Ana",
+  "mentions": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 3
+   }
+  ],
+  "moved": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 5
+   }
+  ]
+ },
+ {
+  "before": "@Ana hi",
+  "after": "x@Ana hi",
+  "mentions": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 0
+   }
+  ],
+  "moved": []
+ },
+ {
+  "before": "@Ana and @Bo",
+  "after": "@Ana, @Bo",
+  "mentions": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 0
+   },
+   {
+    "bot": "b",
+    "seed": "t",
+    "name": "Bo",
+    "start": 9
+   }
+  ],
+  "moved": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 0
+   },
+   {
+    "bot": "b",
+    "seed": "t",
+    "name": "Bo",
+    "start": 6
+   }
+  ]
+ },
+ {
+  "before": "@Ana ",
+  "after": "@Ana幫我查",
+  "mentions": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 0
+   }
+  ],
+  "moved": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 0
+   }
+  ]
+ },
+ {
+  "before": "@Ana 查",
+  "after": "請@Ana 查",
+  "mentions": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 0
+   }
+  ],
+  "moved": [
+   {
+    "bot": "a",
+    "seed": "s",
+    "name": "Ana",
+    "start": 1
+   }
+  ]
+ }
+]

@@ -21,6 +21,13 @@ docs/
 node_modules/
 dist/
 
+# Xcode: who signs, and what it builds
+apps/apple/Config/Local.xcconfig
+apps/apple/build/
+*.p8
+xcuserdata/
+.build/
+
 # Wrangler local state
 .wrangler/
 

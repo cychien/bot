@@ -1,0 +1,116 @@
+[
+ {
+  "settings": {
+   "logins": [],
+   "defaults": {},
+   "bots": {}
+  },
+  "claude": "none",
+  "codex": "none",
+  "shown": []
+ },
+ {
+  "settings": {
+   "logins": [
+    {
+     "id": "a",
+     "provider": "anthropic",
+     "kind": "subscription",
+     "label": "Claude subscription",
+     "state": "ok",
+     "createdAt": 1
+    },
+    {
+     "id": "b",
+     "provider": "openai",
+     "kind": "subscription",
+     "label": "ChatGPT (ana@example.com)",
+     "state": "expired",
+     "createdAt": 1
+    },
+    {
+     "id": "c",
+     "provider": "openai",
+     "kind": "subscription",
+     "label": "ChatGPT (Ana@example.com)",
+     "state": "ok",
+     "createdAt": 2
+    }
+   ],
+   "defaults": {
+    "anthropic": "a",
+    "openai": "c"
+   },
+   "bots": {}
+  },
+  "claude": "connected",
+  "codex": "connected",
+  "shown": [
+   "a",
+   "c"
+  ]
+ },
+ {
+  "settings": {
+   "logins": [
+    {
+     "id": "b",
+     "provider": "openai",
+     "kind": "subscription",
+     "label": "ChatGPT (ana@example.com)",
+     "state": "ok",
+     "createdAt": 1
+    },
+    {
+     "id": "c",
+     "provider": "openai",
+     "kind": "subscription",
+     "label": "ChatGPT (ana@example.com)",
+     "state": "ok",
+     "createdAt": 2
+    },
+    {
+     "id": "d",
+     "provider": "openai",
+     "kind": "api-key",
+     "label": "API key …1234",
+     "state": "ok",
+     "createdAt": 3
+    }
+   ],
+   "defaults": {
+    "openai": "b"
+   },
+   "bots": {}
+  },
+  "claude": "none",
+  "codex": "connected",
+  "shown": [
+   "b",
+   "d"
+  ]
+ },
+ {
+  "settings": {
+   "logins": [
+    {
+     "id": "a",
+     "provider": "anthropic",
+     "kind": "subscription",
+     "label": "Claude subscription",
+     "state": "expired",
+     "createdAt": 1
+    }
+   ],
+   "defaults": {
+    "anthropic": "a"
+   },
+   "bots": {}
+  },
+  "claude": "expired",
+  "codex": "none",
+  "shown": [
+   "a"
+  ]
+ }
+]

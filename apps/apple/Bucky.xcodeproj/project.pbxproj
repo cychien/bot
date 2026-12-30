@@ -1,0 +1,654 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		66623D64933F1D915BDBB30B /* BuckyKit in Bucky */ = {
+			isa = PBXBuildFile;
+			productRef = 3511D319E45292F077816790;
+		};
+		4541648D93BF6F9FFCA8188D /* BuckyKit in BuckyNotifications */ = {
+			isa = PBXBuildFile;
+			productRef = 8F2E245E0FF19636D25E1E0F;
+		};
+		3744532DC74A1D2BD946292F /* BuckyKit in BuckyShare */ = {
+			isa = PBXBuildFile;
+			productRef = 09A1CFBF2DF8D16E80016AE2;
+		};
+		5D9419EAA02CA5D45AF75B0E /* SwiftTerm in Bucky */ = {
+			isa = PBXBuildFile;
+			productRef = 25AC847AB6BEE9A12199E74F;
+		};
+		9674882D372C781D659814C1 /* embed BuckyNotifications */ = {
+			isa = PBXBuildFile;
+			fileRef = 73CE0C5F49AD680E9718C506;
+			settings = {
+				ATTRIBUTES = (
+					RemoveHeadersOnCopy,
+				);
+			};
+		};
+		79F47A2ED4183A70ABD588F3 /* embed BuckyShare */ = {
+			isa = PBXBuildFile;
+			fileRef = 3E239FA523301825549A10E0;
+			settings = {
+				ATTRIBUTES = (
+					RemoveHeadersOnCopy,
+				);
+			};
+		};
+		3CEF2BBC43315D49936158CA /* proxy Bucky BuckyNotifications */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 244210E48437B6556980A702;
+			proxyType = 1;
+			remoteGlobalIDString = 575E650FD802190AE968F553;
+			remoteInfo = BuckyNotifications;
+		};
+		55A2B4B0F243E9DB679F3C7A /* proxy Bucky BuckyShare */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 244210E48437B6556980A702;
+			proxyType = 1;
+			remoteGlobalIDString = 79F1A812F405A8F7B7DF51A4;
+			remoteInfo = BuckyShare;
+		};
+		A19D7D1FCEB1DBB4E6473CC2 /* proxy BuckyUITests Bucky */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 244210E48437B6556980A702;
+			proxyType = 1;
+			remoteGlobalIDString = 1DC3BA825149988E5725F98C;
+			remoteInfo = Bucky;
+		};
+		D678FA0D1705BF19FF6B99C1 /* embed extensions Bucky */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				79F47A2ED4183A70ABD588F3,
+				9674882D372C781D659814C1,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		35A442B7DFF4F470619678E7 /* product Bucky */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Bucky.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		73CE0C5F49AD680E9718C506 /* product BuckyNotifications */ = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.app-extension";
+			includeInIndex = 0;
+			path = BuckyNotifications.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		3E239FA523301825549A10E0 /* product BuckyShare */ = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.app-extension";
+			includeInIndex = 0;
+			path = BuckyShare.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		AE11AA12A3AACE1D567F29D3 /* product BuckyUITests */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = BuckyUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		44916A7F72D0C81085A9EDC8 /* exceptions Bucky */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 1DC3BA825149988E5725F98C;
+		};
+		1F0B0682638E6854C6CB202D /* exceptions BuckyNotifications */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 575E650FD802190AE968F553;
+		};
+		B5B27127976CF68CDBD33393 /* exceptions BuckyShare */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 79F1A812F405A8F7B7DF51A4;
+		};
+		F9237449D47BD37E31FB9ED4 /* folder Bucky */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Bucky;
+			sourceTree = "<group>";
+			exceptions = (
+				44916A7F72D0C81085A9EDC8,
+			);
+		};
+		F0F2239AAAAEB9B2BE403F24 /* folder Config */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Config;
+			sourceTree = "<group>";
+		};
+		294C14EDB7220039AFB2341D /* folder Notifications */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Notifications;
+			sourceTree = "<group>";
+			exceptions = (
+				1F0B0682638E6854C6CB202D,
+			);
+		};
+		845803B6EC17CEB751DE0FDE /* folder Share */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Share;
+			sourceTree = "<group>";
+			exceptions = (
+				B5B27127976CF68CDBD33393,
+			);
+		};
+		D84C861B6CE5903114B79876 /* folder Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		F8F002B1CF281EE180CC43AC /* folder UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
+			sourceTree = "<group>";
+		};
+		A47E3EFD124E863BEF9DFB50 /* frameworks Bucky */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				66623D64933F1D915BDBB30B,
+				5D9419EAA02CA5D45AF75B0E,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AFF489513D7701CF4324C0DD /* frameworks BuckyNotifications */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4541648D93BF6F9FFCA8188D,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		032DE79928C8970E04B7F216 /* frameworks BuckyShare */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3744532DC74A1D2BD946292F,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FBE371873AE4FD51072F5741 /* frameworks BuckyUITests */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0282CDBEE91B0AC00351D03 /* main group */ = {
+			isa = PBXGroup;
+			children = (
+				F0F2239AAAAEB9B2BE403F24,
+				D84C861B6CE5903114B79876,
+				F9237449D47BD37E31FB9ED4,
+				845803B6EC17CEB751DE0FDE,
+				294C14EDB7220039AFB2341D,
+				F8F002B1CF281EE180CC43AC,
+				0A3E27B8CA818264D75C8D81,
+			);
+			sourceTree = "<group>";
+		};
+		0A3E27B8CA818264D75C8D81 /* products */ = {
+			isa = PBXGroup;
+			children = (
+				35A442B7DFF4F470619678E7,
+				3E239FA523301825549A10E0,
+				73CE0C5F49AD680E9718C506,
+				AE11AA12A3AACE1D567F29D3,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		1DC3BA825149988E5725F98C /* target Bucky */ = {
+			isa = PBXNativeTarget;
+			name = Bucky;
+			productName = Bucky;
+			productType = "com.apple.product-type.application";
+			productReference = 35A442B7DFF4F470619678E7;
+			buildConfigurationList = 85D731E253664FFA1D35F9BE;
+			buildPhases = (
+				B3210904A61AA3CC48430615,
+				A47E3EFD124E863BEF9DFB50,
+				7D2C437BD371EDD6984D600A,
+				D678FA0D1705BF19FF6B99C1,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				384BAEA9CB77C74BC283AD2B,
+				73210C717F13D0115CA7F012,
+			);
+			fileSystemSynchronizedGroups = (
+				F9237449D47BD37E31FB9ED4,
+				D84C861B6CE5903114B79876,
+			);
+			packageProductDependencies = (
+				3511D319E45292F077816790,
+				25AC847AB6BEE9A12199E74F,
+			);
+		};
+		575E650FD802190AE968F553 /* target BuckyNotifications */ = {
+			isa = PBXNativeTarget;
+			name = BuckyNotifications;
+			productName = BuckyNotifications;
+			productType = "com.apple.product-type.app-extension";
+			productReference = 73CE0C5F49AD680E9718C506;
+			buildConfigurationList = 8118A9D7E024DB69EA91E154;
+			buildPhases = (
+				B49B2EF1327F450020FA422E,
+				AFF489513D7701CF4324C0DD,
+				36DFE308A0EF0AD2E618BE91,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				294C14EDB7220039AFB2341D,
+			);
+			packageProductDependencies = (
+				8F2E245E0FF19636D25E1E0F,
+			);
+		};
+		79F1A812F405A8F7B7DF51A4 /* target BuckyShare */ = {
+			isa = PBXNativeTarget;
+			name = BuckyShare;
+			productName = BuckyShare;
+			productType = "com.apple.product-type.app-extension";
+			productReference = 3E239FA523301825549A10E0;
+			buildConfigurationList = B1DC3352C20B2A90CB6D1649;
+			buildPhases = (
+				9885D439B3D10A80354C752B,
+				032DE79928C8970E04B7F216,
+				30359756B21FD1143AFBDCEE,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				845803B6EC17CEB751DE0FDE,
+				D84C861B6CE5903114B79876,
+			);
+			packageProductDependencies = (
+				09A1CFBF2DF8D16E80016AE2,
+			);
+		};
+		00B9CE9D1B5D6AE64B251C1A /* target BuckyUITests */ = {
+			isa = PBXNativeTarget;
+			name = BuckyUITests;
+			productName = BuckyUITests;
+			productType = "com.apple.product-type.bundle.ui-testing";
+			productReference = AE11AA12A3AACE1D567F29D3;
+			buildConfigurationList = 03AB1C73524202A4C6E6C40C;
+			buildPhases = (
+				2A7CD797226F105796EC82F6,
+				FBE371873AE4FD51072F5741,
+				D90652BB668588EFCA9C0094,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				EDF02CB0C2AECDCF93BFFA28,
+			);
+			fileSystemSynchronizedGroups = (
+				F8F002B1CF281EE180CC43AC,
+			);
+			packageProductDependencies = (
+			);
+		};
+		244210E48437B6556980A702 /* project */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2660;
+				LastUpgradeCheck = 2660;
+				TargetAttributes = {
+					00B9CE9D1B5D6AE64B251C1A = {
+						TestTargetID = 1DC3BA825149988E5725F98C;
+					};
+				};
+			};
+			buildConfigurationList = 3272F1BBB690DF71C98A5F04;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = A0282CDBEE91B0AC00351D03;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				FFADE478442C398380553B62,
+				E615D46C5B644D3D46402F30,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 0A3E27B8CA818264D75C8D81;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				1DC3BA825149988E5725F98C,
+				79F1A812F405A8F7B7DF51A4,
+				575E650FD802190AE968F553,
+				00B9CE9D1B5D6AE64B251C1A,
+			);
+		};
+		7D2C437BD371EDD6984D600A /* resources Bucky */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		36DFE308A0EF0AD2E618BE91 /* resources BuckyNotifications */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		30359756B21FD1143AFBDCEE /* resources BuckyShare */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D90652BB668588EFCA9C0094 /* resources BuckyUITests */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B3210904A61AA3CC48430615 /* sources Bucky */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B49B2EF1327F450020FA422E /* sources BuckyNotifications */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9885D439B3D10A80354C752B /* sources BuckyShare */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2A7CD797226F105796EC82F6 /* sources BuckyUITests */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		73210C717F13D0115CA7F012 /* dependency Bucky BuckyNotifications */ = {
+			isa = PBXTargetDependency;
+			target = 575E650FD802190AE968F553;
+			targetProxy = 3CEF2BBC43315D49936158CA;
+		};
+		384BAEA9CB77C74BC283AD2B /* dependency Bucky BuckyShare */ = {
+			isa = PBXTargetDependency;
+			target = 79F1A812F405A8F7B7DF51A4;
+			targetProxy = 55A2B4B0F243E9DB679F3C7A;
+		};
+		EDF02CB0C2AECDCF93BFFA28 /* dependency BuckyUITests Bucky */ = {
+			isa = PBXTargetDependency;
+			target = 1DC3BA825149988E5725F98C;
+			targetProxy = A19D7D1FCEB1DBB4E6473CC2;
+		};
+		7607E060366236497909AD63 /* project Debug */ = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				ONLY_ACTIVE_ARCH = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_TESTABILITY = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+			};
+			baseConfigurationReferenceAnchor = F0F2239AAAAEB9B2BE403F24;
+			baseConfigurationReferenceRelativePath = Shared.xcconfig;
+		};
+		0CC31A010A9EAFED2597BEBC /* project Release */ = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			baseConfigurationReferenceAnchor = F0F2239AAAAEB9B2BE403F24;
+			baseConfigurationReferenceRelativePath = Shared.xcconfig;
+		};
+		274001FA8A51A629BEC7E7D1 /* target Bucky Debug */ = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = Bucky;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUCKY_BUNDLE_ID)";
+				INFOPLIST_FILE = Bucky/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = "$(BUCKY_APP_ENTITLEMENTS)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../Frameworks",
+				);
+			};
+		};
+		A70594945B20BA8B565DEBB5 /* target Bucky Release */ = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = Bucky;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUCKY_BUNDLE_ID)";
+				INFOPLIST_FILE = Bucky/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = "$(BUCKY_APP_ENTITLEMENTS)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../Frameworks",
+				);
+			};
+		};
+		4D4B9AA878D27AE2D9664BE6 /* target BuckyNotifications Debug */ = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = BuckyNotifications;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUCKY_BUNDLE_ID).notifications";
+				INFOPLIST_FILE = Notifications/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = "$(BUCKY_EXTENSION_ENTITLEMENTS)";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+			};
+		};
+		BAFEC831C25B86973577A344 /* target BuckyNotifications Release */ = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = BuckyNotifications;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUCKY_BUNDLE_ID).notifications";
+				INFOPLIST_FILE = Notifications/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = "$(BUCKY_EXTENSION_ENTITLEMENTS)";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+			};
+		};
+		532FBE6EBDDD1F7A74C5D9DA /* target BuckyShare Debug */ = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = BuckyShare;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUCKY_BUNDLE_ID).share";
+				INFOPLIST_FILE = Share/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = "$(BUCKY_EXTENSION_ENTITLEMENTS)";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+			};
+		};
+		AD67067D53E73BE7B614364E /* target BuckyShare Release */ = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = BuckyShare;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUCKY_BUNDLE_ID).share";
+				INFOPLIST_FILE = Share/Info.plist;
+				CODE_SIGN_ENTITLEMENTS = "$(BUCKY_EXTENSION_ENTITLEMENTS)";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+			};
+		};
+		E914B4AB96F05316F49355B6 /* target BuckyUITests Debug */ = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = BuckyUITests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUCKY_BUNDLE_ID).uitests";
+				GENERATE_INFOPLIST_FILE = YES;
+				TEST_TARGET_NAME = Bucky;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+			};
+		};
+		11545580C75912C76B88282F /* target BuckyUITests Release */ = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = BuckyUITests;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUCKY_BUNDLE_ID).uitests";
+				GENERATE_INFOPLIST_FILE = YES;
+				TEST_TARGET_NAME = Bucky;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated;
+			};
+		};
+		3272F1BBB690DF71C98A5F04 /* project configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7607E060366236497909AD63,
+				0CC31A010A9EAFED2597BEBC,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		85D731E253664FFA1D35F9BE /* target Bucky configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				274001FA8A51A629BEC7E7D1,
+				A70594945B20BA8B565DEBB5,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		8118A9D7E024DB69EA91E154 /* target BuckyNotifications configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4D4B9AA878D27AE2D9664BE6,
+				BAFEC831C25B86973577A344,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B1DC3352C20B2A90CB6D1649 /* target BuckyShare configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				532FBE6EBDDD1F7A74C5D9DA,
+				AD67067D53E73BE7B614364E,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		03AB1C73524202A4C6E6C40C /* target BuckyUITests configurations */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E914B4AB96F05316F49355B6,
+				11545580C75912C76B88282F,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FFADE478442C398380553B62 /* package BuckyKit */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = BuckyKit;
+		};
+		E615D46C5B644D3D46402F30 /* package SwiftTerm */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/migueldeicaza/SwiftTerm.git";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 1.21.0;
+			};
+		};
+		3511D319E45292F077816790 /* BuckyKit of Bucky */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BuckyKit;
+		};
+		8F2E245E0FF19636D25E1E0F /* BuckyKit of BuckyNotifications */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BuckyKit;
+		};
+		09A1CFBF2DF8D16E80016AE2 /* BuckyKit of BuckyShare */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BuckyKit;
+		};
+		25AC847AB6BEE9A12199E74F /* SwiftTerm of Bucky */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftTerm;
+			package = E615D46C5B644D3D46402F30;
+		};
+	};
+	rootObject = 244210E48437B6556980A702;
+}

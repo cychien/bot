@@ -1,0 +1,6 @@
+{
+  "$schema": "../../../services/chat/node_modules/wrangler/config-schema.json",
+  "name": "apple-dev-gateway",
+  "main": "./gateway.js",
+  "compatibility_date": "2026-11-01"
+}

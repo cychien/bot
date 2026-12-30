@@ -63,8 +63,14 @@ async function deliver(env: Env, account: AccountId, hook: SlackHook, e: SlackEv
   }));
 }
 
+/** Where the owner goes on after a provider: back into the app they set out from, or to the bot's settings on the web. */
+function onward(env: Env, bot: BotId, app: boolean | undefined, query: Record<string, string> = {}): string | null {
+  if (app) return `bucky://connected?${new URLSearchParams({ bot, ...query })}`;
+  return env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(bot)}/info?${new URLSearchParams({ section: "connections", ...query })}` : null;
+}
+
 async function installed(env: Env, url: URL): Promise<Response> {
-  const [account, nonce] = (url.searchParams.get("state") ?? "").split(".");
+  const [account, nonce, from] = (url.searchParams.get("state") ?? "").split(".");
   const code = url.searchParams.get("code");
   if (!account || !nonce || !ACCOUNT_ID.test(account)) return page("Slack was not connected", "This link is not one Bucky made. Connect Slack again from the bot's settings.");
   if (!code) return page("Slack was not connected", "Slack did not install the app. Connect Slack again from the bot's settings when you are ready.");
@@ -72,7 +78,7 @@ async function installed(env: Env, url: URL): Promise<Response> {
   const done = await vault(env, account as AccountId).slackInstalled(account as AccountId, nonce, code, origin);
   if ("error" in done) return page("Slack was not connected", done.error);
   await env.NOTICES?.connectionChanged?.(account as AccountId, done.bot, { id: "slack", provider: "slack", label: done.label }, "slack");
-  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(done.bot)}/info?section=connections` : null;
+  const back = onward(env, done.bot, from === "app");
   return back ? Response.redirect(back, 302) : page("Slack is connected", `The bot is in ${done.label}. Invite it to a channel to use it there.`);
 }
 
@@ -107,7 +113,7 @@ export async function githubInstalled(env: Env, url: URL): Promise<Response> {
   if ("error" in owned) return page("GitHub was not connected", owned.error);
   await selectGithub(env, state, owned.owner, [{ id: installation, label: owned.label }]);
   console.log(JSON.stringify({ "event.name": "gateway.github_linked", "gateway.ok": true }));
-  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections&github=${installation}` : null;
+  const back = onward(env, state.bot, state.app, { github: String(installation) });
   return back ? Response.redirect(back, 302) : page("GitHub is connected", `${owned.label} is linked. Pick the bot's repositories in its settings.`);
 }
 
@@ -121,7 +127,7 @@ export async function githubSignedIn(env: Env, url: URL): Promise<Response> {
   const installations = await userInstallations(env, owner).catch(() => null);
   if (!installations) return page("GitHub was not signed in", "Could not verify this account’s installations. Try signing in again.");
   await selectGithub(env, state, owner, installations);
-  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections` : null;
+  const back = onward(env, state.bot, state.app);
   return back ? Response.redirect(back, 302) : page("Signed in to GitHub", `Connected as ${owner.login}.`);
 }
 
@@ -139,7 +145,7 @@ export async function googleConnected(env: Env, url: URL): Promise<Response> {
     .bind(grant.email.toLowerCase(), state.account, grant.subject)
     .run();
   console.log(JSON.stringify({ "event.name": "gateway.google_linked", "gateway.products": grant.products.join(",") }));
-  const back = env.APP_ORIGIN ? `${env.APP_ORIGIN}/bots/${encodeURIComponent(state.bot)}/info?section=connections&google=${encodeURIComponent(grant.subject)}` : null;
+  const back = onward(env, state.bot, state.app, { google: grant.subject });
   return back ? Response.redirect(back, 302) : page("Google is connected", `${grant.email} is linked with ${grant.products.map((p) => PRODUCT_NAMES[p]).join(", ")}.`);
 }
 

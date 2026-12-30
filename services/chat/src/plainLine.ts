@@ -1,10 +1,17 @@
-const MARKED = /`([^`\n]+)`|!?\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)|(\*\*|__)(?=\S)(.+?)(?<=\S)\3/g;
+const CODE = /`(?<code>[^`\n]+)`/;
+const LINK = /!?\[(?<link>[^\]\n]+)\]\((?:<[^>\n]+>|[^\s)]+)(?: "[^"\n]*")?\)/;
+const STRONG = /(?<strong>\*\*|__)(?=\S)(?<bold>.+?)(?<=\S)\k<strong>/;
+const EMPHASIS = /(?<![\w*])(?<mark>[*_])(?=\S)(?<slanted>(?:(?!\k<mark>).)+)(?<=\S)\k<mark>(?![\w*])/;
+const MARKED = new RegExp([CODE, LINK, STRONG, EMPHASIS].map(mark => mark.source).join("|"), "g");
 
 /** A line of Markdown as the words it stands for. Code keeps every character. */
 export function plainLine(markdown: string): string {
   return markdown.trim()
     .replace(/^(?:#{1,6}|>|[-*+])\s+/, "")
-    .replace(MARKED, (_, code?: string, link?: string, _mark?: string, strong?: string) => code ?? plainLine(link ?? strong!))
+    .replace(MARKED, (...found) => {
+      const { code, link, bold, slanted } = found.at(-1) as Record<string, string | undefined>;
+      return code ?? plainLine(link ?? bold ?? slanted!);
+    })
     .replace(/\s+/g, " ").trim();
 }
 

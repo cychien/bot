@@ -4,7 +4,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { INVITE_TTL_MS, freePlaces, invites, issueInvite, leaveWaitlist, letIn, revokeInvite, setBeta, setFreePlaces, signUp, waitlist } from "../src/directory";
 import { ACCOUNT_ID, FOUNDER, sessionAccount } from "../src/identity";
 import { CLIENT_SESSION_IDLE_MS, ledger } from "../src/ledger";
-import { googleStart, nextPath, readState, signState } from "../src/signin";
+import { googleStart, readState, signState } from "../src/signin";
+import { nextPath } from "../src/signinText";
 import { base64url, sha256 } from "../src/util";
 
 const rpc = exports.GatewayRpc;

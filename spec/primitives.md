@@ -327,6 +327,8 @@ Bot 的一次執行在聊天裡是一則接一則的訊息，順序和發生時�
 - 需要 owner 親自登入或通過檢查時，`chat.ask_user` 帶 `"onOwnersComputer":true`。在 Mac App 裡，卡片上的 Open Chrome 直接叫出 bot 停住的那一頁。其他裝置的卡片說明要到那台 Mac 上處理。
 - 出借的 Mac 不只一台時固定用同一台，登入狀態才不會分散。
 
+macOS 26 另有一個[原生 App](./apple-apps.md)，和 iPhone、iPad 共用程式。它也能出借網路，不出借 Chrome。
+
 ## 誰知道什麼
 
 1. Desk 依驗證過的 box 身份找出 bot。Agent 可用 `search_context` 限定 connector 搜尋服務。Agent 透過 `list_settings` 的 `kind: "connector"` 取得最新狀態、適用事件和操作，包含未授權的 Slack、Google、GitHub 及可申請的 API。還沒連接時，Agent 用 `request_connector` 提出要求，不向 machine provider 申請 Connector。歷史對話中的清單可能過期。
@@ -631,6 +633,6 @@ place 優先用頻道 ID。僅知道名稱時，使用 `place: null` 和 `filter
 - 主路徑是 browser、Desk、box 既有 WebSocket 和原生 CLI。已連線的 box 宣告 warm capability 後，focus 可預先啟動該 session 的 process。未連線的 Sprite 沿用按頻率限制的 doorbell。Machine 閒著時，Desk 另請 box 為下一個新對話待命一個 process，新對話沿用它的 session id。預熱不發送模型訊息，仍佔用 CLI process 資源。
 - 首個 delta 直接送出，後續快照沿用 100 ms 合併。附件讀取和模型認證可並行。只調整排程或事件時，Desk 更新版本並通知 UI，無需重載 CLI。更動實際 instructions 和 skills 時，Desk 等待 box 回報同步，再派送新 turn。忙碌的 process 完成當前 turn 後，下一個 turn 以原生 session resume。
 - Composer 只取啟用中的 ability id、actions 和 manual skill metadata。設定頁需要時才載入完整資料。Vite 的入口 JavaScript 約 496 kB，打開已有 card 的聊天仍會下載相關 chunk。
-- 可在 services/gateway、services/chat、services/box、services/tools、services/telemetry 和 apps/mac 各跑 `npm run typecheck` 與 `npm test`，在 services/chat 加跑 `npm run build`。本機 Chrome 搭配 Miniflare、模擬 box 和 provider，另由 box 整合測試跑真 daemon 與測試 CLI。這些檢查不會呼叫正式模型或廣告帳戶。
+- 可在 services/gateway、services/chat、services/box、services/tools、services/telemetry 和 apps/mac 各跑 `npm run typecheck` 與 `npm test`，在 services/chat 加跑 `npm run build`。本機 Chrome 搭配 Miniflare、模擬 box 和 provider，另由 box 整合測試跑真 daemon 與測試 CLI。這些檢查不會呼叫正式模型或廣告帳戶。Apple App 的測試[另外執行](../apps/apple/README.md#test-it)，CI 還不會編譯它。
 - 正式環境比較要固定模型、effort、prompt、輸出長度、region 和網路，分開測 cold Sprite、warm Sprite、hot CLI 與本機 CLI。每組記錄送出至第一個可見字、完成時間、首次 tool call、重連次數與記憶體，分開報告 p50 和 p95。先在 staging 測試再判定是否達到本機體感。
 - 發布順序建議為 Gateway、chat Worker 與 web，最後更新 box 與重連現有 bot。Box 尚未更新時，Open computer 會說明要先更新這台機器的軟體。舊 box 可以忽略新增的 turn metadata，無法提供新增的 MCP tools 或 WebSocket 預熱。首次部署後以測試帳戶確認 connector 的授權、暫停、移除及跨 bot 拒絕，再擴大發布。

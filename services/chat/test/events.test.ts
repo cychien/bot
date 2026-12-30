@@ -383,6 +383,19 @@ describe("the owner's Slack settings for a bot", () => {
     expect(info.connections).toEqual([{ id: "slack", provider: "slack", label: "Garden Co", canAsk: [] }]);
   });
 
+  it("asks for links that lead back into the app that wants them", async () => {
+    await Box.connect("bot-brew", { caps: ["config", "info"] });
+    await device();
+    const read = async (path: string) => (await call(`/v1/client/bots/brew-site/${path}`, { session: "cs_phone" })).json();
+    expect(await read("google?app=1&products=gmail")).toMatchObject({ connectUrl: "https://accounts.google.com/o/oauth2/v2/auth?state=brew-site.app&products=gmail" });
+    expect(await read("github?app=1")).toMatchObject({ installUrl: "https://github.com/apps/bucky/installations/new?state=brew-site.app", connection: null });
+    expect(await read("github?identity&app=1")).toMatchObject({ installUrl: "https://github.com/apps/bucky/installations/new?state=brew-site.app" });
+    const signIn = async (body: unknown) => (await post("/v1/client/bots/brew-site/github/owner", body)).json();
+    expect(await signIn({ app: true })).toEqual({ url: "https://github.com/login/oauth/authorize?state=brew-site.app" });
+    expect(await signIn({})).toEqual({ url: "https://github.com/login/oauth/authorize?state=brew-site" });
+    expect(await (await post("/v1/client/bots/brew-site/slack", { team: "T1", app: true })).json()).toEqual({ url: "https://slack.com/oauth/v2/authorize?client_id=C1&state=owner.n1.app" });
+  });
+
   it("sets who besides the owner may ask, and removes the bot's Slack", async () => {
     await Box.connect("bot-brew", { caps: ["config", "info"] });
     await connectSlack([]);

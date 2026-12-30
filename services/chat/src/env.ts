@@ -40,6 +40,11 @@ export interface Env {
   /** The app server's VAPID key pair for Web Push (see webpush.ts); without both, nothing is pushed. */
   VAPID_PUBLIC_KEY?: string;
   VAPID_PRIVATE_KEY?: string;
+  /** The key for Apple's push service, for Bucky's own apps on Apple devices (see apns.ts): the text of the .p8 file, its
+   * key ID, and the team's ID. Without all three, those apps get no notices. */
+  APNS_KEY?: string;
+  APNS_KEY_ID?: string;
+  APNS_TEAM_ID?: string;
   /** The PWA's built files (web/dist). */
   ASSETS?: Fetcher;
 }

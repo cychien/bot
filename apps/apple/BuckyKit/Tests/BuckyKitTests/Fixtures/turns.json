@@ -1,0 +1,576 @@
+[
+ {
+  "steps": [
+   {
+    "kind": "text",
+    "text": "Checking."
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "text",
+    "text": "Here is the report."
+   },
+   {
+    "kind": "file",
+    "file": {
+     "key": "files/a/r.html",
+     "name": "r.html",
+     "mime": "text/html",
+     "size": 9
+    }
+   },
+   {
+    "kind": "message",
+    "id": 7
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   }
+  ],
+  "draft": "One more thing.\n\nIt",
+  "items": [
+   {
+    "id": "0.0",
+    "passing": true,
+    "growing": false,
+    "shows": "Checking."
+   },
+   {
+    "id": "1.0",
+    "passing": true,
+    "growing": false,
+    "shows": "Here is the report."
+   },
+   {
+    "id": "files/a/r.html",
+    "passing": false,
+    "growing": false,
+    "shows": "r.html"
+   },
+   {
+    "id": "m7",
+    "passing": false,
+    "growing": false,
+    "shows": "7"
+   },
+   {
+    "id": "2.0",
+    "passing": false,
+    "growing": false,
+    "shows": "One more thing."
+   },
+   {
+    "id": "2.1",
+    "passing": false,
+    "growing": true,
+    "shows": "It"
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "text",
+    "text": "Checking."
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "said",
+    "from": 0,
+    "to": 27
+   }
+  ],
+  "reply": "Fixed.\n\nWant me to ship it?",
+  "items": [
+   {
+    "id": "0.0",
+    "passing": true,
+    "growing": false,
+    "shows": "Checking."
+   },
+   {
+    "id": "1.0",
+    "passing": false,
+    "growing": false,
+    "shows": "Fixed."
+   },
+   {
+    "id": "1.1",
+    "passing": false,
+    "growing": false,
+    "shows": "Want me to ship it?"
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "text",
+    "text": "D06 和 D07 中間有走道。",
+    "answer": true
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "file",
+    "file": {
+     "key": "files/a/r.html",
+     "name": "r.html",
+     "mime": "text/html",
+     "size": 9
+    }
+   },
+   {
+    "kind": "said",
+    "from": 0,
+    "to": 24
+   }
+  ],
+  "reply": "D06 和 D07 中間有走道。\n\n座位圖已附上。",
+  "items": [
+   {
+    "id": "files/a/r.html",
+    "passing": false,
+    "growing": false,
+    "shows": "r.html"
+   },
+   {
+    "id": "1.0",
+    "passing": false,
+    "growing": false,
+    "shows": "D06 和 D07 中間有走道。"
+   },
+   {
+    "id": "1.1",
+    "passing": false,
+    "growing": false,
+    "shows": "座位圖已附上"
+   },
+   {
+    "id": "2.0",
+    "passing": false,
+    "growing": false,
+    "shows": "。"
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "text",
+    "text": "Still open.",
+    "answer": true
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "message",
+    "id": 8
+   }
+  ],
+  "reply": "Still open.",
+  "items": [
+   {
+    "id": "0.0",
+    "passing": false,
+    "growing": false,
+    "shows": "Still open."
+   },
+   {
+    "id": "m8",
+    "passing": false,
+    "growing": false,
+    "shows": "8"
+   },
+   {
+    "id": "1.0",
+    "passing": false,
+    "growing": false,
+    "shows": "Still open."
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "text",
+    "text": "Still open."
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   }
+  ],
+  "reply": "Still open.",
+  "items": [
+   {
+    "id": "1.0",
+    "passing": false,
+    "growing": false,
+    "shows": "Still open."
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "text",
+    "text": "Still open."
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "file",
+    "file": {
+     "key": "files/a/r.html",
+     "name": "r.html",
+     "mime": "text/html",
+     "size": 9
+    }
+   }
+  ],
+  "reply": "Still open.",
+  "items": [
+   {
+    "id": "0.0",
+    "passing": true,
+    "growing": false,
+    "shows": "Still open."
+   },
+   {
+    "id": "files/a/r.html",
+    "passing": false,
+    "growing": false,
+    "shows": "r.html"
+   },
+   {
+    "id": "1.0",
+    "passing": false,
+    "growing": false,
+    "shows": "Still open."
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   }
+  ],
+  "reply": "Done.",
+  "files": [
+   {
+    "key": "files/a/r.html",
+    "name": "r.html",
+    "mime": "text/html",
+    "size": 9
+   }
+  ],
+  "items": [
+   {
+    "id": "0.0",
+    "passing": false,
+    "growing": false,
+    "shows": "Done."
+   },
+   {
+    "id": "files/a/r.html",
+    "passing": false,
+    "growing": false,
+    "shows": "r.html"
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "said",
+    "from": 6,
+    "to": 9
+   }
+  ],
+  "reply": "One.\n\nTwo\n\nThree",
+  "items": [
+   {
+    "id": "0-.0",
+    "passing": false,
+    "growing": false,
+    "shows": "One."
+   },
+   {
+    "id": "0.0",
+    "passing": false,
+    "growing": false,
+    "shows": "Two"
+   },
+   {
+    "id": "1.0",
+    "passing": false,
+    "growing": false,
+    "shows": "Three"
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "text",
+    "text": "one"
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "text",
+    "text": "two"
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "text",
+    "text": "three"
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "text",
+    "text": "four"
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "text",
+    "text": "five"
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "text",
+    "text": "six"
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "text",
+    "text": "seven"
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "text",
+    "text": "eight"
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   }
+  ],
+  "items": [
+   {
+    "id": "0.0",
+    "passing": true,
+    "growing": false,
+    "shows": "one"
+   },
+   {
+    "id": "1.0",
+    "passing": true,
+    "growing": false,
+    "shows": "two"
+   },
+   {
+    "id": "2.0",
+    "passing": true,
+    "growing": false,
+    "shows": "three"
+   },
+   {
+    "id": "3.0",
+    "passing": true,
+    "growing": false,
+    "shows": "four"
+   },
+   {
+    "id": "4.0",
+    "passing": true,
+    "growing": false,
+    "shows": "five"
+   },
+   {
+    "id": "5.0",
+    "passing": true,
+    "growing": false,
+    "shows": "six"
+   },
+   {
+    "id": "6.0",
+    "passing": true,
+    "growing": false,
+    "shows": "seven"
+   },
+   {
+    "id": "7.0",
+    "passing": true,
+    "growing": false,
+    "shows": "eight"
+   }
+  ],
+  "folded": {
+   "before": 3,
+   "messages": 3
+  }
+ },
+ {
+  "steps": [
+   {
+    "kind": "text",
+    "text": "👩‍💻 找到了。",
+    "answer": true
+   },
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   },
+   {
+    "kind": "said",
+    "from": 0,
+    "to": 9
+   }
+  ],
+  "reply": "👩‍💻 找到了。\n\n完成。",
+  "items": [
+   {
+    "id": "1.0",
+    "passing": false,
+    "growing": false,
+    "shows": "👩‍💻 找到了"
+   },
+   {
+    "id": "2.0",
+    "passing": false,
+    "growing": false,
+    "shows": "。"
+   },
+   {
+    "id": "2.1",
+    "passing": false,
+    "growing": false,
+    "shows": "完成。"
+   }
+  ],
+  "folded": {
+   "before": 0,
+   "messages": 0
+  }
+ }
+]

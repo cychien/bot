@@ -13,6 +13,8 @@ export const COMPUTER_SILENT_MS = 60_000;
 /** On a computer's socket, beside what every device's holds. */
 export interface ComputerLink {
   computer: { id: string; ready: boolean } | null;
+  /** Its app hears of notices another way, as the one from Apple's stores does by push. */
+  quiet?: boolean;
   checkedAt: number;
   session?: string;
 }
@@ -90,13 +92,17 @@ export class Computers {
 
   /** `sessions`: the sign-ins to tell, or every computer's. */
   tell(notice: Notice, now: number, sessions?: ReadonlySet<string>): void {
-    for (const { ws, link } of this.links(now)) if (!sessions || (link.session && sessions.has(link.session))) send(ws, { t: "notice", ...notice });
+    for (const { ws, link } of this.hearing(now)) if (!sessions || (link.session && sessions.has(link.session))) send(ws, { t: "notice", ...notice });
   }
 
   /** The computers a notice reaches now, each by its sign-in and name; one that lends nothing has no name here. */
   told(now: number): { session?: string; name: string }[] {
     const names = new Map(this.views(now).map(({ id, name }) => [id, name]));
-    return this.links(now).map(({ link: { session, computer } }) => ({ session, name: (computer && names.get(computer.id)) ?? "Mac app" }));
+    return this.hearing(now).map(({ link: { session, computer } }) => ({ session, name: (computer && names.get(computer.id)) ?? "Mac app" }));
+  }
+
+  private hearing(now: number) {
+    return this.links(now).filter(({ link }) => !link.quiet);
   }
 
   private links(now: number): { ws: WebSocket; link: ComputerLink }[] {

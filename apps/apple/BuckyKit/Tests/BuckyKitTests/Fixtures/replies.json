@@ -1,0 +1,341 @@
+[
+ {
+  "text": "問 @Scout Lee 和 @Scout，@Scout Lee目前空閒。",
+  "bots": [
+   {
+    "id": "scout",
+    "name": "Scout",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "scout-seed"
+   },
+   {
+    "id": "lee",
+    "name": "Scout Lee",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "lee-seed"
+   }
+  ],
+  "selected": [],
+  "found": [
+   {
+    "bot": "lee",
+    "name": "Scout Lee",
+    "seed": "lee-seed",
+    "start": 2
+   },
+   {
+    "bot": "scout",
+    "name": "Scout",
+    "seed": "scout-seed",
+    "start": 15
+   },
+   {
+    "bot": "lee",
+    "name": "Scout Lee",
+    "seed": "lee-seed",
+    "start": 22
+   }
+  ]
+ },
+ {
+  "text": "Nobody here",
+  "bots": [
+   {
+    "id": "scout",
+    "name": "Scout",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "scout-seed"
+   }
+  ],
+  "selected": [],
+  "found": []
+ },
+ {
+  "text": "@Scout",
+  "bots": [
+   {
+    "id": "scout",
+    "name": "Scout",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "scout-seed"
+   },
+   {
+    "id": "other",
+    "name": "Scout",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "other-seed"
+   }
+  ],
+  "selected": [],
+  "found": []
+ },
+ {
+  "text": "@Scout",
+  "bots": [
+   {
+    "id": "scout",
+    "name": "Scout",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "scout-seed"
+   },
+   {
+    "id": "other",
+    "name": "Scout",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "other-seed"
+   }
+  ],
+  "selected": [
+   {
+    "bot": "scout",
+    "seed": "old",
+    "name": "Scout",
+    "start": 0
+   }
+  ],
+  "found": [
+   {
+    "bot": "scout",
+    "seed": "old",
+    "name": "Scout",
+    "start": 0
+   }
+  ]
+ },
+ {
+  "text": "test@Abc.com @Abc.dev @Abcd @Unknown https://example.org/@Abc (@Abc) @Abc. @Abc",
+  "bots": [
+   {
+    "id": "abc",
+    "name": "Abc",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "abc-seed"
+   }
+  ],
+  "selected": [],
+  "found": [
+   {
+    "bot": "abc",
+    "name": "Abc",
+    "seed": "abc-seed",
+    "start": 63
+   },
+   {
+    "bot": "abc",
+    "name": "Abc",
+    "seed": "abc-seed",
+    "start": 69
+   },
+   {
+    "bot": "abc",
+    "name": "Abc",
+    "seed": "abc-seed",
+    "start": 75
+   }
+  ]
+ },
+ {
+  "text": "👋 @小幫手，👩‍💻@Abc",
+  "bots": [
+   {
+    "id": "abc",
+    "name": "Abc",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "abc-seed"
+   },
+   {
+    "id": "help",
+    "name": "小幫手",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "help-seed"
+   }
+  ],
+  "selected": [],
+  "found": [
+   {
+    "bot": "help",
+    "name": "小幫手",
+    "seed": "help-seed",
+    "start": 3
+   },
+   {
+    "bot": "abc",
+    "name": "Abc",
+    "seed": "abc-seed",
+    "start": 13
+   }
+  ]
+ },
+ {
+  "text": "@@Abc @Abc@Abc @Abc-1 @Abc/x",
+  "bots": [
+   {
+    "id": "abc",
+    "name": "Abc",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "abc-seed"
+   }
+  ],
+  "selected": [],
+  "found": []
+ },
+ {
+  "text": "@Ann said, once",
+  "bots": [
+   {
+    "id": "scout",
+    "name": "Scout",
+    "online": true,
+    "state": "ready",
+    "paused": false,
+    "job": null,
+    "model": null,
+    "efforts": {},
+    "harness": "claude",
+    "harnesses": [
+     "claude"
+    ],
+    "provider": "sprites",
+    "avatar": null,
+    "avatarSeed": "scout-seed"
+   }
+  ],
+  "selected": [
+   {
+    "bot": "ann",
+    "seed": "a",
+    "name": "Ann",
+    "start": 3
+   }
+  ],
+  "found": [
+   {
+    "bot": "ann",
+    "seed": "a",
+    "name": "Ann",
+    "start": 0
+   }
+  ]
+ }
+]

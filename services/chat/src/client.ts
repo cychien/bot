@@ -6,11 +6,14 @@ import { githubLabel } from "../../gateway/src/connector";
 import { clientDevice } from "../../gateway/src/principal";
 import type { ClientSite } from "../../gateway/src/contract";
 import { FOUNDER, type SignedIn } from "../../gateway/src/identity";
+import { nextPath } from "../../gateway/src/signinText";
 import { escapeHtml } from "../../gateway/src/util";
 import { attachmentKey, attachmentName, isAccountAttachment } from "./attachments";
 import { mediaType } from "./fileTypes";
 import { deskOf } from "./desk";
+import { appleDevice } from "./apns";
 import type { Env } from "./env";
+import { appleKey } from "./pushes";
 import { byteCount, uploadPart } from "./multipart";
 import { SMALL_FILE_MAX_BYTES, FILE_MAX_BYTES, type AttachmentRef } from "./wire";
 import { NOTIFICATIONS } from "./clientwire";
@@ -46,17 +49,30 @@ const CLEARED = `${SESSION_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; 
 export const SIGN_IN_COOKIE = "__Host-signin";
 const SIGN_IN_COOKIE_S = 600;
 const SIGN_IN_CLEARED = `${SIGN_IN_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+/** The page a sign-in started from, so that a refusal or a change of mind comes back to it as well. */
 const RETURN_COOKIE = "__Host-signin-return";
 const RETURN_CLEARED = `${RETURN_COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
 
-/** The origin a sign-in started from when it is not the client's own but one SIGNIN_RETURN_ORIGINS trusts, else null. */
-function returnOrigin(env: Env, site: ClientSite, value: string | null): string | null {
-  if (!value || !URL.canParse(value)) return null;
+/** The origin a sign-in started from when it is not the client's own but one SIGNIN_RETURN_ORIGINS trusts, else "". */
+function returnOrigin(env: Env, site: ClientSite, value: string | null): string {
+  if (!value || !URL.canParse(value)) return "";
   const url = new URL(value);
-  if (url.origin === site.origin) return null;
+  if (url.origin === site.origin) return "";
   const anyPort = `${url.protocol}//${url.hostname}:*`;
   const trusted = (env.SIGNIN_RETURN_ORIGINS ?? "").split(",").map((origin) => origin.trim());
-  return trusted.includes(url.origin) || (url.port !== "" && trusted.includes(anyPort)) ? url.origin : null;
+  return trusted.includes(url.origin) || (url.port !== "" && trusted.includes(anyPort)) ? url.origin : "";
+}
+
+/** The page that a sign-in's cookie names, as an origin and a path to put together. */
+function returnPage(env: Env, site: ClientSite, page: string): { origin: string; path: string } {
+  const origin = returnOrigin(env, site, page);
+  return { origin, path: nextPath(origin ? page.slice(origin.length) : page) };
+}
+
+function withReason(path: string, reason: string): string {
+  const page = new URL(path, "https://page.invalid");
+  page.searchParams.set("signin_error", reason);
+  return page.pathname + page.search;
 }
 
 function cookie(request: Request, name: string): string | null {
@@ -79,28 +95,30 @@ async function google(request: Request, env: Env, site: ClientSite, path: string
   const url = new URL(request.url);
   if (path === "/v1/client/signin") {
     const from = returnOrigin(env, site, url.searchParams.get("from"));
+    const next = nextPath(url.searchParams.get("next"));
     const nonce = crypto.randomUUID();
     const started = await env.GATEWAY.googleStart(site, {
       nonce,
       invite: url.searchParams.get("invite"),
       device: device(url.searchParams.get("device")),
-      next: url.searchParams.get("next") ?? "/",
+      next,
     });
-    if ("reason" in started) return redirect(`${from ?? ""}/?signin_error=${started.reason}`, []);
-    const cookies = [`${SIGN_IN_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SIGN_IN_COOKIE_S}`];
-    if (from) cookies.push(`${RETURN_COOKIE}=${from}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SIGN_IN_COOKIE_S}`);
-    return redirect(started.url, cookies);
+    if ("reason" in started) return redirect(from + withReason(next, started.reason), []);
+    return redirect(started.url, [
+      `${SIGN_IN_COOKIE}=${nonce}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SIGN_IN_COOKIE_S}`,
+      `${RETURN_COOKIE}=${encodeURIComponent(from + next)}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${SIGN_IN_COOKIE_S}`,
+    ]);
   }
-  const back = returnOrigin(env, site, cookie(request, RETURN_COOKIE));
-  const cleared = back ? [SIGN_IN_CLEARED, RETURN_CLEARED] : [SIGN_IN_CLEARED];
-  if (url.searchParams.has("error") && !url.searchParams.has("code")) return redirect(`${back ?? ""}/`, cleared);
+  const back = returnPage(env, site, decodeURIComponent(cookie(request, RETURN_COOKIE) ?? "/"));
+  const cleared = [SIGN_IN_CLEARED, RETURN_CLEARED];
+  if (url.searchParams.has("error") && !url.searchParams.has("code")) return redirect(back.origin + back.path, cleared);
   const finished = await env.GATEWAY.googleFinish(site, {
     code: url.searchParams.get("code") ?? "",
     state: url.searchParams.get("state") ?? "",
     nonce: cookie(request, SIGN_IN_COOKIE) ?? "",
   });
-  if ("reason" in finished) return redirect(`${back ?? ""}/?signin_error=${finished.reason}`, cleared);
-  return redirect(`${back ?? ""}${finished.next}`, [...cleared, sessionCookie(finished.session)]);
+  if ("reason" in finished) return redirect(back.origin + withReason(back.path, finished.reason), cleared);
+  return redirect(back.origin + finished.next, [...cleared, sessionCookie(finished.session)]);
 }
 
 async function body(request: Request): Promise<Record<string, unknown>> {
@@ -337,6 +355,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
   const desk = () => deskOf(env, session.account);
 
   if (path === "/v1/client/session" && method === "DELETE") {
+    await desk().signedOut(session.session);
     await env.GATEWAY.clientSignOut(token);
     return json({ ok: true }, 200, { "set-cookie": CLEARED });
   }
@@ -474,8 +493,10 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const object = desk();
     if (bot === "*" || !(await object.info(bot))) return json({ error: "Bot not found." }, 404);
     if (method === "GET") {
-      if (new URL(request.url).searchParams.has("identity")) return answered(await env.GATEWAY.githubLinks(token, bot));
-      const [links, connection] = await Promise.all([env.GATEWAY.githubLinks(token, bot), env.GATEWAY.githubConnection(token, bot)]);
+      const params = new URL(request.url).searchParams;
+      const linked = env.GATEWAY.githubLinks(token, bot, params.has("app"));
+      if (params.has("identity")) return answered(await linked);
+      const [links, connection] = await Promise.all([linked, env.GATEWAY.githubConnection(token, bot)]);
       if ("error" in links) return json(links, 400);
       if (connection && "error" in connection) return json(connection, 400);
       return json({ ...links, connection });
@@ -508,8 +529,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const object = desk();
     if (bot === "*" || !(await object.info(bot))) return json({ error: "Bot not found." }, 404);
     if (method === "GET") {
-      const products = new URL(request.url).searchParams.get("products")?.split(",");
-      const [links, connection] = await Promise.all([env.GATEWAY.googleLinks(token, bot, products), env.GATEWAY.googleConnection(token, bot)]);
+      const params = new URL(request.url).searchParams;
+      const [links, connection] = await Promise.all([env.GATEWAY.googleLinks(token, bot, params.get("products")?.split(","), params.has("app")), env.GATEWAY.googleConnection(token, bot)]);
       if ("error" in links) return json(links, 400);
       if (connection && "error" in connection) return json(connection, 400);
       return json({ ...links, connection });
@@ -545,7 +566,8 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     }
     if (!slack[2] && method === "POST") {
       const profile = settings.items.find((i) => i.kind === "profile")?.body as { name?: string } | undefined;
-      return answered(await env.GATEWAY.slackAttach(token, bot, profile?.name ?? bot, String((await body(request)).team ?? "")));
+      const { team, app } = await body(request);
+      return answered(await env.GATEWAY.slackAttach(token, bot, profile?.name ?? bot, String(team ?? ""), app === true));
     }
     if (!slack[2] && method === "DELETE") {
       const removed = await env.GATEWAY.slackDetach(token, bot);
@@ -588,7 +610,7 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return owner && "error" in owner ? json(owner, 400) : json({ login: owner?.login ?? null });
   }
   const ownerLink = /^\/v1\/client\/bots\/([^/]+)\/github\/owner$/.exec(path);
-  if (ownerLink && method === "POST") return answered(await env.GATEWAY.githubOwnerLink(token, decodeURIComponent(ownerLink[1]!)));
+  if (ownerLink && method === "POST") return answered(await env.GATEWAY.githubOwnerLink(token, decodeURIComponent(ownerLink[1]!), (await body(request)).app === true));
   const card = /^\/v1\/client\/cards\/([^/]{1,300})$/.exec(path);
   if (card && method === "POST") {
     const id = decodeURIComponent(card[1]!);
@@ -599,12 +621,13 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const done = await desk().cardAction(id, action, params);
     return "error" in done ? json(done, 400) : json(done);
   }
-  if (path === "/v1/client/push" && method === "GET") return json({ key: env.VAPID_PRIVATE_KEY ? env.VAPID_PUBLIC_KEY ?? null : null });
+  if (path === "/v1/client/push" && method === "GET") return json({ key: env.VAPID_PRIVATE_KEY ? env.VAPID_PUBLIC_KEY ?? null : null, apple: appleKey(env) !== null });
   if (path === "/v1/client/push" && method === "POST") {
-    const sub = pushSubscription((await body(request)).subscription);
-    if (!sub) return json({ error: "That is not a push subscription." }, 400);
-    await desk().subscribe(sub, session);
-    return json({ ok: true });
+    const { subscription, apple } = await body(request);
+    const to = apple ? appleDevice(apple) : pushSubscription(subscription);
+    if (!to) return json({ error: "That is not a push subscription." }, 400);
+    await desk().subscribe(to, session);
+    return json({ ok: true, endpoint: to.endpoint });
   }
   if (path === "/v1/client/push" && method === "DELETE") {
     await desk().unsubscribe(String((await body(request)).endpoint ?? ""));

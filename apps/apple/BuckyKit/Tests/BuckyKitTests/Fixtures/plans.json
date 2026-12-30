@@ -1,0 +1,286 @@
+[
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1799640000000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 148860,
+   "includedSeconds": 288000,
+   "extra": null,
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "38h 39m left. Resets in 12 days, on Jan 11.",
+   null
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1799640000000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 0,
+   "includedSeconds": 288000,
+   "extra": null,
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "80h left. Resets in 12 days, on Jan 11.",
+   null
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1799640000000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 288000,
+   "includedSeconds": 288000,
+   "extra": null,
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "All used, so your bots are paused and their work is saved. Resets in 12 days, on Jan 11.",
+   null
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1799640000000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 291600,
+   "includedSeconds": 288000,
+   "extra": {
+    "limitUsd": 20,
+    "mostUsd": 100,
+    "usd": 0,
+    "seconds": 144000
+   },
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "All used, so your bots go on with extra hours. Resets in 12 days, on Jan 11.",
+   null
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1799640000000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 148860,
+   "includedSeconds": null,
+   "extra": null,
+   "running": null,
+   "bots": null,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Unlimited bots",
+   "Resets in 12 days, on Jan 11.",
+   null
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1799640000000,
+   "endsAt": 1798689600000,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 148860,
+   "includedSeconds": 288000,
+   "extra": null,
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "38h 39m left. Plus ends in 24 hours, on Dec 31.",
+   null
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1798603260000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 148860,
+   "includedSeconds": 288000,
+   "extra": null,
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "38h 39m left. Resets within the hour, on Dec 30.",
+   null
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1798606800000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 148860,
+   "includedSeconds": 288000,
+   "extra": null,
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   },
+   "forecast": {
+    "runsOutAt": null
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "38h 39m left. Resets in 1 hour, on Dec 30.",
+   "At the pace of the last 7 days, your hours last until then."
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1799640000000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 148860,
+   "includedSeconds": 288000,
+   "extra": null,
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   },
+   "forecast": {
+    "runsOutAt": 1799035200000
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "38h 39m left. Resets in 12 days, on Jan 11.",
+   "At the pace of the last 7 days, your hours run out around Jan 4."
+  ]
+ },
+ {
+  "view": {
+   "plan": "plus",
+   "name": "Plus",
+   "periodEnd": 1799640000000,
+   "endsAt": null,
+   "paymentDue": false,
+   "beta": false,
+   "usedSeconds": 287996.39999999997,
+   "includedSeconds": 288000,
+   "extra": null,
+   "running": 5,
+   "bots": 20,
+   "byBot": [],
+   "space": null,
+   "offers": {
+    "plus": false,
+    "manage": false
+   },
+   "forecast": {
+    "runsOutAt": null
+   }
+  },
+  "now": 1798603200000,
+  "says": [
+   "Up to 20 bots, 5 running at once",
+   "1m left. Resets in 12 days, on Jan 11.",
+   "At the pace of the last 7 days, your hours last until then."
+  ]
+ }
+]

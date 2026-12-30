@@ -1,0 +1,4436 @@
+[
+ {
+  "text": "",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   }
+  ]
+ },
+ {
+  "text": "Done.",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "D"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Do"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Don"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Done"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Done."
+    ]
+   }
+  ]
+ },
+ {
+  "text": "找到了。\n\n\n最便宜的是週三的班機。\n要我訂嗎？",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "找"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "找到"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "找到了"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "找到了。"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "找到了。"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "找到了。"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "找到了。"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "找到了。",
+     "最"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "找到了。",
+     "最便"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "找到了。",
+     "最便宜"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "找到了。",
+     "最便宜的"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "找到了。",
+     "最便宜的是"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "找到了。",
+     "最便宜的是週"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班機"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班機。"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班機。"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班機。\n要"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班機。\n要我"
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班機。\n要我訂"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班機。\n要我訂嗎"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "找到了。",
+     "最便宜的是週三的班機。\n要我訂嗎？"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "a\n\nb\n\nc\n\nd\n\ne\n\nf",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "a"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "a"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "a"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "a",
+     "b"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "a",
+     "b"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "a",
+     "b"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "a",
+     "b",
+     "c"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "a",
+     "b",
+     "c"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "a",
+     "b",
+     "c"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "a",
+     "b",
+     "c",
+     "d"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "a",
+     "b",
+     "c",
+     "d\n\ne"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "a",
+     "b",
+     "c",
+     "d\n\ne"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "a",
+     "b",
+     "c",
+     "d\n\ne"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "a",
+     "b",
+     "c",
+     "d\n\ne\n\nf"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Three left.\n\n- one\n- two\n\nWant them?",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "T"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Th"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Thr"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Thre"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Three"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "Three "
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "Three l"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "Three le"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "Three lef"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "Three left"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "Three left."
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "Three left."
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "Three left."
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "Three left."
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "Three left.\n\n- "
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "Three left.\n\n- o"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "Three left.\n\n- on"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "Three left.\n\n- one"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "Three left.\n\n- one"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "Three left.\n\n- one"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "Three left.\n\n- one\n- "
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "Three left.\n\n- one\n- t"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "Three left.\n\n- one\n- tw"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "Three left.\n\n- one\n- two"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "Three left.\n\n- one\n- two"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "Three left.\n\n- one\n- two"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "W"
+    ]
+   },
+   {
+    "end": 28,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Wa"
+    ]
+   },
+   {
+    "end": 29,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Wan"
+    ]
+   },
+   {
+    "end": 30,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Want"
+    ]
+   },
+   {
+    "end": 31,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Want "
+    ]
+   },
+   {
+    "end": 32,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Want t"
+    ]
+   },
+   {
+    "end": 33,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Want th"
+    ]
+   },
+   {
+    "end": 34,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Want the"
+    ]
+   },
+   {
+    "end": 35,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Want them"
+    ]
+   },
+   {
+    "end": 36,
+    "messages": [
+     "Three left.\n\n- one\n- two",
+     "Want them?"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "See it.\n\n1. one\n\n2. two\n\nOk?",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "S"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Se"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "See"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "See "
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "See i"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "See it"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "See it."
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "See it."
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "See it."
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "See it."
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "See it."
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "See it.\n\n1. "
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "See it.\n\n1. o"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "See it.\n\n1. on"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "See it.\n\n1. one"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "See it.\n\n1. one"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "See it.\n\n1. one"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "See it.\n\n1. one"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "See it.\n\n1. one"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "See it.\n\n1. one\n\n2. "
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "See it.\n\n1. one\n\n2. t"
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "See it.\n\n1. one\n\n2. tw"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "See it.\n\n1. one\n\n2. two"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "See it.\n\n1. one\n\n2. two"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "See it.\n\n1. one\n\n2. two"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "See it.\n\n1. one\n\n2. two",
+     "O"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "See it.\n\n1. one\n\n2. two",
+     "Ok"
+    ]
+   },
+   {
+    "end": 28,
+    "messages": [
+     "See it.\n\n1. one\n\n2. two",
+     "Ok?"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Run this.\n\n```sh\na\n\nb\n```\n\nThen tell me.",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "R"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Ru"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Run"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Run "
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Run t"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "Run th"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "Run thi"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "Run this"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "Run this."
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "Run this."
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "Run this."
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "Run this."
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "Run this."
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "Run this."
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "Run this.\n\n```s"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "Run this.\n\n```sh"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "Run this.\n\n```sh\n"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "Run this.\n\n```sh\na"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "Run this.\n\n```sh\na\n"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "Run this.\n\n```sh\na\n\n"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb"
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```"
+    ]
+   },
+   {
+    "end": 28,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "T"
+    ]
+   },
+   {
+    "end": 29,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Th"
+    ]
+   },
+   {
+    "end": 30,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "The"
+    ]
+   },
+   {
+    "end": 31,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then"
+    ]
+   },
+   {
+    "end": 32,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then "
+    ]
+   },
+   {
+    "end": 33,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then t"
+    ]
+   },
+   {
+    "end": 34,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then te"
+    ]
+   },
+   {
+    "end": 35,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then tel"
+    ]
+   },
+   {
+    "end": 36,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then tell"
+    ]
+   },
+   {
+    "end": 37,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then tell "
+    ]
+   },
+   {
+    "end": 38,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then tell m"
+    ]
+   },
+   {
+    "end": 39,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then tell me"
+    ]
+   },
+   {
+    "end": 40,
+    "messages": [
+     "Run this.\n\n```sh\na\n\nb\n```",
+     "Then tell me."
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted\n\nOk?",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "P"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Pr"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Pri"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Pric"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Price"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "Prices"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "Prices."
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "Prices."
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "Prices."
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "Prices.\n\n|"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "Prices.\n\n| "
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "Prices.\n\n| a"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "Prices.\n\n| a "
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "Prices.\n\n| a |"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "Prices.\n\n| a | "
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "Prices.\n\n| a | b"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "Prices.\n\n| a | b "
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "Prices.\n\n| a | b |"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "Prices.\n\n| a | b |"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "Prices.\n\n| a | b |\n|"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "Prices.\n\n| a | b |\n| "
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "Prices.\n\n| a | b |\n| -"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - "
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - |"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | "
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | -"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - "
+    ]
+   },
+   {
+    "end": 28,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |"
+    ]
+   },
+   {
+    "end": 29,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |"
+    ]
+   },
+   {
+    "end": 30,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n|"
+    ]
+   },
+   {
+    "end": 31,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| "
+    ]
+   },
+   {
+    "end": 32,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1"
+    ]
+   },
+   {
+    "end": 33,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 "
+    ]
+   },
+   {
+    "end": 34,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 |"
+    ]
+   },
+   {
+    "end": 35,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | "
+    ]
+   },
+   {
+    "end": 36,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2"
+    ]
+   },
+   {
+    "end": 37,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 "
+    ]
+   },
+   {
+    "end": 38,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |"
+    ]
+   },
+   {
+    "end": 39,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |"
+    ]
+   },
+   {
+    "end": 40,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |"
+    ]
+   },
+   {
+    "end": 41,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n>"
+    ]
+   },
+   {
+    "end": 42,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> "
+    ]
+   },
+   {
+    "end": 43,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> q"
+    ]
+   },
+   {
+    "end": 44,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> qu"
+    ]
+   },
+   {
+    "end": 45,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quo"
+    ]
+   },
+   {
+    "end": 46,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quot"
+    ]
+   },
+   {
+    "end": 47,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quote"
+    ]
+   },
+   {
+    "end": 48,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted"
+    ]
+   },
+   {
+    "end": 49,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted"
+    ]
+   },
+   {
+    "end": 50,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted"
+    ]
+   },
+   {
+    "end": 51,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted",
+     "O"
+    ]
+   },
+   {
+    "end": 52,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted",
+     "Ok"
+    ]
+   },
+   {
+    "end": 53,
+    "messages": [
+     "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted",
+     "Ok?"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBest",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "H"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "He"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Her"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Here"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Here "
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "Here i"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "Here is"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "Here is "
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "Here is t"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "Here is th"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "Here is the"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "Here is the "
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "Here is the m"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "Here is the ma"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "Here is the mai"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "Here is the mail"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "Here is the mail:"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "Here is the mail:"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "Here is the mail:"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "Here is the mail:\n\nH"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "Here is the mail:\n\nHi"
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "Here is the mail:\n\nHi "
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "Here is the mail:\n\nHi A"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "Here is the mail:\n\nHi An"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "Here is the mail:\n\nHi Ana"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,"
+    ]
+   },
+   {
+    "end": 28,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,"
+    ]
+   },
+   {
+    "end": 29,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nT"
+    ]
+   },
+   {
+    "end": 30,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nTh"
+    ]
+   },
+   {
+    "end": 31,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe"
+    ]
+   },
+   {
+    "end": 32,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe "
+    ]
+   },
+   {
+    "end": 33,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe o"
+    ]
+   },
+   {
+    "end": 34,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe or"
+    ]
+   },
+   {
+    "end": 35,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe ord"
+    ]
+   },
+   {
+    "end": 36,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe orde"
+    ]
+   },
+   {
+    "end": 37,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order"
+    ]
+   },
+   {
+    "end": 38,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order "
+    ]
+   },
+   {
+    "end": 39,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order s"
+    ]
+   },
+   {
+    "end": 40,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order sh"
+    ]
+   },
+   {
+    "end": 41,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shi"
+    ]
+   },
+   {
+    "end": 42,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order ship"
+    ]
+   },
+   {
+    "end": 43,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipp"
+    ]
+   },
+   {
+    "end": 44,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shippe"
+    ]
+   },
+   {
+    "end": 45,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipped"
+    ]
+   },
+   {
+    "end": 46,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipped."
+    ]
+   },
+   {
+    "end": 47,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipped."
+    ]
+   },
+   {
+    "end": 48,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipped."
+    ]
+   },
+   {
+    "end": 49,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nB"
+    ]
+   },
+   {
+    "end": 50,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBe"
+    ]
+   },
+   {
+    "end": 51,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBes"
+    ]
+   },
+   {
+    "end": 52,
+    "messages": [
+     "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBest"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "I compared them.\n\n## Price\n\nA is cheaper.\n\n## Quality\n\nB is better.",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "I"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "I "
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "I c"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "I co"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "I com"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "I comp"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "I compa"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "I compar"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "I compare"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "I compared"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "I compared "
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "I compared t"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "I compared th"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "I compared the"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "I compared them"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "I compared them."
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "I compared them."
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "I compared them."
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "I compared them."
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "I compared them."
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "I compared them.",
+     "## "
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "I compared them.",
+     "## P"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "I compared them.",
+     "## Pr"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "I compared them.",
+     "## Pri"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "I compared them.",
+     "## Pric"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "I compared them.",
+     "## Price"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "I compared them.",
+     "## Price"
+    ]
+   },
+   {
+    "end": 28,
+    "messages": [
+     "I compared them.",
+     "## Price"
+    ]
+   },
+   {
+    "end": 29,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA"
+    ]
+   },
+   {
+    "end": 30,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA "
+    ]
+   },
+   {
+    "end": 31,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA i"
+    ]
+   },
+   {
+    "end": 32,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is"
+    ]
+   },
+   {
+    "end": 33,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is "
+    ]
+   },
+   {
+    "end": 34,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is c"
+    ]
+   },
+   {
+    "end": 35,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is ch"
+    ]
+   },
+   {
+    "end": 36,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is che"
+    ]
+   },
+   {
+    "end": 37,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is chea"
+    ]
+   },
+   {
+    "end": 38,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheap"
+    ]
+   },
+   {
+    "end": 39,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheape"
+    ]
+   },
+   {
+    "end": 40,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper"
+    ]
+   },
+   {
+    "end": 41,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper."
+    ]
+   },
+   {
+    "end": 42,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper."
+    ]
+   },
+   {
+    "end": 43,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper."
+    ]
+   },
+   {
+    "end": 44,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper."
+    ]
+   },
+   {
+    "end": 45,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper."
+    ]
+   },
+   {
+    "end": 46,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## "
+    ]
+   },
+   {
+    "end": 47,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Q"
+    ]
+   },
+   {
+    "end": 48,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Qu"
+    ]
+   },
+   {
+    "end": 49,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Qua"
+    ]
+   },
+   {
+    "end": 50,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Qual"
+    ]
+   },
+   {
+    "end": 51,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quali"
+    ]
+   },
+   {
+    "end": 52,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Qualit"
+    ]
+   },
+   {
+    "end": 53,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality"
+    ]
+   },
+   {
+    "end": 54,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality"
+    ]
+   },
+   {
+    "end": 55,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality"
+    ]
+   },
+   {
+    "end": 56,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB"
+    ]
+   },
+   {
+    "end": 57,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB "
+    ]
+   },
+   {
+    "end": 58,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB i"
+    ]
+   },
+   {
+    "end": 59,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is"
+    ]
+   },
+   {
+    "end": 60,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is "
+    ]
+   },
+   {
+    "end": 61,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is b"
+    ]
+   },
+   {
+    "end": 62,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is be"
+    ]
+   },
+   {
+    "end": 63,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is bet"
+    ]
+   },
+   {
+    "end": 64,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is bett"
+    ]
+   },
+   {
+    "end": 65,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is bette"
+    ]
+   },
+   {
+    "end": 66,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is better"
+    ]
+   },
+   {
+    "end": 67,
+    "messages": [
+     "I compared them.",
+     "## Price\n\nA is cheaper.\n\n## Quality\n\nB is better."
+    ]
+   }
+  ]
+ },
+ {
+  "text": "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。\n\n謝謝",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "主"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "主旨"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "主旨："
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "主旨：付"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "主旨：付款"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "主旨：付款提"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "主旨：付款提醒"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "主旨：付款提醒"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "主旨：付款提醒"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "主旨：付款提醒\n\n王"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "主旨：付款提醒\n\n王小"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收"
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。\n\n謝"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。\n\n謝謝"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "**Subject:** Class moved\n\nHi all\n\nSee you on Friday.",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": []
+   },
+   {
+    "end": 2,
+    "messages": []
+   },
+   {
+    "end": 3,
+    "messages": [
+     "**S"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "**Su"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "**Sub"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "**Subj"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "**Subje"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "**Subjec"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "**Subject"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "**Subject:"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "**Subject:*"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "**Subject:**"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "**Subject:** "
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "**Subject:** C"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "**Subject:** Cl"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "**Subject:** Cla"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "**Subject:** Clas"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "**Subject:** Class"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "**Subject:** Class "
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "**Subject:** Class m"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "**Subject:** Class mo"
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "**Subject:** Class mov"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "**Subject:** Class move"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "**Subject:** Class moved"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "**Subject:** Class moved"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "**Subject:** Class moved"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "**Subject:** Class moved\n\nH"
+    ]
+   },
+   {
+    "end": 28,
+    "messages": [
+     "**Subject:** Class moved\n\nHi"
+    ]
+   },
+   {
+    "end": 29,
+    "messages": [
+     "**Subject:** Class moved\n\nHi "
+    ]
+   },
+   {
+    "end": 30,
+    "messages": [
+     "**Subject:** Class moved\n\nHi a"
+    ]
+   },
+   {
+    "end": 31,
+    "messages": [
+     "**Subject:** Class moved\n\nHi al"
+    ]
+   },
+   {
+    "end": 32,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all"
+    ]
+   },
+   {
+    "end": 33,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all"
+    ]
+   },
+   {
+    "end": 34,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all"
+    ]
+   },
+   {
+    "end": 35,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nS"
+    ]
+   },
+   {
+    "end": 36,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSe"
+    ]
+   },
+   {
+    "end": 37,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee"
+    ]
+   },
+   {
+    "end": 38,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee "
+    ]
+   },
+   {
+    "end": 39,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee y"
+    ]
+   },
+   {
+    "end": 40,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee yo"
+    ]
+   },
+   {
+    "end": 41,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you"
+    ]
+   },
+   {
+    "end": 42,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you "
+    ]
+   },
+   {
+    "end": 43,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you o"
+    ]
+   },
+   {
+    "end": 44,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on"
+    ]
+   },
+   {
+    "end": 45,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on "
+    ]
+   },
+   {
+    "end": 46,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on F"
+    ]
+   },
+   {
+    "end": 47,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on Fr"
+    ]
+   },
+   {
+    "end": 48,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on Fri"
+    ]
+   },
+   {
+    "end": 49,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on Frid"
+    ]
+   },
+   {
+    "end": 50,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on Frida"
+    ]
+   },
+   {
+    "end": 51,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on Friday"
+    ]
+   },
+   {
+    "end": 52,
+    "messages": [
+     "**Subject:** Class moved\n\nHi all\n\nSee you on Friday."
+    ]
+   }
+  ]
+ },
+ {
+  "text": "費用：4,800 元\n\n要我報名嗎？",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "費"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "費用"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "費用："
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "費用：4"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "費用：4,"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "費用：4,8"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "費用：4,80"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "費用：4,800"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "費用：4,800 "
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "費用：4,800 元"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "費用：4,800 元"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "費用：4,800 元"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "費用：4,800 元",
+     "要"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "費用：4,800 元",
+     "要我"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "費用：4,800 元",
+     "要我報"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "費用：4,800 元",
+     "要我報名"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "費用：4,800 元",
+     "要我報名嗎"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "費用：4,800 元",
+     "要我報名嗎？"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "**重點**\n\n第一段。\n\n第二段。",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": []
+   },
+   {
+    "end": 2,
+    "messages": []
+   },
+   {
+    "end": 3,
+    "messages": [
+     "**重"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "**重點"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "**重點*"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "**重點**"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "**重點**"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "**重點**"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "**重點**\n\n第"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "**重點**\n\n第一"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "**重點**\n\n第一段"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "**重點**\n\n第一段。"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "**重點**\n\n第一段。"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "**重點**\n\n第一段。"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "**重點**\n\n第一段。\n\n第"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "**重點**\n\n第一段。\n\n第二"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "**重點**\n\n第一段。\n\n第二段"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "**重點**\n\n第一段。\n\n第二段。"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "~~~\ncode\n\nmore\n~~~\n\nafter",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": []
+   },
+   {
+    "end": 2,
+    "messages": []
+   },
+   {
+    "end": 3,
+    "messages": []
+   },
+   {
+    "end": 4,
+    "messages": [
+     "~~~\n"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "~~~\nc"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "~~~\nco"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "~~~\ncod"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "~~~\ncode"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "~~~\ncode\n"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "~~~\ncode\n\n"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "~~~\ncode\n\nm"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "~~~\ncode\n\nmo"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "~~~\ncode\n\nmor"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "~~~\ncode\n\nmore"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "~~~\ncode\n\nmore\n"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "~~~\ncode\n\nmore\n"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "~~~\ncode\n\nmore\n"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "~~~\ncode\n\nmore\n"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "~~~\ncode\n\nmore\n~~~"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "~~~\ncode\n\nmore\n~~~"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "~~~\ncode\n\nmore\n~~~",
+     "a"
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "~~~\ncode\n\nmore\n~~~",
+     "af"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "~~~\ncode\n\nmore\n~~~",
+     "aft"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "~~~\ncode\n\nmore\n~~~",
+     "afte"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "~~~\ncode\n\nmore\n~~~",
+     "after"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "    indented\n\nnext",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": []
+   },
+   {
+    "end": 2,
+    "messages": []
+   },
+   {
+    "end": 3,
+    "messages": []
+   },
+   {
+    "end": 4,
+    "messages": []
+   },
+   {
+    "end": 5,
+    "messages": [
+     "    i"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "    in"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "    ind"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "    inde"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "    inden"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "    indent"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "    indente"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "    indented"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "    indented"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "    indented"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "    indented",
+     "n"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "    indented",
+     "ne"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "    indented",
+     "nex"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "    indented",
+     "next"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhich?",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "T"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Tw"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Two"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Two "
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Two w"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "Two wa"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "Two way"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "Two ways"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "Two ways:"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "Two ways:"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "Two ways:"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "Two ways:"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "Two ways:\n\n- "
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "Two ways:\n\n- f"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "Two ways:\n\n- fi"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "Two ways:\n\n- fix"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "Two ways:\n\n- fix "
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "Two ways:\n\n- fix t"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "Two ways:\n\n- fix th"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "Two ways:\n\n- fix the"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "Two ways:\n\n- fix the "
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "Two ways:\n\n- fix the c"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "Two ways:\n\n- fix the ca"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "Two ways:\n\n- fix the car"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "Two ways:\n\n- fix the cart"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "Two ways:\n\n- fix the cart"
+    ]
+   },
+   {
+    "end": 27,
+    "messages": [
+     "Two ways:\n\n- fix the cart"
+    ]
+   },
+   {
+    "end": 28,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- "
+    ]
+   },
+   {
+    "end": 29,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- d"
+    ]
+   },
+   {
+    "end": 30,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- dr"
+    ]
+   },
+   {
+    "end": 31,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- dro"
+    ]
+   },
+   {
+    "end": 32,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop"
+    ]
+   },
+   {
+    "end": 33,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop "
+    ]
+   },
+   {
+    "end": 34,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop i"
+    ]
+   },
+   {
+    "end": 35,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it"
+    ]
+   },
+   {
+    "end": 36,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it"
+    ]
+   },
+   {
+    "end": 37,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it"
+    ]
+   },
+   {
+    "end": 38,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it"
+    ]
+   },
+   {
+    "end": 39,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it"
+    ]
+   },
+   {
+    "end": 40,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it"
+    ]
+   },
+   {
+    "end": 41,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it\n\n---"
+    ]
+   },
+   {
+    "end": 42,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it\n\n---"
+    ]
+   },
+   {
+    "end": 43,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nW"
+    ]
+   },
+   {
+    "end": 44,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWh"
+    ]
+   },
+   {
+    "end": 45,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhi"
+    ]
+   },
+   {
+    "end": 46,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhic"
+    ]
+   },
+   {
+    "end": 47,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhich"
+    ]
+   },
+   {
+    "end": 48,
+    "messages": [
+     "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhich?"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "👩‍💻 寫好了。\n\n🎉 看看",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 2,
+    "messages": [
+     "👩"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "👩‍"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "👩‍💻"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "👩‍💻 "
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "👩‍💻 寫"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "👩‍💻 寫好"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "👩‍💻 寫好了"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "👩‍💻 寫好了。"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "👩‍💻 寫好了。"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "👩‍💻 寫好了。"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "👩‍💻 寫好了。",
+     "🎉"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "👩‍💻 寫好了。",
+     "🎉 "
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "👩‍💻 寫好了。",
+     "🎉 看"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "👩‍💻 寫好了。",
+     "🎉 看看"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "It grew **a lot",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "I"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "It"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "It "
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "It g"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "It gr"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "It gre"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "It grew"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "It grew "
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "It grew *"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "It grew **"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "It grew **a"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "It grew **a "
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "It grew **a l"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "It grew **a lo"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "It grew **a lot"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "It grew **a lot*",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "I"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "It"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "It "
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "It g"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "It gr"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "It gre"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "It grew"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "It grew "
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "It grew *"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "It grew **"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "It grew **a"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "It grew **a "
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "It grew **a l"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "It grew **a lo"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "It grew **a lot"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "It grew **a lot*"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "It grew **",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "I"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "It"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "It "
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "It g"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "It gr"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "It gre"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "It grew"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "It grew "
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "It grew *"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "It grew **"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Run `npm te",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "R"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Ru"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Run"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Run "
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Run `"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "Run `n"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "Run `np"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "Run `npm"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "Run `npm "
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "Run `npm t"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "Run `npm te"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Run `",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "R"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Ru"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Run"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Run "
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Run `"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "See [the pull",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "S"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Se"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "See"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "See "
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "See ["
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "See [t"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "See [th"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "See [the"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "See [the "
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "See [the p"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "See [the pu"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "See [the pul"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "See [the pull"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "See [the pull](https://exa",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "S"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Se"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "See"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "See "
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "See ["
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "See [t"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "See [th"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "See [the"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "See [the "
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "See [the p"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "See [the pu"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "See [the pul"
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "See [the pull"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "See [the pull]"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "See [the pull]("
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "See [the pull](h"
+    ]
+   },
+   {
+    "end": 17,
+    "messages": [
+     "See [the pull](ht"
+    ]
+   },
+   {
+    "end": 18,
+    "messages": [
+     "See [the pull](htt"
+    ]
+   },
+   {
+    "end": 19,
+    "messages": [
+     "See [the pull](http"
+    ]
+   },
+   {
+    "end": 20,
+    "messages": [
+     "See [the pull](https"
+    ]
+   },
+   {
+    "end": 21,
+    "messages": [
+     "See [the pull](https:"
+    ]
+   },
+   {
+    "end": 22,
+    "messages": [
+     "See [the pull](https:/"
+    ]
+   },
+   {
+    "end": 23,
+    "messages": [
+     "See [the pull](https://"
+    ]
+   },
+   {
+    "end": 24,
+    "messages": [
+     "See [the pull](https://e"
+    ]
+   },
+   {
+    "end": 25,
+    "messages": [
+     "See [the pull](https://ex"
+    ]
+   },
+   {
+    "end": 26,
+    "messages": [
+     "See [the pull](https://exa"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "```md\n**not bold",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": []
+   },
+   {
+    "end": 2,
+    "messages": []
+   },
+   {
+    "end": 3,
+    "messages": []
+   },
+   {
+    "end": 4,
+    "messages": [
+     "```m"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "```md"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "```md\n"
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "```md\n"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "```md\n"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "```md\n**n"
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "```md\n**no"
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "```md\n**not"
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "```md\n**not "
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "```md\n**not b"
+    ]
+   },
+   {
+    "end": 14,
+    "messages": [
+     "```md\n**not bo"
+    ]
+   },
+   {
+    "end": 15,
+    "messages": [
+     "```md\n**not bol"
+    ]
+   },
+   {
+    "end": 16,
+    "messages": [
+     "```md\n**not bold"
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Found it.\n\n-",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "F"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Fo"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Fou"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Foun"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Found"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "Found "
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "Found i"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "Found it"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "Found it."
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "Found it."
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "Found it."
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "Found it."
+    ]
+   }
+  ]
+ },
+ {
+  "text": "Found it.\n\n1.",
+  "soFar": [
+   {
+    "end": 0,
+    "messages": []
+   },
+   {
+    "end": 1,
+    "messages": [
+     "F"
+    ]
+   },
+   {
+    "end": 2,
+    "messages": [
+     "Fo"
+    ]
+   },
+   {
+    "end": 3,
+    "messages": [
+     "Fou"
+    ]
+   },
+   {
+    "end": 4,
+    "messages": [
+     "Foun"
+    ]
+   },
+   {
+    "end": 5,
+    "messages": [
+     "Found"
+    ]
+   },
+   {
+    "end": 6,
+    "messages": [
+     "Found "
+    ]
+   },
+   {
+    "end": 7,
+    "messages": [
+     "Found i"
+    ]
+   },
+   {
+    "end": 8,
+    "messages": [
+     "Found it"
+    ]
+   },
+   {
+    "end": 9,
+    "messages": [
+     "Found it."
+    ]
+   },
+   {
+    "end": 10,
+    "messages": [
+     "Found it."
+    ]
+   },
+   {
+    "end": 11,
+    "messages": [
+     "Found it."
+    ]
+   },
+   {
+    "end": 12,
+    "messages": [
+     "Found it."
+    ]
+   },
+   {
+    "end": 13,
+    "messages": [
+     "Found it."
+    ]
+   }
+  ]
+ }
+]

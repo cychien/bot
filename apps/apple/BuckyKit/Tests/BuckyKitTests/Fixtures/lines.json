@@ -1,0 +1,47 @@
+[
+ {
+  "data": {
+   "on": "once",
+   "when": null,
+   "at": 1798700400000,
+   "timezone": null
+  },
+  "says": "Once · Tomorrow at 15:00"
+ },
+ {
+  "data": {
+   "on": "schedule",
+   "when": "Every day at 09:00",
+   "at": null,
+   "timezone": "Asia/Taipei"
+  },
+  "says": "Every day at 09:00"
+ },
+ {
+  "data": {
+   "on": "schedule",
+   "when": "Weekdays at 09:00",
+   "at": null,
+   "timezone": "Europe/London"
+  },
+  "says": "Weekdays at 09:00 · Europe/London"
+ },
+ {
+  "data": {
+   "on": "event",
+   "when": "Anyone sends you mail in Gmail",
+   "at": 1799056800000,
+   "timezone": null
+  },
+  "says": "Until Mon, Jan 4, 2027 at 18:00 · Anyone sends you mail in Gmail"
+ },
+ {
+  "data": {
+   "on": "schedule",
+   "when": "Every 15 minutes",
+   "at": 1798632000000,
+   "timezone": "Asia/Taipei"
+  },
+  "says": "Until today at 20:00 · Every 15 minutes"
+ }
+]

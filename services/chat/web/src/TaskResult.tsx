@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { type Ref, useState } from "react";
 import type { BotMention, BotView, MessageView } from "../../src/clientwire";
 import { outcomeNote } from "./BotTurn";
 import { Attachments } from "./FilePreview";
 import { Mention } from "./Mention";
 import { cx } from "./ui/cx";
 
-export function TaskResult({ message, mention, bot, needs, onOpen }: {
+export function TaskResult({ anchor, message, mention, bot, needs, onOpen }: {
+  anchor?: Ref<HTMLDivElement> | undefined;
   message: Pick<MessageView, "task" | "text" | "outcome" | "attachments">;
   mention?: BotMention;
   bot?: BotView;
@@ -38,7 +39,7 @@ export function TaskResult({ message, mention, bot, needs, onOpen }: {
     className: "m-0 flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm border-0 bg-transparent p-0 text-left font-sans whitespace-nowrap text-inherit underline-offset-3 outline-none enabled:hover:underline focus-visible:shadow-focus disabled:cursor-default pointer-coarse:min-h-7",
   };
   return (
-    <div className="task-line flex min-w-0 flex-col items-start gap-1 text-14 leading-5 text-ink-3">
+    <div ref={anchor} className="task-line flex min-w-0 flex-col items-start gap-1 text-14 leading-5 text-ink-3">
       <button type="button" {...link}>Sent a message to {recipient}</button>
       <div role="status" className={cx("flex max-w-full items-center gap-2 empty:hidden", error ? "text-bad" : needs && !outcome && "text-attn")}>
         {status && <button type="button" {...link} title={error ?? link.title}>{status}</button>}

@@ -13,6 +13,10 @@ describe("a line of Markdown as plain words", () => {
     ["- one item", "one item"],
     ["2 * 3 * 4 = 24, snake_case, #12 and a > b", "2 * 3 * 4 = 24, snake_case, #12 and a > b"],
     ["an open ** mark and a ` tick", "an open ** mark and a ` tick"],
+    ["The numbers are in [sales.csv](outputs/sales.csv).", "The numbers are in sales.csv."],
+    ["![A chart](<outputs/my chart.png> \"Sales\") of *last* week, _not_ this one", "A chart of last week, not this one"],
+    ["這是*重點*喔", "這是重點喔"],
+    ["*.ts, *.js, 5*3*2, _private and _other_", "*.ts, *.js, 5*3*2, _private and other"],
   ])("%s", (markdown, words) => expect(plainLine(markdown)).toBe(words));
 
   it("renders table values without spending a line on alignment syntax", () => {

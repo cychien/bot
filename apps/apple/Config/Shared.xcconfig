@@ -1,0 +1,42 @@
+// Every target of the project. Local.xcconfig, which git ignores, names who signs: copy Local.xcconfig.example.
+
+BUCKY_BUNDLE_ID = com.hirebucky.app
+BUCKY_APP_GROUP = group.com.hirebucky.app
+BUCKY_URL_SCHEME = bucky
+MARKETING_VERSION = 1.0
+CURRENT_PROJECT_VERSION = 1
+
+SDKROOT = auto
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator macosx
+SUPPORTS_MACCATALYST = NO
+SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO
+TARGETED_DEVICE_FAMILY = 1,2
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+MACOSX_DEPLOYMENT_TARGET = 26.0
+
+SWIFT_VERSION = 6.0
+SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor
+SWIFT_APPROACHABLE_CONCURRENCY = YES
+SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES
+SWIFT_EMIT_LOC_STRINGS = NO
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+ALWAYS_SEARCH_USER_PATHS = NO
+CLANG_ENABLE_MODULES = YES
+GENERATE_INFOPLIST_FILE = NO
+ENABLE_HARDENED_RUNTIME[sdk=macosx*] = YES
+DEAD_CODE_STRIPPING = YES
+ENABLE_PREVIEWS = YES
+
+CODE_SIGN_STYLE = Automatic
+// Without a team, the simulator and this Mac still run the app. On the Mac it then has no shared keychain, App Group or
+// push, and goes by another name, so it takes nothing from the released app beside it.
+CODE_SIGN_IDENTITY[sdk=macosx*] = -
+BUCKY_BUNDLE_ID[sdk=macosx*] = com.hirebucky.app.dev
+BUCKY_APP_GROUP[sdk=macosx*] =
+BUCKY_URL_SCHEME[sdk=macosx*] = bucky-dev
+BUCKY_APP_ENTITLEMENTS[sdk=macosx*] = Config/Unsigned.entitlements
+BUCKY_EXTENSION_ENTITLEMENTS[sdk=macosx*] = Config/Unsigned.entitlements
+BUCKY_APP_ENTITLEMENTS[sdk=iphone*] = Config/App.entitlements
+BUCKY_EXTENSION_ENTITLEMENTS[sdk=iphone*] = Config/Extension.entitlements
+
+#include? "Local.xcconfig"

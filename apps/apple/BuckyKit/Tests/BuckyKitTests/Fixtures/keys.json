@@ -1,0 +1,460 @@
+[
+ {
+  "connection": {
+   "id": "k",
+   "provider": "api",
+   "label": "K",
+   "canAsk": [],
+   "pending": true,
+   "proposal": {
+    "provider": "api",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "host": "api.cloudflare.com",
+     "auth": "bearer"
+    },
+    "reason": "For the report"
+   }
+  },
+  "secrets": {
+   "token": "abcdefgh"
+  },
+  "inputs": [
+   {
+    "key": "token",
+    "label": "API key or token",
+    "min": 8,
+    "max": 4096
+   }
+  ],
+  "grant": {
+   "op": "connect",
+   "provider": "api",
+   "operations": [
+    "request"
+   ],
+   "definition": {
+    "host": "api.cloudflare.com",
+    "auth": "bearer"
+   },
+   "secret": {
+    "token": "abcdefgh"
+   }
+  }
+ },
+ {
+  "connection": {
+   "id": "k",
+   "provider": "api",
+   "label": "K",
+   "canAsk": [],
+   "pending": true,
+   "proposal": {
+    "provider": "api",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "host": "api.x.co",
+     "auth": "x-api-key"
+    },
+    "reason": "For the report"
+   }
+  },
+  "secrets": {
+   "api-key": "abcdefgh"
+  },
+  "inputs": [
+   {
+    "key": "api-key",
+    "label": "API key",
+    "min": 8,
+    "max": 4096
+   }
+  ],
+  "grant": {
+   "op": "connect",
+   "provider": "api",
+   "operations": [
+    "request"
+   ],
+   "definition": {
+    "host": "api.x.co",
+    "auth": "x-api-key"
+   },
+   "secret": {
+    "api-key": "abcdefgh"
+   }
+  }
+ },
+ {
+  "connection": {
+   "id": "k",
+   "provider": "api",
+   "label": "K",
+   "canAsk": [],
+   "pending": true,
+   "proposal": {
+    "provider": "api",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "host": "api.twilio.com",
+     "auth": "basic"
+    },
+    "reason": "For the report"
+   }
+  },
+  "secrets": {
+   "basic.username": "u",
+   "basic.password": "abcdefgh"
+  },
+  "inputs": [
+   {
+    "key": "basic.username",
+    "label": "Username",
+    "min": 1,
+    "max": 4096
+   },
+   {
+    "key": "basic.password",
+    "label": "Password",
+    "min": 8,
+    "max": 4096
+   }
+  ],
+  "grant": {
+   "op": "connect",
+   "provider": "api",
+   "operations": [
+    "request"
+   ],
+   "definition": {
+    "host": "api.twilio.com",
+    "auth": "basic"
+   },
+   "secret": {
+    "basic.username": "u",
+    "basic.password": "abcdefgh"
+   }
+  }
+ },
+ {
+  "connection": {
+   "id": "k",
+   "provider": "api",
+   "label": "K",
+   "canAsk": [],
+   "pending": true,
+   "proposal": {
+    "provider": "api",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "host": "api.x.co",
+     "auth": "headers",
+     "fields": [
+      {
+       "key": "client-id",
+       "header": "X-Client-Id"
+      },
+      {
+       "key": "shop-api-token",
+       "header": "X-Shop-Token"
+      }
+     ]
+    },
+    "reason": "For the report"
+   }
+  },
+  "secrets": {
+   "client-id": "abcdefgh",
+   "shop-api-token": "abcdefgh"
+  },
+  "inputs": [
+   {
+    "key": "client-id",
+    "label": "Client id",
+    "min": 8,
+    "max": 4096
+   },
+   {
+    "key": "shop-api-token",
+    "label": "Shop API token",
+    "min": 8,
+    "max": 4096
+   }
+  ],
+  "grant": {
+   "op": "connect",
+   "provider": "api",
+   "operations": [
+    "request"
+   ],
+   "definition": {
+    "host": "api.x.co",
+    "auth": "headers",
+    "fields": [
+     {
+      "key": "client-id",
+      "header": "X-Client-Id"
+     },
+     {
+      "key": "shop-api-token",
+      "header": "X-Shop-Token"
+     }
+    ]
+   },
+   "secret": {
+    "client-id": "abcdefgh",
+    "shop-api-token": "abcdefgh"
+   }
+  }
+ },
+ {
+  "connection": {
+   "id": "k",
+   "provider": "api",
+   "label": "K",
+   "canAsk": [],
+   "pending": true,
+   "proposal": {
+    "provider": "env",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "vars": [
+      "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY",
+      "DATABASE_URL"
+     ]
+    },
+    "reason": "For the report"
+   }
+  },
+  "secrets": {
+   "AWS_ACCESS_KEY_ID": "a",
+   "AWS_SECRET_ACCESS_KEY": "b",
+   "DATABASE_URL": "c"
+  },
+  "inputs": [
+   {
+    "key": "AWS_ACCESS_KEY_ID",
+    "label": "AWS access key ID",
+    "min": 1,
+    "max": 16384
+   },
+   {
+    "key": "AWS_SECRET_ACCESS_KEY",
+    "label": "AWS secret access key",
+    "min": 1,
+    "max": 16384
+   },
+   {
+    "key": "DATABASE_URL",
+    "label": "Database URL",
+    "min": 1,
+    "max": 16384
+   }
+  ],
+  "grant": {
+   "op": "connect",
+   "provider": "env",
+   "operations": [
+    "request"
+   ],
+   "definition": {
+    "vars": [
+     "AWS_ACCESS_KEY_ID",
+     "AWS_SECRET_ACCESS_KEY",
+     "DATABASE_URL"
+    ]
+   },
+   "secret": {
+    "AWS_ACCESS_KEY_ID": "a",
+    "AWS_SECRET_ACCESS_KEY": "b",
+    "DATABASE_URL": "c"
+   }
+  }
+ },
+ {
+  "connection": {
+   "id": "k",
+   "provider": "api",
+   "label": "K",
+   "canAsk": [],
+   "pending": true,
+   "proposal": {
+    "provider": "stripe",
+    "operations": [
+     "balance"
+    ],
+    "reason": "To see the balance"
+   }
+  },
+  "secrets": {
+   "credential": "abcdefgh"
+  },
+  "inputs": [
+   {
+    "key": "credential",
+    "label": "Restricted key with Balance read access",
+    "min": 8,
+    "max": 4096
+   }
+  ],
+  "grant": {
+   "op": "connect",
+   "provider": "stripe",
+   "operations": [
+    "balance"
+   ],
+   "secret": "abcdefgh"
+  }
+ },
+ {
+  "connection": {
+   "id": "k",
+   "provider": "api",
+   "label": "K",
+   "canAsk": [],
+   "proposal": {
+    "provider": "api",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "host": "api.x.co",
+     "auth": "bearer"
+    },
+    "reason": "For the report"
+   },
+   "expansion": {
+    "provider": "api",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "host": "api.x.co",
+     "auth": "bearer",
+     "extra": [
+      {
+       "key": "account-id",
+       "header": "X-Account-Id",
+       "reason": "It asks for the account"
+      }
+     ]
+    },
+    "reason": "For the report"
+   }
+  },
+  "secrets": {
+   "account-id": "abcdefgh"
+  },
+  "inputs": [
+   {
+    "key": "account-id",
+    "label": "Account id",
+    "min": 8,
+    "max": 4096
+   }
+  ],
+  "grant": {
+   "op": "approve",
+   "definition": {
+    "host": "api.x.co",
+    "auth": "bearer"
+   },
+   "expansion": {
+    "provider": "api",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "host": "api.x.co",
+     "auth": "bearer",
+     "extra": [
+      {
+       "key": "account-id",
+       "header": "X-Account-Id",
+       "reason": "It asks for the account"
+      }
+     ]
+    },
+    "reason": "For the report"
+   },
+   "secret": {
+    "account-id": "abcdefgh"
+   }
+  }
+ },
+ {
+  "connection": {
+   "id": "k",
+   "provider": "api",
+   "label": "K",
+   "canAsk": [],
+   "proposal": {
+    "provider": "api",
+    "operations": [
+     "request"
+    ],
+    "definition": {
+     "host": "api.x.co",
+     "auth": "bearer",
+     "extra": [
+      {
+       "key": "account-id",
+       "header": "X-Account-Id",
+       "reason": "It asks for the account"
+      }
+     ]
+    },
+    "reason": "For the report"
+   }
+  },
+  "secrets": {
+   "account-id": "abcdefgh"
+  },
+  "inputs": [
+   {
+    "key": "token",
+    "label": "API key or token",
+    "min": 8,
+    "max": 4096
+   },
+   {
+    "key": "account-id",
+    "label": "Account id",
+    "min": 8,
+    "max": 4096
+   }
+  ],
+  "grant": {
+   "op": "connect",
+   "provider": "api",
+   "operations": [
+    "request"
+   ],
+   "definition": {
+    "host": "api.x.co",
+    "auth": "bearer",
+    "extra": [
+     {
+      "key": "account-id",
+      "header": "X-Account-Id",
+      "reason": "It asks for the account"
+     }
+    ]
+   },
+   "secret": {
+    "account-id": "abcdefgh"
+   }
+  }
+ }
+]

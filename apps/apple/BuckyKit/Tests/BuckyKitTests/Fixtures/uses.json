@@ -1,0 +1,52 @@
+[
+ {
+  "use": {
+   "bot": "b",
+   "parts": null,
+   "seconds": 95400,
+   "onSeconds": 61920,
+   "cloudSeconds": 1440
+  },
+  "says": "On for 17h 12m at 1.5x, and 24m in the cloud."
+ },
+ {
+  "use": {
+   "bot": "b",
+   "parts": null,
+   "seconds": 4500,
+   "onSeconds": 3600,
+   "cloudSeconds": 0
+  },
+  "says": "On for 1h at 1.3x."
+ },
+ {
+  "use": {
+   "bot": "b",
+   "parts": null,
+   "seconds": 1800,
+   "onSeconds": 0,
+   "cloudSeconds": 1800
+  },
+  "says": "30m in the cloud."
+ },
+ {
+  "use": {
+   "bot": "b",
+   "parts": null,
+   "seconds": 0,
+   "onSeconds": 0,
+   "cloudSeconds": 0
+  },
+  "says": "On for less than a minute."
+ },
+ {
+  "use": {
+   "bot": "b",
+   "parts": null,
+   "seconds": 36,
+   "onSeconds": 3600,
+   "cloudSeconds": 0
+  },
+  "says": "On for 1h at under 0.1x."
+ }
+]

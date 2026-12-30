@@ -37,8 +37,8 @@ function fakeGithub(one: Sent): Response {
 const gateway = (path: string) => exports.default.fetch(new Request(`${ORIGIN}${path}`, { redirect: "manual" }));
 const session = () => ledger(env).createClientSession("phone");
 
-async function signIn(code = "good"): Promise<Response> {
-  const { url } = (await rpc.githubOwnerLink(await session(), "garden")) as { url: string };
+async function signIn(code = "good", app = false): Promise<Response> {
+  const { url } = (await rpc.githubOwnerLink(await session(), "garden", app)) as { url: string };
   return gateway(`/hooks/github/signed-in?code=${code}&state=${encodeURIComponent(new URL(url).searchParams.get("state")!)}`);
 }
 
@@ -85,6 +85,7 @@ describe("signing in to GitHub as yourself", () => {
     expect(await rpc.githubOwner(s)).toEqual({ login: "Cychien" });
     expect(signedIn).toEqual([[FOUNDER, "github", "Cychien"]]);
     expect(await rpc.githubOwner("cs_wrong")).toEqual({ error: expect.stringContaining("Sign in again") });
+    expect((await signIn("good", true)).headers.get("location")).toBe("bucky://connected?bot=garden");
   });
 
   it("keeps the login without any repositories, then changes identity only for the bot that initiated the switch", async () => {

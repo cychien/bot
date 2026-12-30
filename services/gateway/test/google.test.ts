@@ -69,9 +69,9 @@ function gateway(path: string) {
   return exports.default.fetch(new Request(`${ORIGIN}${path}`, { redirect: "manual" }));
 }
 
-async function connected(code = "good", bot = "garden"): Promise<Response> {
+async function connected(code = "good", bot = "garden", app = false): Promise<Response> {
   const session = await ledger(env).createClientSession("phone");
-  const { connectUrl: url } = (await rpc.googleLinks(session, bot)) as { connectUrl: string };
+  const { connectUrl: url } = (await rpc.googleLinks(session, bot, undefined, app)) as { connectUrl: string };
   const state = new URL(url).searchParams.get("state")!;
   return gateway(`/hooks/google/connected?code=${code}&state=${encodeURIComponent(state)}`);
 }
@@ -152,6 +152,7 @@ describe("granting Google", () => {
     grantedScope = `openid email ${AUTH}/gmail.readonly ${AUTH}/gmail.send ${AUTH}/calendar.readonly`;
     const done = await connected();
     expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?section=connections&google=1077"]);
+    expect((await connected("good", "garden", true)).headers.get("location")).toBe("bucky://connected?bot=garden&google=1077");
     const session = await ledger(env).createClientSession("phone");
     expect(((await rpc.googleLinks(session, "garden")) as { links: unknown[] }).links).toEqual([{ subject: "1077", label: "ana@example.com", products: ["gmail", "calendar"], ended: false }]);
     const stored = await runInDurableObject(vault(env, FOUNDER), (_, state) => state.storage.sql.exec("SELECT sealed FROM google_links").toArray());

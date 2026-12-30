@@ -57,6 +57,8 @@ describe("a browser that is not signed in", () => {
     expect(await (await call("/v1/client/me", { session: "cs_signed_in" })).json()).toEqual({ device: "Mac Chrome", library: true });
   });
 
+  const SPENT = ["__Host-signin", "__Host-signin-return"].map((name) => `${name}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`);
+
   it("signs in with Google only in the browser that started it, and comes back to where it was headed", async () => {
     expect(await (await call("/v1/client/signin/methods")).json()).toEqual({ google: true, beta: true });
     const start = await call("/v1/client/signin?next=/bots/brew&device=Mac%20Chrome&invite=BK7", { origin: null, redirect: "manual" });
@@ -64,7 +66,9 @@ describe("a browser that is not signed in", () => {
     const sent = new URL(start.headers.get("location")!);
     expect(sent.origin + sent.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
     expect(sent.searchParams.get("redirect_uri")).toBe(`${APP}/v1/client/signin/callback`);
-    const nonce = /^__Host-signin=([^;]+); Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/.exec(start.headers.get("set-cookie")!)![1]!;
+    const [ties, page] = start.headers.getSetCookie();
+    const nonce = /^__Host-signin=([^;]+); Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=600$/.exec(ties!)![1]!;
+    expect(page).toBe("__Host-signin-return=%2Fbots%2Fbrew; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600");
     const state = sent.searchParams.get("state")!;
     expect(JSON.parse(atob(state))).toEqual({ nonce, invite: "BK7", device: "Mac Chrome", next: "/bots/brew" });
 
@@ -73,13 +77,13 @@ describe("a browser that is not signed in", () => {
     for (const [code, cookie, reason] of [["g-owner", null, "signin_expired"], ["g-owner", "another-browser", "signin_expired"], ["g-stranger", nonce, "waitlisted"]] as const) {
       const refused = await back(code, cookie);
       expect([refused.status, refused.headers.get("location")]).toEqual([302, `/?signin_error=${reason}`]);
-      expect(refused.headers.getSetCookie()).toEqual(["__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"]);
+      expect(refused.headers.getSetCookie()).toEqual(SPENT);
     }
     const signed = await back("g-owner", nonce);
     expect([signed.status, signed.headers.get("location")]).toEqual([302, "/bots/brew"]);
     const token = "cs2.owner." + "g".repeat(43);
     expect(signed.headers.getSetCookie()).toEqual([
-      "__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
+      ...SPENT,
       `__Host-session=${token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=2592000`,
     ]);
     expect(await (await call("/v1/client/me", { session: token })).json()).toEqual({ device: "Mac Chrome", library: true });
@@ -88,27 +92,37 @@ describe("a browser that is not signed in", () => {
     expect([cancelled.status, cancelled.headers.get("location")]).toEqual([302, "/"]);
   });
 
+  it("comes back to the page it started from after a refusal or a change of mind, so that an app still gets its session", async () => {
+    const page = "/open-app?challenge=c0ffee";
+    const start = await call(`/v1/client/signin?next=${encodeURIComponent(page)}`, { origin: null, redirect: "manual" });
+    const cookies = start.headers.getSetCookie().map((cookie) => cookie.split(";")[0]!).join("; ");
+    const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+    const back = async (query: string, cookie = cookies) =>
+      (await call(`/v1/client/signin/callback?${query}`, { origin: null, redirect: "manual", headers: { cookie } })).headers.get("location");
+    expect(await back(`code=g-stranger&state=${encodeURIComponent(state)}`)).toBe(`${page}&signin_error=waitlisted`);
+    expect(await back("error=access_denied")).toBe(page);
+    expect(await back(`code=g-owner&state=${encodeURIComponent(state)}`)).toBe(page);
+    for (const forged of ["https://evil.example.net/x", "//evil.example.net", "/\\evil.example.net", "%"]) {
+      expect(await back("error=access_denied", `__Host-signin-return=${encodeURIComponent(forged)}`), forged).toBe("/");
+    }
+  });
+
   it("comes back to a trusted page it started from, and ignores any other", async () => {
     const back = async (from: string) => {
       const start = await call(`/v1/client/signin?next=/bots/brew&from=${encodeURIComponent(from)}`, { origin: null, redirect: "manual" });
-      const nonce = /^__Host-signin=([^;]+);/.exec(start.headers.getSetCookie()[0]!)![1]!;
+      const cookies = start.headers.getSetCookie().map((cookie) => cookie.split(";")[0]!);
       const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
-      const kept = start.headers.getSetCookie()[1];
       const signed = await call(`/v1/client/signin/callback?code=g-owner&state=${encodeURIComponent(state)}`, {
         origin: null,
         redirect: "manual",
-        headers: { cookie: [`__Host-signin=${nonce}`, ...(kept ? [kept.split(";")[0]!] : [])].join("; ") },
+        headers: { cookie: cookies.join("; ") },
       });
-      return { kept: kept ?? null, location: signed.headers.get("location"), cleared: signed.headers.getSetCookie().slice(0, -1) };
+      return signed.headers.get("location");
     };
-    expect(await back("http://127.0.0.1:59905")).toEqual({
-      kept: "__Host-signin-return=http://127.0.0.1:59905; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600",
-      location: "http://127.0.0.1:59905/bots/brew",
-      cleared: ["__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0", "__Host-signin-return=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"],
-    });
-    expect((await back("https://review.example.com/bots")).location).toBe("https://review.example.com/bots/brew");
+    expect(await back("http://127.0.0.1:59905")).toBe("http://127.0.0.1:59905/bots/brew");
+    expect(await back("https://review.example.com/bots")).toBe("https://review.example.com/bots/brew");
     for (const from of [APP, "https://evil.example.net", "http://127.0.0.1", "http://127.0.0.2:5173", "not a url"]) {
-      expect(await back(from), from).toEqual({ kept: null, location: "/bots/brew", cleared: ["__Host-signin=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0"] });
+      expect(await back(from), from).toBe("/bots/brew");
     }
 
     const forged = await call("/v1/client/signin/callback?error=access_denied", { origin: null, redirect: "manual", headers: { cookie: "__Host-signin-return=https://evil.example.net" } });
@@ -1396,7 +1410,7 @@ describe("push", () => {
 
   it("keeps a device's subscription and gives the page the public key", async () => {
     const { sub } = await subscriber("https://push.example/phone");
-    expect(await (await call("/v1/client/push", { session: "cs_phone" })).json()).toEqual({ key: env.VAPID_PUBLIC_KEY });
+    expect(await (await call("/v1/client/push", { session: "cs_phone" })).json()).toEqual({ key: env.VAPID_PUBLIC_KEY, apple: true });
     expect((await subscribe(sub)).status).toBe(200);
     expect((await subscribe({ ...sub, endpoint: "http://push.example/plain" })).status).toBe(400);
     expect(await rows("SELECT endpoint, device FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone", device: "iPhone Safari" }]);
@@ -1424,6 +1438,70 @@ describe("push", () => {
     expect([toPhone.headers.get("content-encoding"), toPhone.headers.get("ttl"), toPhone.headers.get("urgency")]).toEqual(["aes128gcm", "86400", "high"]);
     expect(toPhone.headers.get("authorization")).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${env.VAPID_PUBLIC_KEY}$`));
     await vi.waitFor(async () => expect(await rows("SELECT endpoint FROM push_subs")).toEqual([{ endpoint: "https://push.example/phone" }]));
+  });
+
+  const PLACE = "/bots/brew-site/tabs/main%3Abrew-site";
+  const iphone = (token: string, more: object = {}) =>
+    call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ apple: { token, topic: "com.hirebucky.app", ...more } }) });
+
+  it("asks in Bucky's app on an iPhone with the answers to tap, and takes that back once the owner saw to it elsewhere", async () => {
+    const token = "ab".repeat(32);
+    const url = `https://api.push.apple.com/3/device/${token}`;
+    expect(await (await iphone(token)).json()).toEqual({ ok: true, endpoint: url });
+    const box = await Box.connect();
+    const laptop = await signedInDevice("Mac Chrome");
+    await laptop.send({ t: "send", bot: "brew-site", clientId: "m1", text: "make it blue" });
+    const { turn, session } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    await box.durable({ t: "ask", turn, question: "Which blue?", options: ["Sky", "Navy"], multi: false });
+    await vi.waitFor(() => expect(world.apple).toHaveLength(1));
+    const { id } = (await inbox()).items[0]!;
+    expect(world.apple[0]!.url).toBe(url);
+    expect(world.apple[0]!.headers.get("apns-topic")).toBe("com.hirebucky.app");
+    expect(world.apple[0]!.payload).toEqual({
+      aps: { alert: { title: "brew-site", subtitle: "make it blue", body: "Asks: Which blue?" }, sound: "default", badge: 1, "thread-id": PLACE, category: "chat", "mutable-content": 1 },
+      bot: "brew-site", url: `${PLACE}?message=${id}`, answers: ["Sky", "Navy"],
+    });
+
+    await focus(laptop, "brew-site");
+    await vi.waitFor(() => expect(world.apple).toHaveLength(2));
+    expect(world.apple[1]!.payload).toEqual({ aps: { badge: 1, "content-available": 1 }, seen: { place: PLACE, through: id } });
+    await focus(laptop, "brew-site");
+    await laptop.send({ t: "send", bot: "brew-site", clientId: "m2", text: "Sky" });
+    await vi.waitFor(() => expect(world.apple).toHaveLength(3));
+    expect(world.apple[2]!.payload).toEqual({ aps: { badge: 0, "content-available": 1 } });
+    expect(world.pushes).toEqual([]);
+  });
+
+  it("offers no answers to tap where there is something to do first or too much to choose from", async () => {
+    await iphone("ab".repeat(32));
+    const box = await Box.connect();
+    const phone = await device();
+    await phone.send({ t: "send", bot: "brew-site", clientId: "m1", text: "Go on" });
+    const { turn, session } = box.turns()[0]!;
+    await box.durable({ t: "accepted", turn });
+    await box.durable({ t: "started", turn, session: session.id, at: now() });
+    const asks = [{ options: ["I signed in"], screen: true }, { options: ["A", "B"], multi: true }, { options: ["1", "2", "3", "4", "5"] }, { options: [] }];
+    for (const [at, ask] of asks.entries()) await box.durable({ t: "ask", turn, question: `Question ${at}?`, multi: false, ...ask });
+    await vi.waitFor(() => expect(world.apple).toHaveLength(asks.length));
+    expect(world.apple.filter(({ payload }) => "answers" in payload)).toEqual([]);
+  });
+
+  it("goes the developer's way to an app of theirs, forgets one that is gone, and tells no device that signed out", async () => {
+    const [mine, gone] = ["cd".repeat(32), `${"0".repeat(60)}dead`];
+    await iphone(mine, { sandbox: true });
+    await iphone(gone);
+    expect((await iphone("not a token")).status).toBe(400);
+    const { sub } = await subscriber("https://push.example/phone");
+    await subscribe(sub);
+    await Box.connect();
+    await desk(env).notice({ kind: "ticket", ticket: "t_1", machine: "brew-site", session: null, operation: "reports", priceUsd: 1, detail: "", approveUrl: "https://gw/t_1" });
+    await vi.waitFor(() => expect(world.apple).toHaveLength(2));
+    expect(world.apple[0]!.url).toBe(`https://api.sandbox.push.apple.com/3/device/${mine}`);
+    await vi.waitFor(async () => expect(await rows("SELECT endpoint FROM push_subs WHERE topic IS NOT NULL")).toEqual([{ endpoint: world.apple[0]!.url }]));
+    await call("/v1/client/session", { method: "DELETE", session: "cs_phone" });
+    expect(await rows("SELECT endpoint FROM push_subs")).toEqual([]);
   });
 
   it.each(["approval", "native", "error"] as const)("pushes a focused %s once without a second push at completion", async (kind) => {

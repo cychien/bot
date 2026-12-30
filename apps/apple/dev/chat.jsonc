@@ -1,0 +1,14 @@
+// The chat Worker for the Apple apps' own dev server (server.mjs): the real one, beside the gateway its specs fake.
+{
+  "$schema": "../../../services/chat/node_modules/wrangler/config-schema.json",
+  "name": "apple-dev-chat",
+  "main": "./chat.ts",
+  "rules": [{ "type": "Text", "globs": ["**/SKILL.md", "**/authoring.md", "**/agents/openai.yaml"], "fallthrough": true }],
+  "compatibility_date": "2026-11-01",
+  "worker_loaders": [{ "binding": "READ_LOADER" }],
+  "durable_objects": { "bindings": [{ "name": "DESK", "class_name": "Desk" }, { "name": "TERMINALS", "class_name": "Terminal" }, { "name": "SCREENS", "class_name": "Screen" }, { "name": "COMPANIONS", "class_name": "Companion" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Desk", "Terminal", "Screen", "Companion"] }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "apple-dev-files" }],
+  "services": [{ "binding": "GATEWAY", "service": "apple-dev-gateway", "entrypoint": "GatewayRpc" }],
+  "vars": { "TIMEZONE": "Asia/Taipei", "SPRITES_ORG": "bot-979", "RP_ID": "127.0.0.1", "GATEWAY_ORIGIN": "https://gw.example.com", "MAIL_ADDRESS": "*@in.example.com" }
+}

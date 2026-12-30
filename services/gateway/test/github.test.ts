@@ -95,9 +95,9 @@ async function botToken(bot: string): Promise<string> {
 const git = (token: string, repo: string, service = "git-upload-pack") =>
   gateway(`/git/${repo}.git/info/refs?service=${service}`, { headers: { authorization: `Basic ${btoa(`x:${token}`)}` } });
 
-async function installed(code = "good", installation = "77", bot = "garden"): Promise<Response> {
+async function installed(code = "good", installation = "77", bot = "garden", app = false): Promise<Response> {
   const session = await ledger(env).createClientSession("phone");
-  const { installUrl } = (await rpc.githubLinks(session, bot)) as { installUrl: string };
+  const { installUrl } = (await rpc.githubLinks(session, bot, app)) as { installUrl: string };
   const state = new URL(installUrl).searchParams.get("state")!;
   return gateway(`/hooks/github/installed?code=${code}&installation_id=${installation}&setup_action=install&state=${encodeURIComponent(state)}`);
 }
@@ -200,6 +200,7 @@ describe("linking an installation", () => {
 
     const done = await installed();
     expect([done.status, done.headers.get("location")]).toEqual([302, "https://app.example.com/bots/garden/info?section=connections&github=77"]);
+    expect((await installed("good", "77", "garden", true)).headers.get("location")).toBe("bucky://connected?bot=garden&github=77");
     expect(sent.find((s) => s.url.startsWith("https://api.github.com/user/installations"))?.auth).toBe("Bearer ghu_user");
     expect(((await rpc.githubLinks(session, "garden")) as { links: unknown[] }).links).toEqual([{ installation: 77, label: "cychien" }]);
     expect(await env.DIRECTORY.prepare("SELECT provider, external, account FROM routes").all().then((r) => r.results)).toEqual([{ provider: "github", external: "77", account: FOUNDER }]);

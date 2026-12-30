@@ -1,0 +1,86 @@
+[
+ {
+  "space": {
+   "bytes": 9019431321.6,
+   "includedBytes": 26843545600,
+   "seconds": 0,
+   "countsFrom": null
+  },
+  "now": 1798603200000,
+  "says": null,
+  "sizes": [
+   "8.4 GB",
+   "25 GB"
+  ]
+ },
+ {
+  "space": {
+   "bytes": 33285996544,
+   "includedBytes": 26843545600,
+   "seconds": 0,
+   "countsFrom": null
+  },
+  "now": 1798603200000,
+  "says": "You store 6 GB more than your plan includes, which uses 2m of compute time a day. Nothing is deleted.",
+  "sizes": [
+   "31 GB",
+   "25 GB"
+  ]
+ },
+ {
+  "space": {
+   "bytes": 33285996544,
+   "includedBytes": 26843545600,
+   "seconds": 0,
+   "countsFrom": 1798689600000
+  },
+  "now": 1798603200000,
+  "says": "You store 6 GB more than your plan includes. From Dec 31, it uses 2m of compute time a day. Nothing is deleted.",
+  "sizes": [
+   "31 GB",
+   "25 GB"
+  ]
+ },
+ {
+  "space": {
+   "bytes": 33285996544,
+   "includedBytes": 26843545600,
+   "seconds": 0,
+   "countsFrom": 1798516800000
+  },
+  "now": 1798603200000,
+  "says": "You store 6 GB more than your plan includes, which uses 2m of compute time a day. Nothing is deleted.",
+  "sizes": [
+   "31 GB",
+   "25 GB"
+  ]
+ },
+ {
+  "space": {
+   "bytes": 26865020436.48,
+   "includedBytes": 26843545600,
+   "seconds": 0,
+   "countsFrom": null
+  },
+  "now": 1798603200000,
+  "says": "You store under 0.1 GB more than your plan includes, which uses 1s of compute time a day. Nothing is deleted.",
+  "sizes": [
+   "25 GB",
+   "25 GB"
+  ]
+ },
+ {
+  "space": {
+   "bytes": 429496729600,
+   "includedBytes": 26843545600,
+   "seconds": 0,
+   "countsFrom": null
+  },
+  "now": 1798603200000,
+  "says": "You store 375 GB more than your plan includes, which uses 2h 5m of compute time a day. Nothing is deleted.",
+  "sizes": [
+   "400 GB",
+   "25 GB"
+  ]
+ }
+]
