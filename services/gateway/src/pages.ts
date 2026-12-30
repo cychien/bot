@@ -3,8 +3,9 @@ import type { PoolView } from "./machinepool";
 import { providerName } from "./machines";
 import type { ClientSession, GrantStatus, Passkey, Ticket } from "./ledger";
 import type { FreePlaces, Invite, Waiting } from "./directory";
+import { type AccountActivity, type ActivityReport, type DayOfUse, RECENT_DAYS, WEEK, activeDays } from "./activity";
 import type { CostReport } from "./costs";
-import { type BotCost, HOUR_MS, HOUR_USD, PLANS, type PlanId } from "./meter";
+import { type BotCost, DAY_MS, HOUR_MS, HOUR_USD, PLANS, type PlanId } from "./meter";
 import type { menu } from "./operations";
 import { escapeHtml as e, grantAsks, usd } from "./util";
 
@@ -62,6 +63,16 @@ td:last-child:has(> form) { padding-right: 0; text-align: right; } td > form { m
   .runtime td:nth-child(4)::before { content: "Codex"; }
 }
 .costs :is(th, td):not(:first-child) { padding: 6px 0 6px 16px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; } .costs td:first-child { overflow-wrap: anywhere; min-width: 8rem; }
+.days { position: relative; display: flex; height: 96px; margin-top: 28px; border-top: 1px solid var(--line); }
+.days .most { position: absolute; right: 0; bottom: 100%; font-size: 0.8rem; }
+.day { position: relative; flex: 1; display: flex; align-items: flex-end; justify-content: center; border-bottom: 1px solid transparent; outline: none; }
+.day.joined { border-color: var(--muted); } .day i { width: 72%; max-width: 20px; border-radius: 3px 3px 0 0; background: var(--accent); } .day.today i { opacity: 0.5; }
+.day:is(:hover, :focus-visible) { background: var(--line); }
+.day:is(:hover, :focus-visible)::after { content: attr(data-tip); position: absolute; z-index: 1; bottom: calc(100% + 4px); left: 50%; transform: translateX(-50%); padding: 4px 8px; border-radius: 6px; background: var(--fg); color: var(--bg); font-size: 0.8rem; line-height: 1.4; white-space: pre; pointer-events: none; }
+.day:nth-child(-n+9):is(:hover, :focus-visible)::after { left: 0; transform: none; } .day:nth-last-child(-n+8):is(:hover, :focus-visible)::after { left: auto; right: 0; transform: none; }
+.ends { display: flex; justify-content: space-between; margin: 4px 0 0; font-size: 0.8rem; }
+.account { margin-top: 28px; } .account h3 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; } .account p { margin: 0; }
+.weeks table { width: auto; } .weeks td { white-space: nowrap; } .weeks td:first-child { white-space: normal; overflow-wrap: anywhere; min-width: 12rem; } .weeks :is(th, td) { padding-right: 24px; }
 .banner { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; margin: 16px 0; }
 #status:empty { display: none; } #status { color: var(--danger); }
 `;
@@ -416,6 +427,66 @@ export function costsPage({ month, earlier, later, recorded, unownedUsd, account
   return page(title, `<p><a href="/admin">Bot gateway</a></p><h1>${title}</h1>${body}${others && `<p class="actions">${others}</p>`}`);
 }
 
+const dayName = (day: number) => new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(day * DAY_MS);
+const sum = (days: DayOfUse[]) => days.reduce((total, { messages }) => total + messages, 0);
+
+function lastSeen({ days }: AccountActivity, today: number): string {
+  const last = days.findLast(({ messages }) => messages > 0);
+  if (!last) return "No message yet";
+  const ago = today - last.day;
+  return `Last message ${ago === 0 ? "today" : ago === 1 ? "yesterday" : `${ago} days ago`}`;
+}
+
+function daysChart(account: AccountActivity, today: number, most: number): string {
+  const bars = Array.from({ length: RECENT_DAYS }, (_, i) => {
+    const day = today - RECENT_DAYS + 1 + i;
+    const use = account.days.find((d) => d.day === day);
+    if (!use) return `<span class="day"></span>`;
+    const tip = `${dayName(day)}${day === today ? ", so far" : ""}\n${counted(use.messages, "message")}\nMachines on ${hours(use.onMs)} h`;
+    const bar = use.messages ? `<i style="height:${Math.max(3, (use.messages / most) * 100).toFixed(1)}%"></i>` : "";
+    return `<span class="day joined${day === today ? " today" : ""}" tabindex="0" role="img" aria-label="${tip.replaceAll("\n", ", ")}" data-tip="${tip}">${bar}</span>`;
+  }).join("");
+  return `<div class="days"><span class="most muted">${most}</span>${bars}</div><p class="ends muted"><span>${dayName(today - RECENT_DAYS + 1)}</span><span>Today</span></p>`;
+}
+
+function weeksTable(accounts: AccountActivity[]): string {
+  const most = Math.max(0, ...accounts.map(({ weeks }) => weeks.length));
+  return `<div class="weeks">${table(
+    ["Account", ...Array.from({ length: most }, (_, i) => `Week ${i + 1}`)],
+    accounts.map(({ name, weeks }) => [e(name), ...Array.from({ length: most }, (_, i) => {
+      const week = weeks[i];
+      return week ? `${activeDays(week)} of ${counted(week.length, "day")}<br><span class="muted">${counted(sum(week), "message")}</span>` : "";
+    })]),
+    "Nobody has joined yet.",
+  )}</div>`;
+}
+
+export function activityPage({ timezone, today, accounts }: ActivityReport): Response {
+  const title = "Who keeps using Bucky";
+  const read = accounts.filter(({ unread }) => !unread);
+  const active = (from: number, to: number) => {
+    const joined = read.filter(({ days }) => days[0]!.day <= to);
+    return { joined: joined.length, wrote: joined.filter(({ days }) => days.some(({ day, messages }) => day >= from && day <= to && messages > 0)).length };
+  };
+  const now = active(today - WEEK + 1, today);
+  const before = active(today - 2 * WEEK + 1, today - WEEK);
+  const most = Math.max(1, ...read.flatMap(({ days }) => days.filter(({ day }) => day > today - RECENT_DAYS).map(({ messages }) => messages)));
+  const unread = accounts.length - read.length;
+  const charts = read.map((account) => `<section class="account"><h3>${e(account.name)}</h3>
+       <p class="muted">Joined ${dayName(account.days[0]!.day)}. ${lastSeen(account, today)}.</p>${daysChart(account, today, most)}</section>`).join("");
+  const daily = read.flatMap(({ name, days }) => days.filter(({ day }) => day > today - RECENT_DAYS).toReversed().map((d) => [e(name), dayName(d.day), String(d.messages), hours(d.onMs)]));
+  return page(title, `<p><a href="/admin">Bot gateway</a></p><h1>${title}</h1>
+     <p class="muted">Everyone but you. Days are counted in ${e(timezone)}.</p>
+     ${unread ? `<ul class="alerts"><li>The messages of ${counted(unread, "account")} cannot be read right now, so ${unread === 1 ? "it is" : "they are"} left out.</li></ul>` : ""}
+     <p class="price">${now.wrote} of ${now.joined}</p>
+     <p>${now.joined === 1 ? "account" : "accounts"} wrote to a bot in the last 7 days.${before.joined ? ` In the 7 days before, ${before.wrote} of ${before.joined} did.` : ""}</p>
+     <h2>Days with a message, by week since joining</h2>${weeksTable(read)}
+     <h2>Messages a day</h2>
+     <p class="muted">The last ${RECENT_DAYS} days, on one scale. Only what a person sends counts, not what an automation starts. A message sent while the bot was already at work is not counted.</p>
+     ${charts}
+     ${daily.length ? `<details><summary>The numbers by day</summary><div class="costs">${table(["Account", "Day", "Messages", "Machines on, hours"], daily, "")}</div></details>` : ""}`);
+}
+
 export function adminPage(data: AdminData): Response {
   const passkeys = table(
     ["Name", "Added"],
@@ -485,6 +556,7 @@ export function adminPage(data: AdminData): Response {
      <div class="actions"><button id="clientcode">Make a code for a new device</button></div>
      <p class="muted" id="clientcodeout">A device whose browser has no passkey for the client yet signs in once with this code, good for five minutes. It asks for your passkey first.</p>
      ${signupsSection(data.signups, data.appOrigin, data.now)}
+     <p><a href="/admin/usage">Who keeps using Bucky</a></p>
      <h2>Autonomous grants</h2>${grants}
      <p>${data.ceiling === null ? "No daily limit: each run is held only by the amount you allowed it." : `Runs may spend at most ${usd(data.ceiling)} a day in all; past that, each call asks you again.`}</p>
      <form method="post" action="/admin/ceiling" class="inline"><input name="usd" inputmode="decimal" placeholder="dollars a day, empty for none" value="${data.ceiling === null ? "" : data.ceiling}"><button>Set the daily limit</button></form>

@@ -45,7 +45,7 @@ Client calls need a token. The owner's pages require Access and approvals on tho
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | Bucky GitHub App ID and private key. Use the PEM file from GitHub (`npx wrangler secret put GITHUB_APP_PRIVATE_KEY < app.pem`) or a PKCS#8 PEM. |
 | `LAND_GITHUB_APP_ID`, `LAND_GITHUB_APP_PRIVATE_KEY` | Optional separate private GitHub App for the original land runner and founder library. Use a distinct App ID and key. |
 | `SPRITES_TOKEN` | The Sprites organization's own token (`npx wrangler secret put SPRITES_TOKEN < <file>`): `/v1/sprites/url-auth` sets a project Sprite's preview URLs public with it, which no token limited to one Sprite may do |
-| `TIMEZONE` | The IANA zone the admin page counts days in, such as `Asia/Taipei` (default UTC) |
+| `TIMEZONE` | The IANA zone the admin pages count days in, such as `Asia/Taipei` (default UTC) |
 | `ACCESS_TEAM_DOMAIN` | Your Zero Trust team domain, such as `myteam.cloudflareaccess.com` |
 | `ACCESS_AUD` | The Access application's Audience (AUD) tag |
 | `ADMIN_EMAILS` | The emails allowed to approve and administer, comma-separated. The first Google sign-in with one of them (a verified email) lands in the founder account |
@@ -118,6 +118,10 @@ Compute hours go by what a bot's machine costs: `HOUR_USD` of it is an hour (`sr
 - A cell starts with the last seven days. An hour that could not be read or stored is tried again after ten minutes (`pool.costs_failed`), and later hours wait for it, so none is missing.
 - Bots deleted before their machines were first recorded count as machines that belong to no bot.
 - The prices are `RATES` in `src/machines/sprites.ts`. Change them there when [Fly's](https://fly.io/pricing) change; hours already recorded keep the price of their time.
+
+## Who keeps using Bucky
+
+`/admin/usage` shows for every account but the founder's on how many days it wrote to a bot, by week since it joined, and its messages a day beside the hours its machines were on. The messages are telemetry's `chat.turn` rows, one for each message a person sent that started a reply: an automation's runs are not among them, nor is a message a bot took in while it was already at work. They outlive a deleted bot. The hours are the Ledger's and include automations.
 
 ## Changing the ledger
 

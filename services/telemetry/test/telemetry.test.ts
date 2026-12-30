@@ -1,6 +1,7 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { accountId } from "../../gateway/src/identity";
 import type { CallRecord, TelemetryContract, UsageSummary } from "../src/contract";
 
 const ORIGIN = "https://telemetry.example.com";
@@ -151,6 +152,18 @@ describe("gateway.call rows", () => {
     expect((await rpc.events({ account, bot: "laptop" as import("../../gateway/src/identity").BotId }, query)).rows).toHaveLength(2);
     expect((await rpc.events({ account, bot: "other" as import("../../gateway/src/identity").BotId }, query)).rows).toEqual([]);
     expect(await rpc.usage(query)).toMatchObject({ model: { requests: 0 }, calls: { total: 0 } });
+  });
+
+  it("counts an account's messages by the quarter hour, once each, and no other account's", async () => {
+    const [dana, eva] = ["aaaaaaaaaaaaaaaa", "abbbbbbbbbbbbbbb"].map((id) => accountId(id));
+    const quarter = 900_000;
+    const at = 1_800_000 * quarter / 1000;
+    const sent = (account: typeof dana, ts: number, event: "chat.turn" | "chat.browser" = "chat.turn") =>
+      rpc.recordLatency({ account, bot: "garden", machine: "bot-x", ts, event, model: null, durationMs: 1, success: false, attrs: {} });
+    for (const ts of [at - 1, at, at + quarter - 1, at + quarter, at + 3 * quarter]) await sent(dana, ts);
+    await sent(dana, at, "chat.browser");
+    await sent(eva, at);
+    expect(await rpc.messages({ account: dana, bot: null }, { since: at, until: at + 3 * quarter })).toEqual([{ at, messages: 2 }, { at: at + quarter, messages: 1 }]);
   });
 
   it("separates model proxy preparation from the upstream wait for headers", async () => {
