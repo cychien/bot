@@ -25,7 +25,7 @@ const info = async (): Promise<Settings> => (await call(infoPath, { session: "cs
 const google = async (): Promise<ConnectionInfo> => (await info()).connections!.find((c) => c.id === "google")!;
 const connected = (label = LABEL) => desk(env).connectionChanged("brew-site", { id: "google", provider: "google", label }, "google");
 const stands = (health: Partial<ConnectionHealth> = {}) => desk(env).connectionStands("brew-site", "google", { ended: false, missing: {}, ...health });
-const cards = async () => (await rows("SELECT card, tab FROM chat_messages WHERE card IS NOT NULL ORDER BY id")).map((r) => ({ ...(JSON.parse(String(r.card)) as CardView), tab: r.tab }));
+const cards = async () => (await rows("SELECT card, tab FROM chat_messages WHERE json_extract(card, '$.card') = 'connect' ORDER BY id")).map((r) => ({ ...(JSON.parse(String(r.card)) as CardView), tab: r.tab }));
 const notes = async () => (await rows("SELECT text FROM chat_messages WHERE role = 'note' ORDER BY id")).map((r) => r.text);
 
 const mailRule = (key: string, title: string, trigger: Record<string, unknown> = {}, body: Record<string, unknown> = {}) => ({

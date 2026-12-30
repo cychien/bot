@@ -72,6 +72,35 @@
         }
       }
     },
+    "automation": {
+      "title": "Automation",
+      "data": {
+        "key": { "type": "text" },
+        "title": { "type": "text" },
+        "on": { "type": "text" },
+        "when": { "type": "text", "required": false },
+        "at": { "type": "number", "required": false },
+        "timezone": { "type": "text", "required": false },
+        "paused": { "type": "toggle", "required": false }
+      },
+      "view": {
+        "root": "automation",
+        "elements": {
+          "automation": {
+            "type": "Automation",
+            "props": {
+              "title": { "$state": "/data/title" },
+              "on": { "$state": "/data/on" },
+              "when": { "$state": "/data/when" },
+              "at": { "$state": "/data/at" },
+              "timezone": { "$state": "/data/timezone" },
+              "paused": { "$state": "/data/paused" }
+            },
+            "on": { "open": { "action": "bucky.automation", "params": { "key": { "$state": "/data/key" } } } }
+          }
+        }
+      }
+    },
     "change": {
       "title": "Change",
       "data": {

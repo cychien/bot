@@ -165,6 +165,7 @@ const INDEXES = [
   `CREATE INDEX IF NOT EXISTS chat_messages_waiting ON chat_messages (tab) WHERE inbox IN ('question', 'approval')`,
   `CREATE INDEX IF NOT EXISTS chat_messages_blockers ON chat_messages (tab) WHERE ${NEEDS_OWNER}`,
   `CREATE INDEX IF NOT EXISTS sessions_terminal ON sessions (tab) WHERE writer = 'terminal'`,
+  `CREATE INDEX IF NOT EXISTS chat_messages_automation ON chat_messages (bot, json_extract(card, '$.data.key')) WHERE card_id GLOB 'auto:*'`,
   ...SESSION_INDEXES,
   `CREATE INDEX IF NOT EXISTS chat_messages_context ON chat_messages (session, context_seq) WHERE context_seq IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS chat_messages_runs ON chat_messages (tab, id) WHERE run IS NOT NULL`,

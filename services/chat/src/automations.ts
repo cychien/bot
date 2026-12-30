@@ -369,6 +369,30 @@ export interface BotConnection {
 
 const capitalized = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 
+/** What an automation's card in the chat says of it. `at` is when a one-time one runs, or a wait ends; `when` is what else
+ * sets it off, in words. */
+export type AutomationCardData = {
+  key: string;
+  title: string;
+  on: Trigger["on"];
+  when: string | null;
+  at: number | null;
+  timezone: string | null;
+  paused: boolean;
+};
+
+export function automationCardData({ id, title, trigger, enabled }: Pick<Automation, "id" | "title" | "trigger" | "enabled">, connection?: string): AutomationCardData {
+  return {
+    key: id,
+    title,
+    on: trigger.on,
+    when: trigger.on === "event" ? describeRule(trigger, connection) : trigger.on === "schedule" ? describeSchedule(trigger.cron) : null,
+    at: trigger.on === "once" ? onceAt(trigger) : waitEnd(trigger),
+    timezone: trigger.on === "schedule" ? trigger.timezone : null,
+    paused: !enabled,
+  };
+}
+
 const WHO = { owner: "You", allowed: "You or the people you allow", anyone: "Anyone" } as const;
 /** What someone does to set an event off, as [after "Anyone", after "You"]. */
 const DOES: Record<string, [string, string]> = {

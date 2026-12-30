@@ -239,6 +239,7 @@ describe("boxes", () => {
         "bot_storage",
         "chat_files",
         "chat_messages",
+        "chat_messages_automation",
         "chat_messages_blockers",
         "chat_messages_bot",
         "chat_messages_connection",

@@ -169,7 +169,7 @@ async function waiting(change: unknown = wait()) {
 const shown = (phone: Phone, tab = MAIN): TabWait[] | undefined =>
   (phone.events().filter((f) => f.kind === "tab" && f.tab.id === tab).at(-1)?.tab as TabView | undefined)?.waits;
 const lines = async () => (await rows("SELECT role, text FROM chat_messages WHERE tab = ? ORDER BY id", MAIN)).map((m) => [m.role, m.text]);
-const BEFORE = [["owner", "Ask Ana when she can come."], ["bot", "I asked her."]];
+const BEFORE = [["owner", "Ask Ana when she can come."], ["card", ""], ["bot", "I asked her."]];
 
 describe("a chat that waits", () => {
   it("goes on by itself once what it waits for comes, and stops waiting", async () => {
@@ -219,7 +219,7 @@ describe("a chat that waits", () => {
     const run = await startTurn(box);
     await matched(run);
     await finishTurn(box, run, "Ana can come on Friday.");
-    expect((await lines()).slice(2)).toEqual([["note", "Ana's reply · Gmail from Ana: Friday works"], ["bot", "Ana can come on Friday."]]);
+    expect((await lines()).slice(BEFORE.length)).toEqual([["note", "Ana's reply · Gmail from Ana: Friday works"], ["bot", "Ana can come on Friday."]]);
   });
 
   it("starts no run for more of what was not it, once a run narrowed it", async () => {
@@ -260,7 +260,7 @@ describe("a chat that waits", () => {
     expect(shown(phone)).toBeUndefined();
     await finishTurn(box, run, "Ana has not answered. Shall I ask again?");
     await tick(MINUTE);
-    expect((await lines()).slice(2)).toEqual([["note", "Ana's reply · time is up"], ["bot", "Ana has not answered. Shall I ask again?"]]);
+    expect((await lines()).slice(BEFORE.length)).toEqual([["note", "Ana's reply · time is up"], ["bot", "Ana has not answered. Shall I ask again?"]]);
     expect((await inbox()).items).toMatchObject([{ kind: "finished", summary: "Ana has not answered. Shall I ask again?" }]);
   });
 
@@ -284,7 +284,7 @@ describe("a chat that waits", () => {
     await finishTurn(box, run, "Ana can come on Friday.");
     await tick(MINUTE);
     expect(box.turns()).toHaveLength(2);
-    expect((await lines()).slice(2)).toEqual([["note", "Ana's reply · Gmail from Ana: Friday works"], ["bot", "Ana can come on Friday."]]);
+    expect((await lines()).slice(BEFORE.length)).toEqual([["note", "Ana's reply · Gmail from Ana: Friday works"], ["bot", "Ana can come on Friday."]]);
     expect(await rows("SELECT id FROM turns WHERE state != 'finished'")).toEqual([]);
     expect((phone.events().filter((f) => f.kind === "tab").at(-1)!.tab as TabView).queued).toBe(false);
   });
