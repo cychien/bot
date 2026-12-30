@@ -5,7 +5,7 @@ import { dayIn, randomToken, sha256 } from "./util";
 import { type AccountPlan, accountPlan } from "./directory";
 import {
   ALONE_MS, type Alone, type BotCost, type BotUse, DAY_MS, EXTRA_HOUR_USD, EXTRA_STEP_MS, FORECAST_DAYS, HOUR_MS, LEAST_MS, MOST_USED, type MachineCosts, type Meter, type MeterState, PLANS,
-  PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer, type PlanTerms, type ProgramPermit, type Refusal, type Watched, type WorkInterval, extraMostUsd, extraMsOf, extraUsdOf, extraUsedMs, fastPace, fits,
+  PROGRAM_DAY_MS, PROGRAM_RUN_MS, type Period, type PermitAnswer, type PlanTerms, type ProgramPermit, type Refusal, type Span, type Watched, type WorkInterval, extraMostUsd, extraMsOf, extraUsdOf, extraUsedMs, fastPace, fits,
   SPACE_GB_DAY_MS, SPACE_GRACE_MS, hourOf, leftMs, msOf, paidOf, periodAt, refusal, spaceMs, windowMs,
 } from "./meter";
 import { chargeExtra, offersTo } from "./polar";
@@ -1224,10 +1224,14 @@ export class Ledger extends DurableObject<Env> {
     return { bots: [...bots.values()], spaceMs: this.spaceMs(from, to) };
   }
 
-  /** How long the account's bots' machines were on, added up, between each two moments that follow each other. */
-  async onMs(moments: number[]): Promise<number[]> {
-    const now = Date.now();
-    return moments.slice(1).map((to, i) => this.clock(moments[i]!, to, now).reduce((ms, { ended, running }) => ms + ended + running, 0));
+  /** When each of the account's machines was on between two moments, one still on included. */
+  async onBetween(from: number, to: number): Promise<Span[]> {
+    return this.sql.exec<{ start: number; end: number }>(
+      `SELECT MAX(from_ms, ?1) AS start, MIN(to_ms, ?2) AS end FROM usage_intervals WHERE NOT cloud AND to_ms > ?1 AND from_ms < ?2
+       UNION ALL
+       SELECT MAX(w.from_ms, ?1), MIN(p.until_ms, ?2) FROM work w JOIN permits p ON w.bot = p.bot
+       WHERE w.to_ms IS NULL AND p.until_ms > ?1 AND w.from_ms < ?2 AND p.until_ms > w.from_ms`, from, to,
+    ).toArray();
   }
 
   /** Awake seconds per bot within [fromMs, toMs), each stretch clipped to it. */

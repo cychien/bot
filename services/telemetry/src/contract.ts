@@ -96,8 +96,7 @@ export interface LatencyRecord {
   attrs: Record<string, string | number | boolean | null>;
 }
 
-/** Messages a person sent that a bot began to answer, by the quarter hour that starts at `at`. Every time zone's days
- * begin on one. */
+/** Messages a person sent that a bot began to answer, by the minute that starts at `at`. */
 export interface MessageCount {
   at: number;
   messages: number;
