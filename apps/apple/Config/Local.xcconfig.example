@@ -1,0 +1,13 @@
+// The team of the Apple Developer Program that signs, from developer.apple.com > Membership details.
+DEVELOPMENT_TEAM = ABCDE12345
+
+// Who the App Store Connect key belongs to, from appstoreconnect.apple.com > Users and Access > Integrations.
+APP_STORE_CONNECT_ISSUER = 00000000-0000-0000-0000-000000000000
+
+// With a team, the Mac app gets what the iPhone app has.
+CODE_SIGN_IDENTITY[sdk=macosx*] = Apple Development
+BUCKY_BUNDLE_ID[sdk=macosx*] = com.hirebucky.app
+BUCKY_APP_GROUP[sdk=macosx*] = group.com.hirebucky.app
+BUCKY_URL_SCHEME[sdk=macosx*] = bucky
+BUCKY_APP_ENTITLEMENTS[sdk=macosx*] = Config/App-macOS.entitlements
+BUCKY_EXTENSION_ENTITLEMENTS[sdk=macosx*] = Config/Extension-macOS.entitlements

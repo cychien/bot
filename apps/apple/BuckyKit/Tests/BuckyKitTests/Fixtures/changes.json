@@ -1,0 +1,184 @@
+[
+ {
+  "change": {
+   "id": 1,
+   "kind": "profile",
+   "key": "",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": false,
+   "undoes": null,
+   "author": "user"
+  },
+  "says": {
+   "kind": "Profile",
+   "title": "Profile",
+   "detail": "was edited"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "profile",
+   "key": "",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": false,
+   "undoes": null,
+   "author": "user",
+   "roleOnly": true
+  },
+  "says": {
+   "kind": "Role",
+   "title": "Role",
+   "detail": "was edited"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "skill",
+   "key": "weekly",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": false,
+   "undoes": null,
+   "author": "user",
+   "added": true
+  },
+  "says": {
+   "kind": "Skill",
+   "title": "weekly",
+   "detail": "was added"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "skill",
+   "key": "weekly",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": true,
+   "undoes": null,
+   "author": "user"
+  },
+  "says": {
+   "kind": "Skill",
+   "title": "weekly",
+   "detail": "was removed"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "skill",
+   "key": "weekly",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": false,
+   "undoes": null,
+   "author": "user",
+   "toggle": {
+    "name": "weekly",
+    "enabled": false
+   }
+  },
+  "says": {
+   "kind": "Skill",
+   "title": "weekly",
+   "detail": "was paused"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "memory",
+   "key": "m1",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": false,
+   "undoes": null,
+   "author": "user",
+   "memoryTitle": "Short answers"
+  },
+  "says": {
+   "kind": "Memory",
+   "title": "Short answers",
+   "detail": "was edited"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "automation",
+   "key": "r1",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": true,
+   "undoes": null,
+   "author": "user",
+   "automationTitle": "Morning brief",
+   "ran": true
+  },
+  "says": {
+   "kind": "Routine",
+   "title": "Morning brief",
+   "detail": "ran once"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "automation",
+   "key": "r1",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": false,
+   "undoes": 4,
+   "author": "user",
+   "automationTitle": "New orders",
+   "rule": true
+  },
+  "says": {
+   "kind": "Trigger",
+   "title": "New orders",
+   "detail": "was reverted"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "ability",
+   "key": "coding",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": false,
+   "undoes": null,
+   "author": "user",
+   "fixed": true
+  },
+  "says": {
+   "kind": "Ability",
+   "title": "the Coding ability",
+   "detail": "was updated"
+  }
+ },
+ {
+  "change": {
+   "id": 1,
+   "kind": "role",
+   "key": "",
+   "version": 1,
+   "at": 1798603200000,
+   "removed": false,
+   "undoes": null,
+   "author": "user"
+  },
+  "says": {
+   "kind": "Role",
+   "title": "Role",
+   "detail": "was edited"
+  }
+ }
+]

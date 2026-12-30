@@ -1,0 +1,668 @@
+[
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": []
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Thinking",
+   "quiet": true
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": []
+  },
+  "steps": [
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   }
+  ],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Looking through files"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": [],
+   "stopping": true
+  },
+  "steps": [
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   }
+  ],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Stopping"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": false,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": [],
+   "stopping": true
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Stopping once Test is back",
+   "halted": "reconnecting"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": false,
+   "state": "ready",
+   "paused": true,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": []
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Out of compute hours",
+   "halted": "paused"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": false,
+   "state": "ready",
+   "paused": true,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s",
+   "alone": true
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": []
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Paused",
+   "halted": "alone"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": false,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s",
+   "waiting": 1
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "queued",
+   "steps": []
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Waiting for your other bot"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": false,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s",
+   "waiting": 3
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "queued",
+   "steps": []
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Waiting for 3 other bots"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": false,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s",
+   "unreachable": true
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "queued",
+   "steps": []
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Waiting for Test",
+   "halted": "unreachable"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": false,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s",
+   "unreachable": true
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "queued",
+   "steps": [],
+   "retrying": true
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Trying to reach Test",
+   "halted": "reconnecting"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": [],
+   "stalled": "busy"
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "The model is busy, trying again",
+   "halted": "busy"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": [],
+   "stalled": "unreachable"
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Reconnecting",
+   "halted": "reconnecting"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "queued",
+   "steps": []
+  },
+  "steps": [],
+  "running": 5,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Waiting for 5 running sessions"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": []
+  },
+  "steps": [],
+  "running": 0,
+  "writing": true,
+  "down": {
+   "offline": false,
+   "lost": false
+  },
+  "says": {
+   "status": "Writing",
+   "quiet": true
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": []
+  },
+  "steps": [
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   }
+  ],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": true,
+   "lost": false
+  },
+  "says": {
+   "status": "You’re offline. Test keeps working",
+   "halted": "offline"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": true,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "queued",
+   "steps": []
+  },
+  "steps": [],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": true,
+   "lost": false
+  },
+  "says": {
+   "status": "You’re offline",
+   "halted": "offline"
+  }
+ },
+ {
+  "bot": {
+   "id": "b",
+   "name": "Test",
+   "online": false,
+   "state": "ready",
+   "paused": false,
+   "job": null,
+   "model": null,
+   "efforts": {},
+   "harness": "claude",
+   "harnesses": [
+    "claude"
+   ],
+   "provider": "sprites",
+   "avatar": null,
+   "avatarSeed": "s"
+  },
+  "turn": {
+   "id": "c:1",
+   "bot": "b",
+   "tab": "main:b",
+   "state": "started",
+   "steps": []
+  },
+  "steps": [
+   {
+    "kind": "tool",
+    "id": "t",
+    "name": "Read",
+    "summary": "a.ts",
+    "failed": false
+   }
+  ],
+  "running": 0,
+  "writing": false,
+  "down": {
+   "offline": false,
+   "lost": true
+  },
+  "says": {
+   "status": "Reconnecting",
+   "halted": "reconnecting"
+  }
+ }
+]

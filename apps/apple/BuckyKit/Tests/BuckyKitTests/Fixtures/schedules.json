@@ -1,0 +1,77 @@
+[
+ {
+  "cron": "0 9 * * *",
+  "prompt": "Sum it up.",
+  "says": "Every day at 09:00",
+  "usage": null
+ },
+ {
+  "cron": "5 7 * * 1-5",
+  "prompt": "Sum it up.",
+  "tookMs": 240000,
+  "says": "Weekdays at 07:05",
+  "usage": "It runs about 22 times a month. At the length of its last runs that keeps the computer on for about 1.5 hours."
+ },
+ {
+  "cron": "30 18 * * 0",
+  "prompt": "Sum it up.",
+  "says": "Every Sunday at 18:30",
+  "usage": null
+ },
+ {
+  "cron": "7 * * * *",
+  "prompt": "Look.",
+  "says": "Every hour at :07",
+  "usage": "It runs about 730 times a month. At one minute a run that keeps the computer on for about 13 hours."
+ },
+ {
+  "cron": "*/15 * * * *",
+  "prompt": "Look.",
+  "says": "Every 15 minutes",
+  "usage": "It runs about 2,920 times a month. At one minute a run that keeps the computer on for about 53 hours."
+ },
+ {
+  "cron": "0 */6 * * *",
+  "prompt": "Look.",
+  "says": "Every 6 hours at :00",
+  "usage": "It runs about 122 times a month. At one minute a run that keeps the computer on for about 2.2 hours."
+ },
+ {
+  "cron": "*/5 8-18 * * mon-fri",
+  "prompt": "Look.",
+  "check": "return null",
+  "says": "Cron */5 8-18 * * mon-fri",
+  "usage": "Its check runs about 2,871 times a month and uses about 1.2 compute hours. Runs it starts add to that."
+ },
+ {
+  "cron": "*/5 * * * *",
+  "prompt": "",
+  "check": "#!/bin/sh\ntrue",
+  "says": "Every 5 minutes",
+  "usage": "Its check runs about 8,760 times a month and keeps the computer on for about 12 hours."
+ },
+ {
+  "cron": "0 9 1,15 * 5",
+  "prompt": "Look.",
+  "says": "Cron 0 9 1,15 * 5",
+  "usage": null
+ },
+ {
+  "cron": "0 9 * feb *",
+  "prompt": "Look.",
+  "says": "Cron 0 9 * feb *",
+  "usage": null
+ },
+ {
+  "cron": "61 9 * * *",
+  "prompt": "Look.",
+  "says": "Every day at 09:61",
+  "usage": null
+ },
+ {
+  "cron": "nonsense",
+  "prompt": "Look.",
+  "says": "Cron nonsense",
+  "usage": null
+ }
+]

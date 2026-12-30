@@ -1,0 +1,144 @@
+[
+ {
+  "body": {
+   "trigger": {
+    "on": "event",
+    "event": "github.issue",
+    "connection": "github",
+    "place": "cychien/bot",
+    "filter": {},
+    "from": "anyone"
+   }
+  },
+  "says": "Anyone opens or changes an issue on GitHub, in cychien/bot",
+  "inbox": false,
+  "others": true
+ },
+ {
+  "body": {
+   "trigger": {
+    "on": "event",
+    "event": "google.mail",
+    "connection": "google",
+    "place": null,
+    "filter": {
+     "thread_id": "t1"
+    },
+    "from": "anyone",
+    "once": true,
+    "until": "2027-01-04T18:00",
+    "timezone": "Asia/Taipei"
+   }
+  },
+  "says": "Anyone sends you mail in Gmail · One mail thread only",
+  "inbox": true,
+  "others": true
+ },
+ {
+  "body": {
+   "trigger": {
+    "on": "event",
+    "event": "slack.message",
+    "connection": "slack",
+    "place": null,
+    "filter": {
+     "channel_name": "sales",
+     "thread": "no"
+    },
+    "from": "allowed",
+    "reply": "silent"
+   }
+  },
+  "says": "You or the people you allow post in Slack #sales · Top-level messages only · No reply to source",
+  "inbox": false,
+  "others": true
+ },
+ {
+  "body": {
+   "trigger": {
+    "on": "event",
+    "event": "slack.mention",
+    "connection": "slack",
+    "place": null,
+    "filter": {
+     "thread": "yes"
+    },
+    "from": "owner"
+   }
+  },
+  "says": "You mention the bot in Slack · Thread replies only",
+  "inbox": false,
+  "others": false
+ },
+ {
+  "body": {
+   "trigger": {
+    "on": "event",
+    "event": "webhook.received",
+    "connection": "shop-orders",
+    "place": null,
+    "filter": {
+     "kind": "refund"
+    },
+    "from": "anyone"
+   }
+  },
+  "connection": "Shop orders",
+  "says": "Shop orders sends a notification, where kind is refund",
+  "inbox": false,
+  "others": true
+ },
+ {
+  "body": {
+   "trigger": {
+    "on": "event",
+    "event": "mail.received",
+    "connection": "invoices",
+    "place": null,
+    "filter": {},
+    "from": "anyone"
+   }
+  },
+  "says": "Invoices sends mail",
+  "inbox": false,
+  "others": true
+ },
+ {
+  "body": {
+   "trigger": {
+    "on": "event",
+    "event": "google.mail",
+    "connection": "google",
+    "place": null,
+    "filter": {
+     "from": "a@b.co",
+     "verified": "yes"
+    },
+    "from": "anyone"
+   },
+   "alert": {
+    "when": "A customer cancels",
+    "repeat": "each"
+   }
+  },
+  "says": "Anyone sends you mail in Gmail, where from is a@b.co and verified is yes",
+  "inbox": false,
+  "others": true
+ },
+ {
+  "body": {
+   "trigger": {
+    "on": "event",
+    "event": "calendar.moved",
+    "connection": "google",
+    "place": null,
+    "filter": {},
+    "from": "owner"
+   },
+   "inbox": true
+  },
+  "says": "You set off calendar.moved",
+  "inbox": true,
+  "others": false
+ }
+]

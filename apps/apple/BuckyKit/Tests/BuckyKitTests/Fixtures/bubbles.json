@@ -1,0 +1,318 @@
+[
+ {
+  "text": "",
+  "messages": [],
+  "soFar": [],
+  "settled": ""
+ },
+ {
+  "text": "Done.",
+  "messages": [
+   "Done."
+  ],
+  "soFar": [
+   "Done."
+  ],
+  "settled": "Done."
+ },
+ {
+  "text": "找到了。\n\n\n最便宜的是週三的班機。\n要我訂嗎？",
+  "messages": [
+   "找到了。",
+   "最便宜的是週三的班機。\n要我訂嗎？"
+  ],
+  "soFar": [
+   "找到了。",
+   "最便宜的是週三的班機。\n要我訂嗎？"
+  ],
+  "settled": "找到了。\n\n\n最便宜的是週三的班機。\n要我訂嗎？"
+ },
+ {
+  "text": "a\n\nb\n\nc\n\nd\n\ne\n\nf",
+  "messages": [
+   "a",
+   "b",
+   "c",
+   "d\n\ne\n\nf"
+  ],
+  "soFar": [
+   "a",
+   "b",
+   "c",
+   "d\n\ne\n\nf"
+  ],
+  "settled": "a\n\nb\n\nc\n\nd\n\ne\n\nf"
+ },
+ {
+  "text": "Three left.\n\n- one\n- two\n\nWant them?",
+  "messages": [
+   "Three left.\n\n- one\n- two",
+   "Want them?"
+  ],
+  "soFar": [
+   "Three left.\n\n- one\n- two",
+   "Want them?"
+  ],
+  "settled": "Three left.\n\n- one\n- two\n\nWant them?"
+ },
+ {
+  "text": "See it.\n\n1. one\n\n2. two\n\nOk?",
+  "messages": [
+   "See it.\n\n1. one\n\n2. two",
+   "Ok?"
+  ],
+  "soFar": [
+   "See it.\n\n1. one\n\n2. two",
+   "Ok?"
+  ],
+  "settled": "See it.\n\n1. one\n\n2. two\n\nOk?"
+ },
+ {
+  "text": "Run this.\n\n```sh\na\n\nb\n```\n\nThen tell me.",
+  "messages": [
+   "Run this.\n\n```sh\na\n\nb\n```",
+   "Then tell me."
+  ],
+  "soFar": [
+   "Run this.\n\n```sh\na\n\nb\n```",
+   "Then tell me."
+  ],
+  "settled": "Run this.\n\n```sh\na\n\nb\n```\n\nThen tell me."
+ },
+ {
+  "text": "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted\n\nOk?",
+  "messages": [
+   "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted",
+   "Ok?"
+  ],
+  "soFar": [
+   "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted",
+   "Ok?"
+  ],
+  "settled": "Prices.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quoted\n\nOk?"
+ },
+ {
+  "text": "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBest",
+  "messages": [
+   "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBest"
+  ],
+  "soFar": [
+   "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBest"
+  ],
+  "settled": "Here is the mail:\n\nHi Ana,\n\nThe order shipped.\n\nBest"
+ },
+ {
+  "text": "I compared them.\n\n## Price\n\nA is cheaper.\n\n## Quality\n\nB is better.",
+  "messages": [
+   "I compared them.",
+   "## Price\n\nA is cheaper.\n\n## Quality\n\nB is better."
+  ],
+  "soFar": [
+   "I compared them.",
+   "## Price\n\nA is cheaper.\n\n## Quality\n\nB is better."
+  ],
+  "settled": "I compared them.\n\n## Price\n\nA is cheaper.\n\n## Quality\n\nB is better."
+ },
+ {
+  "text": "Short.\n\nThe checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card.\n\nShort again.",
+  "messages": [
+   "Short.",
+   "The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card.\n\nShort again."
+  ],
+  "soFar": [
+   "Short.",
+   "The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card.\n\nShort again."
+  ],
+  "settled": "Short.\n\nThe checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card. The checkout prices the cart, reserves stock and charges the card.\n\nShort again."
+ },
+ {
+  "text": "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。\n\n謝謝",
+  "messages": [
+   "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。\n\n謝謝"
+  ],
+  "soFar": [
+   "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。\n\n謝謝"
+  ],
+  "settled": "主旨：付款提醒\n\n王小姐您好\n\n尾款還沒收到。\n\n謝謝"
+ },
+ {
+  "text": "**Subject:** Class moved\n\nHi all\n\nSee you on Friday.",
+  "messages": [
+   "**Subject:** Class moved\n\nHi all\n\nSee you on Friday."
+  ],
+  "soFar": [
+   "**Subject:** Class moved\n\nHi all\n\nSee you on Friday."
+  ],
+  "settled": "**Subject:** Class moved\n\nHi all\n\nSee you on Friday."
+ },
+ {
+  "text": "費用：4,800 元\n\n要我報名嗎？",
+  "messages": [
+   "費用：4,800 元",
+   "要我報名嗎？"
+  ],
+  "soFar": [
+   "費用：4,800 元",
+   "要我報名嗎？"
+  ],
+  "settled": "費用：4,800 元\n\n要我報名嗎？"
+ },
+ {
+  "text": "**重點**\n\n第一段。\n\n第二段。",
+  "messages": [
+   "**重點**\n\n第一段。\n\n第二段。"
+  ],
+  "soFar": [
+   "**重點**\n\n第一段。\n\n第二段。"
+  ],
+  "settled": "**重點**\n\n第一段。\n\n第二段。"
+ },
+ {
+  "text": "~~~\ncode\n\nmore\n~~~\n\nafter",
+  "messages": [
+   "~~~\ncode\n\nmore\n~~~",
+   "after"
+  ],
+  "soFar": [
+   "~~~\ncode\n\nmore\n~~~",
+   "after"
+  ],
+  "settled": "~~~\ncode\n\nmore\n~~~\n\nafter"
+ },
+ {
+  "text": "    indented\n\nnext",
+  "messages": [
+   "    indented",
+   "next"
+  ],
+  "soFar": [
+   "    indented",
+   "next"
+  ],
+  "settled": "    indented\n\nnext"
+ },
+ {
+  "text": "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhich?",
+  "messages": [
+   "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhich?"
+  ],
+  "soFar": [
+   "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhich?"
+  ],
+  "settled": "Two ways:\n\n- fix the cart\n- drop it\n\n---\n\nWhich?"
+ },
+ {
+  "text": "👩‍💻 寫好了。\n\n🎉 看看",
+  "messages": [
+   "👩‍💻 寫好了。",
+   "🎉 看看"
+  ],
+  "soFar": [
+   "👩‍💻 寫好了。",
+   "🎉 看看"
+  ],
+  "settled": "👩‍💻 寫好了。\n\n🎉 看看"
+ },
+ {
+  "text": "It grew **a lot",
+  "messages": [
+   "It grew **a lot"
+  ],
+  "soFar": [
+   "It grew **a lot"
+  ],
+  "settled": "It grew **a lot**"
+ },
+ {
+  "text": "It grew **a lot*",
+  "messages": [
+   "It grew **a lot*"
+  ],
+  "soFar": [
+   "It grew **a lot*"
+  ],
+  "settled": "It grew **a lot**"
+ },
+ {
+  "text": "It grew **",
+  "messages": [
+   "It grew **"
+  ],
+  "soFar": [
+   "It grew **"
+  ],
+  "settled": "It grew "
+ },
+ {
+  "text": "Run `npm te",
+  "messages": [
+   "Run `npm te"
+  ],
+  "soFar": [
+   "Run `npm te"
+  ],
+  "settled": "Run `npm te`"
+ },
+ {
+  "text": "Run `",
+  "messages": [
+   "Run `"
+  ],
+  "soFar": [
+   "Run `"
+  ],
+  "settled": "Run "
+ },
+ {
+  "text": "See [the pull",
+  "messages": [
+   "See [the pull"
+  ],
+  "soFar": [
+   "See [the pull"
+  ],
+  "settled": "See the pull"
+ },
+ {
+  "text": "See [the pull](https://exa",
+  "messages": [
+   "See [the pull](https://exa"
+  ],
+  "soFar": [
+   "See [the pull](https://exa"
+  ],
+  "settled": "See the pull"
+ },
+ {
+  "text": "```md\n**not bold",
+  "messages": [
+   "```md\n**not bold"
+  ],
+  "soFar": [
+   "```md\n**not bold"
+  ],
+  "settled": "```md\n**not bold"
+ },
+ {
+  "text": "Found it.\n\n-",
+  "messages": [
+   "Found it.",
+   "-"
+  ],
+  "soFar": [
+   "Found it."
+  ],
+  "settled": "Found it.\n\n-"
+ },
+ {
+  "text": "Found it.\n\n1.",
+  "messages": [
+   "Found it.",
+   "1."
+  ],
+  "soFar": [
+   "Found it."
+  ],
+  "settled": "Found it.\n\n1."
+ }
+]

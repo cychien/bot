@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Sends the app to its people.
+
+  release.py testflight [ios] [mac]   Builds, signs and uploads. Without a name, both.
+  release.py dmg                      A Mac app without Apple's signature, for a machine that cannot wait for one.
+"""
+import datetime
+import pathlib
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+LOCAL = HERE / "Config/Local.xcconfig"
+KEYS = pathlib.Path.home() / ".appstoreconnect/private_keys"
+OUT = HERE / "build"
+PLATFORMS = {"ios": "iOS", "mac": "macOS"}
+
+
+def build_number():
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return f"{now:%Y%m%d}.{now.hour * 60 + now.minute}"
+
+
+def run(name, *command):
+    log = OUT / f"{name}.log"
+    with log.open("w") as out:
+        failed = subprocess.run(command, cwd=HERE, stdout=out, stderr=subprocess.STDOUT).returncode
+    if failed:
+        errors = dict.fromkeys(line.strip() for line in log.read_text(errors="replace").splitlines() if "error:" in line)
+        raise SystemExit("\n".join([f"{name} failed, see {log}", *list(errors)[:10]]))
+
+
+def archive(platform, build, *more):
+    path = OUT / f"{platform}.xcarchive"
+    shutil.rmtree(path, ignore_errors=True)
+    run(
+        f"{platform}-archive", "xcodebuild", "archive", "-project", "Bucky.xcodeproj", "-scheme", "Bucky",
+        "-destination", f"generic/platform={PLATFORMS[platform]}", "-archivePath", str(path),
+        "-derivedDataPath", str(OUT / f"derived-{platform}"), "-skipPackagePluginValidation",
+        f"CURRENT_PROJECT_VERSION={build}", *more,
+    )
+    return path
+
+
+def signer():
+    settings = dict(re.findall(r"^(\w+)\s*=\s*(\S+)", LOCAL.read_text(), re.M)) if LOCAL.exists() else {}
+    team, issuer = settings.get("DEVELOPMENT_TEAM"), settings.get("APP_STORE_CONNECT_ISSUER")
+    keys = sorted(KEYS.glob("AuthKey_*.p8"))
+    missing = [
+        what for what, found in (
+            (f"DEVELOPMENT_TEAM in {LOCAL}", team),
+            (f"APP_STORE_CONNECT_ISSUER in {LOCAL}", issuer),
+            (f"one App Store Connect key, AuthKey_<ID>.p8, in {KEYS}", len(keys) == 1),
+        ) if not found
+    ]
+    if missing:
+        raise SystemExit("Missing, see README.md > Release it:\n- " + "\n- ".join(missing))
+    return team, [
+        "-allowProvisioningUpdates", "-authenticationKeyPath", str(keys[0]),
+        "-authenticationKeyID", keys[0].stem.removeprefix("AuthKey_"), "-authenticationKeyIssuerID", issuer,
+    ]
+
+
+def testflight(platforms):
+    team, access = signer()
+    build = build_number()
+
+    def send(platform):
+        made = archive(platform, build, *access)
+        with tempfile.NamedTemporaryFile(suffix=".plist") as options:
+            plistlib.dump({"method": "app-store-connect", "destination": "upload", "teamID": team, "signingStyle": "automatic"}, options)
+            options.flush()
+            run(f"{platform}-upload", "xcodebuild", "-exportArchive", "-archivePath", str(made), "-exportOptionsPlist", options.name, *access)
+        print(f"{PLATFORMS[platform]}: build {build} is uploaded. Apple takes some minutes before TestFlight offers it.", flush=True)
+
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(send, platforms))
+
+
+def dmg():
+    """Local.xcconfig may name a team, whose entitlements do not start without its signature: the settings go back here."""
+    made = archive(
+        "mac", build_number(), "DEVELOPMENT_TEAM=", "CODE_SIGN_IDENTITY=-", "BUCKY_BUNDLE_ID=com.hirebucky.app.dev", "BUCKY_APP_GROUP=",
+        "BUCKY_URL_SCHEME=bucky-dev", "BUCKY_APP_ENTITLEMENTS=Config/Unsigned.entitlements", "BUCKY_EXTENSION_ENTITLEMENTS=Config/Unsigned.entitlements",
+    )
+    image = OUT / "Bucky-native.dmg"
+    with tempfile.TemporaryDirectory() as folder:
+        shutil.copytree(made / "Products/Applications/Bucky.app", f"{folder}/Bucky.app", symlinks=True)
+        pathlib.Path(folder, "Applications").symlink_to("/Applications")
+        run("mac-dmg", "hdiutil", "create", "-volname", "Bucky", "-srcfolder", folder, "-format", "UDZO", "-ov", str(image))
+    print(image)
+
+
+def main(arguments):
+    OUT.mkdir(exist_ok=True)
+    match arguments:
+        case ["testflight", *names] if set(names) <= set(PLATFORMS):
+            testflight(names or list(PLATFORMS))
+        case ["dmg"]:
+            dmg()
+        case _:
+            raise SystemExit(__doc__)
+
+
+main(sys.argv[1:])

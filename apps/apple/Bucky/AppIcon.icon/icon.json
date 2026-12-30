@@ -1,0 +1,13 @@
+{
+  "fill" : { "linear-gradient" : [ "display-p3:1.00000,1.00000,1.00000,1.00000", "display-p3:0.93000,0.93000,0.93000,1.00000" ] },
+  "groups" : [
+    {
+      "layers" : [
+        { "glass" : false, "image-name" : "bucky.png", "name" : "bucky", "position" : { "scale" : 0.58, "translation-in-points" : [ 0, -6 ] } }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.4 },
+      "translucency" : { "enabled" : false, "value" : 0.5 }
+    }
+  ],
+  "supported-platforms" : { "squares" : "shared" }
+}

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Garden Supply</title>
+  <style>
+    :root { font: 16px/1.45 system-ui, sans-serif; color: #1f1f1f; background: #f4f4f2; }
+    body { margin: 0; }
+    header { position: sticky; top: 0; display: flex; gap: 12px; align-items: center; padding: 14px 20px; background: #fff; border-bottom: 1px solid #e4e4e1; font-weight: 600; }
+    header i { width: 22px; height: 22px; border-radius: 6px; background: #2f7d4f; }
+    main { max-width: 420px; margin: 40px auto; padding: 0 20px; display: grid; gap: 16px; }
+    h1 { font-size: 26px; margin: 0; }
+    label { display: grid; gap: 6px; font-size: 14px; }
+    input:not([type="range"]) { font: inherit; padding: 11px 13px; border: 1px solid #cfcfcb; border-radius: 10px; }
+    button { font: inherit; font-weight: 600; padding: 12px; border: 0; border-radius: 10px; background: #2f7d4f; color: #fff; }
+    li { padding: 16px 0; border-bottom: 1px solid #e4e4e1; }
+    ol { padding-left: 24px; }
+  </style>
+  <header><i></i>Garden Supply</header>
+  <main>
+    <h1>Sign in to your account</h1>
+    <label>Email <input id="email" type="text" autocomplete="off" spellcheck="false" /></label>
+    <label>Password <input id="password" type="password" /></label>
+    <label>How much do you water? <input id="water" type="range" value="20" /></label>
+    <button id="go">Sign in</button>
+    <p id="said" role="status">You are signed out.</p>
+    <ol></ol>
+  </main>
+  <script>
+    document.querySelector("ol").innerHTML = Array.from({ length: 30 }, (_, i) => `<li>Order ${1000 + i}</li>`).join("");
+    go.onclick = () => (said.textContent = email.value ? `Signed in as ${email.value}. You water ${water.value}%.` : "Enter your email first.");
+  </script>
+</html>
