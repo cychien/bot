@@ -44,10 +44,11 @@ export function parsePosition(value: unknown): PositionShare | null {
 
 type Position = { coords: { latitude: number; longitude: number; accuracy: number }; timestamp: number };
 
+const MAX_ROUNDING_ERROR_METERS = 79;
+
 export function approximateLocation({ coords, timestamp }: Position): LocationResult {
   const { latitude, longitude, accuracy } = coords;
-  // Rounding both axes to three decimals can move the point by up to 79 m.
-  const radius = Math.ceil((accuracy + 79) / 100) * 100;
+  const radius = Math.ceil((accuracy + MAX_ROUNDING_ERROR_METERS) / 100) * 100;
   if (!valid(latitude, longitude, timestamp) || !Number.isFinite(accuracy) || accuracy < 0 || !Number.isSafeInteger(radius)) return { error: unavailable };
   const point = { latitude: Number(latitude.toFixed(3)), longitude: Number(longitude.toFixed(3)), radius, timestamp };
   const observed = new Date(timestamp).toLocaleString("en", { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "shortOffset" });

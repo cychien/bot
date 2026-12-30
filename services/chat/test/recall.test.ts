@@ -104,7 +104,7 @@ async function shareLocation() {
 describe("one-time location", () => {
   it.each(["active", "lost"])("keeps a location out of error and live output when the in-memory position is %s", async mode => {
     const { box, phone, sent } = await shareLocation();
-    if (mode === "lost") await runInDurableObject(desk(env), instance => instance["positions"].clear());
+    if (mode === "lost") await runInDurableObject(desk(env), instance => instance["transientPositions"].clear());
     await box.send({ t: "delta", turn: sent, text: "Near 12.345, 67.890" });
     await box.send({ t: "progress", turn: sent, steps: [{ kind: "tool", name: "map", summary: "12.345", detail: "67.890" }] });
     await box.durable({ t: "notify", turn: sent, text: "Working near 12.345, 67.890" });

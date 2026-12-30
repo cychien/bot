@@ -419,8 +419,7 @@ export class Desk extends DurableObject<Env> {
   private readonly leaving = new Map<string, Promise<void>>();
   /** What each running turn writes now, as a device draws it. */
   private readonly drafts = new Map<TurnId, string>();
-  // A hibernated Desk falls back to a location-free answer instead of restoring private coordinates.
-  private readonly positions = new Map<TurnId, PositionShare>();
+  private readonly transientPositions = new Map<TurnId, PositionShare>();
   /** Who waits for a box to get its machine ready to sleep, by Sprite. */
   private readonly resting = new Map<string, ((rested: Rested | null) => void)[]>();
 
@@ -854,7 +853,7 @@ export class Desk extends DurableObject<Env> {
     const message = this.post({ bot: project.name, tab: tab.id, session: p.session.id, role: "owner", text, turn, clientId, attachments, mentions }, now);
     send(ws, { t: "sent", clientId, message });
     this.insertTurn({ id: turn, session: p.session.id, project: project.name, text: position ? POSITION_FALLBACK : text, reportTo, unattended: over === null ? unattended : over ? turn : undefined }, now);
-    if (position) this.positions.set(turn, position);
+    if (position) this.transientPositions.set(turn, position);
     if (attachments.length) this.sql.exec("UPDATE turns SET attachments = ? WHERE id = ?", JSON.stringify(attachments), turn);
     if (team.length) this.delegate(message, p.session.id, team, now);
     this.turnChanged(turn);
@@ -2375,12 +2374,12 @@ export class Desk extends DurableObject<Env> {
   }
 
   private positionFilter(turn: Pick<Turn, "id" | "text">) {
-    const point = this.positions.get(turn.id);
+    const point = this.transientPositions.get(turn.id);
     return point || turn.text === POSITION_FALLBACK ? (text: string) => maskPosition(text, point) : null;
   }
 
   private boxText(bot: string, turn: string, text: string): string {
-    const point = this.positions.get(turn);
+    const point = this.transientPositions.get(turn);
     if (point && freshPosition(point, Date.now())) return positionMessage(point);
     return turn.startsWith("c:") && text.includes("/") ? boxInput(text, this.versions.composer(bot)) : text;
   }
@@ -2828,7 +2827,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   private publishTurn(turn: Turn): TabId {
-    if (turn.state === "finished") this.positions.delete(turn.id);
+    if (turn.state === "finished") this.transientPositions.delete(turn.id);
     const tab = this.session(turn.session)?.tab ?? mainTab(turn.project);
     this.event(turn.project, { kind: "turn", turn: this.turnView(turn, tab) }, Date.now());
     return tab;
@@ -3607,7 +3606,7 @@ export class Desk extends DurableObject<Env> {
          WHERE t.id = ? AND p.sprite = ? AND t.state = 'started'`, POSITION_FALLBACK, frame.turn, sprite,
       ).toArray()[0];
       if (!route) return;
-      const point = this.positions.get(frame.turn);
+      const point = this.transientPositions.get(frame.turn);
       const text = point || route.location ? maskPosition(frame.text, point) : frame.text;
       this.drafts.set(frame.turn, text);
       this.toClients({ t: "delta", turn: frame.turn, bot: route.bot, tab: route.tab ?? mainTab(route.bot), text });
