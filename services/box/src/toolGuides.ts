@@ -89,13 +89,13 @@ const definitions: readonly { name: BuckyTool; description: string; inputSchema:
   {
     name: "list_settings",
     description:
-      "Use kind bot in an owner chat to find other bots by name, specialty and enabled abilities. List this bot's profile, memories, skills, connectors (including unconnected apps, status, usage and operations), triggers and routines (kind automation, with next run), and installed abilities. Check all kinds before changing a task. Pass focus alone for details of one kind and summaries of the rest. Use summary:true for a directory only. Use the item's version as ifVersion when editing or removing it. dependsOn lists prerequisites and dependents lists direct consumers, including paused items. Follow each by kind and key to trace the workflow. Pass kind to list one kind, and key for skill files or the active ability's card schemas and connector requirements.",
+      "In owner chat, kind source lists available connections and options for browser sign-in, nearby location, photos and files. It is optional when you know the source. Use kind bot in an owner chat to find other bots by name, specialty and enabled abilities. List this bot's profile, memories, skills, connectors (including unconnected apps, status, usage and operations), triggers and routines (kind automation, with next run), and installed abilities. Check all kinds before changing a task. Pass focus alone for details of one kind and summaries of the rest. Use summary:true for a directory only. Use the item's version as ifVersion when editing or removing it. dependsOn lists prerequisites and dependents lists direct consumers, including paused items. Follow each by kind and key to trace the workflow. Pass kind to list one kind, and key for skill files or the active ability's card schemas and connector requirements.",
     inputSchema: {
       type: "object",
       properties: {
         summary: { type: "boolean" },
         focus: { enum: ["automation", "skill", "memory", "profile", "ability"] },
-        kind: { type: "string", enum: ["profile", "skill", "memory", "automation", "ability", "connector", "operation", "bot"] },
+        kind: { type: "string", enum: ["profile", "skill", "memory", "automation", "ability", "connector", "operation", "bot", "source"] },
         after: { type: "string", description: "Next cursor for kind operation." },
         key: { type: "string", description: "One setting's key, such as a memory key, skill name or routine id." },
       },
@@ -126,8 +126,8 @@ const definitions: readonly { name: BuckyTool; description: string; inputSchema:
   },
   {
     name: "request_connector",
-    description: `Use for missing private access, and to be told at once when something happens at a service. Check list_settings kind connector first. The owner gets a card in this chat with your reason, so say there what you will do with the access. End your turn after it. You carry on by yourself once they connect, and every chat and routine of yours has the access from then on. Never ask for credentials in chat.
-Take the first provider that can do the task:
+    description: `Use for missing private access to a known service, and to be told at once when something happens at a service. Identify the service from the request or authorized context. If unknown, use chat.ask_user to offer a choice or a manual alternative. Check existing grants with list_settings kind connector. The owner gets a card in this chat with your reason, so say there what you will do with the access. End your turn after it. You carry on by yourself once they connect, and every chat and routine of yours has the access from then on. Never ask for credentials in chat.
+Choose a connection method for the identified service:
 - slack, github, google, meta or stripe: built in. For slack, github or google use the provider as id, also to ask again once its access ended. Meta Ads operations: accounts, campaigns, insights. Stripe: balance.
 - api: a key for an HTTPS JSON API. The gateway puts it on your requests, so you never hold it. Check the official docs that this is all the API needs: no signature, OAuth, key in the URL or other required header. Give definition {host:"api.example.com",auth:"bearer"}. Auth can be bearer, x-api-key, basic (username and password), or headers with fields [{key:"api-key",header:"X-API-Key"},{key:"api-secret",header:"X-API-Secret"}]. Use Authorization for Bearer, Basic for a username/password pair, or credential headers ending in -Key, -Secret, -Token or -Id. Omit operations.
 - env: a key for programs on this computer, for all that api cannot send, such as the aws CLI, a deploy tool, a database or an API that needs a signature or more headers. Give name (the service, as the owner knows it) and definition {vars:["AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY"]}, the environment variables that the program reads. Then run it with: with-key <id> <command>.
@@ -257,7 +257,7 @@ Connector: check list_settings kind connector by key first. Use {source:"connect
 ];
 
 const short: Partial<Record<BuckyTool, string>> = {
-  list_settings: "Read current settings including paused items. Before edits pass focus alone for full entries of one kind and a directory of all others. Use summary:true for a directory only. Pass kind and key for skill files, dependencies, versions, connection status, setup URL, card or Gateway operation schemas.",
+  list_settings: "Kind source discovers ways to access personal data when the source is unclear. Read current settings including paused items. Before edits pass focus alone for full entries of one kind and a directory of all others. Use summary:true for a directory only. Pass kind and key for skill files, dependencies, versions, connection status, setup URL, card or Gateway operation schemas.",
   change_setting: "Use change:{op:'put',item:{kind,key,body},ifVersion} or change:{op:'remove',kind,key,ifVersion}. For kind 'memory', 'skill' or 'automation' use ifVersion (null for new). Re-read on conflict. Patch memory/automation with changed fields only. Supply full files for skill edits. Use search_context query change_setting.<memory|routine|trigger|skill|ability|profile> for creation formats, events, how to wait for one thing and how to write a check.",
   batch_read: "Run read-only JavaScript on a storage prefix or one authorized connector. Aggregate, filter or join records without relaying pages.",
   storage: "Durable JSON per bot. No secrets. get(key), list(prefix,after) until next=null, put(key,value,version), delete(key,version). Use null to create or latest version to edit, re-read on conflict.",

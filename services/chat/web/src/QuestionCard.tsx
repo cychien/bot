@@ -1,5 +1,7 @@
 import { CheckIcon, ChromeIcon, CursorInWindowIcon, PencilEdit02Icon } from "@hugeicons/core-free-icons";
 import { type FormEvent, type KeyboardEvent, useId, useState } from "react";
+import type { ShareKind } from "../../src/wire";
+import { ShareRequest } from "./Sharing";
 import { CardClose, CardHead, CardState } from "./cardParts";
 import RichText from "./RichText";
 import { Button } from "./ui/button";
@@ -12,6 +14,7 @@ export interface QuestionProps {
   context: string;
   options: string[];
   multi: boolean;
+  share?: { kind: ShareKind; card: string };
   open: boolean;
   outcome: string | null;
   /** What the owner picked, once they answered with the options. */
@@ -39,7 +42,8 @@ export function QuestionCard(props: QuestionProps) {
         {open && <CardClose label="Dismiss" disabled={picked !== null} onClick={onDismiss} />}
       </div>
       {context && <div className="jr-markdown text-14 text-ink-2"><RichText card>{context}</RichText></div>}
-      {open ? <Answer {...props} /> : answer ? <Answered>{answer}</Answered> : (
+      {open && props.share && !picked && <ShareRequest {...props.share} onAnswer={props.onAnswer} />}
+      {open ? <Answer {...props} /> : answer && !props.share ? <Answered>{answer}</Answered> : (
         <>
           {outcome !== "Dismissed" && options.length > 0 && (
             <ol className="m-0 grid list-none gap-1 p-0 text-14 text-ink-2 [overflow-wrap:anywhere]">
@@ -63,7 +67,7 @@ function Answered({ children }: { children: string }) {
 }
 
 /** The options as one list, with room at its end for an answer that is none of them. */
-function Answer({ options, multi, picked, onAnswer }: QuestionProps) {
+function Answer({ options, multi, picked, onAnswer, share }: QuestionProps) {
   const [chosen, setChosen] = useState<string[]>([]);
   const [own, setOwn] = useState("");
   const field = useId();
@@ -104,7 +108,7 @@ function Answer({ options, multi, picked, onAnswer }: QuestionProps) {
           rows={1}
           value={own}
           disabled={answered}
-          placeholder={options.length ? "Something else" : "Type your answer"}
+          placeholder={share?.kind === "location" ? "Neighborhood or landmark" : options.length ? "Something else" : "Type your answer"}
           className="card-own"
           onChange={(event) => setOwn(event.target.value)}
           onKeyDown={(event: KeyboardEvent) => {

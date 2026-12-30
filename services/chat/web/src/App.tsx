@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { type AttachmentRef, type BotMention, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
+import type { PositionShare } from "../../src/position";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { Front } from "./front";
 import { useHere } from "./here";
@@ -327,9 +328,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     });
   };
 
-  const send = useCallback((bot: string, tab: string, text: string, attachments: AttachmentRef[], mentions?: BotMention[], clientId: string = crypto.randomUUID()) => {
-    dispatch({ kind: "pending", pending: { clientId, bot, tab, text, attachments, mentions, at: Date.now(), failed: null } });
-    if (linkRef.current?.send({ t: "send", bot, tab, clientId, text, attachments, mentions }) && !document.hidden) timings.start(clientId);
+  const send = useCallback((bot: string, tab: string, text: string, attachments: AttachmentRef[], mentions?: BotMention[], position?: PositionShare, clientId: string = crypto.randomUUID()) => {
+    const message = { clientId, bot, tab, text, attachments, mentions, position };
+    dispatch({ kind: "pending", pending: { ...message, at: Date.now(), failed: null } });
+    if (linkRef.current?.send({ t: "send", ...message }) && !document.hidden) timings.start(clientId);
   }, [timings]);
 
   // Any of these may have arrived already: the Desk takes each client id once.
@@ -369,8 +371,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   const sessionOf = (tab: TabView) => ({ tab, mark: markOf(state, tab) });
   const shown = layout ? layout.open.map(tabOf).filter((t) => t !== undefined) : [];
   if (tab && !shown.includes(tab)) shown.push(tab);
-  const sendHere = useCallback((text: string, attachments: AttachmentRef[], mentions?: BotMention[]) => {
-    if (selected && tabId) send(selected, tabId, text, attachments, mentions);
+  const sendHere = useCallback((text: string, attachments: AttachmentRef[], mentions?: BotMention[], position?: PositionShare) => {
+    if (selected && tabId) send(selected, tabId, text, attachments, mentions, position);
   }, [send, selected, tabId]);
 
   function stopHere() {
@@ -622,7 +624,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                   onNotice={() => setNotice(null)}
                   onWake={() => linkRef.current?.send({ t: "focus", bot: bot.id, tab: tab.id, here: true, composing: true })}
                   onSend={sendHere}
-                  onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.mentions, p.clientId)}
+                  onResend={(p) => send(p.bot, p.tab ?? mainTabOf(p.bot), p.text, p.attachments ?? [], p.mentions, p.position, p.clientId)}
                   onDiscard={(p) => dispatch({ kind: "discard", clientId: p.clientId })}
                   onRetry={(turn) => linkRef.current?.send({ t: "retry", bot: bot.id, turn })}
                   onStop={stopHere}

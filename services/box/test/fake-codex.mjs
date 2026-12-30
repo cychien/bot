@@ -65,7 +65,7 @@ function readSteers() {
 }
 
 const TOLD = /^From Bucky: /;
-const wordsOf = (content) => content.filter((i) => !TOLD.test(i.text)).map((i) => (i.type === "text" ? i.text : `[${i.type}]`)).join(" ");
+const wordsOf = (content) => content.filter((i) => !TOLD.test(i.text) && !(process.env.FAKE_LATENCY && i.text?.endsWith("</other-chats>"))).map((i) => (i.type === "text" ? i.text : `[${i.type}]`)).join(" ");
 
 async function run(turnId, content, clientId, model, effort) {
   let text = wordsOf(content);

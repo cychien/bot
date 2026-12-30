@@ -5,10 +5,29 @@ import type { AbilityView } from "../src/abilities";
 import type { Settings, Version } from "../src/config";
 import { SNAPSHOT_CONVERSATIONS, SNAPSHOT_TABS } from "../src/sessionLimits";
 import { TEXT_LIMIT, cut } from "../src/wire";
+import { POSITION_LABEL } from "../src/position";
 import { abilityUses } from "../web/src/abilityUses";
 import { activitySummary, change, describe as describe_, latestVersions } from "../web/src/history";
 import { EMPTY, cacheChanges, type SavedState, type State, conversationOf, conversationStarted, landing, liveTurn, markOf, markElsewhere, newestUnread, openTabs, recentSessions, reduce, runningCount, saved as stored, tabLayout, unreadBy } from "../web/src/store";
 import { botStatus } from "../web/src/botStatus";
+
+it("caches ordinary drafts without persisting device positions or replaying them after a reload", () => {
+  const draft = { clientId: "one", bot: "brew", tab: "chat", text: "keep", attachments: [], at: 1, failed: null };
+  const position = { card: "q:here", latitude: 12.345, longitude: 67.89, radius: 100, timestamp: 1 };
+  const state = { ...EMPTY, pending: [draft, { ...draft, clientId: "two", text: POSITION_LABEL, position }] };
+  expect(stored(state).pending).toEqual([draft]);
+  expect(state.pending).toHaveLength(2);
+});
+
+it("replaces only a failed location submission for the same request on retry", () => {
+  const position = { card: "q:here", latitude: 12.345, longitude: 67.89, radius: 100, timestamp: 1 };
+  const failed = { clientId: "expired", bot: "brew", tab: "a", text: POSITION_LABEL, attachments: [], position, at: 1, failed: "Expired" };
+  const other = { ...failed, clientId: "other", position: { ...position, card: "q:elsewhere" } };
+  const draft = { ...failed, clientId: "draft", text: "keep", position: undefined };
+  const retry = { ...failed, clientId: "fresh", position: { ...position, timestamp: 2 }, failed: null };
+  const state = { ...EMPTY, pending: [failed, other, draft] };
+  expect(reduce(state, { kind: "pending", pending: retry }).pending).toEqual([other, draft, retry]);
+});
 
 const tab = (id: string, extra: Partial<TabView> = {}): TabView => ({ id, bot: "brew", title: id, main: false, closedAt: null, running: false, queued: false, lastActivityAt: 0, model: null, effort: null, harness: "claude", ...extra });
 const message = (id: number, tabId: string, extra: Partial<MessageView> = {}): MessageView => ({

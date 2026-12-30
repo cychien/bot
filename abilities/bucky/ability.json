@@ -17,7 +17,8 @@
         "options": { "type": "list", "required": false },
         "multi": { "type": "toggle", "required": false },
         "screen": { "type": "toggle", "required": false },
-        "chrome": { "type": "toggle", "required": false }
+        "chrome": { "type": "toggle", "required": false },
+        "share": { "type": "text", "required": false }
       },
       "outcomes": ["answered", "dismissed"],
       "view": {

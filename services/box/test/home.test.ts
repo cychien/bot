@@ -71,15 +71,16 @@ describe("adapters", () => {
     }
   });
 
-  test("both harnesses get access that lasts to the owner's account before they settle for a sign-in", () => {
+  test("both harnesses match access to the task and require separate consent for lasting credentials", () => {
     const h = botHome(mkdtempSync(join(tmpdir(), "empty-bot-")));
-    const ways = ["Access you already have", "A built-in connector", "A key for the service's API, CLI or database", "A sign-in alone, only where the service has no keys"];
     for (const args of [claudeArgs(h, true), codexOverrides(h, true)]) {
       const instructions = args.join(" ");
-      const places = ways.map((way) => instructions.indexOf(way));
-      assert.ok(places.every((at) => at > 0));
-      assert.deepEqual(places, places.toSorted((a, b) => a - b));
-      assert.match(instructions, /for a sign-in as above/);
+      assert.match(instructions, /Reuse authorized access and existing sign-ins/);
+      assert.match(instructions, /one-time request.*file or browser sign-in/);
+      assert.match(instructions, /recurring needs prefer lasting access.*built-in connector via request_connector/);
+      assert.match(instructions, /explicit permission before creating a lasting credential/);
+      assert.match(instructions, /Signing in alone authorizes no new keys/);
+      assert.match(instructions, /Never ask for a password or a sign-in code/);
     }
   });
 

@@ -5,7 +5,7 @@
 // `open_worktree` gives a conversation a folder of its own for a change to a repository (worktrees/worktrees.ts).
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { type IncomingMessage, type Server, createServer } from "node:http";
-import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, SCREEN_SIZE, type SessionId, type TurnId } from "../../chat/src/wire.ts";
+import { type BuckyAnswer, type BuckyCall, CONTEXT_LIMIT, OPTIONS_LIMIT, QUESTION_LIMIT, SCREEN_SIZE, SHARE_KINDS, shareKind, type SessionId, type TurnId } from "../../chat/src/wire.ts";
 import { unreachable } from "./bucky.ts";
 import type { Emit } from "./claude.ts";
 import { refused } from "./desktop/chrome.ts";
@@ -35,6 +35,7 @@ export const TOOLS = [
         question: { type: "string", description: "The question, complete enough to answer from a phone." },
         context: { type: "string", description: "Markdown shown with the question: the findings, risks and trade-offs the owner needs to answer well. Leave it out when the question says it all." },
         options: { type: "array", items: { type: "string" }, maxItems: OPTIONS_LIMIT, description: "Short answers to tap." },
+        share: { type: "string", enum: SHARE_KINDS, description: "Request one missing input in a direct owner chat. Explain the need in question. Use location for an approximate position for the current request, photo for an image, or files for attachments. The owner can type an alternative or skip. Set screen false and omit options." },
         multiSelect: { type: "boolean", description: "Whether the owner may pick several options." },
         screen: { type: "boolean", description: "Whether the owner first has to do something on this computer's screen, such as sign in, solve a CAPTCHA or pay. The card then has a button that opens the screen, the only way there for many owners. Give an option to tap once it is done, in their language." },
         onOwnersComputer: { type: "boolean", description: "Set this, with screen false, when that waits in your Chrome on the owner's computer (open_screen says when a page is there). The card then has a button that shows it on that computer." },
@@ -55,7 +56,7 @@ export const TOOLS = [
   {
     name: "open_screen",
     description:
-      "Turn on this computer's screen, which the owner can watch and use from the chat, and learn how to drive it. With url, the page opens there in Chrome, which keeps its pages and sign-ins between turns. Use it for a site that refuses a headless browser, for desktop programs, and whenever the owner wants to watch. To reach the owner's account on a service, first check bucky.list_settings with kind connector: a connection or a key comes before a sign-in here, as those last and sign-ins end.",
+      "Turn on this computer's screen, which the owner can watch and use from the chat, and learn how to drive it. Include url to open a page in Chrome and read its contents, including after sign-in. Without url you only start the screen. Chrome keeps sign-ins between turns. Use it for a site that refuses a headless browser, for desktop programs, and whenever the owner wants to watch. Reuse authorized access. If a new sign-in is needed, first check bucky.list_settings with kind connector for an existing connection.",
     inputSchema: {
       type: "object",
       properties: {
@@ -215,11 +216,15 @@ function call(name: string, args: Record<string, unknown>, turn: TurnId, emit: (
     const options = Array.isArray(args.options) ? args.options.filter((o): o is string => typeof o === "string" && o.trim() !== "").map((o) => o.trim()) : [];
     if (options.length > OPTIONS_LIMIT) return text(`ask_user takes at most ${OPTIONS_LIMIT} options.`, true);
     if (screen && typeof args.screen !== "boolean") return text("Say with screen, true or false, whether the owner first has to do something on this computer's screen.", true);
+    const share = args.share;
+    if (share !== undefined && (!shareKind(share) || args.screen !== false || args.onOwnersComputer || options.length || args.multiSelect)) {
+      return text("Use one of " + SHARE_KINDS.join(", ") + " with screen false and no options, multiSelect or onOwnersComputer.", true);
+    }
     const here = screen !== undefined && args.screen === true;
     const there = !here && args.onOwnersComputer === true && screen !== undefined && screen.chrome() !== "not lent";
     if (here) screen.asked();
     if ((here || there) && options.length === 0) options.push(DONE);
-    emit({ t: "ask", turn, question, ...(context ? { context } : {}), options, multi: args.multiSelect === true && options.length > 1, ...(here ? { screen: true } : {}), ...(there ? { chrome: true } : {}) });
+    emit({ t: "ask", turn, question, ...(context ? { context } : {}), options, multi: args.multiSelect === true && options.length > 1, ...(here ? { screen: true } : {}), ...(there ? { chrome: true } : {}), ...(share ? { share } : {}) });
     return text("The question is on the owner's screen, and their phone was notified. Their answer arrives as their next message, so end your turn now. Close with what they should know that the card does not say, if anything; do not repeat the card.");
   }
   if (name === "notify_user") {

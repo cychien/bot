@@ -15,6 +15,7 @@ import { z } from "zod";
 import { BUILT_IN } from "../../src/abilityFormat";
 import { cardView } from "../../src/catalog";
 import type { CardView } from "../../src/clientwire";
+import { type ShareKind, shareKind } from "../../src/wire";
 import { cardAction, explain } from "./api";
 import { pickedOptions } from "./cardAnswer";
 import { CheckIcon, GitMergeIcon, GitPullRequestIcon } from "@hugeicons/core-free-icons";
@@ -62,7 +63,7 @@ const catalog = defineCatalog(schema, {
 const Picked = createContext<string[] | null>(null);
 const Said = createContext<string | null>(null);
 const Resolving = createContext(false);
-type CardState = { id: string; open: boolean; outcome: string | null; screenClosed: boolean; chromeHere: boolean | null; offline: boolean };
+type CardState = { id: string; share?: ShareKind; open: boolean; outcome: string | null; screenClosed: boolean; chromeHere: boolean | null; offline: boolean };
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
 
 /** How long a picked option shows its tick before its card folds. */
@@ -102,13 +103,14 @@ const { registry } = defineRegistry(catalog, {
       const [, setAnswer] = useBoundProp<string[]>(props.value as string[] | undefined, bindings?.value);
       const picked = useContext(Picked);
       const said = useContext(Said);
-      const { open, outcome, screenClosed, chromeHere } = useStateValue<CardState>("/card")!;
+      const { id, open, outcome, screenClosed, chromeHere, share } = useStateValue<CardState>("/card")!;
       const place = props.screen ? "screen" : props.chrome ? "chrome" : null;
       const reachable = place === "screen" ? screenClosed : chromeHere === true;
       return (
         <QuestionCard
           question={shown(props.question)} context={shown(props.context)} options={props.options ?? []} multi={props.multi === true}
           open={open} outcome={outcome} picked={picked} answer={picked?.join(", ") ?? (outcome === "Answered" ? said : null)} place={place}
+          share={share && { kind: share, card: id }}
           onOpen={place && reachable ? () => emit(place) : null}
           elsewhere={place === "chrome" && chromeHere === false}
           onAnswer={(answer) => {
@@ -357,7 +359,8 @@ export function AbilityCard({ card: latest, said, host }: CardProps) {
   const showsOutcome = (card.ability === BUILT_IN && card.card !== "change") || (pullRequest && card.outcome === "Merged");
   const open = host.active && card.state === "open";
   const chromeHere = host.openChrome === undefined ? null : host.openChrome !== null;
-  const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, open, outcome: card.outcome, screenClosed: host.openScreen !== null, chromeHere, offline: host.offline } satisfies CardState, result: {}, ui: {} }), [card, open, host.openScreen, host.offline, chromeHere]);
+  const share = card.ability === BUILT_IN && card.card === "question" && shareKind(card.data.share) ? card.data.share : undefined;
+  const state = useMemo(() => ({ data: card.data, config: {}, card: { id: card.id, share, open, outcome: card.outcome, screenClosed: host.openScreen !== null, chromeHere, offline: host.offline } satisfies CardState, result: {}, ui: {} }), [card, share, open, host.openScreen, host.offline, chromeHere]);
   const handlers = useMemo(() => {
     const resolve = async (work: Promise<void>) => {
       setProblem(null);

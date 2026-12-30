@@ -1,5 +1,6 @@
 // The client's WebSocket protocol, JSON both ways. The PWA (web/) imports these types, so a frame changed here fails
 // the other side's typecheck.
+import { parsePosition, POSITION_LABEL, type PositionShare } from "./position";
 import type { ComputerView } from "./computerwire";
 import type { BotState, TurnState } from "./model";
 import { ATTACHMENTS_PER_MESSAGE, SMALL_FILE_MAX_BYTES, FILE_MAX_BYTES, UPLOAD_PART_BYTES, BOT_NAME_LIMIT, BOT_ROLE_LIMIT, SPECIALTY_LIMIT, type AttachmentRef, type Command, type ModelOption, type Outcome, type Stall, type Step, type HarnessId, TERMINAL_SIZE_LIMIT, attachmentRefs, effortValue, harnessId, type Locale, locale, modelValue } from "./wire";
@@ -510,7 +511,7 @@ export type ClientFrame =
   | { t: "inbox-read"; id: number; through: boolean }
   | { t: "inbox-dismiss"; id: number }
   /** `tab` null means the bot's main tab, as an older page sends it. */
-  | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[]; mentions?: BotMention[] }
+  | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[]; mentions?: BotMention[]; position?: PositionShare }
   /** `clientId` names this Stop, for the messages it takes back. An older page sends none and gets none back. */
   | { t: "stop"; bot: string; tab: string | null; clientId?: string }
   /** The running turn reads what waits behind it now, or ends for it. */
@@ -675,6 +676,11 @@ export function parseClientFrame(data: string): ClientFrame | null {
       const attachments = frame.attachments === undefined ? [] : attachmentRefs(frame.attachments, FILE_MAX_BYTES);
       if (attachments && attachmentProblem(attachments)) return null;
       const mentions = frame.mentions === undefined ? [] : parseMentions(frame.mentions, body ?? "");
+      if (frame.position !== undefined) {
+        const position = parsePosition(frame.position);
+        return bot && clientId && body === POSITION_LABEL && position && attachments?.length === 0 && mentions?.length === 0
+          ? { t: "send", bot, tab, clientId, text: body, attachments, position } : null;
+      }
       return bot && clientId && body !== null && attachments && mentions ? { t: "send", bot, tab, clientId, text: body, attachments, ...(mentions.length && { mentions }) } : null;
     }
     case "stop": {

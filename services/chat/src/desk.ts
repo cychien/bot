@@ -35,7 +35,7 @@ import { cardLine } from "./catalog";
 import { catchUpSearch, forgetMessages } from "./messageSearch";
 import { LISTED, type SessionList, sessionCursor, sessionLine, separateConversations, sessionPage, snapshotTabs } from "./sessions";
 import { CONVERSATION_COLUMNS, type ConversationRow, type StoredRun, chatExcerpt, conversationMessage, readConversation, turnWithFiles, withEarlierReferences } from "./conversation";
-import { BAD_SEARCH, ContextIndex, documents, EXPIRED, parseSearch, workersEmbed } from "./discovery";
+import { BAD_SEARCH, ContextIndex, connectionSources, documents, EXPIRED, parseSearch, workersEmbed } from "./discovery";
 import { findChats, GONE, NOT_THEIRS, otherChats, placeInOtherChat, readOtherChat } from "./recall";
 import { storage } from "./storage";
 import { plainLine, plainLines } from "./plainLine";
@@ -97,10 +97,11 @@ import { type BackfillState, type HarnessSession, type LogMessage, CONTEXT_VERSI
 import { companion, newCompanionTicket } from "./companion";
 import { Finished, UNTOLD_TABLE } from "./finished";
 import { COMPUTERS_TABLE, type ComputerLink, Computers, isComputer, send as tellComputer } from "./computers";
+import { freshPosition, maskPosition, positionMessage, POSITION_FALLBACK, type PositionShare } from "./position";
 import { parseComputerFrame } from "./computerwire";
 import { newScreenTicket, screen } from "./screen";
 import { newTicket, terminal } from "./terminal";
-import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type Lent, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, type Stall, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, type WorktreeReport, cut, locale, parseBoxFrame } from "./wire";
+import { ATTACHMENTS_PER_MESSAGE, type AttachmentRef, type BoxFrame, type BuckyAnswer, type Information, type Command, type DeskFrame, HANDOFF_BUDGET_CHARS, HARNESS_NAMES, type HarnessId, harnessId, type Lent, type ModelChoice, type ModelOption, type Locale, NATIVE_CONTINUATION, OPEN_TURNS_LIMIT, PATH_LIMIT, type Outcome, type TurnFrame, type TurnId, type SessionId, type SessionRef, SHARE_KINDS, type Stall, type TurnUsage, UPDATE_CLOSE, WIRE_VERSION, type WorktreeReport, cut, locale, parseBoxFrame } from "./wire";
 import { connectionOf } from "./harnessLogins";
 
 /** Outbox rows with something the thread does not show yet. */
@@ -418,6 +419,7 @@ export class Desk extends DurableObject<Env> {
   private readonly leaving = new Map<string, Promise<void>>();
   /** What each running turn writes now, as a device draws it. */
   private readonly drafts = new Map<TurnId, string>();
+  private readonly transientPositions = new Map<TurnId, PositionShare>();
   /** Who waits for a box to get its machine ready to sleep, by Sprite. */
   private readonly resting = new Map<string, ((rested: Rested | null) => void)[]>();
 
@@ -589,7 +591,7 @@ export class Desk extends DurableObject<Env> {
       case "inbox-dismiss":
         return this.settled("id = ? AND inbox IN ('blocked', 'native')", now, frame.id);
       case "send":
-        this.clientSend(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.clientId, frame.text, frame.attachments, frame.mentions ?? [], now);
+        this.clientSend(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.clientId, frame.text, frame.attachments, frame.mentions ?? [], now, frame.position);
         break;
       case "active":
         this.touched(frame.bot, now);
@@ -800,7 +802,7 @@ export class Desk extends DurableObject<Env> {
     );
   }
 
-  private clientSend(ws: WebSocket, bot: string, tabId: TabId, clientId: string, text: string, attachments: AttachmentRef[], mentions: BotMention[], now: number): void {
+  private clientSend(ws: WebSocket, bot: string, tabId: TabId, clientId: string, text: string, attachments: AttachmentRef[], mentions: BotMention[], now: number, position?: PositionShare): void {
     const known = this.sql.exec("SELECT * FROM chat_messages WHERE client_id = ?", clientId).toArray()[0];
     if (known) return send(ws, { t: "sent", clientId, message: this.uploads.withAvailability([toMessageView(known)])[0]! });
     if (this.turn(`c:${clientId}`)) return send(ws, { t: "refused", clientId, reason: "You stopped this message before it was read." });
@@ -815,6 +817,16 @@ export class Desk extends DurableObject<Env> {
     const tab = this.tab(tabId);
     if (!tab || tab.bot !== project.name) return send(ws, { t: "refused", clientId, reason: "That tab is not this bot's." });
     if (tab.closedAt !== null) return send(ws, { t: "refused", clientId, reason: "That tab is closed; reopen it to write in it." });
+    if (position) {
+      const row = this.sql.exec("SELECT card FROM chat_messages WHERE bot = ? AND tab = ? AND session = ? AND card_id = ?", bot, tabId, tab.current, position.card).toArray()[0];
+      const card = row ? storedCard(json<unknown>(row.card)) : null;
+      if (!card || "note" in card || card.ability !== BUILT_IN || card.card !== "question" || card.state !== "open" || card.data.share !== "location") {
+        return send(ws, { t: "refused", clientId, reason: "This location request is closed. No location was shared with the bot." });
+      }
+      if (!freshPosition(position, now)) {
+        return send(ws, { t: "refused", clientId, reason: "Location expired. Get a fresh location or type a landmark." });
+      }
+    }
     if (!this.uploads.attach(attachments, now)) {
       return send(ws, { t: "refused", clientId, reason: "An attachment is no longer available. Attach it again." });
     }
@@ -840,7 +852,8 @@ export class Desk extends DurableObject<Env> {
     this.closeQuestions(tab.id, "Answered", now);
     const message = this.post({ bot: project.name, tab: tab.id, session: p.session.id, role: "owner", text, turn, clientId, attachments, mentions }, now);
     send(ws, { t: "sent", clientId, message });
-    this.insertTurn({ id: turn, session: p.session.id, project: project.name, text, reportTo, unattended: over === null ? unattended : over ? turn : undefined }, now);
+    this.insertTurn({ id: turn, session: p.session.id, project: project.name, text: position ? POSITION_FALLBACK : text, reportTo, unattended: over === null ? unattended : over ? turn : undefined }, now);
+    if (position) this.transientPositions.set(turn, position);
     if (attachments.length) this.sql.exec("UPDATE turns SET attachments = ? WHERE id = ?", JSON.stringify(attachments), turn);
     if (team.length) this.delegate(message, p.session.id, team, now);
     this.turnChanged(turn);
@@ -2109,6 +2122,32 @@ export class Desk extends DurableObject<Env> {
     return "attached";
   }
 
+  private sources(turn: Turn): BuckyAnswer {
+    const now = Date.now();
+    const socket = this.socket(this.project(turn.project)!.sprite);
+    const box = socket && attachment(socket);
+    const { lends, here } = this.computers.lent(now);
+    return { ok: true, text: JSON.stringify({
+      now: new Date(now).toISOString(),
+      ownerTimeZone: this.setting("agent_timezone"),
+      public: {
+        policy: "Official documentation and announcements.",
+        recent: "First-hand updates may appear in operating notices, release notes, issue threads or social posts and replies.",
+      },
+      personal: {
+        history: "read_conversation for this chat and attachments. search_context kind memory for saved plans and preferences. See also skills and saved records.",
+        connections: connectionSources(turn.project, this.connections(turn.project), waysIn(this.env)),
+        access: "not_connected means available to set up. If no service was named, check relevant memory and existing grants. If still unknown, ask which source to use via chat.ask_user before requesting access. Check grants and operations by connector key. Never reactivate paused access or repeat pending requests.",
+        browser: box?.screen ? "chat.open_screen for the bot's browser. Check existing sign-ins before requesting one." : null,
+        chromeOnOwnerComputer: !box?.companion || !box.screen ? "unsupported" : here.includes("chrome") ? "available" : lends.includes("chrome") ? "offline" : "not_lent",
+        request: canRequestShare(turn) ? {
+          tool: "chat.ask_user", screen: false, shareOptions: SHARE_KINDS,
+          choose: "Set share to one missing input. Device support varies. Accept a typed alternative or skip.",
+        } : null,
+      },
+    }) };
+  }
+
   /** The bot's own `bucky` tools, relayed by its box. */
   async boxChange(who: Identity, input: unknown): Promise<BuckyAnswer | null> {
     const bot = this.botForBox(who);
@@ -2116,6 +2155,13 @@ export class Desk extends DurableObject<Env> {
     const call = parseBuckyCall(input);
     if (!bot || !call) return { ok: false, text: "Bucky could not read this call." };
     const args = (call.args ?? {}) as Record<string, unknown>;
+    if (call.tool === "list_settings" && args.kind === "source") {
+      const turn = call.turn && this.turn(call.turn);
+      if (!turn || turn.project !== bot || !activeOwnerTurn(turn)) {
+        return { ok: false, text: "Personal sources require an active owner request." };
+      }
+      return this.sources(turn);
+    }
     if (call.tool === "list_settings" && args.kind === "bot") {
       const turn = call.turn && this.turn(call.turn);
       if (!turn || turn.project !== bot || !/^(c|d):/.test(turn.origin) || turn.state === "queued" || turn.state === "finished") {
@@ -2327,7 +2373,14 @@ export class Desk extends DurableObject<Env> {
     }
   }
 
+  private positionFilter(turn: Pick<Turn, "id" | "text">) {
+    const point = this.transientPositions.get(turn.id);
+    return point || turn.text === POSITION_FALLBACK ? (text: string) => maskPosition(text, point) : null;
+  }
+
   private boxText(bot: string, turn: string, text: string): string {
+    const point = this.transientPositions.get(turn);
+    if (point && freshPosition(point, Date.now())) return positionMessage(point);
     return turn.startsWith("c:") && text.includes("/") ? boxInput(text, this.versions.composer(bot)) : text;
   }
 
@@ -2774,6 +2827,7 @@ export class Desk extends DurableObject<Env> {
   }
 
   private publishTurn(turn: Turn): TabId {
+    if (turn.state === "finished") this.transientPositions.delete(turn.id);
     const tab = this.session(turn.session)?.tab ?? mainTab(turn.project);
     this.event(turn.project, { kind: "turn", turn: this.turnView(turn, tab) }, Date.now());
     return tab;
@@ -3546,13 +3600,14 @@ export class Desk extends DurableObject<Env> {
       return this.send(ws, { t: "ack", seq: frame.seq });
     }
     if (frame.t === "delta") {
-      const route = this.sql.exec<{ bot: string; tab: string | null; reply_to: string | null }>(
-        `SELECT t.project AS bot, s.tab, t.reply_to FROM turns t
+      const route = this.sql.exec<{ bot: string; tab: string | null; reply_to: string | null; location: number }>(
+        `SELECT t.project AS bot, s.tab, t.reply_to, t.text = ? AS location FROM turns t
          JOIN projects p ON p.name = t.project JOIN sessions s ON s.id = t.session
-         WHERE t.id = ? AND p.sprite = ? AND t.state = 'started'`, frame.turn, sprite,
+         WHERE t.id = ? AND p.sprite = ? AND t.state = 'started'`, POSITION_FALLBACK, frame.turn, sprite,
       ).toArray()[0];
       if (!route) return;
-      const { text } = frame;
+      const point = this.transientPositions.get(frame.turn);
+      const text = point || route.location ? maskPosition(frame.text, point) : frame.text;
       this.drafts.set(frame.turn, text);
       this.toClients({ t: "delta", turn: frame.turn, bot: route.bot, tab: route.tab ?? mainTab(route.bot), text });
       if (route.reply_to) this.mirror(frame.turn, text, false, now);
@@ -3565,9 +3620,13 @@ export class Desk extends DurableObject<Env> {
     if (frame.t === "progress") {
       if (project && turn && turn.project === project.name && turn.state === "started") {
         if (frame.steps.some((step) => step.kind === "text")) this.drafts.delete(turn.id);
-        const steps = keepSteps(turn.steps, frame.steps);
+        const visible = this.positionFilter(turn);
+        const updates = visible ? frame.steps.map(step => step.kind === "tool"
+          ? { ...step, summary: visible(step.summary), ...(step.detail && { detail: visible(step.detail) }) }
+          : { ...step, text: visible(step.text) }) : frame.steps;
+        const steps = keepSteps(turn.steps, updates);
         this.sql.exec("UPDATE turns SET steps = ? WHERE id = ?", JSON.stringify(steps), turn.id);
-        this.toClients({ t: "step", turn: turn.id, bot: project.name, tab: this.session(turn.session)?.tab ?? mainTab(project.name), steps: frame.steps.map(light) });
+        this.toClients({ t: "step", turn: turn.id, bot: project.name, tab: this.session(turn.session)?.tab ?? mainTab(project.name), steps: updates.map(light) });
       }
       return;
     }
@@ -3621,6 +3680,16 @@ export class Desk extends DurableObject<Env> {
 
   /** `printed`: a check wrote the reply, and no harness has it. */
   private advanceTurn(turn: Turn, frame: TurnFrame, now: number, printed = false): void {
+    if (frame.t === "finished") {
+      const visible = this.positionFilter(turn);
+      if (visible) {
+        const outcome = frame.outcome;
+        frame = {
+          ...frame, reply: visible(frame.reply),
+          outcome: outcome.kind === "error" ? { ...outcome, message: visible(outcome.message) } : outcome,
+        };
+      }
+    }
     const next = advance(turn, frame);
     if (next === turn) return;
     if (next.timing && (next.state === "accepted" || next.state === "started")) next.timing = { ...next.timing, [next.state]: now };
@@ -3799,10 +3868,13 @@ export class Desk extends DurableObject<Env> {
     const project = this.projectOfSprite(sprite);
     const turn = this.turn(frame.turn);
     if (!project || !turn || turn.project !== project.name) return;
-    const key = `${sprite}:${frame.t}:${frame.turn}:${frame.seq}`;
+    if (frame.t === "ask" && frame.share && !canRequestShare(turn)) return;
+    const request = frame.t === "ask" && frame.share ? frame.share : frame.seq;
+    const key = `${sprite}:${frame.t}:${frame.turn}:${request}`;
     if (this.sql.exec("INSERT OR IGNORE INTO land_events (id, at) VALUES (?, ?)", key, now).rowsWritten === 0) return;
+    const visible = this.positionFilter(turn) ?? (text => text);
     if (frame.t === "notify") {
-      const note = this.post({ bot: project.name, session: turn.session, turn: turn.id, role: "note", via: turn.harness ?? this.harnessOf(turn.session), inbox: turn.unattended === undefined ? "notice" : "blocked", text: frame.text }, now);
+      const note = this.post({ bot: project.name, session: turn.session, turn: turn.id, role: "note", via: turn.harness ?? this.harnessOf(turn.session), inbox: turn.unattended === undefined ? "notice" : "blocked", text: visible(frame.text) }, now);
       this.written(turn.id, turn.session, note.id, now);
       return;
     }
@@ -3810,7 +3882,12 @@ export class Desk extends DurableObject<Env> {
       id: `q:${frame.turn}:${frame.seq}`,
       ability: BUILT_IN,
       card: "question",
-      data: { question: frame.question, ...(frame.context ? { context: frame.context } : {}), options: frame.options.map((option) => plainLine(option) || option), multi: frame.multi, ...(frame.screen ? { screen: true } : {}), ...(frame.chrome ? { chrome: true } : {}) },
+      data: {
+        question: visible(frame.question), ...(frame.context ? { context: visible(frame.context) } : {}),
+        options: frame.options.map(option => visible(plainLine(option) || option)), multi: frame.multi,
+        ...(frame.screen ? { screen: true } : {}), ...(frame.chrome ? { chrome: true } : {}),
+        ...(frame.share ? { share: frame.share } : {}),
+      },
       state: "open",
       outcome: null,
     };
@@ -5540,6 +5617,14 @@ export function deskOf(env: Env, account: AccountId): DurableObjectStub<Desk> {
 
 export function attachment(ws: WebSocket): Attachment {
   return ws.deserializeAttachment() as Attachment;
+}
+
+function activeOwnerTurn(turn: Turn) {
+  return turn.origin.startsWith("c:") && !turn.stopping && turn.state !== "queued" && turn.state !== "finished";
+}
+
+function canRequestShare(turn: Turn) {
+  return activeOwnerTurn(turn) && !turn.unattended && !turn.reportTo;
 }
 
 function send(ws: WebSocket, frame: ServerFrame): void {
