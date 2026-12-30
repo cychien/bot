@@ -14,6 +14,8 @@ The Worker `telemetry`: the one writer of the D1 table `events` in the database 
   session's agent work and its paid calls join on the session id.
 - `TelemetryRpc.usage(range)` totals model usage from Claude Code's `api_request` events and calls from `gateway.call`
   rows, for the owner's `/usage`. What the ledger charged is the gateway's (`GatewayRpc.spending`).
+- `TelemetryRpc.messages(scope, range)` counts the messages an account's people sent, from `chat.turn` rows, for the
+  gateway's `/admin/usage`.
 - `TelemetryRpc.ingestLogs` takes the logs the gateway's own `/otlp/v1/logs` forwards while machines move here.
 
 The database exists; to create it elsewhere, put the new id in `wrangler.jsonc` and apply the schema:

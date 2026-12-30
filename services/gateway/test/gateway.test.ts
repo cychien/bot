@@ -4,13 +4,13 @@ import { exports } from "cloudflare:workers";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { origin, runMeteredCall } from "../src/call";
 import { FORBIDDEN, PERMISSIONS, SETUP_PERMISSIONS, isSpritePreview, pkcs8 } from "../src/github";
-import type { CallRecord } from "../../telemetry/src/contract";
+import type { CallRecord, MessageCount } from "../../telemetry/src/contract";
 import type { CallOutcome, GatewayContract, Notice, OnBehalf } from "../src/contract";
 import type { Env as GatewayEnv } from "../src/env";
 import { grantCovers, ledger } from "../src/ledger";
 import { machinePool } from "../src/machinepool";
 import { announce } from "../src/notices";
-import { canonical, sha256, unauthorized } from "../src/util";
+import { canonical, dayNumber, dayStart, sha256, unauthorized } from "../src/util";
 import worker from "../src/index";
 import { SoftAuthenticator } from "./authenticator";
 import { FakeHub } from "./fakehub";
@@ -35,7 +35,7 @@ let jwk: JsonWebKey & { kid: string };
 const realFetch = globalThis.fetch;
 
 type Forwarded = { machine: string; contentType: string; authorization: string | null; body: string };
-const telemetry = env.TELEMETRY as unknown as { seen(): Promise<{ calls: CallRecord[]; forwarded: Forwarded[] }>; reset(): Promise<void> };
+const telemetry = env.TELEMETRY as unknown as { seen(): Promise<{ calls: CallRecord[]; forwarded: Forwarded[] }>; reset(): Promise<void>; setMessages(account: AccountId, counts: MessageCount[] | "down"): Promise<void> };
 
 function book() {
   return env.LEDGER.get(env.LEDGER.idFromName("ledger"));
@@ -1437,6 +1437,68 @@ describe("the owner's pages", () => {
     expect(december).toContain("fern 0.0 0.0 &lt;$0.01 $0.00 $0.00 &lt;$0.01 &lt;$0.01 Space past the plan’s 0.0 0.2 $0.00 ");
     expect(december).toContain('<a href="/admin/costs?month=2026-11">November 2026</a>');
     expect(december).not.toContain("month=2027-01");
+  });
+
+  it("show who keeps writing to their bots, by the owner's own days", async () => {
+    const DAY = 86_400_000;
+    const today = dayNumber("Asia/Taipei", Date.now());
+    const begins = (daysAgo: number) => dayStart("Asia/Taipei", today - daysAgo);
+    const read = async () => {
+      const response = await asOwner("/admin/usage");
+      expect(response.status).toBe(200);
+      return response.text();
+    };
+    const text = (html: string) => html.replace(/<style>.*?<\/style>/s, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(await (await asOwner("/admin")).text()).toContain('<a href="/admin/usage">');
+    expect((await gateway("/admin/usage")).status).toBe(401);
+    expect((await asOwner("/admin/usage", {}, { email: "someone@example.com" })).status).toBe(403);
+    await env.DIRECTORY.prepare("DELETE FROM accounts WHERE id <> 'owner'").run();
+    expect(text(await read())).toContain("0 of 0 accounts wrote to a bot in the last 7 days. Days with a message, by week since joining Nobody has joined yet.");
+
+    const [dana, eva, finn] = ["aaaaaaaaaaaaaaaa", "abbbbbbbbbbbbbbb", "accccccccccccccc"].map((id) => accountId(id)) as [AccountId, AccountId, AccountId];
+    const join = env.DIRECTORY.prepare("INSERT INTO accounts (id, email, name, created_at) VALUES (?, ?, '', ?)");
+    await env.DIRECTORY.batch([
+      join.bind(dana, "dana&co@example.com", begins(8) + DAY - 1),
+      join.bind(eva, "eva@example.com", begins(8)),
+      join.bind(finn, "finn@example.com", begins(0)),
+    ]);
+    await telemetry.setMessages(accountId("owner"), [{ at: begins(1), messages: 99 }]);
+    await telemetry.setMessages(dana, [{ at: begins(8) + DAY - 900_000, messages: 2 }, { at: begins(7), messages: 1 }, { at: begins(1), messages: 3 }, { at: begins(1) + 900_000, messages: 1 }]);
+    await telemetry.setMessages(eva, [{ at: begins(8), messages: 5 }]);
+    await ledger(env, dana).recordWork({ bot: "garden", generation: 1, seq: 1, fromMs: begins(1) - 3_600_000, toMs: begins(1) + 1_800_000 });
+
+    const html = await read();
+    const page = text(html);
+    expect(page).toContain("Days are counted in Asia/Taipei.");
+    expect(page).toContain("1 of 3 accounts wrote to a bot in the last 7 days. In the 7 days before, 2 of 2 did.");
+    expect(page).toContain("Account Week 1 Week 2 eva@example.com 1 of 7 days 5 messages 0 of 2 days 0 messages dana&amp;co@example.com 2 of 7 days 3 messages 1 of 2 days 4 messages finn@example.com 0 of 1 day 0 messages ");
+    expect(page).toContain("Last message yesterday.");
+    expect(page).toContain("Last message 8 days ago.");
+    expect(page).toContain("No message yet.");
+    expect(page).not.toContain("99");
+    expect(html).toContain("4 messages\nMachines on 0.5 h");
+    expect(html).toContain("0 messages\nMachines on 1.0 h");
+
+    await telemetry.setMessages(eva, "down");
+    const partly = text(await read());
+    expect(partly).toContain("The messages of 1 account cannot be read right now, so it is left out.");
+    expect(partly).toContain("1 of 2 accounts wrote to a bot");
+    expect(partly).not.toContain("eva@example.com");
+  });
+
+  it("begin a day at the owner's midnight, also where clocks change or are off by a quarter hour", () => {
+    const day = (date: string) => Date.parse(date) / 86_400_000;
+    for (const [zone, date, start] of [
+      ["UTC", "2026-12-30", "2026-12-30T00:00:00Z"],
+      ["Asia/Taipei", "2026-12-30", "2026-12-29T16:00:00Z"],
+      ["Asia/Kathmandu", "2026-12-30", "2026-12-29T18:15:00Z"],
+      ["America/New_York", "2026-03-08", "2026-03-08T05:00:00Z"],
+      ["America/New_York", "2026-03-09", "2026-03-09T04:00:00Z"],
+      ["America/New_York", "2026-11-02", "2026-11-02T05:00:00Z"],
+    ] as const) {
+      expect(dayStart(zone, day(date))).toBe(Date.parse(start));
+      expect([dayNumber(zone, Date.parse(start) - 1), dayNumber(zone, Date.parse(start))]).toEqual([day(date) - 1, day(date)]);
+    }
   });
 
   it("show the cost of a month in which no bot had a machine, and never less than nothing as not counted", async () => {

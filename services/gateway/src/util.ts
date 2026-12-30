@@ -88,6 +88,19 @@ export function dayIn(timezone: string, at: number): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 }
 
+/** The number of the calendar day in `timezone` that holds `at`, counted from 1970-01-01. */
+export function dayNumber(timezone: string, at: number): number {
+  return Date.parse(dayIn(timezone, at)) / 86_400_000;
+}
+
+/** When that day begins there. */
+export function dayStart(timezone: string, day: number): number {
+  const midnight = day * 86_400_000;
+  const clock = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone, dateStyle: "short", timeStyle: "medium" });
+  const ahead = (at: number) => Date.parse(`${clock.format(at).replace(" ", "T")}Z`) - at;
+  return midnight - ahead(midnight - ahead(midnight));
+}
+
 export function usd(amount: number): string {
   return amount >= 0.01 || amount === 0 ? `$${amount.toFixed(2)}` : `$${amount.toFixed(4).replace(/0+$/, "")}`;
 }

@@ -7,6 +7,7 @@ const TELEMETRY = `
 import { WorkerEntrypoint } from "cloudflare:workers";
 let calls = [];
 let forwarded = [];
+let sent = {};
 export class TelemetryRpc extends WorkerEntrypoint {
   async recordCall(call) {
     calls.push(call);
@@ -17,12 +18,20 @@ export class TelemetryRpc extends WorkerEntrypoint {
     if (!contentType.includes("application/json")) return Response.json({ error: "unsupported_media_type" }, { status: 415 });
     return Response.json({ partialSuccess: {} });
   }
+  async messages({ account }, { since, until }) {
+    if (sent[account] === "down") throw new Error("telemetry is down");
+    return (sent[account] ?? []).filter(({ at }) => at >= since && at < until);
+  }
+  async setMessages(account, counts) {
+    sent[account] = counts;
+  }
   async seen() {
     return { calls, forwarded };
   }
   async reset() {
     calls = [];
     forwarded = [];
+    sent = {};
   }
 }
 export default { fetch: () => new Response(null, { status: 404 }) };
