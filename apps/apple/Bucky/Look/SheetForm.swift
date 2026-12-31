@@ -83,7 +83,7 @@ extension View {
         #if os(macOS)
         formStyle(PageForm()).textFieldStyle(BareField())
         #else
-        formStyle(.grouped)
+        formStyle(.grouped).leavesWritingAtTap()
         #endif
     }
 
