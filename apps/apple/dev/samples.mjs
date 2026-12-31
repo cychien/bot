@@ -30,6 +30,16 @@ const chart = png(1200, 750, (x, y) => {
   return [255, 255, 255];
 });
 
+/** Hills under an evening sun, in any shape. */
+const view = (width, height) => png(width, height, (x, y) => {
+  const [u, v] = [x / width, y / height];
+  if (Math.hypot(x - width * 0.68, y - height * 0.36) < Math.min(width, height) * 0.09) return [255, 236, 190];
+  for (const [at, rise, color] of [[0.82, 0.05, [28, 52, 58]], [0.68, 0.07, [52, 88, 92]], [0.55, 0.06, [112, 132, 140]]]) {
+    if (v > at + rise * Math.sin(u * 7 + at * 20)) return color;
+  }
+  return [244 - 90 * (1 - v), 170 - 20 * v, 120 + 90 * (1 - v)].map(Math.round);
+});
+
 function pdf(lines) {
   const text = lines.map((line, i) => `BT /F1 ${i ? 14 : 28} Tf 72 ${700 - i * 34} Td (${line}) Tj ET`).join("\n");
   const objects = [
@@ -94,6 +104,8 @@ export const samples = {
   markdown,
   story,
   "chart.png": chart,
+  "hills.png": view(1600, 1000),
+  "tower.png": view(900, 1500),
   "report.pdf": pdf(["Six months of sales", "January to June 2026", "Every month but March grew."]),
   "sales.csv": Buffer.from(`month,orders,revenue\n${["January", "February", "March", "April", "May", "June"].map((m, i) => `${m},${Math.round(BARS[i] * 400)},${Math.round(BARS[i] * 91000)}`).join("\n")}\n`),
   "page.html": Buffer.from(`<!doctype html><meta name="viewport" content="width=device-width"><title>Draft</title><style>body{font:16px system-ui;margin:48px;color:#1c1c1c}button{background:#f4c539;border:0;border-radius:99px;padding:12px 24px;font:inherit}</style><h1>A new home page</h1><p>With one button.</p><button onclick="this.textContent='It works'">Try it</button>`),

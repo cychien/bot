@@ -1,6 +1,6 @@
 import BuckyKit
-import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 
 nonisolated struct ShownFile: Codable, Hashable {
@@ -9,60 +9,27 @@ nonisolated struct ShownFile: Codable, Hashable {
 
     var name: String { url.lastPathComponent }
     var kind: FileKind { FileKind(name: name, mime: mime) }
+
+    var isPicture: Bool { type?.conforms(to: .image) == true && type?.conforms(to: .svg) == false }
+    /// A film or a sound.
+    var isPlayed: Bool { type?.conforms(to: .audiovisualContent) == true }
+    private var type: UTType? {
+        if let named = UTType(filenameExtension: url.pathExtension), !named.isDynamic { return named }
+        return mime.flatMap { UTType(mimeType: $0) }
+    }
 }
 
-/// One file by itself, with its name, a way to share it, and what is in it.
-struct FilePage: View {
-    let file: ShownFile
+/// What is in a file, as it is best shown.
+enum FileContent {
+    case markdown(String)
+    case table(FileTable)
+    case page(String)
+    case text(String, isCode: Bool)
+    case empty
+    /// Only the system knows how to show it.
+    case system
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var content: Content?
-
-    private enum Content {
-        case markdown(String)
-        case table(FileTable)
-        case page(String)
-        case text(String, isCode: Bool)
-        case empty
-        case system
-    }
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                switch content {
-                case nil: ProgressView()
-                case .markdown(let text):
-                    ScrollView { RichTextView(text: text, isDocument: true).frame(maxWidth: 720, alignment: .leading).padding(20).frame(maxWidth: .infinity) }
-                case .table(let table): FileTableView(table: table)
-                case .page(let html): HTMLView(html: html)
-                case .text(let text, let isCode): PlainTextView(text: text, isCode: isCode).ignoresSafeArea(edges: .bottom)
-                case .empty: Text("This file is empty.").foregroundStyle(Color.inkFaint)
-                case .system:
-                    #if os(iOS)
-                    SystemPreview(file: file.url).ignoresSafeArea()
-                    #endif
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { Color.page.ignoresSafeArea() }
-            .navigationTitle(file.name)
-            .toolbar {
-                #if os(iOS)
-                ToolbarItem(placement: .cancellationAction) { Button(role: .close) { dismiss() } }
-                #else
-                ToolbarItem(placement: .primaryAction) { Button("Save As…", systemImage: "square.and.arrow.down") { Task { await SavePanel.keep(file.url) } }.keyboardShortcut("s").help("Save As…") }
-                #endif
-                ToolbarItem(placement: .primaryAction) { ShareLink(item: file.url) }
-            }
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-        }
-        .task { content = await Self.read(file) }
-    }
-
-    @concurrent private static func read(_ file: ShownFile) async -> Content {
+    @concurrent static func read(_ file: ShownFile) async -> FileContent {
         let kind = file.kind
         guard kind != .other, let text = try? String(contentsOf: file.url, encoding: .utf8) else { return .system }
         if text.allSatisfy(\.isWhitespace) { return .empty }
@@ -76,7 +43,48 @@ struct FilePage: View {
     }
 }
 
+struct FileContentView: View {
+    let content: FileContent
+
+    var body: some View {
+        Group {
+            switch content {
+            case .markdown(let text):
+                ScrollView { RichTextView(text: text, isDocument: true).frame(maxWidth: 720, alignment: .leading).padding(20).frame(maxWidth: .infinity) }
+            case .table(let table): FileTableView(table: table)
+            case .page(let html):
+                #if os(macOS)
+                HTMLView(html: html)
+                #endif
+            case .text(let text, let isCode): PlainTextView(text: text, isCode: isCode).ignoresSafeArea()
+            case .empty: Text("This file is empty.").foregroundStyle(Color.inkFaint)
+            case .system: EmptyView()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 #if os(macOS)
+/// One file by itself, with its name, a way to share it, and what is in it.
+struct FilePage: View {
+    let file: ShownFile
+    @State private var content: FileContent?
+
+    var body: some View {
+        NavigationStack {
+            Group { if let content { FileContentView(content: content) } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) } }
+                .background { Color.page.ignoresSafeArea() }
+                .navigationTitle(file.name)
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) { Button("Save As…", systemImage: "square.and.arrow.down") { Task { await SavePanel.keep(file.url) } }.keyboardShortcut("s").help("Save As…") }
+                    ToolbarItem(placement: .primaryAction) { ShareLink(item: file.url) }
+                }
+        }
+        .task { content = await FileContent.read(file) }
+    }
+}
+
 struct FileWindow: Scene {
     var body: some Scene {
         WindowGroup("File", for: ShownFile.self) { $file in
@@ -85,30 +93,6 @@ struct FileWindow: Scene {
         .defaultSize(width: 820, height: 720)
         .restorationBehavior(.disabled)
         .commandsRemoved()
-    }
-}
-#endif
-
-#if os(iOS)
-private struct SystemPreview: UIViewControllerRepresentable {
-    let file: URL
-
-    func makeCoordinator() -> Coordinator { Coordinator(file: file) }
-
-    func makeUIViewController(context: Context) -> QLPreviewController {
-        let viewer = QLPreviewController()
-        viewer.dataSource = context.coordinator
-        return viewer
-    }
-
-    func updateUIViewController(_ viewer: QLPreviewController, context: Context) {}
-
-    final class Coordinator: NSObject, QLPreviewControllerDataSource {
-        let file: URL
-        init(file: URL) { self.file = file }
-
-        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
-        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> any QLPreviewItem { file as NSURL }
     }
 }
 #endif
@@ -172,11 +156,19 @@ private struct FileTableView: View {
 // MARK: Pages
 
 /// A page that a bot made, which runs with nothing but itself: no network, no sign-in, no other page.
+enum BotPage {
+    static let address = URL(string: "about:blank")!
+    private static let policy = "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:"
+
+    static func document(_ html: String) -> String {
+        "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(policy)\"><meta name=\"referrer\" content=\"no-referrer\">\(html)"
+    }
+}
+
+#if os(macOS)
 private struct HTMLView: View {
     let html: String
     @State private var page: WebPage?
-
-    private static let policy = "default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:"
 
     var body: some View {
         Group { if let page { WebView(page) } else { Color.clear } }
@@ -185,7 +177,7 @@ private struct HTMLView: View {
                 var configuration = WebPage.Configuration()
                 configuration.websiteDataStore = .nonPersistent()
                 let page = WebPage(configuration: configuration, navigationDecider: LinksOutside())
-                page.load(html: "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"\(Self.policy)\"><meta name=\"referrer\" content=\"no-referrer\">\(html)", baseURL: URL(string: "about:blank")!)
+                page.load(html: BotPage.document(html), baseURL: BotPage.address)
                 self.page = page
             }
     }
@@ -193,21 +185,18 @@ private struct HTMLView: View {
     private struct LinksOutside: WebPage.NavigationDeciding {
         func decidePolicy(for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences) async -> WKNavigationActionPolicy {
             guard let url = action.request.url, url.scheme != "about" else { return .allow }
-            if action.navigationType == .linkActivated, ["http", "https", "mailto"].contains(url.scheme) {
-                #if os(iOS)
-                await UIApplication.shared.open(url)
-                #else
-                NSWorkspace.shared.open(url)
-                #endif
-            }
+            if action.navigationType == .linkActivated, ["http", "https", "mailto"].contains(url.scheme) { NSWorkspace.shared.open(url) }
             return .cancel
         }
     }
 }
+#endif
 
 // MARK: Text
 
 #if os(iOS)
+extension EnvironmentValues { @Entry var barInsets = EdgeInsets() }
+
 private struct PlainTextView: UIViewRepresentable {
     let text: String
     let isCode: Bool
@@ -216,6 +205,7 @@ private struct PlainTextView: UIViewRepresentable {
         let view = UITextView()
         view.isEditable = false
         view.alwaysBounceVertical = true
+        view.contentInsetAdjustmentBehavior = .never
         view.backgroundColor = .clear
         view.textColor = UIColor(Color.ink)
         view.font = isCode ? .monospacedSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote).pointSize, weight: .regular) : .preferredFont(forTextStyle: .callout)
@@ -224,7 +214,15 @@ private struct PlainTextView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: UITextView, context: Context) {}
+    func updateUIView(_ view: UITextView, context: Context) {
+        let bars = context.environment.barInsets
+        let insets = UIEdgeInsets(top: bars.top, left: bars.leading, bottom: bars.bottom, right: bars.trailing)
+        guard view.contentInset != insets else { return }
+        let isAtTop = view.contentOffset.y <= 1 - view.contentInset.top
+        view.contentInset = insets
+        view.verticalScrollIndicatorInsets = insets
+        if isAtTop { view.contentOffset.y = -insets.top }
+    }
 }
 #else
 private struct PlainTextView: NSViewRepresentable {
