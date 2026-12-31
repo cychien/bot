@@ -99,7 +99,8 @@ export default {
       return boxAttachment(request, env, decodeURIComponent(path.slice("/v1/box/attachments/".length)));
     }
     if (path.startsWith("/v1/client/")) return clientRoute(request, env, path);
-    if (path.startsWith("/v1/") || !env.ASSETS) return Response.json({ error: "not_found" }, { status: 404 });
-    return env.ASSETS.fetch(request);
+    // While a release spreads, a page may name a script that is not here yet. The page in its place would be kept as that script.
+    if (path.startsWith("/v1/") || path.startsWith("/assets/") || !env.ASSETS) return Response.json({ error: "not_found" }, { status: 404, headers: { "cache-control": "no-store" } });
+    return env.ASSETS.fetch(new Request(new URL("/", url), request));
   },
 } satisfies ExportedHandler<Env>;

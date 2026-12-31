@@ -26,6 +26,8 @@ export default defineConfig({
   plugins: [previewReact(), ezdesignSource(), react(), tailwindcss()],
   build: {
     outDir: "dist",
+    // Browsers may still hold the page in the place of a script under /assets itself, kept there for good by an earlier release.
+    assetsDir: "assets/v2",
     emptyOutDir: true,
     license: { fileName: "licenses.md" },
     rolldownOptions: { input: ["index.html", "about.html", "privacy.html"].map((page) => join(import.meta.dirname, page)) },
