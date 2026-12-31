@@ -16,7 +16,7 @@ import type { Env } from "./env";
 import { appleKey } from "./pushes";
 import { byteCount, uploadPart } from "./multipart";
 import { SMALL_FILE_MAX_BYTES, FILE_MAX_BYTES, type AttachmentRef } from "./wire";
-import { NOTIFICATIONS } from "./clientwire";
+import { NOTIFICATIONS, quickReply } from "./clientwire";
 import { pushSubscription } from "./webpush";
 import { ticketed } from "./tickets";
 
@@ -377,6 +377,14 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     return library(request, env, site, token, path);
   }
   if (path.startsWith("/v1/client/models")) return models(request, env, token, path);
+  if (path === "/v1/client/quick-reply" && method === "POST") {
+    const input = await body(request);
+    if (input.account !== session.account) return json({ error: "This chat belongs to another account." }, 409);
+    const reply = quickReply(input);
+    if (!reply) return json({ error: "Check the message and where to send it." }, 400);
+    const result = await desk().quickReply(reply);
+    return "error" in result ? json(result, 409) : json(result);
+  }
   if (path === "/v1/client/inbox" && method === "GET") {
     const params = new URL(request.url).searchParams;
     const before = Number(params.get("before"));
