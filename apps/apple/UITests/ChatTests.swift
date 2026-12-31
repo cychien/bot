@@ -41,6 +41,29 @@ import XCTest
         waitFor("Got it: “")
     }
 
+    func testLooksThroughThePicturesOfAChat() {
+        send("pictures")
+        tap("tower.png")
+        waitFor("2 of 3")
+        app.swipeLeft()
+        waitFor("3 of 3")
+        app.images["chart.png"].firstMatch.swipeDown(velocity: .fast)
+        XCTAssertTrue(app.buttons["Close"].waitForNonExistence(timeout: 5), "The picture did not go back")
+        XCTAssertTrue(app.buttons["chart.png"].isHittable)
+    }
+
+    func testLooksThroughTheDocumentsOfAChat() {
+        send("files")
+        waitFor("The numbers are in")
+        tap("report.pdf, 705 B")
+        waitFor("2 of 5")
+        app.swipeLeft()
+        waitFor("3 of 5")
+        waitFor("revenue")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)))
+        waitFor("sales.csv, 119 B")
+    }
+
     private func send(_ words: String) {
         let message = app.textViews["Message"]
         XCTAssertTrue(message.waitForExistence(timeout: 10))

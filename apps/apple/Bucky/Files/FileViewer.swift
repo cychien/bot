@@ -17,38 +17,12 @@ struct OpenWorkspaceFile {
 extension EnvironmentValues {
     @Entry var fileActions = FileActions()
     @Entry var openWorkspaceFile: OpenWorkspaceFile?
-    @Entry fileprivate var filePlaces: Namespace.ID?
-}
-
-extension View {
-    func opensFrom(_ place: UUID) -> some View { modifier(OpensFrom(place: place)) }
-}
-
-private struct OpensFrom: ViewModifier {
-    let place: UUID
-    @Environment(\.filePlaces) private var places
-
-    func body(content: Content) -> some View {
-        #if os(iOS)
-        if let places { content.matchedTransitionSource(id: place, in: places) } else { content }
-        #else
-        content
-        #endif
-    }
 }
 
 /// Shows the files of a chat, each as its kind is best shown.
 struct FileViewer: ViewModifier {
     @Environment(AppModel.self) private var app
-    #if os(iOS)
-    @State private var shown: Shown?
-    @Namespace private var places
-
-    private struct Shown: Identifiable {
-        let id: UUID
-        let file: ShownFile
-    }
-    #else
+    #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     @State private var shown: URL?
     #endif
@@ -58,31 +32,46 @@ struct FileViewer: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.fileActions, FileActions(
-                open: { file, place in open(app.files.get(file), mime: file.mime, from: place) },
+                open: open,
                 fetch: { file in await fetch(app.files.get(file)) }
             ))
-            .environment(\.openWorkspaceFile, OpenWorkspaceFile { bot, path in open(app.files.get(bot: bot, path: path)) })
-            #if os(iOS)
-            .environment(\.filePlaces, places)
-            .fullScreenCover(item: $shown) { shown in FilePage(file: shown.file).navigationTransition(.zoom(sourceID: shown.id, in: places)) }
-            #else
+            .environment(\.openWorkspaceFile, OpenWorkspaceFile { bot, path in
+                #if os(iOS)
+                ChatViewer.open([ViewedFile(name: String(path.split(separator: "/").last ?? "file")) { [app] in app.files.get(bot: bot, path: path) }], at: 0, in: app)
+                #else
+                open(app.files.get(bot: bot, path: path))
+                #endif
+            })
+            #if os(macOS)
             .quickLookPreview($shown)
             #endif
             .overlay { if let awaited { DownloadSign(download: awaited).transition(.opacity) } }
             .alert("Couldn’t load this file", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {} message: { Text(problem ?? "") }
     }
 
-    private func open(_ download: Download, mime: String? = nil, from place: UUID? = nil) {
+    #if os(iOS)
+    private func open(_ file: Attachment, from place: UUID?) {
+        guard let drawn = place.flatMap({ FilePlace.of($0) }) ?? FilePlace.of(file) else {
+            return ChatViewer.open([ViewedFile(name: file.name, mime: file.mime, size: file.size) { [app] in app.files.get(file) }], at: 0, in: app)
+        }
+        let places = drawn.chat
+        let files = places.map { place in
+            let file = place.file ?? file
+            return ViewedFile(name: file.name, mime: file.mime, size: file.size, place: place) { [app] in app.files.get(file) }
+        }
+        ChatViewer.open(files, at: places.firstIndex(of: drawn) ?? 0, in: app)
+    }
+    #else
+    private func open(_ file: Attachment, from _: UUID?) { open(app.files.get(file), mime: file.mime) }
+
+    private func open(_ download: Download, mime: String? = nil) {
         Task {
             guard let url = await fetch(download) else { return }
             let file = ShownFile(url: url, mime: mime)
-            #if os(iOS)
-            shown = Shown(id: place ?? UUID(), file: file)
-            #else
             if file.kind == .other { shown = url } else { openWindow(value: file) }
-            #endif
         }
     }
+    #endif
 
     private func fetch(_ download: Download) async -> URL? {
         // A file that is here already opens without a word.
