@@ -72,7 +72,9 @@ export async function save(state: State, previous: State | null): Promise<void> 
 export async function clear(): Promise<void> {
   try {
     const db = await open();
-    db.transaction(STORE, "readwrite").objectStore(STORE).clear();
+    const cleared = db.transaction(STORE, "readwrite");
+    cleared.objectStore(STORE).clear();
+    await new Promise((resolve) => { cleared.oncomplete = cleared.onabort = resolve; });
   } catch {
     // nothing kept
   }

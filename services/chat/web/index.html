@@ -15,6 +15,24 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preload" as="image" type="image/webp" href="/src/assets/bucky-mark.webp" />
     <title>Bucky</title>
+    <script>
+      // Safari goes on with a script that failed, even in a new start, until it is asked for by itself.
+      window.startAgain = async () => {
+        const files = performance.getEntriesByType("resource").map(({ name }) => name).filter((name) => name.startsWith(`${location.origin}/assets/`));
+        await Promise.all(files.map((file) => fetch(file, { cache: "reload" }).catch(() => undefined)));
+        location.reload();
+      };
+      // A release can bring this page before its scripts. Each new start waits longer; false once `most` of them did not help.
+      window.retry = (most) => {
+        const [starts, at] = (sessionStorage.getItem("retried") ?? "0 0").split(" ").map(Number);
+        const tried = Date.now() - at < 60_000 ? starts : 0;
+        if (tried >= most) return false;
+        sessionStorage.setItem("retried", `${tried + 1} ${Date.now()}`);
+        setTimeout(window.startAgain, 1000 * 2 ** tried);
+        return true;
+      };
+      addEventListener("error", (event) => event.target instanceof HTMLScriptElement && window.retry(5), true);
+    </script>
   </head>
   <body>
     <div class="window-handle"></div>

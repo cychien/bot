@@ -23,6 +23,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("answers for a script that is not here with an error that nobody keeps, never with the page", async () => {
+  const answer = await exports.default.fetch(new Request(`${APP}/assets/index-gone.js`));
+  expect([answer.status, answer.headers.get("cache-control")]).toEqual([404, "no-store"]);
+});
+
 describe("a browser that is not signed in", () => {
   it("is refused by every client route and the socket, whatever cookie it makes up", async () => {
     for (const [path, method] of [
