@@ -19,11 +19,18 @@ import UniformTypeIdentifiers
         var mentions: [Mention] = []
     }
 
-    private var key: String { "draft:\(session)" }
+    private let key: String
 
-    init(session: String) {
+    init(session: String, account: String?) {
         self.session = session
-        let kept = UserDefaults.standard.data(forKey: "draft:\(session)").flatMap { try? JSONDecoder().decode(Kept.self, from: $0) } ?? Kept()
+        let previous = "draft:\(session)"
+        key = account.map { "draft:\($0)/\(session)" } ?? previous
+        let defaults = UserDefaults.standard
+        if key != previous, let data = defaults.data(forKey: previous), defaults.data(forKey: key) == nil {
+            defaults.set(data, forKey: key)
+            defaults.removeObject(forKey: previous)
+        }
+        let kept = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Kept.self, from: $0) } ?? Kept()
         (text, mentions) = (kept.text, kept.mentions)
     }
 

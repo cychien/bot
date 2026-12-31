@@ -133,6 +133,9 @@ private struct NotificationSection: View {
             thisDevice
         } header: { Text("Notifications").textCase(nil) } footer: {
             VStack(alignment: .leading, spacing: 6) {
+                #if os(iOS)
+                FormNote("Touch and hold a notification to type or dictate a reply to that chat.")
+                #endif
                 if case .failed(let why) = app.notices.status { FormNote(problem: why) }
                 if app.notices.status == .blocked { FormNote("This device blocks them. Allow notifications for Bucky in its settings.") }
                 if let names = settings.map({ Set($0.devices.map(\.name)).sorted() }), !names.isEmpty { FormNote("Sent to \(names.formatted(.list(type: .and).locale(Locale(identifier: "en_US")))).") }

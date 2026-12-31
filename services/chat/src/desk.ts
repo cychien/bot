@@ -58,7 +58,7 @@ import { boxInput, handover, unattendedSkills } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
 import type { Notice } from "../../gateway/src/contract";
-import { arranged, type BotMention, type BotTask, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isUrgent, type LibrarySync, type Need, NOTIFICATIONS, type NotificationKind, type NotificationSettings, NEEDS_OWNER, needsOwner, REQUEST_KINDS, type SessionPage, type TabView, type TabWait, tabTitle, type Mark, type MessageRun, type MessageView, type Process, RETRY_COOLDOWN_MS, type Role, type TurnStep, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, type WorktreeView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
+import { arranged, type BotMention, type BotTask, type BotView, type CardView, type Catalogs, cardInbox, storedCard, type ClientFrame, type QuickReply, avatarImage, DEFAULT_MODEL, type EventBody, type InboxItem, isUrgent, type LibrarySync, type Need, NOTIFICATIONS, type NotificationKind, type NotificationSettings, NEEDS_OWNER, needsOwner, REQUEST_KINDS, type SessionPage, type TabView, type TabWait, tabTitle, type Mark, type MessageRun, type MessageView, type Process, RETRY_COOLDOWN_MS, type Role, type TurnStep, SNAPSHOT_MESSAGES, type ServerFrame, type TranscriptStep, type TurnView, type WorktreeView, fold, light, parseClientFrame, transcript, unreadable } from "./clientwire";
 import type { Env } from "./env";
 import {
   type BotState,
@@ -595,7 +595,7 @@ export class Desk extends DurableObject<Env> {
       case "inbox-dismiss":
         return this.settled("id = ? AND inbox IN ('blocked', 'native')", now, frame.id);
       case "send":
-        this.clientSend(ws, frame.bot, frame.tab ?? mainTab(frame.bot), frame.clientId, frame.text, frame.attachments, frame.mentions ?? [], now, frame.position);
+        this.clientSend(ws, frame, now);
         break;
       case "active":
         this.touched(frame.bot, now);
@@ -813,33 +813,75 @@ export class Desk extends DurableObject<Env> {
     );
   }
 
-  private clientSend(ws: WebSocket, bot: string, tabId: TabId, clientId: string, text: string, attachments: AttachmentRef[], mentions: BotMention[], now: number, position?: PositionShare): void {
+  async quickReply(reply: QuickReply) {
+    const now = Date.now();
+    this.dropSilent(now);
+    const result = this.clientSend(null, reply, now);
+    await this.reschedule();
+    return result.t === "sent" ? { clientId: result.clientId } : { error: result.reason };
+  }
+
+  private canReply(tab: Tab, reply: QuickReply): boolean {
+    const otherOpenRequest = this.sql.exec(
+      `SELECT 1 FROM chat_messages WHERE tab = ? AND id <> ?
+       AND ((card_id LIKE 'q:%' AND json_extract(card, '$.state') = 'open') OR inbox IN ('blocked', 'native')) LIMIT 1`,
+      tab.id, reply.message,
+    ).toArray()[0];
+    if (otherOpenRequest) return false;
+    const [row] = this.sql.exec("SELECT * FROM chat_messages WHERE id = ? AND bot = ? AND tab = ? AND session IS ?", reply.message, reply.bot, tab.id, tab.current).toArray();
+    if (!row || row.role === "owner") return false;
+    if (row.role === "card") {
+      const card = toMessageView(row).card;
+      if (!card || !canAnswerInText(card)) return false;
+      if (reply.choice !== undefined && tapAnswers(card)[reply.choice] !== reply.text) return false;
+    } else if (reply.choice !== undefined) return false;
+    return !this.sql.exec(
+      `SELECT 1 FROM chat_messages WHERE tab = ? AND id > ?
+       AND (role IN ('owner', 'card') OR (? AND (role = 'bot' OR inbox IS NOT NULL))) LIMIT 1`,
+      tab.id, reply.message, row.role === "card" ? 0 : 1,
+    ).toArray().length;
+  }
+
+  private clientSend(ws: WebSocket | null, frame: Extract<ClientFrame, { t: "send" }> | QuickReply, now: number) {
+    const { bot, clientId, text } = frame;
+    const { attachments, mentions = [], position } = "t" in frame ? frame : { attachments: [] };
+    const tabId = frame.tab ?? mainTab(bot);
+    const answer = (result: Extract<ServerFrame, { t: "sent" | "refused" }>) => {
+      if (ws) send(ws, result);
+      return result;
+    };
     const known = this.sql.exec("SELECT * FROM chat_messages WHERE client_id = ?", clientId).toArray()[0];
-    if (known) return send(ws, { t: "sent", clientId, message: this.uploads.withAvailability([toMessageView(known)])[0]! });
-    if (this.turn(`c:${clientId}`)) return send(ws, { t: "refused", clientId, reason: "You stopped this message before it was read." });
+    if (known && "message" in frame && (known.tab !== tabId || known.bot !== bot || known.text !== text)) {
+      return answer({ t: "refused", clientId, reason: "This message ID is already in use." });
+    }
+    if (known) return answer({ t: "sent", clientId, message: this.uploads.withAvailability([toMessageView(known)])[0]! });
+    if (this.turn(`c:${clientId}`)) return answer({ t: "refused", clientId, reason: "You stopped this message before it was read." });
     const project = this.project(bot);
-    if (!project) return send(ws, { t: "refused", clientId, reason: `There is no bot named ${bot}.` });
+    if (!project) return answer({ t: "refused", clientId, reason: `There is no bot named ${bot}.` });
     const team = resolveTeam(project, mentions, id => this.project(id));
-    if (typeof team === "string") return send(ws, { t: "refused", clientId, reason: team });
-    if (!text.trim() && attachments.length === 0) return send(ws, { t: "refused", clientId, reason: "The message is empty." });
+    if (typeof team === "string") return answer({ t: "refused", clientId, reason: team });
+    if (!text.trim() && attachments.length === 0) return answer({ t: "refused", clientId, reason: "The message is empty." });
     if (attachments.some((a) => !isBotAttachment(a.key, this.account(), project.name))) {
-      return send(ws, { t: "refused", clientId, reason: "An attachment belongs to another bot." });
+      return answer({ t: "refused", clientId, reason: "An attachment belongs to another bot." });
     }
     const tab = this.tab(tabId);
-    if (!tab || tab.bot !== project.name) return send(ws, { t: "refused", clientId, reason: "That tab is not this bot's." });
-    if (tab.closedAt !== null) return send(ws, { t: "refused", clientId, reason: "That tab is closed; reopen it to write in it." });
+    if (!tab || tab.bot !== project.name) return answer({ t: "refused", clientId, reason: "That tab is not this bot's." });
+    if (tab.closedAt !== null) return answer({ t: "refused", clientId, reason: "That tab is closed; reopen it to write in it." });
+    if ("message" in frame && !this.canReply(tab, frame)) {
+      return answer({ t: "refused", clientId, reason: "This chat has changed. Review it in Bucky." });
+    }
     if (position) {
       const row = this.sql.exec("SELECT card FROM chat_messages WHERE bot = ? AND tab = ? AND session = ? AND card_id = ?", bot, tabId, tab.current, position.card).toArray()[0];
       const card = row ? storedCard(json<unknown>(row.card)) : null;
       if (!card || "note" in card || card.ability !== BUILT_IN || card.card !== "question" || card.state !== "open" || card.data.share !== "location") {
-        return send(ws, { t: "refused", clientId, reason: "This location request is closed. No location was shared with the bot." });
+        return answer({ t: "refused", clientId, reason: "This location request is closed. No location was shared with the bot." });
       }
       if (!freshPosition(position, now)) {
-        return send(ws, { t: "refused", clientId, reason: "Location expired. Get a fresh location or type a landmark." });
+        return answer({ t: "refused", clientId, reason: "Location expired. Get a fresh location or type a landmark." });
       }
     }
     if (!this.uploads.attach(attachments, now)) {
-      return send(ws, { t: "refused", clientId, reason: "An attachment is no longer available. Attach it again." });
+      return answer({ t: "refused", clientId, reason: "An attachment is no longer available. Attach it again." });
     }
     const current = tab.current === null ? null : this.session(tab.current);
     const p = plan(tab, current, () => this.nextSession(project), now);
@@ -856,13 +898,13 @@ export class Desk extends DurableObject<Env> {
     if (project.paused) this.unpause(project, now);
     this.sql.exec("UPDATE sessions SET last_turn_at = ? WHERE id = ?", now, p.session.id);
     const turn = `c:${clientId}`;
-    if (this.env.TELEMETRY) this.latency.sent(turn, ws);
+    if (ws && this.env.TELEMETRY) this.latency.sent(turn, ws);
     if (text.trimStart().startsWith("/land-setup")) this.permitSetup(project.sprite, text);
     const { reportTo, unattended } = this.asking(tab.id);
     const over = this.handedOver(project.name, text);
     this.closeQuestions(tab.id, "Answered", now);
     const message = this.post({ bot: project.name, tab: tab.id, session: p.session.id, role: "owner", text, turn, clientId, attachments, mentions }, now);
-    send(ws, { t: "sent", clientId, message });
+    const result = answer({ t: "sent", clientId, message });
     this.insertTurn({ id: turn, session: p.session.id, project: project.name, text: position ? POSITION_FALLBACK : text, reportTo, unattended: over === null ? unattended : over ? turn : undefined }, now);
     if (position) this.transientPositions.set(turn, position);
     if (attachments.length) this.sql.exec("UPDATE turns SET attachments = ? WHERE id = ?", JSON.stringify(attachments), turn);
@@ -871,6 +913,7 @@ export class Desk extends DurableObject<Env> {
     this.dispatch(p.session.id, now);
     if (project.paused && num(this.projectRow(project.name)!.rang_at) === null) this.ringForWork(this.project(project.name)!, now);
     this.tabChanged(tab.id);
+    return result;
   }
 
   private delegate(message: MessageView, session: SessionId, team: Project[], now: number): void {
@@ -4424,7 +4467,7 @@ export class Desk extends DurableObject<Env> {
 
   /** `here`: the sign-ins of the devices the owner uses now, which spare the others when one of them can be notified.
    * `together`: a chat's later push takes the place of its earlier one. */
-  private pushMessage({ bot, tab, id, run }: MessageView, line: string, { here = null, together = false, answers }: { here?: ReadonlySet<string> | null; together?: boolean; answers?: string[] } = {}): void {
+  private pushMessage({ bot, tab, id, run, card }: MessageView, line: string, { here = null, together = false, answers }: { here?: ReadonlySet<string> | null; together?: boolean; answers?: string[] } = {}): void {
     const about = run?.title ?? this.tab(tab)?.title;
     const name = this.project(bot)?.label ?? bot;
     const place = placeOf(bot, tab);
@@ -4433,7 +4476,7 @@ export class Desk extends DurableObject<Env> {
     const reached = [...this.pushes.devices(), ...this.computers.told(now)].some(({ session }) => session && here?.has(session));
     const only = here && reached ? here : undefined;
     this.computers.tell(notice, now, only);
-    this.pushes.tell({ ...notice, name, about, answers }, { tab, id }, needs(this.sql).length, only);
+    this.pushes.tell({ ...notice, account: this.account(), name, about, answers, openOnly: !!card && !canAnswerInText(card) }, { tab, id }, needs(this.sql).length, only);
   }
 
   private pullCards(bot: string, repo: string, number: number) {
@@ -5536,13 +5579,18 @@ function placeOf(bot: string, tab: TabId): string {
   return `/bots/${encodeURIComponent(bot)}/tabs/${encodeURIComponent(tab)}`;
 }
 
-const TAP_ANSWERS = 4;
+const TAP_ANSWERS = 3;
+const TAP_ANSWER_LENGTH = 36;
 
-/** The options of a question that a notice can offer: one to pick, with nothing to do or hand over first. */
-function tapAnswers({ card, data }: CardView): string[] {
-  const { options, multi, share, screen, chrome } = data;
-  if (card !== "question" || multi || share || screen || chrome || !Array.isArray(options)) return [];
-  return options.length <= TAP_ANSWERS ? options.map(String) : [];
+function canAnswerInText({ ability, card, data, state }: CardView): boolean {
+  return ability === BUILT_IN && card === "question" && state === "open" && !data.share && !data.screen && !data.chrome;
+}
+
+function tapAnswers(card: CardView): string[] {
+  const { options, multi } = card.data;
+  if (!canAnswerInText(card) || multi || !Array.isArray(options) || options.length > TAP_ANSWERS) return [];
+  const short = (o: unknown): o is string => typeof o === "string" && o.length > 0 && o.length <= TAP_ANSWER_LENGTH && o.trim() === o && !/[\r\n]/.test(o);
+  return options.every(short) ? options : [];
 }
 
 function toTab(r: Row): Tab {

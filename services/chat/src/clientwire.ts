@@ -630,6 +630,20 @@ export function unreadable(data: string): Extract<ServerFrame, { t: "refused" }>
   return { t: "refused", clientId, reason: long ? "This message is too long. Send it as a file." : "Bucky could not read this. Reload the page and try again." };
 }
 
+export type QuickReply = { bot: string; tab: string; clientId: string; text: string; message: number; choice?: number };
+
+export function quickReply(b: Record<string, unknown>): QuickReply | null {
+  const bot = text(b.bot, 64);
+  const tab = text(b.tab, 80);
+  const clientId = text(b.clientId, 64);
+  const words = text(b.text, MESSAGE_LIMIT)?.trim();
+  if (!bot || !tab || !TAB_ID.test(tab) || !clientId || !words) return null;
+  const { message, choice } = b;
+  if (typeof message !== "number" || !Number.isSafeInteger(message) || message < 1) return null;
+  if (choice !== undefined && (typeof choice !== "number" || !Number.isSafeInteger(choice) || choice < 0)) return null;
+  return { bot, tab, clientId, text: words, message, choice };
+}
+
 export function parseClientFrame(data: string): ClientFrame | null {
   let f: unknown;
   try {

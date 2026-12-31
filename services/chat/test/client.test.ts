@@ -34,6 +34,7 @@ describe("a browser that is not signed in", () => {
       ["/v1/client/me", "GET"],
       ["/v1/client/inbox", "GET"],
       ["/v1/client/connect", "GET"],
+      ["/v1/client/quick-reply", "POST"],
       ["/v1/client/session", "DELETE"],
       ["/v1/client/anything", "GET"],
     ] as const) {
@@ -1462,6 +1463,71 @@ describe("push", () => {
   const iphone = (token: string, more: object = {}) =>
     call("/v1/client/push", { method: "POST", session: "cs_phone", body: JSON.stringify({ apple: { token, topic: "com.hirebucky.app", ...more } }) });
 
+  const quick = (fields: Record<string, unknown>, session = "cs_phone") => call("/v1/client/quick-reply", {
+    method: "POST", session,
+    body: JSON.stringify({ account: "owner", bot: "brew-site", tab: "main:brew-site", clientId: crypto.randomUUID(), ...fields }),
+  });
+
+  it("refuses a late quick reply without answering the next question and accepts only one device's answer", async () => {
+    const box = await Box.connect();
+    const laptop = await signedInDevice("Mac Chrome");
+    async function ask(clientId: string, question: string, options: string[]) {
+      await laptop.send({ t: "send", bot: "brew-site", clientId, text: question });
+      await vi.waitFor(() => expect(box.turns().at(-1)?.turn).toBe("c:" + clientId));
+      const { turn, session } = box.turns().at(-1)!;
+      await box.durable({ t: "accepted", turn });
+      await box.durable({ t: "started", turn, session: session.id, at: now() });
+      await box.durable({ t: "ask", turn, question, options, multi: false });
+      await box.durable({ t: "finished", turn, outcome: { kind: "done" }, reply: "Please choose.", usage: null, at: now() });
+      return (await inbox()).items.find(i => i.kind === "question")!.id;
+    }
+
+    const old = await ask("color", "Which color?", ["Dark ink", "White"]);
+    const message = await ask("title", "Which headline?", ["Welcome", "Hello"]);
+    expect((await quick({ message: old, choice: 0, text: "Dark ink" })).status).toBe(409);
+    expect((await quick({ message: old, text: "Neither" })).status).toBe(409);
+    expect((await quick({ message, choice: 0, text: "Dark ink" })).status).toBe(409);
+    expect((await quick({ message, account: "another", text: "Hello" })).status).toBe(409);
+    expect((await quick({ message, tab: "other", text: "Hello" })).status).toBe(409);
+    expect((await quick({ text: "No original message" })).status).toBe(400);
+    expect((await quick({ message: 0, text: "Invalid message" })).status).toBe(400);
+    expect((await quick({ message, choice: -1, text: "Welcome" })).status).toBe(400);
+    expect((await inbox()).items).toMatchObject([{ id: message, kind: "question" }]);
+    expect(box.turns()).toHaveLength(2);
+
+    const answers = [{ message, choice: 0, text: "Welcome", clientId: "phone" }, { message, text: "Hola", clientId: "mac" }];
+    const results = await Promise.all([quick(answers[0]!), quick(answers[1]!, "cs_signed_in")]);
+    expect(results.map(r => r.status).sort()).toEqual([200, 409]);
+    const accepted = answers[results.findIndex(r => r.ok)]!;
+    expect((await quick(accepted)).status).toBe(200);
+    expect((await quick({ ...accepted, text: "Something else" })).status).toBe(409);
+    await vi.waitFor(() => expect(box.turns()).toHaveLength(3));
+    expect(box.turns()[2]!.text).toBe(accepted.text);
+    expect((await inbox()).items).toEqual([]);
+  });
+
+  it("binds a typed notification reply to its report in the original open chat", async () => {
+    const box = await Box.connect();
+    const phone = await device();
+    await phone.send({ t: "tab", op: "open", bot: "brew-site", tab: "design" });
+    const command = { tab: "design", text: "Check the button", clientId: "key" };
+    await phone.send({ t: "send", bot: "brew-site", ...command });
+    await finishTurn(box, 1);
+    const report = (await rows("SELECT id FROM chat_messages WHERE tab = 'design' AND role = 'bot'"))[0]!;
+    const followUp = { tab: "design", message: report.id, text: "Check dark mode too" };
+    expect((await quick({ ...followUp, choice: 0 })).status).toBe(409);
+    expect((await quick({ ...followUp, tab: "main:brew-site" })).status).toBe(409);
+    expect((await quick(followUp)).status).toBe(200);
+    expect((await quick({ ...followUp, text: "Again" })).status).toBe(409);
+    await finishTurn(box, 2);
+    expect(box.turns().map(t => t.text)).toEqual([command.text, followUp.text]);
+    expect(box.turns()[1]!.session.id).toBe(box.turns()[0]!.session.id);
+    await phone.send({ t: "tab", op: "close", bot: "brew-site", tab: "design" });
+    const latest = (await rows("SELECT id FROM chat_messages WHERE tab = 'design' AND role = 'bot' ORDER BY id DESC LIMIT 1"))[0]!;
+    expect((await quick({ ...followUp, message: latest.id })).status).toBe(409);
+    expect(box.turns()).toHaveLength(2);
+  });
+
   it("asks in Bucky's app on an iPhone with the answers to tap, and takes that back once the owner saw to it elsewhere", async () => {
     const token = "ab".repeat(32);
     const url = `https://api.push.apple.com/3/device/${token}`;
@@ -1479,7 +1545,7 @@ describe("push", () => {
     expect(world.apple[0]!.headers.get("apns-topic")).toBe("com.hirebucky.app");
     expect(world.apple[0]!.payload).toEqual({
       aps: { alert: { title: "brew-site", subtitle: "make it blue", body: "Asks: Which blue?" }, sound: "default", badge: 1, "thread-id": PLACE, category: "chat", "mutable-content": 1 },
-      bot: "brew-site", url: `${PLACE}?message=${id}`, answers: ["Sky", "Navy"],
+      account: "owner", bot: "brew-site", url: `${PLACE}?message=${id}`, answers: ["Sky", "Navy"],
     });
 
     await focus(laptop, "brew-site");
@@ -1500,10 +1566,13 @@ describe("push", () => {
     const { turn, session } = box.turns()[0]!;
     await box.durable({ t: "accepted", turn });
     await box.durable({ t: "started", turn, session: session.id, at: now() });
-    const asks = [{ options: ["I signed in"], screen: true }, { options: ["A", "B"], multi: true }, { options: ["1", "2", "3", "4", "5"] }, { options: [] }];
+    const asks = [{ options: ["I signed in"], screen: true }, { options: ["A", "B"], multi: true }, { options: ["1", "2", "3", "4"] }, { options: ["A".repeat(40)] }, { options: [] }];
     for (const [at, ask] of asks.entries()) await box.durable({ t: "ask", turn, question: `Question ${at}?`, multi: false, ...ask });
     await vi.waitFor(() => expect(world.apple).toHaveLength(asks.length));
     expect(world.apple.filter(({ payload }) => "answers" in payload)).toEqual([]);
+    const restricted = world.apple.filter(({ payload }) => "openOnly" in payload);
+    expect(restricted).toHaveLength(1);
+    expect(restricted[0]!.payload.aps).not.toHaveProperty("category");
   });
 
   it("goes the developer's way to an app of theirs, forgets one that is gone, and tells no device that signed out", async () => {

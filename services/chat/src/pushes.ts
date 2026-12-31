@@ -10,6 +10,8 @@ export const PUSHES_TABLE = `CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT
 
 /** A notice, with the parts that an app shows in its own way. */
 export interface ToldNotice extends Notice {
+  account: string;
+  openOnly: boolean;
   /** The bot, and what the chat is about: the notice's title in two. */
   name: string;
   about?: string;
@@ -59,11 +61,11 @@ export class Pushes {
   }
 
   /** `open`: how many things need the owner now. `only`: the sign-ins of the devices to tell. */
-  tell({ name, about, answers, ...notice }: ToldNotice, of: Place, open: number, only?: ReadonlySet<string>): void {
+  tell({ account, openOnly, name, about, answers, ...notice }: ToldNotice, of: Place, open: number, only?: ReadonlySet<string>): void {
     const alert = { title: name, ...(about && { subtitle: about }), body: notice.body };
     const toApps = {
-      aps: { alert, sound: "default", badge: open, "thread-id": placeOf(notice.url), category: "chat", "mutable-content": 1 },
-      bot: notice.bot, url: notice.url, ...(answers?.length && { answers }),
+      aps: { alert, sound: "default", badge: open, "thread-id": placeOf(notice.url), ...(!openOnly && { category: "chat" }), "mutable-content": 1 },
+      account, bot: notice.bot, url: notice.url, ...(openOnly && { openOnly }), ...(answers?.length && { answers }),
     };
     const devices = this.all().filter(({ session }) => !only || (session && only.has(session)));
     for (const device of devices) {

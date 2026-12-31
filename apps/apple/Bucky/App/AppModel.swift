@@ -261,7 +261,7 @@ import SwiftUI
 
     func draft(for session: String) -> Draft {
         if let draft = drafts[session] { return draft }
-        let draft = Draft(session: session)
+        let draft = Draft(session: session, account: store.account)
         drafts[session] = draft
         return draft
     }
@@ -291,26 +291,6 @@ import SwiftUI
         scheduleSave()
         if let bot = store.bot(session.bot) { ChatDonations.wrote(to: bot, face: shelf.face(of: bot.id)) }
     }
-
-    /// Says something for the owner while the app may be closed. Whether the server has it; if not, it goes once the app
-    /// is open.
-    func deliver(_ text: String, to bot: String, in session: String) async -> Bool {
-        guard phase == .signedIn, let link else { return false }
-        let pending = Pending(bot: bot, tab: session, text: text)
-        store.add(pending)
-        link.isRunning ? link.check() : link.start()
-        send(pending.frame)
-        let end = ContinuousClock.now + Self.toDeliver
-        while store.isPending(pending.clientId), .now < end { try? await Task.sleep(for: .milliseconds(120)) }
-        save()
-        #if os(iOS)
-        if UIApplication.shared.applicationState == .background { link.stop() }
-        #endif
-        return !store.isPending(pending.clientId)
-    }
-
-    /// The system gives an app some 30 seconds for what the owner did in a notice.
-    private static let toDeliver = Duration.seconds(20)
 
     func resend(_ pending: Pending) {
         var again = pending

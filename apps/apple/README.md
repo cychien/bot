@@ -52,6 +52,11 @@ cd apps/apple && xcodebuild test -project Bucky.xcodeproj -scheme Bucky -skipPac
   anything left out. It only reads. Before a release, run it against an account in use: `BUCKY_ORIGIN` names the server and
   `BUCKY_SESSION` the session.
 
+To test notification replies, enable notifications and leave the chat. Touch and hold a report, enter a reply, then
+check that the original chat received it once. Answer a question on another device before choosing an option on the
+old notification. The old choice must leave the current question untouched.
+Use a physical device for lock screen authentication, dictation and remote APNs delivery.
+
 ## Release it
 
 ```
