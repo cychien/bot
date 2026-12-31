@@ -141,8 +141,8 @@ struct Composer: View {
         .padding(.horizontal, 12).padding(.top, 13).padding(.bottom, 8)
         .contentShape(.rect)
         .onTapGesture { isFocused = true }
-        .glassEffect(.regular, in: .rect(cornerRadius: 28, style: .continuous))
-        .overlay { if draft.isUnderFiles { RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Color.ink, lineWidth: 2) } }
+        .composerSurface(isFocused: isFocused)
+        .overlay { if draft.isUnderFiles { RoundedRectangle(cornerRadius: ComposerSurface.radius, style: .continuous).strokeBorder(Color.ink, lineWidth: 2) } }
         .opacity(isLocked ? 0.6 : 1)
     }
 
@@ -170,7 +170,7 @@ struct Composer: View {
         Menu("Attach", systemImage: "plus") {
             ForEach(FilePicker.available) { kind in Button(kind.name, systemImage: kind.symbol) { picker = kind } }
         }
-        .labelStyle(.iconOnly).font(.title3.weight(.regular)).foregroundStyle(Color.inkSoft)
+        .labelStyle(.iconOnly).font(.subtitle.weight(.regular)).foregroundStyle(Color.inkSoft)
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .frame(width: 36, height: 36).contentShape(.rect)
         .disabled(!app.isOnline || isLocked)
@@ -257,7 +257,7 @@ struct Composer: View {
 
     private var sendButton: some View {
         Button("Send", systemImage: "arrow.up", action: send)
-            .labelStyle(.iconOnly).font(.body.weight(.semibold)).foregroundStyle(Color.ownInk)
+            .labelStyle(.iconOnly).font(.chat.weight(.semibold)).foregroundStyle(Color.ownInk)
             .frame(width: 36, height: 36).background(Color.ownBubble.opacity(canSend ? 1 : 0.25), in: .circle)
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -342,7 +342,7 @@ struct SuggestionList: View {
                             row(at) {
                                 HStack(spacing: 10) {
                                     BotFace(bot: bot, size: 26)
-                                    Text(bot.name).font(.subheadline.weight(.medium))
+                                    Text(bot.name).font(.detail.weight(.medium))
                                     Spacer(minLength: 0)
                                 }
                             }
@@ -351,8 +351,8 @@ struct SuggestionList: View {
                         ForEach(Array(commands.enumerated()), id: \.element.id) { at, command in
                             row(at) {
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text("/\(command.name)").font(.subheadline.weight(.semibold))
-                                    if !command.description.isEmpty { Text(command.description).font(.caption).foregroundStyle(Color.inkFaint).lineLimit(1) }
+                                    Text("/\(command.name)").font(.detail.weight(.semibold))
+                                    if !command.description.isEmpty { Text(command.description).font(.small).foregroundStyle(Color.inkFaint).lineLimit(1) }
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
@@ -398,7 +398,7 @@ private struct ActionChips: View {
             HStack(spacing: 8) {
                 ForEach(actions) { action in
                     Button(action.label) { onAct(action) }
-                        .buttonStyle(.plain).font(.subheadline.weight(.medium)).padding(.horizontal, 14).frame(minHeight: 36)
+                        .buttonStyle(.plain).font(.detail.weight(.medium)).padding(.horizontal, 14).frame(minHeight: 36)
                         .glassEffect(.regular.interactive(), in: .capsule)
                 }
             }
@@ -425,7 +425,7 @@ struct StopButton: View {
         } label: {
             HStack(spacing: 7) {
                 RoundedRectangle(cornerRadius: 3, style: .continuous).frame(width: 12, height: 12)
-                if isSure { Text("Stop").font(.subheadline.weight(.semibold)) }
+                if isSure { Text("Stop").font(.detail.weight(.semibold)) }
             }
             .foregroundStyle(Color.ownInk)
             .padding(.horizontal, isSure ? 14 : 0)
@@ -440,4 +440,29 @@ struct StopButton: View {
             isSure = false
         }
     }
+}
+
+/// Glass over the chat on a touch screen. A Mac's window has a white page with fine lines, and so is this.
+struct ComposerSurface: ViewModifier {
+    #if os(macOS)
+    static let radius: CGFloat = 20
+    #else
+    static let radius: CGFloat = 28
+    #endif
+    let isFocused: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+        #if os(macOS)
+        content
+            .background { shape.fill(Color.raised).shadow(color: .black.opacity(0.07), radius: 9, y: 5) }
+            .overlay { shape.strokeBorder(Color.ink.opacity(isFocused ? 0.2 : 0.11)).allowsHitTesting(false) }
+        #else
+        content.glassEffect(.regular, in: shape)
+        #endif
+    }
+}
+
+private extension View {
+    func composerSurface(isFocused: Bool) -> some View { modifier(ComposerSurface(isFocused: isFocused)) }
 }

@@ -11,7 +11,7 @@ struct AddressSetup: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let steps = connection.steps { RichTextView(text: steps).font(.subheadline) }
+            if let steps = connection.steps { RichTextView(text: steps).font(.detail) }
             if let address = connection.address { AddressField(address: address) }
             if let problem = errand.problem { FormNote(problem: problem) }
             FlowRow {
@@ -32,7 +32,7 @@ struct AddressField: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(address).font(.subheadline).lineLimit(2).truncationMode(.middle).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(address).font(.detail).lineLimit(2).truncationMode(.middle).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             Button(isCopied ? "Copied" : "Copy address", systemImage: isCopied ? "checkmark" : "doc.on.doc") {
                 Clipboard.copy(address)
                 isCopied = true

@@ -19,12 +19,12 @@ struct NotifyOffer: View {
 
     @ViewBuilder private var offer: some View {
         HStack(spacing: 10) {
-            Text(words).font(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+            Text(words).font(.note).frame(maxWidth: .infinity, alignment: .leading)
             switch status {
             case .on: EmptyView()
             case .blocked: Button("OK") { isHidden = true }.buttonStyle(.card(isPrimary: false))
             default:
-                Button("Not now") { isHidden = true }.buttonStyle(.textAction).font(.footnote)
+                Button("Not now") { isHidden = true }.buttonStyle(.textAction).font(.note)
                 Button { accept() } label: { if status == .registering { ProgressView().controlSize(.small) } else { Text("Notify me") } }.buttonStyle(.card(isPrimary: true)).disabled(status == .registering)
             }
         }

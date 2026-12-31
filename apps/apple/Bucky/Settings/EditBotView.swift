@@ -10,18 +10,38 @@ struct EditBotView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: BotDraft
     @State private var problem: String?
+    #if os(macOS)
+    @State private var harness: Harness
+    @State private var hours: Double?
+    #endif
 
     init(bot: Bot, settings: BotSettings) {
         (self.bot, self.settings) = (bot, settings)
         let profile = settings.info?.profile
         _draft = State(initialValue: BotDraft(name: profile?.text("name") ?? bot.name, specialty: profile?.text("specialty") ?? "", role: profile?.text("job") ?? "", picture: bot.avatar))
+        #if os(macOS)
+        _harness = State(initialValue: Harness(rawValue: bot.harness) ?? .claude)
+        #endif
     }
 
     var body: some View {
         SheetForm(title: "Edit bot", action: "Save", isBusy: settings.isBusy, isReady: draft.isComplete && app.isOnline, isWritten: true, onAct: save) {
             BotFields(draft: $draft, seed: bot.avatarSeed, problem: problem)
+            #if os(macOS)
+            Section {
+                AgentBox(harness: Binding { harness } set: { if let new = $0 { harness = new } }).bareOnMac()
+            } header: { Text("Default AI agent") } footer: { FormNote("New sessions start with this agent.") }
+            Section {
+                ChoiceBox(title: "Works alone for", shown: Self.words(alone), selection: Binding { alone } set: { hours = $0 }) { ForEach(BotLimits.aloneHours, id: \.self) { Text(Self.words($0)).tag($0) } }.bareOnMac()
+            } header: { Text("Works alone for") } footer: { FormNote(alone == 0 ? "With nobody here, it goes on until it is done." : "With nobody here, it then pauses and asks you before it goes on.") }
+            #endif
         }
     }
+
+    #if os(macOS)
+    private var alone: Double { hours ?? bot.aloneHours ?? (app.account.plan.map { $0.includedSeconds == nil } == true ? 0 : BotLimits.aloneByDefault) }
+    private static func words(_ hours: Double) -> String { hours == 0 ? "As long as it takes" : "Up to \(Int(hours)) compute hours" }
+    #endif
 
     private func save() {
         Task {
@@ -32,11 +52,29 @@ struct EditBotView: View {
                 guard problem == nil else { return }
             }
             if draft.picture != bot.avatar { app.send(.avatar(bot: bot.id, image: draft.picture)) }
+            #if os(macOS)
+            if harness.rawValue != bot.harness { app.send(.harness(bot: bot.id, harness: harness.rawValue)) }
+            if let hours, hours != bot.aloneHours { app.send(.alone(bot: bot.id, hours: Int(hours))) }
+            #endif
             Haptics.done()
             dismiss()
         }
     }
 }
+
+#if os(macOS)
+/// What a bot thinks with, of the agents the owner connected.
+struct AgentBox: View {
+    @Binding var harness: Harness?
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        ChoiceBox(title: "Default AI agent", shown: harness?.name ?? "Checking…", logo: harness?.logo, selection: $harness) {
+            ForEach(Harness.allCases) { agent in Text(verbatim: agent.name).tag(Optional(agent)).selectionDisabled(agent != harness && app.account.logins?.connection(of: agent) != .connected) }
+        }
+    }
+}
+#endif
 
 struct BotDraft: Hashable {
     var name = ""
@@ -54,8 +92,18 @@ struct BotFields: View {
     let problem: String?
 
     var body: some View {
-        Section { PictureField(picture: $draft.picture, seed: seed) }.listRowBackground(Color.clear).listRowInsets(.init())
+        #if os(macOS)
+        Section {
+            HStack(alignment: .bottom, spacing: 14) {
+                PictureField(picture: $draft.picture, seed: seed)
+                FieldBox(title: "Name") { FocusBox { TextField("Name", text: $draft.name.limited(to: BotLimits.name), prompt: .hint("Inbox assistant")) } }
+            }
+            .bareOnMac()
+        } footer: { if let problem { FormNote(problem: problem) } }
+        #else
+        Section { PictureField(picture: $draft.picture, seed: seed) }.bareSection()
         Section { TextField("Name", text: $draft.name.limited(to: BotLimits.name), prompt: .hint("Inbox assistant")) } header: { Text("Name").textCase(nil) } footer: { if let problem { FormNote(problem: problem) } }
+        #endif
         Section {
             TextField("Specialty", text: $draft.specialty.limited(to: BotLimits.specialty), prompt: .hint("Inbox triage and reply drafts"), axis: .vertical).lineLimit(1...4)
         } header: { Text("Specialty").textCase(nil) } footer: { FormNote("Shown in @mentions and shared with your other bots. Your role instructions stay private.") }
@@ -110,12 +158,14 @@ private struct PictureField: View {
 
     @ViewBuilder private var layout: some View {
         #if os(macOS)
-        HStack(spacing: 16) {
-            face
-            if let problem { FormNote(problem: problem) }
-            Spacer(minLength: 0)
-            buttons
+        face.overlay(alignment: .bottomTrailing) {
+            Menu {
+                Button(picture == nil ? "Add a Picture…" : "Change Picture…", action: pick)
+                if picture != nil { Button("Remove Picture") { picture = nil } }
+            } label: { GlyphView(.camera, size: 13).foregroundStyle(Color.inkSoft).frame(width: 24, height: 24).background(Color.tile, in: .circle).overlay { Circle().strokeBorder(Color.edge) } }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().offset(x: 6, y: 6).accessibilityLabel("Picture").help("Picture")
         }
+        .alert("Bucky", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {} message: { Text(problem ?? "") }
         #else
         VStack(spacing: 12) {
             face
@@ -137,12 +187,14 @@ private struct PictureField: View {
         .accessibilityHidden(true)
     }
 
+    #if os(iOS)
     private var buttons: some View {
         HStack(spacing: 8) {
             if picture != nil { Button("Remove") { picture = nil }.buttonStyle(.cardSecondary) }
             Button(picture == nil ? "Add a picture" : "Change picture", action: pick).buttonStyle(.cardSecondary)
         }
     }
+    #endif
 
     private func pick() {
         Keyboard.hide()

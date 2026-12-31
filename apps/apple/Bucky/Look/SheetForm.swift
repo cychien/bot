@@ -10,6 +10,10 @@ struct SheetForm<Content: View>: View {
     var isLong = false
     /// One writes in it, so its button stays clear of the keyboard, at the top.
     var isWritten = false
+    /// What it is of, beside its title on a Mac.
+    var logo: Image?
+    /// On a Mac.
+    var width: CGFloat = 480
     var onAct: () -> Void = {}
     @ViewBuilder let content: Content
     @Environment(\.dismiss) private var dismiss
@@ -17,10 +21,10 @@ struct SheetForm<Content: View>: View {
 
     var body: some View {
         #if os(macOS)
-        MacSheet(title: title, leaving: action == nil ? "Done" : "Cancel") { AtMost(height: 620) { form } } act: {
-            if action != nil { act.keyboardShortcut(.defaultAction) }
-        }
-        .frame(width: 460)
+        AtMostHigh(height: 660) { form }
+            .frame(width: width)
+            .environment(\.dialog, DialogFrame(title: title, lead: logo.map { DialogLead(logo: $0) }, close: { dismiss() }, isBusy: isBusy, acts: action == nil ? nil : AnyView(acts)))
+            .dialogSurface()
         #else
         NavigationStack {
             form
@@ -48,6 +52,13 @@ struct SheetForm<Content: View>: View {
             .softEdges()
     }
 
+    #if os(macOS)
+    @ViewBuilder private var acts: some View {
+        Button("Cancel") { dismiss() }.buttonStyle(.cardGhost).disabled(isBusy)
+        act.keyboardShortcut(.defaultAction)
+    }
+    #endif
+
     private var act: some View {
         Button {
             endWriting()
@@ -58,7 +69,7 @@ struct SheetForm<Content: View>: View {
                 if isBusy { Spinner(color: .inkFaint).frame(width: 18, height: 18) }
             }
             #if os(iOS)
-            .font(.headline).frame(maxWidth: .infinity, minHeight: 28)
+            .font(.heading).frame(maxWidth: .infinity, minHeight: 28)
             .foregroundStyle(isReady ? Color.ownInk : .inkSoft)
             #endif
         }
@@ -70,7 +81,7 @@ struct SheetForm<Content: View>: View {
 extension View {
     func ownForm() -> some View {
         #if os(macOS)
-        formStyle(.grouped).textFieldStyle(BareField())
+        formStyle(PageForm()).textFieldStyle(BareField())
         #else
         formStyle(.grouped)
         #endif
@@ -79,7 +90,7 @@ extension View {
     /// For a button that is a row of its own. On a Mac a row is no button, so it is as small as its words there.
     func rowButton() -> some View {
         #if os(macOS)
-        buttonStyle(.cardSecondary)
+        buttonStyle(RowButtonStyle()).bareOnMac()
         #else
         self
         #endif
@@ -87,25 +98,34 @@ extension View {
 }
 
 #if os(macOS)
-/// A Mac's sheet: its title, what it holds, and its buttons at the end.
-struct MacSheet<Content: View, Act: View>: View {
+/// A dialog that is no form: its title, what it holds, and its buttons.
+struct MacSheet<Content: View, Acts: View>: View {
     let title: String
-    var leaving = "Done"
     @ViewBuilder let content: Content
-    @ViewBuilder let act: Act
+    @ViewBuilder let acts: Acts
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(title).font(.headline).frame(maxWidth: .infinity).padding(.top, 20)
-            content
-            HStack(spacing: 10) {
-                Spacer()
-                Button(leaving, role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.cardSecondary)
-                act
-            }
-            .padding([.horizontal, .bottom], 20).padding(.top, 8)
+            DialogHead(title: title) { dismiss() }
+            content.environment(\.isInDialog, true)
+            if Acts.self != EmptyView.self { DialogActs { Spacer(minLength: 0); acts } }
         }
+        .dialogSurface()
+    }
+}
+
+extension View {
+    func dialogSurface() -> some View { font(.detail).foregroundStyle(Color.ink).tint(.ink).toggleStyle(OwnSwitch()).presentationBackground(Color.page) }
+}
+
+/// In a dialog a button of its own is a few underlined words, since the buttons at its end come first.
+private struct RowButtonStyle: ButtonStyle {
+    @Environment(\.isInDialog) private var isInDialog
+    @Environment(\.isEnabled) private var isEnabled
+
+    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        if isInDialog { configuration.label.font(.note).underline().foregroundStyle(Color.ink).opacity(isEnabled ? configuration.isPressed ? 0.6 : 1 : 0.45).contentShape(.rect) } else { CardButtonStyle(kind: .secondary).makeBody(configuration: configuration) }
     }
 }
 
@@ -115,7 +135,7 @@ private struct BareField: TextFieldStyle {
 }
 
 /// As high as its content wants, up to a limit.
-private nonisolated struct AtMost: Layout {
+nonisolated struct AtMostHigh: Layout {
     let height: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -147,13 +167,50 @@ struct FormLead: View {
     let text: String.LocalizationValue
 
     var body: some View {
+        #if os(macOS)
+        Color.clear.frame(height: 0).containerValue(\.lead, DialogLead(logo: logo, text: Text(marked: text)))
+        #else
         VStack(spacing: 14) {
             logo.resizable().scaledToFit().frame(width: 32, height: 32).frame(width: 64, height: 64).background(Color.field, in: .rect(cornerRadius: 18, style: .continuous))
-            Text(marked: text).font(.subheadline).foregroundStyle(Color.inkSoft).multilineTextAlignment(.center).frame(maxWidth: 300)
+            Text(marked: text).font(.detail).foregroundStyle(Color.inkSoft).multilineTextAlignment(.center).frame(maxWidth: 300)
         }
         .frame(maxWidth: .infinity)
-        .listRowBackground(Color.clear).listRowInsets(.init())
+        .bareSection()
+        #endif
     }
+}
+
+/// One of several steps, and what it takes.
+struct FormStep<Content: View>: View {
+    static var inset: CGFloat { 34 }
+    let number: Int
+    let text: String.LocalizationValue
+    @ViewBuilder let content: Content
+
+    #if os(macOS)
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(number)").font(.small.weight(.medium)).foregroundStyle(Color.inkSoft).monospacedDigit().frame(width: 22, height: 22).background(Color.bubble, in: .circle)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(marked: text).font(.detail).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .bareOnMac()
+    }
+    #else
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("\(number)").font(.note.weight(.semibold)).monospacedDigit().frame(width: 24, height: 24).background(Color.ink.opacity(0.08), in: .circle)
+            Text(marked: text).font(.detail)
+        }
+    }
+    #endif
+}
+
+extension FormStep where Content == EmptyView {
+    init(number: Int, text: String.LocalizationValue) { self.init(number: number, text: text) { EmptyView() } }
 }
 
 extension Text {
@@ -183,6 +240,10 @@ struct FormNote: View {
     }
 
     var body: some View {
-        text.font(.footnote).foregroundStyle(isProblem ? Color.bad : .inkSoft).fixedSize(horizontal: false, vertical: true)
+        #if os(macOS)
+        text.font(.small).foregroundStyle(isProblem ? Color.bad : .inkFaint).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+        #else
+        text.font(.note).foregroundStyle(isProblem ? Color.bad : .inkSoft).fixedSize(horizontal: false, vertical: true)
+        #endif
     }
 }

@@ -12,12 +12,23 @@ struct ModelMenu: View {
         let catalogs = app.store.catalogs[bot.id] ?? [:]
         Button { isOpen = true } label: {
             HStack(spacing: 5) {
+                #if os(macOS)
+                if let harness = Harness(rawValue: session.harness) { harness.logo.resizable().scaledToFit().frame(width: 15, height: 15).padding(.trailing, 2).accessibilityLabel(harness.name) }
+                #endif
                 Text(Models.name(catalogs[session.harness] ?? [], session.model)).lineLimit(1)
                 if let effort = session.effort { Text(Models.effortLabel(effort)).foregroundStyle(Color.inkFaint).lineLimit(1) }
+                #if os(macOS)
+                GlyphView(.down, size: 14).foregroundStyle(Color.inkFaint)
+                #else
                 Image(systemName: "chevron.up.chevron.down").imageScale(.small).foregroundStyle(Color.inkFaint)
+                #endif
             }
-            .font(.subheadline).foregroundStyle(Color.inkSoft)
-            .padding(.horizontal, 10).frame(minHeight: 36).contentShape(.rect)
+            #if os(macOS)
+            .font(.note).padding(.horizontal, 8).frame(minHeight: 32)
+            #else
+            .font(.detail).padding(.horizontal, 10).frame(minHeight: 36)
+            #endif
+            .foregroundStyle(Color.inkSoft).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .popover(isPresented: $isOpen) {
@@ -57,7 +68,7 @@ private struct ModelRow: View {
             Button { onPick(choice.effort) } label: {
                 HStack(spacing: 8) {
                     Text(choice.name).fontWeight(choice.isSelected ? .semibold : .regular).lineLimit(1)
-                    if choice.isSelected { Image(systemName: "checkmark").font(.footnote.weight(.semibold)) }
+                    if choice.isSelected { Image(systemName: "checkmark").font(.note.weight(.semibold)) }
                     Spacer(minLength: 0)
                 }
                 .frame(minHeight: 46).contentShape(.rect)
@@ -75,7 +86,7 @@ private struct ModelRow: View {
                         Text(choice.effort.map(Models.effortLabel) ?? "Auto")
                         Image(systemName: "chevron.up.chevron.down").imageScale(.small)
                     }
-                    .font(.subheadline).foregroundStyle(Color.inkFaint).frame(minHeight: 46).contentShape(.rect)
+                    .font(.detail).foregroundStyle(Color.inkFaint).frame(minHeight: 46).contentShape(.rect)
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                 .accessibilityLabel("Effort of \(choice.name)")

@@ -16,13 +16,13 @@ struct WelcomeView: View {
                 Text("Each bot works on a computer of its own. Two steps to your first one.").foregroundStyle(Color.inkSoft).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 0) {
                     Step(number: 1, title: "Connect an agent", isDone: isConnected, isNext: !isConnected) {
-                        Text("Bots run on your own Claude or ChatGPT subscription. The server keeps the sign-in, and no bot’s computer ever holds it.").font(.subheadline).foregroundStyle(Color.inkSoft)
+                        Text("Bots run on your own Claude or ChatGPT subscription. The server keeps the sign-in, and no bot’s computer ever holds it.").font(.detail).foregroundStyle(Color.inkSoft)
                         VStack(spacing: 0) { ForEach(Harness.allCases) { row($0) } }.padding(.top, 4)
                         if let problem = app.account.problem { FormNote(problem: problem) }
                     }
                     Divider().overlay(Color.line)
                     Step(number: 2, title: "Make your first bot", isDone: false, isNext: isConnected) {
-                        Text("Give it a name and say what it does. It is ready in about half a minute.").font(.subheadline).foregroundStyle(Color.inkSoft)
+                        Text("Give it a name and say what it does. It is ready in about half a minute.").font(.detail).foregroundStyle(Color.inkSoft)
                         Button("New bot") { app.route.isMakingBot = true }.buttonStyle(.cardPrimary).disabled(!isConnected || !app.isOnline).padding(.top, 6)
                     }
                 }
@@ -63,10 +63,10 @@ private struct Step<Content: View>: View {
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             Group { if isDone { Image(systemName: "checkmark").fontWeight(.bold) } else { Text(verbatim: "\(number)").fontWeight(.semibold) } }
-                .font(.footnote).foregroundStyle(isDone ? .white : isNext ? Color.ownInk : .inkSoft)
+                .font(.note).foregroundStyle(isDone ? .white : isNext ? Color.ownInk : .inkSoft)
                 .frame(width: 26, height: 26).background(isDone ? Color.good : isNext ? .ownBubble : .subtle, in: .circle)
             VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: title).font(.headline).foregroundStyle(isDone || isNext ? Color.ink : .inkSoft).padding(.top, 2)
+                Text(verbatim: title).font(.heading).foregroundStyle(isDone || isNext ? Color.ink : .inkSoft).padding(.top, 2)
                 content
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -48,7 +48,7 @@ private struct RichBlockView: View {
         switch block {
         case .paragraph(let words): WordsView(words: words)
         case .heading(let level, let words):
-            WordsView(words: words, font: level == 1 ? .title3.weight(.semibold) : level == 2 ? .headline : .chat.weight(.semibold))
+            WordsView(words: words, font: level == 1 ? .subtitle.weight(.semibold) : level == 2 ? .heading : .chat.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
         case .list(let items):
             VStack(alignment: .leading, spacing: 6) {

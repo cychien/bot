@@ -24,8 +24,16 @@ struct GooglePanel: View {
     private var picks: Set<Product> { chosen ?? Set(access?.connection?.products ?? link?.products ?? Product.allCases) }
     private var needsConsent: Bool { link.map { $0.ended == true || !picks.isSubset(of: $0.products) } ?? true }
 
+    #if os(macOS)
+    private static let title = "Connect Google"
+    #else
+    private static let title = "Google"
+    #endif
+
+    private func does(_ product: Product) -> String { product.does + (link.map { !$0.products.contains(product) } == true ? " · Google asks you first" : "") }
+
     var body: some View {
-        SheetForm(title: "Google", action: needsConsent ? "Continue to Google" : "Save", isBusy: errand.isBusy, isReady: access != nil && !picks.isEmpty && app.isOnline, isLong: true, onAct: go) {
+        SheetForm(title: Self.title, action: needsConsent ? "Continue to Google" : "Save", isBusy: errand.isBusy, isReady: access != nil && !picks.isEmpty && app.isOnline, isLong: true, logo: ConnectedApp.google.logo, onAct: go) {
             if access == nil { LoadingRow(problem: errand.problem) } else { choices }
         }
         .task { await load() }
@@ -35,17 +43,24 @@ struct GooglePanel: View {
         Section {
             ForEach(Product.allCases) { product in
                 Toggle(isOn: Binding { picks.contains(product) } set: { choose(product, $0) }) {
+                    #if os(macOS)
+                    SettingsRow(title: product.name, detail: does(product), lines: nil)
+                    #else
                     Text(product.name)
-                    Text(product.does + (link.map { !$0.products.contains(product) } == true ? " · Google asks you first" : ""))
+                    Text(does(product))
+                    #endif
                 }
             }
         } header: {
             Text("Choose what your bot can use\(link.map { " from \($0.label)" } ?? "")").textCase(nil)
+                #if os(macOS)
+                .font(.detail).foregroundStyle(Color.inkSoft).padding(.bottom, 6)
+                #endif
         } footer: { if let problem = errand.problem { FormNote(problem: problem) } }
         Section {
             if needsConsent {
-                FormNote("Your bot uses these only for the work you give it. What it reads goes to the AI model it runs on, through your own account there. [Privacy policy](\(app.site.origin)/privacy#google)")
-                FormNote("Google hasn’t verified Bucky yet, so it shows a warning first. To go on, choose the link that starts with **Go to**. It may be under **Advanced**.")
+                FormNote("Your bot uses these only for the work you give it. What it reads goes to the AI model it runs on, through your own account there. [Privacy policy](\(app.site.origin)/privacy#google)").bareOnMac()
+                FormNote("Google hasn’t verified Bucky yet, so it shows a warning first. To go on, choose the link that starts with **Go to**. It may be under **Advanced**.").bareOnMac()
             } else if access?.connectUrl != nil {
                 Button("Use another account, or connect again") { errand.run { try await consent(isAgain: true) } }.rowButton().foregroundStyle(Color.ink)
             }

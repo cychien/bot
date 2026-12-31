@@ -28,7 +28,7 @@ struct QuestionCard: View {
                 Spacer(minLength: 0)
                 if isWaiting { DismissButton(card: card) }
             }
-            if !explanation.isEmpty { RichTextView(text: explanation).foregroundStyle(Color.inkSoft).font(.subheadline) }
+            if !explanation.isEmpty { RichTextView(text: explanation).foregroundStyle(Color.inkSoft).font(.detail) }
             if isWaiting { answer } else if place == nil { ended }
         }
         .card()
@@ -54,13 +54,13 @@ struct QuestionCard: View {
 
     @ViewBuilder private var ended: some View {
         if request == nil, let words = picked?.joined(separator: ", ") ?? said, card.outcome != "Dismissed" {
-            Label { Text(words).lineLimit(2) } icon: { Image(systemName: "checkmark") }.font(.subheadline).foregroundStyle(Color.inkSoft)
+            Label { Text(words).lineLimit(2) } icon: { Image(systemName: "checkmark") }.font(.detail).foregroundStyle(Color.inkSoft)
         } else if let outcome = card.outcome { CardState(text: outcome) }
     }
 
     @ViewBuilder private var answer: some View {
         if place == .screen { Button("Open computer", systemImage: "macwindow") { chat?.app.route.isScreenOpen = true }.buttonStyle(.cardPrimary) }
-        if place == .chrome { Text("Open this chat in the Bucky app on that Mac to go on.").font(.subheadline).foregroundStyle(Color.inkSoft) }
+        if place == .chrome { Text("Open this chat in the Bucky app on that Mac to go on.").font(.detail).foregroundStyle(Color.inkSoft) }
         if let request { ShareRequestView(request: request, card: card, bot: bot) }
         VStack(spacing: 0) {
             ForEach(Array(options.enumerated()), id: \.offset) { at, option in
@@ -85,7 +85,7 @@ struct QuestionCard: View {
             HStack(alignment: .top, spacing: 12) {
                 LetterTile { Image(systemName: "pencil") }
                 TextField(hint, text: $own, prompt: Text(hint).foregroundStyle(Color.inkFaint), axis: .vertical)
-                    .focused($isWriting).lineLimit(1...6).font(.subheadline)
+                    .focused($isWriting).lineLimit(1...6).font(.detail)
                     .textFieldStyle(.plain)
                     .submitLabel(.return)
                     .frame(minHeight: letterSide)
@@ -137,7 +137,7 @@ private struct OptionRow: View {
         Button(action: onPick) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 LetterTile(isOn: isOn) { if isOn { Image(systemName: "checkmark") } else { Text(letter) } }
-                Text(text).font(.subheadline).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Text(text).font(.detail).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 4).padding(.vertical, 9).frame(minHeight: 44).contentShape(.rect)
@@ -154,7 +154,7 @@ private struct LetterTile<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        content.font(.caption.weight(.semibold)).foregroundStyle(isOn ? Color.ownInk : Color.inkSoft)
+        content.font(.small.weight(.semibold)).foregroundStyle(isOn ? Color.ownInk : Color.inkSoft)
             .frame(width: letterSide, height: letterSide)
             .background(isOn ? Color.ownBubble : Color.subtle, in: .rect(cornerRadius: 7, style: .continuous))
             .accessibilityHidden(true)

@@ -86,8 +86,8 @@ private struct OtherFile: View {
                 .frame(width: 84, height: 84)
                 .background(Color.subtle, in: .rect(cornerRadius: 20, style: .continuous))
                 .padding(.bottom, 10)
-            Text(file.name).font(.headline).multilineTextAlignment(.center)
-            if let size = file.size { Text(FileSize.text(size)).font(.subheadline).foregroundStyle(Color.inkFaint) }
+            Text(file.name).font(.heading).multilineTextAlignment(.center)
+            if let size = file.size { Text(FileSize.text(size)).font(.detail).foregroundStyle(Color.inkFaint) }
             Button("Open Preview", action: onOpen).buttonStyle(.bordered).buttonBorderShape(.capsule).padding(.top, 14)
         }
         .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)

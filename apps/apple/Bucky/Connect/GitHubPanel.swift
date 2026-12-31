@@ -139,7 +139,7 @@ private struct RepositoryRow: View {
             if repository.access == .write { Text("Can push").tag(GitHubAccess.Level?.some(.write)) }
         } label: {
             Text(repository.slug).lineLimit(1).truncationMode(.middle)
-            if repository.private == true { Text("Private").font(.footnote).foregroundStyle(Color.inkSoft) }
+            if repository.private == true { Text("Private").font(.note).foregroundStyle(Color.inkSoft) }
         }
         .tint(access == nil ? Color.inkFaint : .ink)
     }

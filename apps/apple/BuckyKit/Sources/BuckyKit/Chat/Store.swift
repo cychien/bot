@@ -22,9 +22,13 @@ import Observation
     /// The session this device last showed of each bot.
     public private(set) var lastOpened: [String: String] = [:]
 
+    /// The sessions of each bot that lie side by side here, where the screen has room for that.
+    private var tabs: [String: [String]] = [:]
+    private let hasTabs: Bool
+
     private var conversations: [String: Conversation] = [:]
 
-    public init() {}
+    public init(hasTabs: Bool = false) { self.hasTabs = hasTabs }
 
     // MARK: Reading
 
@@ -59,6 +63,8 @@ import Observation
         return openSessions(of: bot).filter { $0.automation == nil || $0.joined == true }.max { $0.lastActivityAt < $1.lastActivityAt }
     }
 
+    public func tabs(of bot: String) -> [Session] { (tabs[bot] ?? []).compactMap { sessions[$0] } }
+
     public struct Place: Hashable, Sendable {
         public var session: String
         public var message: Int?
@@ -79,9 +85,9 @@ import Observation
         return unreadReply(in: session) == nil ? nil : .unread
     }
 
-    /// The loudest mark among a bot's sessions other than `shown`.
+    /// The loudest mark among a bot's sessions other than `shown` and its tabs, which carry their own.
     public func markElsewhere(than shown: String?, of bot: String) -> Mark? {
-        let marks = openSessions(of: bot).filter { $0.id != shown && isInHistory($0) }.map(mark(of:))
+        let marks = openSessions(of: bot).filter { $0.id != shown && tabs[bot]?.contains($0.id) != true && isInHistory($0) }.map(mark(of:))
         return marks.contains(.needs) ? .needs : marks.contains(.unread) ? .unread : nil
     }
 
@@ -131,7 +137,12 @@ import Observation
     public func take(_ session: Session) {
         sessions[session.id] = session
         if let seen = session.seen { conversation(session).see(seen) }
-        if session.closedAt != nil, lastOpened[session.bot] == session.id { lastOpened[session.bot] = nil }
+        if session.closedAt != nil { drop(session.id, of: session.bot) }
+    }
+
+    private func drop(_ id: String, of bot: String) {
+        if lastOpened[bot] == id { lastOpened[bot] = nil }
+        if tabs[bot]?.contains(id) == true { tabs[bot]?.removeAll { $0 == id } }
     }
 
     /// A session made here, shown before the server says so.
@@ -153,6 +164,16 @@ import Observation
 
     public func show(_ session: Session) {
         if lastOpened[session.bot] != session.id { lastOpened[session.bot] = session.id }
+        if hasTabs, tabs[session.bot]?.contains(session.id) != true { tabs[session.bot, default: []].append(session.id) }
+    }
+
+    /// Takes a session's tab away here and answers the one that takes its place: the next, or else the one before. The
+    /// session itself stays in History.
+    @discardableResult public func closeTab(_ session: Session) -> Session? {
+        guard let at = tabs[session.bot]?.firstIndex(of: session.id) else { return nil }
+        drop(session.id, of: session.bot)
+        let left = tabs(of: session.bot)
+        return left.indices.contains(at) ? left[at] : left.last
     }
 
     /// The newest message of a session that the owner saw, on any device.
@@ -198,13 +219,14 @@ import Observation
         seq = snapshot.seq
         account = snapshot.account ?? account
         bots = snapshot.bots
-        let kept = Set(lastOpened.values)
+        let kept = Set(lastOpened.values).union(tabs.values.joined())
         let sent = Set(snapshot.tabs.map(\.id))
         let known = Set(bots.map(\.id))
         // A session open here that the snapshot had no room for stays.
         let leftOut = sessions.values.filter { kept.contains($0.id) && !sent.contains($0.id) && $0.closedAt == nil && known.contains($0.bot) }
         sessions = Dictionary((leftOut + snapshot.tabs).map { ($0.id, $0) }) { _, last in last }
         lastOpened = lastOpened.filter { sessions[$1] != nil }
+        tabs = tabs.mapValues { $0.filter { sessions[$0].map { $0.closedAt == nil } == true } }
         needs = snapshot.needs
         inboxUnread = snapshot.inboxUnread
         inboxRevision += 1
@@ -254,7 +276,7 @@ import Observation
         case .sessionGone(let bot, let id):
             sessions[id] = nil
             conversations[id] = nil
-            if lastOpened[bot] == id { lastOpened[bot] = nil }
+            drop(id, of: bot)
         case .commands(let bot, let commands): self.commands[bot] = commands
         case .models(let bot, let models): self.models[bot] = models
         case .catalog(let bot, let harness, let models): catalogs[bot, default: [:]][harness] = models
@@ -264,6 +286,7 @@ import Observation
             for session in sessions.values where session.bot == id { conversations[session.id] = nil }
             sessions = sessions.filter { $1.bot != id }
             lastOpened[id] = nil
+            tabs[id] = nil
         case .unknown: break
         }
     }
@@ -282,6 +305,7 @@ import Observation
         catalogs = [:]
         computers = []
         lastOpened = [:]
+        tabs = [:]
         conversations = [:]
     }
 
@@ -309,10 +333,11 @@ import Observation
         var models: [String: [ModelOption]]
         var catalogs: [String: Catalogs]
         var lastOpened: [String: String]
+        var tabs: [String: [String]]?
     }
 
     public var saved: Saved {
-        var kept = Set(lastOpened.values)
+        var kept = Set(lastOpened.values).union(tabs.values.joined())
         for bot in bots {
             let recent = openSessions(of: bot.id).filter { conversations[$0.id]?.messages.isEmpty == false }.sorted { $0.lastActivityAt > $1.lastActivityAt }
             kept.formUnion(recent.prefix(Saved.conversations).map(\.id))
@@ -325,7 +350,7 @@ import Observation
             turns: conversations.values.flatMap(\.turns).map { LiveTurn(turn: $0.turn, steps: $0.steps, draft: "") },
             pending: conversations.values.flatMap(\.pending).filter { $0.position == nil },
             seen: conversations.compactMapValues(\.seen),
-            needs: needs, inboxUnread: inboxUnread, commands: commands, models: models, catalogs: catalogs, lastOpened: lastOpened
+            needs: needs, inboxUnread: inboxUnread, commands: commands, models: models, catalogs: catalogs, lastOpened: lastOpened, tabs: tabs
         )
     }
 
@@ -341,6 +366,7 @@ import Observation
         models = saved.models
         catalogs = saved.catalogs
         lastOpened = saved.lastOpened
+        tabs = saved.tabs ?? [:]
         for (id, messages) in saved.messages {
             guard let bot = sessions[id]?.bot ?? messages.first?.bot else { continue }
             let conversation = conversation(id, of: bot)

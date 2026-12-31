@@ -36,10 +36,16 @@ struct BotList: View {
 }
 
 struct Wordmark: View {
+    #if os(macOS)
+    private static let (height, font) = (CGFloat(22), Font.heading)
+    #else
+    private static let (height, font) = (CGFloat(26), Font.pageTitle)
+    #endif
+
     var body: some View {
         HStack(spacing: 8) {
-            Image("BuckyMark").resizable().scaledToFit().frame(height: 26)
-            Text("Bucky").font(.pageTitle)
+            Image("BuckyMark").resizable().scaledToFit().frame(height: Self.height)
+            Text("Bucky").font(Self.font)
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
@@ -57,14 +63,11 @@ extension View {
                 ToolbarItem(placement: .topBarLeading) { Text(title).font(.pageTitle).fixedSize().accessibilityAddTraits(.isHeader) }.sharedBackgroundVisibility(.hidden)
             }
         #else
-        navigationTitle(title).toolbarTitleDisplayMode(.inlineLarge)
+        environment(\.pageTitle, title).navigationTitle(title).toolbar(removing: .title)
         #endif
     }
 }
 
-private extension Font {
-    static let pageTitle = Font.title2.weight(.bold)
-}
 
 struct OfflineLine: View {
     var body: some View {
@@ -107,9 +110,9 @@ struct BotRow: View {
                 .overlay(alignment: .bottomTrailing) { StatusDot(kind: status?.kind, isUnread: unread != nil, size: size) }
                 .modifier(OpensReply(bot: bot.id, reply: status?.kind == .needs ? unread : nil))
             VStack(alignment: .leading, spacing: 2) {
-                Text(bot.name).font(size > 44 ? .title3.weight(.semibold) : .body.weight(.medium)).lineLimit(1)
+                Text(bot.name).font(size > 44 ? .subtitle.weight(.semibold) : .chat.weight(.medium)).lineLimit(1)
                 if let status {
-                    Text(status.line).font(size > 44 ? .subheadline : .note).lineLimit(1)
+                    Text(status.line).font(size > 44 ? .detail : .note).lineLimit(1)
                         .fontWeight(status.kind == .needs ? .medium : .regular)
                         .foregroundStyle(status.kind == .needs ? Color.attention : Color.inkFaint)
                 }

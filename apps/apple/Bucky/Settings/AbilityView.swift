@@ -21,7 +21,7 @@ struct AbilityView: View {
             let values = ability.config?.values ?? [:]
             let changed = draft.filter { values[$0.key] != $0.value }
             SheetForm(title: ability.name, action: changed.isEmpty ? nil : "Save", isBusy: settings.isBusy, isReady: app.isOnline, isWritten: true, onAct: { put(ability, values.merging(draft) { $1 }) }) {
-                Section { Text(verbatim: item.isEnabled ? ability.summary : "Paused").font(.subheadline).foregroundStyle(Color.inkSoft) }.listRowBackground(Color.clear)
+                Section { Text(verbatim: item.isEnabled ? ability.summary : "Paused").font(.detail).foregroundStyle(Color.inkSoft) }.listRowBackground(Color.clear)
                 if let problem { Section { FormNote(problem: problem) } }
                 if item.isEnabled, ability.isOutdated {
                     Section { SettingsRow(title: "Version \(ability.latest) is available", detail: "You have \(ability.installed ?? "").") { Button("Update") { put(ability, values, closes: false) }.buttonStyle(.cardSecondary).disabled(settings.isBusy || !app.isOnline) } }
@@ -95,7 +95,7 @@ private struct FieldSection: View {
 
     private func choice(_ option: BotAbility.Field.Option, isOn: Bool, pick: @escaping () -> Void) -> some View {
         Button(action: pick) {
-            SettingsRow(title: option.label, detail: option.description, lines: nil) { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(Color.ink).opacity(isOn ? 1 : 0) }
+            SettingsRow(title: option.label, detail: option.description, lines: nil) { Image(systemName: "checkmark").font(.chat.weight(.semibold)).foregroundStyle(Color.ink).opacity(isOn ? 1 : 0) }
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? .isSelected : [])

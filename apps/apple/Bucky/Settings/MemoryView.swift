@@ -17,8 +17,8 @@ struct MemoryView: View {
                 ForEach(memories) { memory in
                     Button { opened = memory } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(verbatim: memory.text("title")).font(.body.weight(.medium))
-                            Text(verbatim: memory.text("text")).font(.subheadline).foregroundStyle(Color.inkSoft).lineLimit(3)
+                            Text(verbatim: memory.text("title")).font(.row.weight(.medium))
+                            Text(verbatim: memory.text("text")).font(.rowDetail).foregroundStyle(Color.inkSoft).lineLimit(3)
                         }
                         .foregroundStyle(Color.ink).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                     }

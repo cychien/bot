@@ -50,6 +50,39 @@ private func event(_ seq: Int, _ body: String) -> String { #"{"t":"event","seq":
         #expect(store.newestUnread(of: "b") == nil)
     }
 
+    @Test func keepsTabsSideBySideUntilTheyAreClosed() throws {
+        let store = Store(hasTabs: true)
+        func ids() -> [String] { store.tabs(of: "b").map(\.id) }
+        store.apply(try frame(snapshot(tabs: [tab("one"), tab("two"), tab("three")])))
+        #expect(ids().isEmpty)
+        for id in ["one", "two", "three", "one"] { store.show(store.sessions[id]!) }
+        #expect(ids() == ["one", "two", "three"])
+
+        let next = Store(hasTabs: true)
+        next.restore(try JSONDecoder().decode(Store.Saved.self, from: JSONEncoder().encode(store.saved)))
+        #expect(next.tabs(of: "b").map(\.id) == ["one", "two", "three"])
+
+        #expect(store.closeTab(store.sessions["two"]!)?.id == "three")
+        #expect(store.closeTab(store.sessions["three"]!)?.id == "one")
+        #expect(store.sessions["two"] != nil)
+        store.apply(try frame(event(6, #""kind":"tab-gone","bot":"b","id":"one""#)))
+        #expect(ids().isEmpty)
+        #expect(store.currentSession(of: "b") != nil)
+    }
+
+    @Test func keepsNoTabsWithoutRoomForThem() throws {
+        try apply(snapshot())
+        store.show(store.sessions["main:b"]!)
+        #expect(store.tabs(of: "b").isEmpty)
+    }
+
+    @Test func givesTabsTheRoomThereIs() {
+        #expect(TabWidths.fit([90, 300, 40], open: 1, in: 600) == [90, 224, 72])
+        let tight = TabWidths.fit([90, 200, 180], open: 1, in: 330)
+        #expect(tight[0] == 90 && abs(tight.reduce(0, +) - 330) < 0.1 && abs(tight[1] - tight[2]) < 0.1)
+        #expect(TabWidths.fit([200, 200, 200], open: 1, in: 100) == [72, 120, 72])
+    }
+
     @Test func keepsAReplyThatTheWireClips() throws {
         try apply(snapshot(turns: [turn("started")]))
         let long = String(repeating: "字", count: 5000)

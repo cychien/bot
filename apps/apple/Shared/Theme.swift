@@ -6,6 +6,9 @@ extension Color {
     static let inkSoft = Color(light: 0x525252, dark: 0xB8B8B8)
     static let inkFaint = Color(light: 0x6D6D6D, dark: 0x969696)
     static let line = Color(light: 0xE8E8E8, dark: 0x303030)
+    /// Where the page ends on the grey around it.
+    static let edge = Color(light: 0xE4E4E4, dark: 0x2C2C2C)
+    static let canvas = Color(light: 0xF9F9F9, dark: 0x1B1B1B)
     static let page = Color(light: 0xFFFFFF, dark: 0x111111)
     /// Behind the groups of a settings page. A Mac gives its groups a grey of their own.
     #if os(macOS)
@@ -15,6 +18,8 @@ extension Color {
     #endif
     static let surface = Color(light: 0xF4F4F4, dark: 0x1B1B1B)
     static let raised = Color(light: 0xFFFFFF, dark: 0x1B1B1B)
+    /// The chosen row of a sidebar.
+    static let tile = Color(light: 0xFFFFFF, dark: 0x303030)
     static let subtle = Color(light: 0xF3F3F3, dark: 0x282828)
     /// What the owner chose in a list.
     static let chosen = Color(light: 0xE3E3E3, dark: 0x343434)
@@ -81,17 +86,49 @@ enum Radius {
     static let file: CGFloat = 14
 }
 
+/// The sizes of the app's text. The Mac's own text styles are made for dense windows, far smaller than a chat, so the
+/// Mac has its own sizes and no view names a system style.
 extension Font {
     #if os(macOS)
-    static let chat = Font.system(size: 14)
-    static let note = Font.system(size: 12)
-    static let code = Font.system(size: 12.5, design: .monospaced)
+    static let pageTitle = Font.system(size: 24, weight: .semibold)
+    static let largeHeading = Font.system(size: 20)
+    static let subtitle = Font.system(size: 18)
+    static let heading = Font.system(size: 15, weight: .semibold)
+    static let chatSize: CGFloat = 15
+    static let chat = Font.system(size: chatSize)
+    static let detail = Font.system(size: 14)
+    static let note = Font.system(size: 13)
+    static let small = Font.system(size: 12)
+    static let tiny = Font.system(size: 11)
+    static let code = Font.system(size: 13, design: .monospaced)
+    static let row = Font.system(size: 14, weight: .medium)
+    static let rowDetail = small
     #else
+    static let pageTitle = Font.title2.weight(.bold)
+    static let largeHeading = Font.title2
+    static let subtitle = Font.title3
+    static let heading = Font.headline
     static let chat = Font.body
+    static let detail = Font.subheadline
     static let note = Font.footnote
+    static let small = Font.caption
+    static let tiny = Font.caption2
     static let code = Font.system(.subheadline, design: .monospaced)
+    static let row = chat
+    static let rowDetail = note
     #endif
 }
+
+#if os(macOS)
+/// What the owner chose in the sidebar: a white tile on its grey.
+struct ChosenTile: View {
+    let isOn: Bool
+
+    var body: some View {
+        if isOn { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.tile).strokeBorder(Color.ink.opacity(0.07)).shadow(color: .black.opacity(0.05), radius: 1, y: 1) }
+    }
+}
+#endif
 
 extension View {
     /// A flat card with a hairline, which holds what the owner decides or opens.

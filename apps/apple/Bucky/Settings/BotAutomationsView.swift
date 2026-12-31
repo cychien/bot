@@ -21,12 +21,24 @@ struct BotAutomationsView: View {
             if !waits.isEmpty { Section { ForEach(waits) { wait in row(wait) } } header: { Text("Waiting").textCase(nil) } }
             Section {
                 if routines.isEmpty { ExampleRow(words: "Every weekday at 9, sum up what came into my inbox.", say: say) } else { ForEach(routines) { routine in row(routine) } }
+                #if os(iOS)
                 Button { opened = .new } label: { SettingsRow(mark: RowMark("plus"), title: "New routine") }.buttonStyle(.plain).disabled(!app.isOnline || settings.info == nil)
-            } header: { Text("Routines").textCase(nil) }
+                #endif
+            } header: {
+                #if os(macOS)
+                HStack {
+                    Text("Routines")
+                    Spacer(minLength: 0)
+                    GlyphButton("New routine", .add, size: 15) { opened = .new }.disabled(!app.isOnline || settings.info == nil)
+                }
+                #else
+                Text("Routines").textCase(nil)
+                #endif
+            }
             Section {
                 if rules.isEmpty { ExampleRow(words: "When someone opens a GitHub issue, sum it up in two sentences.", say: say) } else { ForEach(rules) { rule in row(rule) } }
             } header: { Text("Triggers").textCase(nil) }
-            Section { NavigationLink { RunHistoryView(bot: bot) } label: { SettingsRow(mark: RowMark("clock.arrow.circlepath"), title: "Run history") } }
+            Section { PageLink { RunHistoryView(bot: bot) } label: { SettingsRow(mark: RowMark("clock.arrow.circlepath"), title: "Run history").leadsOn() } }
         }
         .navigationTitle("Automations").toolbarTitleDisplayMode(.inline)
         .sheet(item: $opened) { opened in
@@ -67,11 +79,11 @@ private struct RunHistoryView: View {
     var body: some View {
         SettingsForm {
             if let items {
-                if items.isEmpty { Section { FormNote("Nothing ran by itself yet.") } }
+                if items.isEmpty { Section { FormNote("Nothing ran by itself yet.").bareOnMac() } }
                 Section {
                     ForEach(items) { item in
                         Button { app.open(bot.id, session: item.tab.id) } label: {
-                            SettingsRow(title: item.tab.title.isEmpty ? "New session" : item.tab.title, detail: item.line) { Text(verbatim: Moments.short(item.tab.lastActivityAt)).font(.footnote).foregroundStyle(Color.inkFaint) }
+                            SettingsRow(title: item.tab.title.isEmpty ? "New session" : item.tab.title, detail: item.line) { Text(verbatim: Moments.short(item.tab.lastActivityAt)).font(.note).foregroundStyle(Color.inkFaint) }
                         }
                         .buttonStyle(.plain)
                     }
@@ -79,7 +91,7 @@ private struct RunHistoryView: View {
                 }
             } else { Section { LoadingRow(problem: problem) } }
         }
-        .navigationTitle("Run history").toolbarTitleDisplayMode(.inline)
+        .subpage("Run history")
         .task { await load() }
     }
 

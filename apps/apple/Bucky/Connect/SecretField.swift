@@ -6,9 +6,24 @@ struct SecretField: View {
     var hint = "Paste it here"
     @Binding var value: String
 
+    #if os(macOS)
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.footnote.weight(.medium)).foregroundStyle(Color.inkSoft)
+            if !label.isEmpty { Text(label).font(.note.weight(.medium)) }
+            FocusBox {
+                HStack(spacing: 8) {
+                    SecureField(label, text: $value, prompt: .hint("\(hint)")).textFieldStyle(.plain).labelsHidden()
+                    if !value.isEmpty { Button { value = "" } label: { GlyphView(.close, size: 13).foregroundStyle(Color.inkFaint).contentShape(.rect.inset(by: -6)) }.buttonStyle(.plain).accessibilityLabel("Clear").help("Clear") }
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .bareOnMac()
+    }
+    #else
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).font(.note.weight(.medium)).foregroundStyle(Color.inkSoft)
             HStack(spacing: 8) {
                 field.frame(minHeight: 24)
                 if value.isEmpty { PasteButton(payloadType: String.self) { pasted in if let first = pasted.first { value = first.trimmingCharacters(in: .whitespacesAndNewlines) } }.labelStyle(.titleOnly).buttonBorderShape(.capsule).controlSize(.small).tint(.paste) } else {
@@ -21,13 +36,8 @@ struct SecretField: View {
         .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder private var field: some View {
-        #if os(iOS)
-        SecretTextField(label: label, hint: hint, value: $value)
-        #else
-        SecureField(label, text: $value, prompt: Text(hint)).textFieldStyle(.plain).labelsHidden()
-        #endif
-    }
+    private var field: some View { SecretTextField(label: label, hint: hint, value: $value) }
+    #endif
 }
 
 #if os(iOS)

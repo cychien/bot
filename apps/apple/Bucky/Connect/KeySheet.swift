@@ -14,12 +14,12 @@ struct KeySheet: View {
         if let info = settings.info, let connection = info.connection(id), let form = KeyForm(connection) {
             let title = info.line(for: connection).title
             SheetForm(title: title, action: action(connection, form), isBusy: errand.isBusy, isReady: form.isReady(values) && app.isOnline, isLong: true, onAct: { edit(form.grant(values)) }) {
-                if let reason = connection.reason ?? form.reason { Section { Text(verbatim: reason).font(.subheadline) } header: { Text(connection.expansion == nil ? "Why the bot asked" : "Why the bot needs more access").textCase(nil) } }
+                if let reason = connection.reason ?? form.reason { Section { Text(verbatim: reason).font(.detail) } header: { Text(connection.expansion == nil ? "Why the bot asked" : "Why the bot needs more access").textCase(nil) } }
                 if form.needsReview { requests(form) }
                 Section { KeyFields(form: form, connection: connection, values: $values, problem: errand.problem) } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         if connection.expansion != nil { FormNote("Its other keys stay in place.") } else if !form.isNew, form.fields.count > 1 { FormNote("Leave a saved key empty to keep it.") }
-                        Label(form.promise, systemImage: "lock.shield").font(.footnote).foregroundStyle(Color.inkFaint)
+                        Label(form.promise, systemImage: "lock.shield").font(.note).foregroundStyle(Color.inkFaint)
                     }
                 }
                 let extras = KeyForm.extras(of: connection)
@@ -47,9 +47,9 @@ struct KeySheet: View {
         Section {
             ForEach(form.requests) { request in
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(verbatim: "\(request.name) · \(request.method) \(request.path)").font(.subheadline.weight(.medium))
-                    Text(verbatim: "Sends \(request.inputs.isEmpty ? "nothing" : request.inputs.joined(separator: ", "))").font(.footnote).foregroundStyle(Color.inkSoft)
-                    Text(verbatim: "Returns \(request.outputs.joined(separator: ", "))").font(.footnote).foregroundStyle(Color.inkSoft)
+                    Text(verbatim: "\(request.name) · \(request.method) \(request.path)").font(.detail.weight(.medium))
+                    Text(verbatim: "Sends \(request.inputs.isEmpty ? "nothing" : request.inputs.joined(separator: ", "))").font(.note).foregroundStyle(Color.inkSoft)
+                    Text(verbatim: "Returns \(request.outputs.joined(separator: ", "))").font(.note).foregroundStyle(Color.inkSoft)
                 }
             }
         } header: { Text("\(form.sendsData ? "Can send data" : "Read only"), on \(form.host)").textCase(nil) } footer: {

@@ -12,8 +12,8 @@ struct PlanView: View {
                     HStack(spacing: 12) {
                         Image("BuckyMark").resizable().scaledToFit().frame(height: 32).accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(verbatim: plan.name).font(.headline)
-                            Text(verbatim: plan.botsLine).font(.footnote).foregroundStyle(Color.inkFaint)
+                            Text(verbatim: plan.name).font(.heading)
+                            Text(verbatim: plan.botsLine).font(.note).foregroundStyle(Color.inkFaint)
                         }
                         Spacer(minLength: 0)
                         if plan.beta { Pill(text: "Beta") }
@@ -30,7 +30,11 @@ struct PlanView: View {
                 Section {} footer: { FormNote("All your bots share these hours. They go by what a bot’s computer uses while it is on: processor, memory and disk. Everyday work takes one to two for each hour, light work less, and big builds or video more.") }
             } else { Section { LoadingRow(problem: app.account.problem) } }
         }
+        #if os(macOS)
+        .tabTitle("Plan and usage")
+        #else
         .navigationTitle("Plan and usage").toolbarTitleDisplayMode(.inline)
+        #endif
         .task { await app.account.loadPlan() }
         .refreshable { await app.account.loadPlan() }
     }
@@ -42,7 +46,7 @@ private struct Hours: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text(verbatim: plan.usedLine).font(.title2.weight(.semibold))
+                Text(verbatim: plan.usedLine).font(.largeHeading.weight(.semibold))
                 Text(verbatim: plan.includedSeconds.map { "/ \(Plan.hours($0)) of compute time" } ?? "of compute time this month").foregroundStyle(Color.inkFaint)
             }
             .monospacedDigit()
@@ -52,7 +56,7 @@ private struct Hours: View {
                 if let pace = plan.paceLine { Text(verbatim: pace) }
                 if let extra = plan.extraLine { Text(verbatim: extra) }
             }
-            .font(.footnote).foregroundStyle(Color.inkSoft)
+            .font(.note).foregroundStyle(Color.inkSoft)
         }
         .padding(.vertical, 4)
     }
@@ -110,7 +114,7 @@ private struct UseRow<Mark: View>: View {
                     Text(verbatim: Plan.hours(seconds)).foregroundStyle(Color.inkSoft).monospacedDigit()
                 }
                 Meter(share: seconds / most).accessibilityHidden(true)
-                if let line { Text(verbatim: line).font(.footnote).foregroundStyle(Color.inkFaint) }
+                if let line { Text(verbatim: line).font(.note).foregroundStyle(Color.inkFaint) }
             }
         }
         .padding(.vertical, 2)
@@ -130,7 +134,7 @@ private struct SpaceSection: View {
                     Text(verbatim: "\(Plan.size(space.bytes)) of \(Plan.size(space.includedBytes))").foregroundStyle(Color.inkSoft).monospacedDigit()
                 }
                 Meter(share: min(1, space.bytes / max(1, space.includedBytes)), isShort: space.bytes > space.includedBytes).accessibilityLabel("Space used")
-                if let over = space.overLine() { Text(verbatim: over).font(.footnote).foregroundStyle(Color.inkSoft) }
+                if let over = space.overLine() { Text(verbatim: over).font(.note).foregroundStyle(Color.inkSoft) }
             }
             .padding(.vertical, 4)
         } header: { Text("Space").textCase(nil) }

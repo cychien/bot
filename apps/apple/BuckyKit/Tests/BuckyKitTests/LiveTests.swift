@@ -137,8 +137,9 @@ private let origin = ProcessInfo.processInfo.environment["BUCKY_ORIGIN"]
     }
 
     @Test func signsInWithTheBrowsersCode() async throws {
-        let signIn = BrowserSignIn(site: client.site)
-        let challenge = try #require(URLComponents(url: signIn.url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value)
+        let signIn = BrowserSignIn(site: client.site, browser: "Test Safari")
+        let next = try #require(URLComponents(url: signIn.url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "next" }?.value)
+        let challenge = try #require(URLComponents(string: next)?.queryItems?.first { $0.name == "challenge" }?.value)
         #expect(challenge.count == 64)
         #expect(signIn.answer(from: URL(string: "bucky://open/bots/x")!) == nil)
         let (code, verifier) = try #require(signIn.answer(from: URL(string: "bucky://signed-in?code=abc")!))

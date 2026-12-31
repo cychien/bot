@@ -36,7 +36,7 @@ extension String {
     var pathPart: String { addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? self }
 }
 
-/// A sign-in through the system's browser sheet. The code that comes back is worth nothing without the secret, which stays
+/// A sign-in with Google through the system's browser sheet, which opens at Google itself. The code that comes back is worth nothing without the secret, which stays
 /// here: any app could have taken the link.
 public struct BrowserSignIn: Sendable {
     public static let scheme = "bucky"
@@ -44,9 +44,10 @@ public struct BrowserSignIn: Sendable {
     private let verifier: String
     public let url: URL
 
-    public init(site: Site) {
+    /// `browser` names the sheet's own session in the owner's list of devices.
+    public init(site: Site, browser: String) {
         verifier = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }.hex
-        url = site.url("/open-app", ["challenge": Data(SHA256.hash(data: Data(verifier.utf8))).hex])
+        url = site.url("/v1/client/signin", ["next": "/open-app?challenge=\(Data(SHA256.hash(data: Data(verifier.utf8))).hex)&direct=1", "device": browser])
     }
 
     /// What opens a session with the code of `callback`, or nil when the link is not a sign-in's.

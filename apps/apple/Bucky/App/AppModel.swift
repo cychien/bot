@@ -9,7 +9,11 @@ import SwiftUI
     private(set) static weak var current: AppModel?
 
     let site: Site
+    #if os(macOS)
+    let store = Store(hasTabs: true)
+    #else
     let store = Store()
+    #endif
     let route = Route()
     let presence = Presence()
     let notices = Notices()
@@ -364,6 +368,35 @@ import SwiftUI
         open(bot.id, session: session.id)
     }
 
+    #if os(macOS)
+    /// The last tab gives way to a new session, so that a bot always has one to write in.
+    func closeTab(_ session: Session) {
+        guard let bot = store.bot(session.bot), canCloseTab(session) else { return }
+        let next = store.closeTab(session)
+        send(.leaveSession(bot: bot.id, id: session.id))
+        guard route.session == session.id else { return }
+        if let next { open(bot.id, session: next.id) } else { newSession(with: bot) }
+    }
+
+    #if os(macOS)
+    /// The tab that is open in front of its owner, where others would stay beside it.
+    var tabInFront: Session? {
+        guard route.isInFront, route.settings.isEmpty, let bot = openBot, store.tabs(of: bot.id).count > 1 else { return nil }
+        return route.session.flatMap { store.sessions[$0] }.flatMap { canCloseTab($0) ? $0 : nil }
+    }
+    #endif
+
+    func canCloseTab(_ session: Session) -> Bool {
+        store.tabs(of: session.bot).count > 1 || (store.isInHistory(session) && store.bot(session.bot)?.state == .ready)
+    }
+
+    func openTab(beside session: Session, by step: Int) {
+        let tabs = store.tabs(of: session.bot)
+        guard let at = tabs.firstIndex(where: { $0.id == session.id }), tabs.count > 1 else { return }
+        open(session.bot, session: tabs[(at + step + tabs.count) % tabs.count].id)
+    }
+    #endif
+
     /// `seed` is what its stone grows from, so the bot keeps the face it was made with.
     func make(seed clientId: String, name: String, job: String, specialty: String, harness: Harness, provider: String?, avatar: String?) async throws -> Bot {
         return try await withCheckedContinuation { waits in
@@ -484,6 +517,15 @@ enum Device {
         "Bucky for Mac"
         #else
         "Bucky for \(UIDevice.current.model)"
+        #endif
+    }
+
+    /// How the browser that signed it in is called there.
+    static var browser: String {
+        #if os(macOS)
+        "Mac browser"
+        #else
+        "\(UIDevice.current.model) Safari"
         #endif
     }
 }

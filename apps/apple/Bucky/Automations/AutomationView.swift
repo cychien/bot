@@ -40,7 +40,7 @@ private struct WaitView: View {
 
     var body: some View {
         SheetForm(title: automation.title) {
-            Section { Label("Until \(Moments.momentWithin(until)) · \(awaited)", systemImage: "hourglass").font(.subheadline) }
+            Section { Label("Until \(Moments.momentWithin(until)) · \(awaited)", systemImage: "hourglass").font(.detail).bareOnMac() }
             HowItWorks(automation: automation, run: info.run(of: automation.id))
             if let acts = automation.acts { Section { FormNote(acts ? "It does this without asking you." : "It asks you before it sends or changes anything.") } }
             Section {
@@ -82,13 +82,13 @@ private struct RuleView: View {
 
     var body: some View {
         SheetForm(title: rule.title, action: "Save", isBusy: settings.isBusy, isReady: rule != saved && app.isOnline, isWritten: true, onAct: save) {
-            Section { Label(info.words(for: event), systemImage: "bolt").font(.subheadline) }
+            Section { Label(info.words(for: event), systemImage: "bolt").font(.detail).bareOnMac() }
             HowItWorks(automation: rule, run: info.run(of: rule.id))
             AlertFields(alert: $rule.alert, kind: .event, hasCheck: !rule.check.isEmpty)
             Section {
-                Toggle(rule.alert == nil ? "Send results to Inbox" : "Send other results to Inbox", isOn: $rule.sendsToInbox)
-                if rule.isSetOffByOthers { Toggle(Self.asks, isOn: Binding { rule.acts == false } set: { rule.acts = !$0 }) }
-                if event.connection == "slack" { Toggle("Reply in Slack threads", isOn: $rule.repliesInThread) }
+                Toggle(rule.alert == nil ? "Send results to Inbox" : "Send other results to Inbox", isOn: $rule.sendsToInbox).bareOnMac()
+                if rule.isSetOffByOthers { Toggle(Self.asks, isOn: Binding { rule.acts == false } set: { rule.acts = !$0 }).bareOnMac() }
+                if event.connection == "slack" { Toggle("Reply in Slack threads", isOn: $rule.repliesInThread).bareOnMac() }
             } footer: { if let problem { FormNote(problem: problem) } }
             Section { RemoveAutomation(key: rule.id, settings: settings, title: "Remove trigger") }
         }
@@ -121,12 +121,18 @@ struct RoutineView: View {
         _opened = State(initialValue: draft)
     }
 
+    #if os(macOS)
+    private var name: String { saved?.title ?? "New routine" }
+    #else
+    private var name: String { draft.isNew ? "New routine" : "Routine" }
+    #endif
+
     private var settings: BotSettings { app.settings(of: bot.id) }
     private var run: AutomationRun? { saved.flatMap { settings.info?.run(of: $0.id) } }
     private var hasCheck: Bool { !draft.check.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
-        SheetForm(title: draft.isNew ? "New routine" : "Routine", action: "Save", isBusy: settings.isBusy, isReady: draft.isComplete && draft != opened && settings.info != nil && app.isOnline, isWritten: true, onAct: save) {
+        SheetForm(title: name, action: "Save", isBusy: settings.isBusy, isReady: draft.isComplete && draft != opened && settings.info != nil && app.isOnline, isWritten: true, onAct: save) {
             Section { TextField("Name", text: $draft.title, prompt: .hint("Morning brief")) } header: { Text("Name").textCase(nil) }
             Section { schedule } footer: {
                 VStack(alignment: .leading, spacing: 6) {
@@ -147,15 +153,44 @@ struct RoutineView: View {
             }
             AlertFields(alert: $draft.alert, kind: draft.frequency == .once ? .once : .run, hasCheck: hasCheck)
             Section {
-                Toggle(draft.alert == nil ? "Send results to Inbox" : "Send other results to Inbox", isOn: $draft.sendsToInbox)
-                if let asks = draft.asksFirst { Toggle(RuleView.asks, isOn: Binding { asks } set: { draft.acts = !$0 }) }
-                if draft.frequency != .once, let tie = saved?.tie(run) { Toggle(tie, isOn: $draft.keepsChat) }
+                Toggle(draft.alert == nil ? "Send results to Inbox" : "Send other results to Inbox", isOn: $draft.sendsToInbox).bareOnMac()
+                if let asks = draft.asksFirst { Toggle(RuleView.asks, isOn: Binding { asks } set: { draft.acts = !$0 }).bareOnMac() }
+                if draft.frequency != .once, let tie = saved?.tie(run) { Toggle(tie, isOn: $draft.keepsChat).bareOnMac() }
             } footer: { if let problem { FormNote(problem: problem) } }
             if let saved { Section { RemoveAutomation(key: saved.id, settings: settings, title: "Remove routine") } }
         }
         .task { if settings.info == nil { await settings.load() } }
     }
 
+    #if os(macOS)
+    private var schedule: some View {
+        HStack(alignment: .top, spacing: 12) {
+            FieldBox(title: "Runs") { ChoiceBox(title: "Runs", shown: draft.frequency.label, selection: $draft.frequency) { ForEach(RoutineDraft.Frequency.allCases) { Text($0.label).tag($0) } } }
+            switch draft.frequency {
+            case .once: at([.date, .hourAndMinute], from: .now)
+            case .day, .weekdays: at(.hourAndMinute)
+            case .week:
+                FieldBox(title: "On") { ChoiceBox(title: "On", shown: RoutineDraft.weekdays[draft.weekday], selection: $draft.weekday) { ForEach(Array(RoutineDraft.weekdays.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) } } }
+                at(.hourAndMinute)
+            case .hour:
+                FieldBox(title: "At minute") { ChoiceBox(title: "At minute", shown: Self.minute(draft.minute), selection: $draft.minute) { ForEach(minutes, id: \.self) { Text(verbatim: Self.minute($0)).tag($0) } } }
+            case .custom: FieldBox(title: "Cron") { FocusBox { TextField("Cron", text: $draft.cron, prompt: .hint("0 9 * * 1-5")).font(.code).autocorrectionDisabled() } }
+            }
+        }
+        .bareOnMac()
+    }
+
+    private func at(_ parts: DatePickerComponents, from start: Date = .distantPast) -> some View {
+        FieldBox(title: "At") {
+            HStack(spacing: 8) {
+                PlainDateField(moment: $draft.moment, zone: draft.zone, start: start, hasDay: parts.contains(.date))
+                Spacer(minLength: 0)
+                GlyphView(.clock, size: 16).foregroundStyle(Color.inkFaint)
+            }
+            .padding(.leading, 10).padding(.trailing, 12).frame(height: 40).boxed()
+        }
+    }
+    #else
     @ViewBuilder private var schedule: some View {
         Picker("Runs", selection: $draft.frequency) { ForEach(RoutineDraft.Frequency.allCases) { Text($0.label).tag($0) } }
         switch draft.frequency {
@@ -165,7 +200,7 @@ struct RoutineView: View {
             Picker("On", selection: $draft.weekday) { ForEach(Array(RoutineDraft.weekdays.enumerated()), id: \.offset) { Text($0.element).tag($0.offset) } }
             time
         case .hour:
-            Picker("At minute", selection: $draft.minute) { ForEach(Set(stride(from: 0, to: 60, by: 5)).union([draft.minute]).sorted(), id: \.self) { Text(verbatim: ":\($0.formatted(.number.precision(.integerLength(2))))").tag($0) } }
+            Picker("At minute", selection: $draft.minute) { ForEach(minutes, id: \.self) { Text(verbatim: Self.minute($0)).tag($0) } }
         case .custom:
             LabeledContent("Cron") {
                 TextField("Cron", text: $draft.cron, prompt: .hint("0 9 * * 1-5")).labelsHidden().font(.code).multilineTextAlignment(.trailing).autocorrectionDisabled()
@@ -177,6 +212,10 @@ struct RoutineView: View {
     }
 
     private var time: some View { DatePicker("At", selection: $draft.moment, displayedComponents: .hourAndMinute).environment(\.timeZone, draft.zone) }
+    #endif
+
+    private var minutes: [Int] { Set(stride(from: 0, to: 60, by: 5)).union([draft.minute]).sorted() }
+    private static func minute(_ minute: Int) -> String { ":\(minute.formatted(.number.precision(.integerLength(2))))" }
 
     private func save() {
         problem = draft.problem()
@@ -196,7 +235,7 @@ private struct HowItWorks: View {
 
     var body: some View {
         Section {
-            if !automation.prompt.isEmpty { Text(verbatim: automation.prompt).font(.subheadline).textSelection(.enabled) }
+            if !automation.prompt.isEmpty { Text(verbatim: automation.prompt).font(.detail).textSelection(.enabled) }
             if !automation.check.isEmpty { Text(verbatim: automation.check).font(.code).textSelection(.enabled) }
         } header: { Text("How it works").textCase(nil) } footer: { if !automation.check.isEmpty { AboutCheck(prompt: automation.prompt, run: run) } }
     }
@@ -267,3 +306,42 @@ private struct RemoveAutomation: View {
         if let problem { FormNote(problem: problem) }
     }
 }
+
+#if os(macOS)
+/// A date field without the system's own box, since a dialog's boxes are the same all over.
+private struct PlainDateField: NSViewRepresentable {
+    @Binding var moment: Date
+    let zone: TimeZone
+    let start: Date
+    let hasDay: Bool
+
+    func makeNSView(context: Context) -> NSDatePicker {
+        let picker = NSDatePicker()
+        picker.datePickerStyle = .textField
+        (picker.isBordered, picker.isBezeled, picker.drawsBackground) = (false, false, false)
+        picker.font = .systemFont(ofSize: 14)
+        picker.locale = Locale(identifier: "en_GB")
+        (picker.target, picker.action) = (context.coordinator, #selector(Coordinator.change))
+        picker.setContentHuggingPriority(.required, for: .horizontal)
+        picker.setAccessibilityLabel("At")
+        return picker
+    }
+
+    func updateNSView(_ picker: NSDatePicker, context: Context) {
+        context.coordinator.view = self
+        picker.datePickerElements = hasDay ? [.yearMonthDay, .hourMinute] : .hourMinute
+        picker.timeZone = zone
+        picker.minDate = start == .distantPast ? nil : start
+        picker.isEnabled = context.environment.isEnabled
+        if picker.dateValue != moment { picker.dateValue = moment }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(view: self) }
+
+    final class Coordinator: NSObject {
+        var view: PlainDateField
+        init(view: PlainDateField) { self.view = view }
+        @objc func change(_ picker: NSDatePicker) { view.moment = picker.dateValue }
+    }
+}
+#endif

@@ -63,6 +63,9 @@ extension Card {
 struct CardHead: View {
     let symbol: String
     var logo: Image?
+    #if os(macOS)
+    var stone: String?
+    #endif
     let title: String
     var detail = ""
     var tint = Color.inkSoft
@@ -71,19 +74,31 @@ struct CardHead: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Group {
-                if let logo { logo.resizable().scaledToFit().frame(width: 22, height: 22) } else { Image(systemName: symbol).font(.title3).foregroundStyle(tint) }
-            }
-                .frame(width: 40, height: 40)
-                .background(Color.subtle, in: .rect(cornerRadius: 11, style: .continuous))
+            mark
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
-                if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(Color.inkSoft).fixedSize(horizontal: false, vertical: true) }
+                Text(title).font(.detail.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                if !detail.isEmpty { Text(detail).font(.note).foregroundStyle(Color.inkSoft).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
             if let state { CardState(text: state, isGood: isGood) }
         }
         .foregroundStyle(Color.ink)
+    }
+
+    @ViewBuilder private var mark: some View {
+        #if os(macOS)
+        if let stone { Image("Stones/\(stone)").resizable().frame(width: 40, height: 40).accessibilityHidden(true) } else if let logo { logo.resizable().scaledToFit().frame(width: 22, height: 22).tile(side: 40, radius: 10) } else { drawn }
+        #else
+        drawn
+        #endif
+    }
+
+    private var drawn: some View {
+        Group {
+            if let logo { logo.resizable().scaledToFit().frame(width: 22, height: 22) } else { Image(systemName: symbol).font(.subtitle).foregroundStyle(tint) }
+        }
+        .frame(width: 40, height: 40)
+        .background(Color.subtle, in: .rect(cornerRadius: 11, style: .continuous))
     }
 }
 
@@ -96,7 +111,7 @@ struct CardState: View {
             if isGood { Image(systemName: "checkmark").imageScale(.small) }
             Text(text)
         }
-        .font(.footnote.weight(.medium)).foregroundStyle(isGood ? Color.good : Color.inkFaint)
+        .font(.note.weight(.medium)).foregroundStyle(isGood ? Color.good : Color.inkFaint)
     }
 }
 
@@ -115,7 +130,7 @@ struct DismissButton: View {
                 isBusy = false
             }
         }
-        .labelStyle(.iconOnly).font(.footnote.weight(.semibold)).foregroundStyle(Color.inkFaint)
+        .labelStyle(.iconOnly).font(.note.weight(.semibold)).foregroundStyle(Color.inkFaint)
         .frame(width: 18, height: 18).contentShape(.rect.inset(by: -13))
         .buttonStyle(.plain)
         .disabled(isBusy)
@@ -132,8 +147,8 @@ private struct ApprovalCard: View {
         VStack(alignment: .leading, spacing: 12) {
             CardHead(symbol: "checkmark.shield", title: card.isOpen ? "Needs your OK" : title, detail: card.isOpen ? title : detail, state: card.outcome, isGood: card.outcome == "Approved" || card.outcome == "Allowed")
             if card.isOpen {
-                if !detail.isEmpty { Text(detail).font(.subheadline).foregroundStyle(Color.inkSoft) }
-                Text("Asked from \(card.text("machine"))").font(.footnote).foregroundStyle(Color.inkFaint)
+                if !detail.isEmpty { Text(detail).font(.detail).foregroundStyle(Color.inkSoft) }
+                Text("Asked from \(card.text("machine"))").font(.note).foregroundStyle(Color.inkFaint)
                 if let page { Button("Review") { Page.open(page) { [conversation = chat?.conversation, id = card.id] in conversation?.isDecided(card: id) == true } }.buttonStyle(.cardPrimary) }
             }
         }
@@ -178,14 +193,21 @@ private struct AutomationCard: View {
 
     var body: some View {
         Button { isOpen = true } label: {
+            #if os(macOS)
+            CardHead(symbol: "clock", stone: card.text("on") == "event" ? "trigger" : "routine", title: card.text("title"), detail: line).contentShape(.rect)
+            #else
             HStack {
                 CardHead(symbol: card.text("on") == "event" ? "bolt" : "clock", title: card.text("title"), detail: line)
-                if card.isOpen { Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Color.inkFaint) }
+                if card.isOpen { Image(systemName: "chevron.forward").font(.note.weight(.semibold)).foregroundStyle(Color.inkFaint) }
             }
+            #endif
         }
         .buttonStyle(.plain)
         .disabled(!card.isOpen)
         .card(padding: 12)
+        #if os(macOS)
+        .frame(width: 320)
+        #endif
         .sheet(isPresented: $isOpen) { AutomationView(bot: bot, key: card.text("key")) }
     }
 
