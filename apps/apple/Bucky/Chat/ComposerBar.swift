@@ -141,6 +141,7 @@ struct Composer: View {
         .padding(.horizontal, 12).padding(.top, 13).padding(.bottom, 8)
         .contentShape(.rect)
         .onTapGesture { isFocused = true }
+        .leavesWritingAtFlick()
         .composerSurface(isFocused: isFocused)
         .overlay { if draft.isUnderFiles { RoundedRectangle(cornerRadius: ComposerSurface.radius, style: .continuous).strokeBorder(Color.ink, lineWidth: 2) } }
         .opacity(isLocked ? 0.6 : 1)

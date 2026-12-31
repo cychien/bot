@@ -48,6 +48,25 @@ import XCTest
         waitFor("Got it: “hello there”")
     }
 
+    func testPutsTheKeyboardAway() {
+        let (message, keyboard) = (app.textViews["Message"], app.keyboards.firstMatch)
+        func point(_ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 200, dy: y)) }
+        func leaves(_ why: String, _ act: () -> Void) {
+            message.tap()
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "There is no keyboard")
+            act()
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), why)
+        }
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        leaves("A tap on a new chat did nothing") { point(300).tap() }
+        leaves("A drag down a new chat did nothing") { point(250).press(forDuration: 0.05, thenDragTo: point(message.frame.midY)) }
+        leaves("A flick down the composer did nothing") { point(message.frame.midY).press(forDuration: 0.01, thenDragTo: point(message.frame.midY + 120), withVelocity: .fast, thenHoldForDuration: 0) }
+        send("hello there")
+        waitFor("Got it: “hello there”")
+        leaves("A tap on a message did nothing") { app.staticTexts["Got it: “hello there”."].firstMatch.tap() }
+        leaves("A drag down the chat did nothing") { point(250).press(forDuration: 0.05, thenDragTo: point(message.frame.midY)) }
+    }
+
     func testAnswersAQuestion() {
         send("ask")
         tap("Dark ink")

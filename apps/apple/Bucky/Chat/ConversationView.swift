@@ -20,6 +20,8 @@ struct ConversationView: View {
     @State private var isNearStart = false
     @State private var pagePlace = PagePlace()
     @State private var flashed: Int?
+    /// How tall the composer is, with what stands above it.
+    @State private var composer: CGFloat = 0
     @State private var hasLines = false
 
     private enum Loading { case idle, loading, failed }
@@ -62,7 +64,7 @@ struct ConversationView: View {
         .defaultScrollAnchor(.top, for: .alignment)
         .defaultScrollAnchor(hold == .end ? .bottom : .top, for: .sizeChanges)
         .scrollPosition($position)
-        .scrollDismissesKeyboard(.interactively)
+        .leavesWriting(composer: composer)
         .fadesAtBars(underLines: hasLines)
         .onScrollPhaseChange { _, phase, context in
             isScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
@@ -91,7 +93,7 @@ struct ConversationView: View {
         }
         .animation(.snappy(duration: 0.2), value: isAtEnd)
         .animation(.snappy(duration: 0.2), value: board.suggestions == nil)
-        .safeAreaBar(edge: .bottom, spacing: 0) { ComposerBar(host: host, bot: bot, session: session, hasLines: $hasLines, onSend: toLatest) }
+        .safeAreaBar(edge: .bottom, spacing: 0) { ComposerBar(host: host, bot: bot, session: session, hasLines: $hasLines, onSend: toLatest).onGeometryChange(for: CGFloat.self, of: \.size.height) { composer = $0 } }
         .modifier(TakesFiles(draft: app.draft(for: session.id), bot: bot))
         .environment(\.chat, host)
         .environment(\.namedBots, NamedBots(app.store.bots))
@@ -166,14 +168,14 @@ struct ConversationView: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if isFresh || conversation.isComplete { EmptyChat(bot: bot, isMain: session.main, trouble: bot.state == .failed ? conversation.messages.last { $0.role == .note }?.text : nil) } else if loading == .failed {
+        if isFresh || conversation.isComplete { EmptyChat(bot: bot, isMain: session.main, trouble: bot.state == .failed ? conversation.messages.last { $0.role == .note }?.text : nil).allowsHitTesting(bot.state == .failed) } else if loading == .failed {
             VStack(spacing: 12) {
                 Text(app.isOnline ? "Couldn’t load this session." : "This session loads once you’re back online.").foregroundStyle(Color.inkFaint)
                 if app.isOnline { Button("Try again") { loading = .idle; older() }.buttonStyle(.cardSecondary) }
             }
             .font(.detail)
         } else {
-            ProgressView().controlSize(.large).onAppear(perform: older)
+            ProgressView().controlSize(.large).allowsHitTesting(false).onAppear(perform: older)
         }
     }
 
