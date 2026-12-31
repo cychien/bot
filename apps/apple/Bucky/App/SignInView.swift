@@ -21,21 +21,8 @@ struct SignInView: View {
             Color.clear.frame(height: 28)
             #endif
             if let problem { Text(problem).font(.note).foregroundStyle(Color.bad).multilineTextAlignment(.center).padding(.bottom, 14) }
-            Button { Task { await signIn() } } label: {
-                ZStack {
-                    Text("Sign in").opacity(isBusy ? 0 : 1)
-                    if isBusy { ProgressView().tint(Color.ownInk) }
-                }
-                .font(.headline).foregroundStyle(Color.ownInk)
-                #if os(iOS)
-                .frame(maxWidth: 340, minHeight: 34)
-                #else
-                .frame(minWidth: 120, minHeight: 22)
-                #endif
-            }
-            .prominentButton()
-            .controlSize(.large)
-            .disabled(isBusy)
+            Button { Task { await signIn() } } label: { Text("Sign in with Google") }
+                .buttonStyle(GoogleButtonStyle(isBusy: isBusy)).disabled(isBusy)
             Text("New here? Bucky is invite-only for now. Without an invite, you join the waitlist.")
                 .font(.note).foregroundStyle(Color.inkFaint).multilineTextAlignment(.center).frame(maxWidth: 300).padding(.top, 18)
             #if os(macOS)
@@ -55,7 +42,7 @@ struct SignInView: View {
         isBusy = true
         problem = nil
         defer { isBusy = false }
-        let attempt = BrowserSignIn(site: app.site)
+        let attempt = BrowserSignIn(site: app.site, browser: Device.browser)
         do {
             let back = try await browser.authenticate(using: attempt.url, callback: .customScheme(BrowserSignIn.scheme), additionalHeaderFields: [:])
             guard let answer = attempt.answer(from: back) else { throw APIError("Bucky did not sign you in. Try again.") }
@@ -64,5 +51,29 @@ struct SignInView: View {
         } catch {
             problem = error.localizedDescription
         }
+    }
+}
+
+/// Google's own button, in the colors and measures of its guidelines: developers.google.com/identity/branding-guidelines.
+private struct GoogleButtonStyle: ButtonStyle {
+    let isBusy: Bool
+    #if os(iOS)
+    private static let (height, width, font) = (CGFloat(50), CGFloat(340), Font.body.weight(.medium))
+    #else
+    private static let (height, width, font) = (CGFloat(40), CGFloat(240), Font.system(size: 14, weight: .medium))
+    #endif
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 12) {
+            Image("GoogleLogo").resizable().scaledToFit().frame(width: 20, height: 20).accessibilityHidden(true)
+            configuration.label.font(Self.font).foregroundStyle(Color(light: 0x1F1F1F, dark: 0xE3E3E3))
+        }
+        .opacity(isBusy ? 0 : 1)
+        .overlay { if isBusy { ProgressView().controlSize(.small) } }
+        .padding(.horizontal, 16).frame(maxWidth: Self.width, minHeight: Self.height)
+        .background(Color(light: 0xFFFFFF, dark: 0x131314), in: .capsule)
+        .overlay { Capsule().strokeBorder(Color(light: 0x747775, dark: 0x8E918F)) }
+        .opacity(configuration.isPressed ? 0.7 : 1)
+        .contentShape(.capsule)
     }
 }

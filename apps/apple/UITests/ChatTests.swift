@@ -2,9 +2,33 @@
 import CoreLocation
 import XCTest
 
+/// Up to the owner's bots, from an app that nobody signed in to.
+@MainActor final class SignInTests: XCTestCase {
+    func testSignsInWithOnePressAndAnAccount() async throws {
+        continueAfterFailure = false
+        guard (try? await URLSession.shared.data(from: URL(string: ChatTests.origin)!)) != nil else { throw XCTSkip("Start apps/apple/dev/server.mjs first") }
+        let app = XCUIApplication()
+        app.launchEnvironment = ["BUCKY_ORIGIN": ChatTests.origin, "BUCKY_SESSION": "nobody"]
+        app.launch()
+        let button = app.buttons["Sign in with Google"]
+        XCTAssertTrue(button.waitForExistence(timeout: 15))
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        button.tap()
+        let allows = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons.element(boundBy: 1)
+        XCTAssertTrue(allows.waitForExistence(timeout: 10), "iOS did not ask")
+        allows.tap()
+        let account = app.links["Continue as the owner"]
+        XCTAssertTrue(account.waitForExistence(timeout: 15), "It did not open at Google")
+        account.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == 'Test' OR label BEGINSWITH 'Test,'")).firstMatch.waitForExistence(timeout: 15), "It is not signed in")
+    }
+}
+
 /// What a person does on an iPhone or iPad, up to the bot's answer. The bots are those of `node apps/apple/dev/server.mjs`.
 @MainActor final class ChatTests: XCTestCase {
-    private static let origin = ProcessInfo.processInfo.environment["BUCKY_ORIGIN"] ?? "http://127.0.0.1:8797"
+    static let origin = ProcessInfo.processInfo.environment["BUCKY_ORIGIN"] ?? "http://127.0.0.1:8797"
     private var app: XCUIApplication { XCUIApplication() }
 
     override func setUp() async throws {

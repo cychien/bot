@@ -4,7 +4,7 @@
 
 **目標**　Owner 在 iPhone、iPad 和 Mac 上用原生 App 完成 Bucky 的所有工作。Bot 向 owner 要的東西，例如位置、照片、登入或核准，都能在 App 裡給完。
 
-**做法**　一個 SwiftUI App，介面用系統的 Liquid Glass。它和 web 用同一組 API，伺服器只為推播和登入多了幾條路。
+**做法**　一個 SwiftUI App。iPhone 和 iPad 的介面用系統的 Liquid Glass，Mac 照 web 的設計。它和 web 用同一組 API，伺服器只為推播和登入多了幾條路。
 
 **狀態**　程式完成，在模擬器和這台 Mac 上實測過。2026-12-30 起在 TestFlight 上。沒有在真的 iPhone 上跑過，也還沒收過 Apple 送來的推播。見[還沒驗證的部分](#還沒驗證的部分)。
 
@@ -23,7 +23,8 @@
 | 看照片、影片與文件 | 從聊天裡的位置放大 | 檔案從原位展開到滿版，左右滑看同一個聊天的其他檔案，往下拖縮回原位；照片可以雙擊放大，影片與聲音用系統播放器，只有系統認得的檔案另開系統預覽 | 自己的視窗 |
 | 把檔案帶走 | 下載，或瀏覽器的分享 | 分享選單（含存到照片）、拖出去 | 分享選單、另存、拖出去 |
 | 通知 | Web Push | Apple 推播，帶 bot 的臉，可直接選答案或回覆 | 同左 |
-| 登入 Google、GitHub、Slack | 整頁跳轉 | 系統的登入視窗，完成後回到原本的卡片 | 同左 |
+| 登入 Bucky | 登入頁 | 按一次 Sign in with Google，直接到 Google 選帳號，選完回到 App | 同左 |
+| 連接 Google、GitHub、Slack | 整頁跳轉 | 系統的登入視窗，完成後回到原本的卡片 | 同左 |
 | 用 passkey 核准 | 核准頁 | 核准頁開在 App 上面 | 核准頁開在瀏覽器 |
 | 操作 bot 的電腦 | 網頁 | 原生畫面，手指或觸控板，鍵盤上方有特殊鍵 | 自己的視窗 |
 | 出借網路 | 沒有 | 沒有 | 有，預設關閉 |
@@ -34,6 +35,12 @@
 - 回答裡的 React 元件和 Mermaid 檔案以程式碼顯示。App 不認識的 ability 卡片會附上開啟 web 的按鈕。
 - 技能的 ZIP 匯入，以及在技能裡新增、改名或刪除檔案，仍在 web 上做。
 - 中文旁的 `**粗體**` 和 web 判讀一致。`~~刪除線~~` 旁邊是中文時，App 比 web 更常認得出來。
+
+## Mac 的外觀
+
+Mac 版照 web 的設計：側欄、灰底上的一張白紙、session 分頁、卡片和對話框。留用原生做法的只有三處：空白聊天的大頭、側欄的 bot 列，以及檔案和 bot 的電腦開在自己的視窗。
+
+⌘W 先關目前的分頁，只剩一個分頁時關視窗。⇧⌘W 一律關視窗。
 
 ## 出借與 Electron 版
 
@@ -46,6 +53,7 @@
 ## 伺服器多了什麼
 
 - [Pushes](../services/chat/src/pushes.ts) 管理每台裝置的訂閱，Web Push 和 [Apple 推播](../services/chat/src/apns.ts)走同一套規則。Owner 在一台裝置看過之後，其他 Apple 裝置上的那則通知會自己收回。
+- 登入 Bucky 時，App 直接從 `/v1/client/signin` 去 Google，`next` 是帶著 `direct` 的 `/open-app`。Owner 剛為這個 App 選過帳號，所以 callback 直接把一次性的 code 交回 `bucky://signed-in`。只有瀏覽器原本就登入時，`/open-app` 仍要按一次 Open Bucky，別的 App 才拿不走 session。
 - 登入 provider 時帶上 `app`，完成後的頁面回到 `bucky://connected`。
 - 原生 Mac App 用推播收通知，它的電腦連線帶 `notices=off`，只在出借時保持。
 

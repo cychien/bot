@@ -89,6 +89,13 @@ function redirect(location: string, cookies: string[]): Response {
   return new Response(null, { status: 302, headers });
 }
 
+/** The challenge of the app that sent its owner straight here. They just chose their account for it, so it needs no press
+ * of its own, unlike the page that an open session alone would get past. */
+function appChallenge(next: string): string | null {
+  const page = new URL(next, "https://page.invalid");
+  return page.pathname === "/open-app" && page.searchParams.has("direct") ? page.searchParams.get("challenge") : null;
+}
+
 /** Google sign-in: the start sends the browser to Google, the callback signs it in and goes on to where it was
  * headed. A refusal goes back to the sign-in page with its reason code, never with words of its own. */
 async function google(request: Request, env: Env, site: ClientSite, path: string): Promise<Response> {
@@ -118,7 +125,11 @@ async function google(request: Request, env: Env, site: ClientSite, path: string
     nonce: cookie(request, SIGN_IN_COOKIE) ?? "",
   });
   if ("reason" in finished) return redirect(back.origin + withReason(back.path, finished.reason), cleared);
-  return redirect(back.origin + finished.next, [...cleared, sessionCookie(finished.session)]);
+  const cookies = [...cleared, sessionCookie(finished.session)];
+  const challenge = appChallenge(finished.next);
+  const app = challenge ? await env.GATEWAY.appCode(finished.session, challenge) : null;
+  if (app && "code" in app) return redirect(`bucky://signed-in?${new URLSearchParams({ code: app.code })}`, cookies);
+  return redirect(back.origin + finished.next, cookies);
 }
 
 async function body(request: Request): Promise<Record<string, unknown>> {

@@ -112,6 +112,19 @@ describe("a browser that is not signed in", () => {
     }
   });
 
+  it("hands an app that sent its owner straight to Google its session, with nothing more to press", async () => {
+    const back = async (page: string, code: string) => {
+      const start = await call(`/v1/client/signin?next=${encodeURIComponent(page)}`, { origin: null, redirect: "manual" });
+      const cookie = start.headers.getSetCookie().map((each) => each.split(";")[0]!).join("; ");
+      const state = new URL(start.headers.get("location")!).searchParams.get("state")!;
+      return (await call(`/v1/client/signin/callback?code=${code}&state=${encodeURIComponent(state)}`, { origin: null, redirect: "manual", headers: { cookie } })).headers.get("location");
+    };
+    const page = "/open-app?challenge=c0ffee&direct=1";
+    expect(await back(page, "g-owner")).toBe("bucky://signed-in?code=owner.c0ffee");
+    expect(await back(page, "g-stranger")).toBe(`${page}&signin_error=waitlisted`);
+    expect(await back("/bots/brew?challenge=c0ffee&direct=1", "g-owner")).toBe("/bots/brew?challenge=c0ffee&direct=1");
+  });
+
   it("comes back to a trusted page it started from, and ignores any other", async () => {
     const back = async (from: string) => {
       const start = await call(`/v1/client/signin?next=/bots/brew&from=${encodeURIComponent(from)}`, { origin: null, redirect: "manual" });
