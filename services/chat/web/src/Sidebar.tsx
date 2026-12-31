@@ -119,7 +119,7 @@ export function Sidebar(props: SidebarProps) {
             >
               <Icon icon={InboxIcon} size={17} />
               Inbox
-              <span className="ml-auto"><InboxCount needs={state.needs.length} unread={state.inboxUnread} /></span>
+              <span className="ml-auto"><InboxCount count={state.inboxUnread} needs={state.needs.length} /></span>
             </button>
             <button
               type="button"

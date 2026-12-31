@@ -51,7 +51,7 @@ import SwiftUI
             do {
                 try await app.client.notify(device: token, app: name, isSandbox: Build.isDevelopment)
                 status = .on
-                count(app.store.needs.count)
+                count(app.store.inboxUnread)
                 await app.account.loadNotifications()
             } catch { status = .failed(Self.notRegistered) }
         }
@@ -102,11 +102,11 @@ import SwiftUI
 
     func clear(_ seen: SeenElsewhere) async { await clear(where: seen.covers) }
 
-    /// How many things need the owner, on the app's icon.
-    func count(_ needs: Int) {
-        guard status == .on, needs != counted else { return }
-        counted = needs
-        center.setBadgeCount(needs)
+    /// How many the Inbox lists, on the app's icon.
+    func count(_ listed: Int) {
+        guard status == .on, listed != counted else { return }
+        counted = listed
+        center.setBadgeCount(listed)
     }
 
     private func clear(where isSeen: (PushedNotice) -> Bool) async {

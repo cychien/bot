@@ -53,7 +53,7 @@ import { type Applied, type Trial, type Workplace, changedText, cloudCheckIn, cl
 import { type Automation, type AutomationCardData, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, automationCardData, checkInfo, dateText, dueNow, isTimeUp, nothingCame, onceAt, onComputer, oneTime, runText, sendsToInbox, timeUpText, waitEnd } from "./automations";
 import { type Answer, Checks, type WaitingCheck, askId, trialEvent } from "./checks";
 import { type CloudAnswer, CloudChecks, type ProgramOwner } from "./cloudChecks";
-import { backfillInbox, inboxPage, needs, readItems, unreadCount } from "./inbox";
+import { backfillInbox, inboxPage, listedCount, needs, readItems } from "./inbox";
 import { boxInput, handover, unattendedSkills } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
@@ -654,7 +654,7 @@ export class Desk extends DurableObject<Env> {
 
   private inboxState(): { inboxUnread?: number; needs?: Need[] } {
     const open = needs(this.sql);
-    return { inboxUnread: unreadCount(this.sql) || undefined, needs: open.length ? open : undefined };
+    return { inboxUnread: listedCount(this.sql) || undefined, needs: open.length ? open : undefined };
   }
 
   /** The owner has a tab in front of them or marks it read, so all that the Inbox lists of it is read. */
@@ -667,7 +667,7 @@ export class Desk extends DurableObject<Env> {
 
   private sawThrough(bot: string, tab: TabId, last: number, by?: string): void {
     if (this.sql.exec("UPDATE tabs SET seen = ?1 WHERE id = ?2 AND COALESCE(seen, 0) < ?1", last, tab).rowsWritten) this.tabChanged(tab);
-    this.pushes.seen({ tab, id: last }, placeOf(bot, tab), needs(this.sql).length, by);
+    this.pushes.seen({ tab, id: last }, placeOf(bot, tab), listedCount(this.sql), by);
   }
 
   /** A device's hello: the events after `since` when the log still holds them, else a snapshot. */
@@ -759,9 +759,9 @@ export class Desk extends DurableObject<Env> {
   }
 
   private inboxChanged(now: number): void {
-    const open = needs(this.sql);
-    this.event("*", { kind: "inbox", unread: unreadCount(this.sql), needs: open }, now);
-    this.pushes.opened(open.length);
+    const listed = listedCount(this.sql);
+    this.event("*", { kind: "inbox", unread: listed, needs: needs(this.sql) }, now);
+    this.pushes.counted(listed);
   }
 
   /** A turn's transcript, every step with its tool call's input and output; null for a turn this Desk does not have. */
@@ -4476,7 +4476,7 @@ export class Desk extends DurableObject<Env> {
     const reached = [...this.pushes.devices(), ...this.computers.told(now)].some(({ session }) => session && here?.has(session));
     const only = here && reached ? here : undefined;
     this.computers.tell(notice, now, only);
-    this.pushes.tell({ ...notice, account: this.account(), name, about, answers, openOnly: !!card && !canAnswerInText(card) }, { tab, id }, needs(this.sql).length, only);
+    this.pushes.tell({ ...notice, account: this.account(), name, about, answers, openOnly: !!card && !canAnswerInText(card) }, { tab, id }, listedCount(this.sql), only);
   }
 
   private pullCards(bot: string, repo: string, number: number) {

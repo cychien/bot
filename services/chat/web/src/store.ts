@@ -41,6 +41,7 @@ interface TabLayout {
 }
 
 export interface State {
+  /** How many the Inbox lists. */
   inboxUnread: number;
   /** What needs the owner now, the newest first. */
   needs: Need[];

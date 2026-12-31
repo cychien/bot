@@ -36,6 +36,9 @@ extension Color {
     static let hat = Color(light: 0xF4C539, dark: 0xF4C539)
     static let good = Color(light: 0x16A34A, dark: 0x3FCB72)
     static let bad = Color(light: 0xDC2626, dark: 0xFF7A70)
+    /// Under white words, so the same in both modes.
+    static let needsFill = Color(light: 0xD10F4F, dark: 0xD10F4F)
+    static let newFill = Color(light: 0x15803D, dark: 0x15803D)
 
     /// SwiftUI also asks for a color away from the main thread.
     nonisolated init(light: UInt32, dark: UInt32) {

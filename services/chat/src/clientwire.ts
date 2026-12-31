@@ -457,6 +457,7 @@ export interface TurnView {
 
 export type EventBody =
   | { kind: "info"; bot: string; rev: number }
+  /** `unread`, and `inboxUnread` below: how many the Inbox lists, so also what was read and still needs the owner. */
   | { kind: "inbox"; unread: number; needs?: Need[] }
   | { kind: "message"; message: MessageView }
   | { kind: "files-expired"; keys: string[] }

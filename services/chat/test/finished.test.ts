@@ -365,3 +365,36 @@ describe("what the owner saw", () => {
   });
 });
 
+describe("the number on the icon of an app", () => {
+  const TOKENS = { cs_laptop: "ab".repeat(32), cs_phone: "cd".repeat(32) };
+  const icons = () => world.apple.splice(0).map(({ url, payload: { aps } }) => [url.endsWith(TOKENS.cs_phone) ? "phone" : "laptop", aps.badge, "alert" in aps]).sort();
+
+  beforeEach(async () => {
+    for (const [session, token] of Object.entries(TOKENS)) {
+      await call("/v1/client/push", { method: "POST", session, body: JSON.stringify({ apple: { token, topic: "com.hirebucky.app" } }) });
+    }
+  });
+
+  it("is all that the Inbox lists, on every device, told of it or not", async () => {
+    const laptop = await device("cs_laptop");
+    await laptop.send({ t: "tab", op: "open", bot: "brew-site", tab: "other" });
+    const turn = await ask(laptop);
+    await at(laptop, "other");
+    await tick(MINUTE);
+    await end(turn);
+    await at(laptop, "other");
+    await tick(5_000);
+    await vi.waitFor(() => expect(world.apple).toHaveLength(2));
+    expect(icons()).toEqual([["laptop", 1, true], ["phone", 1, false]]);
+
+    await call("/v1/client/notifications", { method: "PUT", session: "cs_phone", body: JSON.stringify({ finished: false, needs: false }) });
+    await box.durable({ t: "ask", turn: await ask(laptop, "Plan it", "other"), question: "Which quarter?", options: [], multi: false });
+    await vi.waitFor(() => expect(world.apple).toHaveLength(2));
+    expect(icons()).toEqual([["laptop", 2, false], ["phone", 2, false]]);
+
+    await laptop.send({ t: "inbox-read", id: Number.MAX_SAFE_INTEGER, through: true });
+    await vi.waitFor(() => expect(world.apple).toHaveLength(2));
+    expect(icons()).toEqual([["laptop", 1, false], ["phone", 1, false]]);
+    expect(await items()).toEqual([["question", "Which quarter?", true]]);
+  });
+});

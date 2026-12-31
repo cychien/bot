@@ -1695,10 +1695,10 @@ describe("push", () => {
     const id = items[0]!.id;
     expect((await inbox(`?before=${id}`)).items).toEqual([items[1]]);
     await phone.send({ t: "inbox-read", id, through: false });
-    expect(laptop.events().at(-1)).toMatchObject({ kind: "inbox", unread: 1 });
+    expect(laptop.events().at(-1)).toMatchObject({ kind: "inbox", unread: 2 });
     expect((await inbox()).items).toEqual([{ ...items[0], read: true }, items[1]]);
     await laptop.send({ t: "inbox-read", id, through: true });
-    expect(phone.events().at(-1)).toMatchObject({ kind: "inbox", unread: 0, needs: [{ bot: "seo" }, { bot: "brew-site" }] });
+    expect(phone.events().at(-1)).toMatchObject({ kind: "inbox", unread: 2, needs: [{ bot: "seo" }, { bot: "brew-site" }] });
     expect((await inbox("?filter=actions")).items).toMatchObject([{ bot: "seo", read: true }, { bot: "brew-site", read: true }]);
   });
 
