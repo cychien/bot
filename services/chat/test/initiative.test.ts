@@ -68,7 +68,7 @@ it("discovers live owner sources without reading private records", async () => {
     personal: {
       connections: expect.arrayContaining([expect.objectContaining({ key: "google", status: "not_connected", capability: expect.stringContaining("Calendar") })]),
       request: { tool: "chat.ask_user", screen: false, shareOptions: SHARE_KINDS },
-      browser: expect.stringContaining("chat.open_screen"),
+      browser: expect.stringMatching(/chat\.open_screen.*list_settings.*official API docs.*request_connector/),
       chromeOnOwnerComputer: "not_lent",
     },
   });

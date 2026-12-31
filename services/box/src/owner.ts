@@ -12,6 +12,7 @@ import { refused } from "./desktop/chrome.ts";
 import { CDP_PORT, DISPLAY, OWNERS_CDP_PORT } from "./desktop/desktop.ts";
 import type { Visit, Way } from "./desktop/visits.ts";
 import { type Rpc, buckyAnswer, rpc, text } from "./mcp.ts";
+import { BEFORE_SIGN_IN, KEY_CONSENT } from "./toolGuides.ts";
 
 /** Where a session reaches the server, and the secret it shows, which Claude Code reads from BOX_CHAT_SECRET. */
 export interface OwnerChannel {
@@ -23,6 +24,9 @@ export const SECRET_ENV = "BOX_CHAT_SECRET";
 /** How long a harness waits for one of the `chat` tools. A large file takes minutes to attach, and both give up after one
  * unless told otherwise. */
 export const CHAT_TOOL_MS = 15 * 60_000;
+
+const SCREEN_ACTIONS = ["connect", "browser_only", "owner_choice", "other"] as const;
+const SCREEN_ACTION_GUIDE = "Required for either screen. Use connect only for a step needed to set up reusable access (explain the grant in context). For a token the owner can enter directly, send request_connector instead. Use browser_only for a confirmed limitation of the service or account (explain in context), owner_choice if the owner explicitly wants browser access only, or other for non-login actions like a CAPTCHA or payment.";
 
 export const TOOLS = [
   {
@@ -37,7 +41,8 @@ export const TOOLS = [
         options: { type: "array", items: { type: "string" }, maxItems: OPTIONS_LIMIT, description: "Short answers to tap." },
         share: { type: "string", enum: SHARE_KINDS, description: "Request one missing input in a direct owner chat. Explain the need in question. Use location for an approximate position for the current request, photo for an image, or files for attachments. The owner can type an alternative or skip. Set screen false and omit options." },
         multiSelect: { type: "boolean", description: "Whether the owner may pick several options." },
-        screen: { type: "boolean", description: "Whether the owner first has to do something on this computer's screen, such as sign in, solve a CAPTCHA or pay. The card then has a button that opens the screen, the only way there for many owners. Give an option to tap once it is done, in their language." },
+        screen: { type: "boolean", description: "Whether the owner first has to act on this computer's screen. If true, set screenAction. The card then has a button that opens the screen. Give an option to tap once it is done, in their language." },
+        screenAction: { type: "string", enum: SCREEN_ACTIONS, description: SCREEN_ACTION_GUIDE },
         onOwnersComputer: { type: "boolean", description: "Set this, with screen false, when that waits in your Chrome on the owner's computer (open_screen says when a page is there). The card then has a button that shows it on that computer." },
       },
       required: ["question", "screen"],
@@ -56,7 +61,7 @@ export const TOOLS = [
   {
     name: "open_screen",
     description:
-      "Turn on this computer's screen, which the owner can watch and use from the chat, and learn how to drive it. Include url to open a page in Chrome and read its contents, including after sign-in. Without url you only start the screen. Chrome keeps sign-ins between turns. Use it for a site that refuses a headless browser, for desktop programs, and whenever the owner wants to watch. Reuse authorized access. If a new sign-in is needed, first check bucky.list_settings with kind connector for an existing connection.",
+      "Turn on this computer's screen, which the owner can watch and use from the chat, and learn how to drive it. Include url to open a page in Chrome and read its contents, including after sign-in. Without url you only start the screen. Reuse existing sign-ins. Use it for a site that refuses a headless browser, for desktop programs, and whenever the owner wants to watch. " + BEFORE_SIGN_IN,
     inputSchema: {
       type: "object",
       properties: {
@@ -149,12 +154,14 @@ const onScreen = (lent: boolean) =>
   `Drive Chrome over CDP at http://127.0.0.1:${CDP_PORT}, for example with connectOverCDP of the npm package playwright-core, and desktop programs with xdotool and scrot. ` +
   (lent ? LENT : "") +
   "Leave Chrome running, so its pages are there for the owner and your next turn. " +
-  "For a step only the owner can take, such as a sign-in, a CAPTCHA or a payment, leave the page open on it, call ask_user with screen true and end your turn.";
+  BEFORE_SIGN_IN + " " +
+  "For a step only the owner can take, leave the page open on it, call ask_user with screen true and the matching screenAction, then end your turn.";
 
 const THERE =
   `That is Chrome on the owner's computer, a window of your own with its own sign-ins. Drive it over CDP at http://127.0.0.1:${OWNERS_CDP_PORT}, for example with connectOverCDP of the npm package playwright-core. ` +
   "Use it for this site only, and leave the page open for your next turn. No file can be uploaded or downloaded there. " +
-  "It is not on the screen that the owner opens from the chat. For a step only they can take, leave the page open on it, call ask_user with screen false and onOwnersComputer true, and end your turn. The card shows them where it is.";
+  BEFORE_SIGN_IN + " " +
+  "It is not on the screen that the owner opens from the chat. For a step only they can take, leave the page open on it, call ask_user with screen false, onOwnersComputer true and the matching screenAction, then end your turn. The card shows them where it is.";
 
 async function openScreen(session: string, args: Record<string, unknown>, screen: Screen | undefined) {
   if (!screen) return text("This machine has no screen.", true);
@@ -219,6 +226,17 @@ function call(name: string, args: Record<string, unknown>, turn: TurnId, emit: (
     const share = args.share;
     if (share !== undefined && (!shareKind(share) || args.screen !== false || args.onOwnersComputer || options.length || args.multiSelect)) {
       return text("Use one of " + SHARE_KINDS.join(", ") + " with screen false and no options, multiSelect or onOwnersComputer.", true);
+    }
+    if (args.screen === true || args.onOwnersComputer === true) {
+      if (!SCREEN_ACTIONS.some(action => action === args.screenAction)) {
+        return text(`Nothing was asked. ${BEFORE_SIGN_IN} Set screenAction. ${SCREEN_ACTION_GUIDE}`, true);
+      }
+      if (args.screenAction === "connect" && !context) {
+        return text(`Nothing was asked. Describe the connection in context. ${KEY_CONSENT} If the owner can enter a token directly, send request_connector.`, true);
+      }
+      if (args.screenAction === "browser_only" && !context) {
+        return text("Nothing was asked. Check the official docs and explain in context why a lasting connection cannot do this task. A missing connector or expired session alone is not a reason.", true);
+      }
     }
     const here = screen !== undefined && args.screen === true;
     const there = !here && args.onOwnersComputer === true && screen !== undefined && screen.chrome() !== "not lent";

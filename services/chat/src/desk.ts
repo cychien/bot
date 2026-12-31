@@ -15,6 +15,7 @@
 // object would add a hop to every event for no concurrency anyone needs. Every link is a hibernatable WebSocket, so an
 // idle month costs no duration.
 import { checkInstructions, completeAlert, queueAlert, reportCondition } from "./alerts";
+import { BEFORE_SIGN_IN } from "../../box/src/toolGuides";
 import { TurnLatency, type DispatchTiming } from "./latency";
 import type { LatencyRecord } from "../../telemetry/src/contract";
 import { clientDevice, resolveBot } from "../../gateway/src/principal";
@@ -2192,7 +2193,7 @@ export class Desk extends DurableObject<Env> {
         history: "read_conversation for this chat and attachments. search_context kind memory for saved plans and preferences. See also skills and saved records.",
         connections: connectionSources(turn.project, this.connections(turn.project), waysIn(this.env)),
         access: "not_connected means available to set up. If no service was named, check relevant memory and existing grants. If still unknown, ask which source to use via chat.ask_user before requesting access. Check grants and operations by connector key. Never reactivate paused access or repeat pending requests.",
-        browser: box?.screen ? "chat.open_screen for the bot's browser. Check existing sign-ins before requesting one." : null,
+        browser: box?.screen ? "Reuse existing sign-ins with chat.open_screen. " + BEFORE_SIGN_IN : null,
         chromeOnOwnerComputer: !box?.companion || !box.screen ? "unsupported" : here.includes("chrome") ? "available" : lends.includes("chrome") ? "offline" : "not_lent",
         request: canRequestShare(turn) ? {
           tool: "chat.ask_user", screen: false, shareOptions: SHARE_KINDS,
@@ -2307,10 +2308,13 @@ export class Desk extends DurableObject<Env> {
     }
     if (call.tool === "request_connector") return this.requestConnector(bot, turn, args);
     if (call.tool === "call_connector") {
+      if (typeof args.id !== "string" || !args.id.trim()) {
+        return { ok: false, text: "No request was sent. Pass the connection key from list_settings as id and retry. No new authorization is needed for this correction." };
+      }
       const connection = this.connections(bot).find((c) => c.id === args.id);
       if (connection?.proposal?.provider === "env") return { ok: false, text: programUse(connection.id, connection.proposal.definition) };
       if (!connection?.proposal || connection.enabled === false || connection.pending || typeof args.operation !== "string" || !connection.proposal.operations.includes(args.operation)) {
-        const id = typeof args.id === "string" && builtIn(args.id) ? args.id : connection?.id;
+        const id = builtIn(args.id) ? args.id : connection?.id;
         const url = connectionUrl(this.env.APP_ORIGIN, bot, id);
         return { ok: false, text: "Connector or operation unavailable. Check list_settings and direct the owner to " + url };
       }

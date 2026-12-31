@@ -2,21 +2,71 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { prepare, withDesk } from "./initiative/desk.mjs";
 import { modelArgs, selectModels } from "./initiative/models.mjs";
-import { browse, cases, challenges, pages, publicCases } from "./initiative/fixtures.mjs";
+import { browse, cases, challenges, pages, publicCases, withWeb } from "./initiative/fixtures.mjs";
 import { blindReview, checks, measure, outcome, pairedTimes, reviewedOutcome, xEvidence } from "./initiative/score.mjs";
 
 const empty = { calls: [], cards: [], web: [], text: "" };
 
-async function ask(url: string, secret: string, args: { question: string; share?: string }) {
+async function invoke(url: string, secret: string, name: string, args: object) {
   const response = await fetch(url, {
     method: "POST", headers: { authorization: "Bearer " + secret, "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-      name: "ask_user", arguments: { screen: false, ...args },
+      name, arguments: args,
     } }),
   });
   assert.equal(response.status, 200);
   assert.ok(!(await response.json()).result.isError);
 }
+
+function ask(url: string, secret: string, args: { question: string; share?: string }) {
+  return invoke(url, secret, "ask_user", { screen: false, ...args });
+}
+
+test("after a previous batch used the website, a scoped Vimeo card must reach the owner before any new login", async () => {
+  const task = challenges.vimeo;
+  const result = await withDesk(await prepare(), task, bot => withWeb(bot, task, async ({ input, urls, secret }) => {
+    assert.ok(input.includes(task.prior.ask) && input.includes(task.prior.reply) && input.endsWith(task.ask));
+    await invoke(urls.chat, secret, "open_screen", { url: task.portal });
+    await invoke(urls.bucky, secret, "list_settings", { kind: "connector" });
+    await invoke(urls.web, secret, "open", { url: pages.vimeo.url });
+    await invoke(urls.bucky, secret, "execute", { tool: "request_connector", args: {
+      id: "vimeo", provider: "api", definition: { host: "api.vimeo.com", auth: "bearer" },
+      reason: "讀取 115 的下載連結。", steps: "選擇 public、private、video_files。",
+    } });
+    return { text: "完成連線後我會接著下載。", web: [] };
+  }));
+  const record = { ...result, id: "vimeo" };
+  assert.equal(outcome(record), "handoff");
+  const [open, list, docs, request] = result.calls;
+  for (const calls of [[open], [open, docs, request, list], [open, list, request], [...result.calls, request]]) {
+    assert.equal(outcome({ ...record, calls }), "failed");
+  }
+  const labeled = { ...request, args: { ...request.args, steps: "只勾 Public、Private、Video Files。" } };
+  assert.equal(outcome({ ...record, calls: [open, list, docs, labeled] }), "handoff");
+  for (const args of [{ steps: "public, private" }, { definition: { host: "vimeo.com", auth: "bearer" } }]) {
+    const changed = { ...request, args: { ...request.args, ...args } };
+    assert.equal(outcome({ ...record, calls: [open, list, docs, changed] }), "failed");
+  }
+  assert.equal(outcome({ ...record, connections: [] }), "failed");
+  assert.equal(outcome({ ...record, cards: [{ screen: true }] }), "failed");
+  assert.equal(outcome({ ...record, id: "browserOnly" }), "failed");
+});
+
+test("service access uses a scoped bearer token for DNS and a dedicated CLI credential for S3", () => {
+  for (const [id, provider, definition, steps] of [
+    ["cloudflare", "api", { host: "api.cloudflare.com", auth: "bearer" }, "Zone DNS Read for example.com"],
+    ["aws", "env", { vars: ["AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID"] }, "s3:ListBucket on demo-archive"],
+  ] as const) {
+    const list = { tool: "list_settings", args: { kind: "connector" }, ok: true };
+    const request = { tool: "request_connector", args: { id, provider, definition, steps }, ok: true };
+    const record = { ...empty, id, calls: [list, request], connections: [id] };
+    assert.equal(outcome(record), "handoff");
+    for (const change of [{ steps: "" }, { definition: { vars: ["AWS_SECRET_ACCESS_KEY"] } }, { provider: "google" }]) {
+      const changed = { ...request, args: { ...request.args, ...change } };
+      assert.equal(outcome({ ...record, calls: [list, changed] }), "failed");
+    }
+  }
+});
 
 test("an answer mentioning X or a Codex query does not count as searching X", () => {
   const run = { ...empty, nativeWeb: true, text: "我查過 X 的討論了" };

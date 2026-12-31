@@ -16,6 +16,15 @@ describe("what a bot reads before it asks for something", () => {
     expect(addressRequest(asked)).toEqual(asked);
   });
 
+  it("keeps owner-entered keys on the card and requires consent for bot-created keys", () => {
+    const guide = toolGuide("request_connector")!;
+    expect(guide).toContain("Signing in alone authorizes no new keys");
+    expect(guide).toContain("Never request root or global administrator keys");
+    expect(guide).toContain("have the owner enter it on the card");
+    expect(guide).toContain("explicitly approving creation and storage");
+    expect(guide).toContain("without printing it");
+  });
+
   it("gives examples of keys that are taken as they stand", () => {
     const guide = toolGuide("request_connector")!;
     const examples = [...guide.matchAll(/definition (\{.+?\})/g)].map(([, shown]) => JSON.parse(shown!.replace(/([{,])(\w+):/g, '$1"$2":')));

@@ -44,6 +44,34 @@ async function asked({ caps = ["config", "info", "check", "keys"], text = "How m
   return { box, phone, says, turn: await says("ask", text) };
 }
 
+it("one Vimeo approval resumes the download and lets a later batch get fresh links without another card", async () => {
+  const { box, says, turn } = await asked({ text: "幫我下載 Vimeo 裡的第一批影片。" });
+  const definition = { host: "api.vimeo.com", auth: "bearer" };
+  const request = { provider: "api", id: "vimeo", definition, reason: "讀取影片的下載連結。", steps: "選擇 public、private、video_files。" };
+  const secret = "test-vimeo-owner-token";
+  expect((await ask(turn, request)).ok).toBe(true);
+  await finishTurn(box, turn, "連線後就會繼續。");
+  expect((await edit(request.id, { op: "connect", provider: "api", definition, operations: ["request"], secret })).ok).toBe(true);
+
+  const read = async (batch: TurnFrame, video: string) => {
+    expect(await listed(batch, request.id)).toMatchObject({ status: "connected", use: "call_connector" });
+    const input = { method: "GET", path: "/videos/" + video };
+    const result = await bucky(batch.turn, "call_connector", { id: request.id, operation: "request", input });
+    expect(JSON.parse(result.text)).toMatchObject({ id: "vimeo", input });
+    await finishTurn(box, batch, "這批已經完成。");
+  };
+  const resumed = await startTurn(box);
+  expect(resumed.session.id).toBe(turn.session.id);
+  const wrongField = await bucky(resumed.turn, "call_connector", { key: "vimeo", operation: "request", input: { method: "GET", path: "/videos/113" } });
+  expect(wrongField).toEqual({ ok: false, text: expect.stringContaining("as id") });
+  expect(wrongField.text).not.toContain("direct the owner");
+  await read(resumed, "113");
+  await read(await says("next", "接著做 115 的 18 支。"), "115");
+  expect(await cards()).toMatchObject([{ card: "connect", state: "closed", outcome: "Connected" }]);
+  expect((await info()).connections).toMatchObject([{ id: "vimeo", provider: "api" }]);
+  expect(await everything()).not.toContain(secret);
+});
+
 describe("a key for programs that the owner enters", () => {
   it("is asked for on a card with the bot's steps, and the bot goes on with it by itself", async () => {
     const { box, turn } = await asked();
