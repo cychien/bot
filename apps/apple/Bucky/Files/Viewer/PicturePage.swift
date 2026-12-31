@@ -92,7 +92,7 @@ final class PicturePage: ViewerPage, UIScrollViewDelegate {
 
     override func take(in room: UIView) {
         view.layoutIfNeeded()
-        guard file.place != nil, let image = drawn.image else { return }
+        guard flying == nil, file.place != nil, let image = drawn.image else { return }
         let flying = UIImageView(image: image)
         flying.contentMode = .scaleAspectFill
         flying.clipsToBounds = true
@@ -113,7 +113,7 @@ final class PicturePage: ViewerPage, UIScrollViewDelegate {
 
     override func shape(as place: FilePlace?, in room: UIView) {
         guard let place, let flying else { return super.shape(as: nil, in: room) }
-        flying.frame = place.convert(place.bounds, to: room)
+        flying.frame = place.frame(in: room)
         flying.cornerConfiguration = place.cornerConfiguration
         likeness?.alpha = 1
     }

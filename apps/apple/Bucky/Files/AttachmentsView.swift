@@ -207,11 +207,11 @@ private struct FileCard: View {
             .frame(width: 280)
             .background(Color.raised, in: shape)
             .overlay { shape.strokeBorder(Color.line) }
-            .contentShape(.rect)
             #if os(iOS)
             .opacity(isAway ? 0 : 1)
             .background { if file.expired != true { FilePlaceView(id: place, file: file, corners: joints.corners(Radius.file + 4, side)) { isAway = $0 } } }
             #endif
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(file.expired == true)

@@ -151,7 +151,7 @@ class PaperPage: ViewerPage {
     }
 
     override func take(in room: UIView) {
-        guard let place = file.place, let above = view.superview else { return }
+        guard !isFlying, let place = file.place, let above = view.superview else { return }
         view.layoutIfNeeded()
         isFlying = true
         lift(true)
@@ -167,7 +167,7 @@ class PaperPage: ViewerPage {
 
     override func shape(as place: FilePlace?, in room: UIView) {
         guard let place, isFlying else { return super.shape(as: nil, in: room) }
-        lay(place.convert(place.bounds, to: view))
+        lay(place.frame(in: view))
         paper.cornerConfiguration = place.cornerConfiguration
         paper.backgroundColor = UIColor(Color.raised)
         likeness?.alpha = 1
