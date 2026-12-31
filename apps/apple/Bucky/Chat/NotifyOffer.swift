@@ -34,7 +34,11 @@ struct NotifyOffer: View {
 
     private var words: String {
         switch status {
+        #if os(iOS)
+        case .on: "Touch and hold a notification to reply without opening Bucky."
+        #else
         case .on: "You’ll be notified when it’s done, so you can leave."
+        #endif
         case .blocked: "Notifications are off for Bucky. You can turn them on in Settings."
         case .failed(let why): why
         default: "Notify you when it’s done?"

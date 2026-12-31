@@ -66,8 +66,9 @@ public struct Client: Sendable {
         throw APIError((try? JSONDecoder().decode(Refusal.self, from: data))?.error ?? "Bucky could not do this (\(status)). Try again.", status: status)
     }
 
-    func data(_ method: String, _ path: String, query: [String: String] = [:], body: JSON? = nil) async throws -> (Data, URLResponse) {
+    func data(_ method: String, _ path: String, query: [String: String] = [:], body: JSON? = nil, timeout: TimeInterval? = nil) async throws -> (Data, URLResponse) {
         var request = request(method, site.url(path, query))
+        if let timeout { request.timeoutInterval = timeout }
         if let body {
             request.httpBody = try JSONEncoder().encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -120,6 +121,19 @@ public struct Client: Sendable {
     }
 
     // MARK: Conversations
+
+    public func quickReply(_ text: String, to bot: String, in tab: String, account: String, message: Int, choice: Int? = nil) async throws {
+        let clientId = UUID().uuidString
+        var body: [String: JSON] = [
+            "account": .string(account), "bot": .string(bot), "tab": .string(tab), "message": .number(Double(message)),
+            "clientId": .string(clientId), "text": .string(text),
+        ]
+        if let choice { body["choice"] = .number(Double(choice)) }
+
+        struct Receipt: Decodable { let clientId: String }
+        let (data, _) = try await data("POST", "/v1/client/quick-reply", body: .object(body), timeout: 12)
+        guard (try? JSONDecoder().decode(Receipt.self, from: data))?.clientId == clientId else { throw APIError.unreadable }
+    }
 
     private struct History: Decodable { var messages: Readable<Message> }
     private struct OneSession: Decodable { var tab: Session }

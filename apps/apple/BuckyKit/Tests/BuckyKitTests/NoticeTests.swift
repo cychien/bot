@@ -6,7 +6,7 @@ import UserNotifications
 @Suite("Pushes") struct NoticeTests {
     private let place = "/bots/brew-site/tabs/main%3Abrew-site"
     private func notice(_ message: Int, answers: [String]? = nil) throws -> PushedNotice {
-        var info: [AnyHashable: Any] = ["bot": "brew-site", "url": "\(place)?message=\(message)"]
+        var info: [AnyHashable: Any] = ["account": "owner", "bot": "brew-site", "url": "\(place)?message=\(message)"]
         info["answers"] = answers
         return try #require(PushedNotice(info))
     }
@@ -20,17 +20,40 @@ import UserNotifications
         #expect(asked.answer(to: "answer.2") == nil)
         #expect(asked.answer(to: UNNotificationDefaultActionIdentifier) == nil)
         #expect(asked.message == 7)
+        #expect(asked.account == "owner")
+        #expect(asked.choice(for: "answer.1") == 1)
+        #expect(asked.choice(for: "answer.-1") == nil)
+        #expect(asked.category.actions.allSatisfy { $0.options.contains(.authenticationRequired) && !$0.options.contains(.foreground) })
+    }
+
+    @Test("A report can go straight to text input and a long list never crowds it out")
+    func textInput() throws {
+        for push in try [notice(1), notice(2, answers: ["A", "B", "C", "D"])] {
+            let actions = push.category.actions
+            #expect(actions.count == 1)
+            let action = try #require(actions.first as? UNTextInputNotificationAction)
+            #expect(action.identifier == PushedNotice.reply)
+            #expect(action.options.contains(.authenticationRequired))
+            #expect(!action.options.contains(.foreground))
+        }
     }
 
     @Test("Each set of answers has a category of its own, and those no notice shows any more go")
     func categories() throws {
-        let (plain, blue, lunch) = try (notice(1).category, notice(2, answers: ["Sky", "Navy"]).category, notice(3, answers: ["Soup"]).category)
-        #expect(Set([plain, blue, lunch].map(\.identifier)).count == 3)
-        #expect(plain.identifier == "chat")
-        let kept = try notice(3, answers: ["Soup"]).categories(beside: [plain, blue], shown: [])
-        #expect(Set(kept.map(\.identifier)) == [plain.identifier, lunch.identifier])
-        let both = try notice(3, answers: ["Soup"]).categories(beside: [plain, blue], shown: [blue.identifier])
-        #expect(both.count == 3)
+        let (plain, blue, lunch) = try (notice(1), notice(2, answers: ["Sky", "Navy"]), notice(3, answers: ["Soup"]))
+        let initial = PushedNotice.categories(for: [])
+        #expect(initial.map(\.identifier) == ["chat"])
+        let both = PushedNotice.categories(for: [blue, lunch, plain, blue])
+        #expect(Set(both.map(\.identifier)) == ["chat", blue.category.identifier, lunch.category.identifier])
+        let kept = PushedNotice.categories(for: [lunch])
+        #expect(Set(kept.map(\.identifier)) == ["chat", lunch.category.identifier])
+    }
+
+    @Test("A request that needs the app has no quick choices")
+    func opensInApp() throws {
+        let notice = try #require(PushedNotice(["bot": "brew-site", "url": place, "openOnly": true, "answers": ["Approve"]]))
+        #expect(notice.openOnly)
+        #expect(notice.choice(for: "answer.0") == nil)
     }
 
     @Test("What was seen on another device covers that chat's notices up to there")

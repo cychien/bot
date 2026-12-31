@@ -76,6 +76,27 @@ private let origin = ProcessInfo.processInfo.environment["BUCKY_ORIGIN"]
         link.stop()
     }
 
+    @Test func notificationRepliesStayInTheOriginalChatAndNeverAnswerANewerQuestion() async throws {
+        defer { link.stop() }
+        let bot = "brew-site"
+        let tab = UUID().uuidString.lowercased()
+        try await until("the bots") { store.bot(bot)?.online == true }
+        let account = try #require(store.account)
+        #expect(link.send(.openSession(bot: bot, id: tab)))
+        try await until("the chat") { store.sessions[tab] != nil }
+        let conversation = try await say("check layout", in: tab)
+        try await until("the report") { conversation.messages.last?.role == .bot }
+        let report = try #require(conversation.messages.last)
+        try await client.quickReply("ask", to: bot, in: tab, account: account, message: report.id)
+        try await until("the question") { conversation.openQuestion != nil }
+        let question = try #require(conversation.messages.last { $0.card != nil })
+        await #expect(throws: APIError.self) { try await client.quickReply("old reply", to: bot, in: tab, account: account, message: report.id) }
+        try await client.quickReply("Dark ink", to: bot, in: tab, account: account, message: question.id, choice: 0)
+        try await until("the answer") { conversation.messages.last?.role == .bot && conversation.messages.last?.text.contains("Dark ink") == true }
+        #expect(conversation.openQuestion == nil)
+        #expect(conversation.messages.filter { $0.role == .owner }.map(\.text) == ["check layout", "ask", "Dark ink"])
+    }
+
     @Test func sendsAndReadsFiles() async throws {
         let file = URL.temporaryDirectory.appending(path: "photo-\(UUID().uuidString).txt")
         try Data("hello".utf8).write(to: file)

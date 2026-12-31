@@ -18,8 +18,7 @@ import SwiftUI
     override init() {
         super.init()
         center.delegate = self
-        // An action that a notice's own words bring along comes with them; this one is always there.
-        if let plain = PushedNotice(["bot": "", "url": ""]) { center.setNotificationCategories([plain.category]) }
+        Task { await PushedNotice.register() }
     }
 
     /// Reads what the device allows now, and registers it where it does.
@@ -131,15 +130,38 @@ import SwiftUI
     }
 
     private func act(_ action: String, words: String?, on notice: PushedNotice, from name: String) async {
-        guard let app, let place = app.site.place(of: notice) else { return }
-        guard let answer = notice.answer(to: action) ?? words?.trimmed, !answer.isEmpty else {
-            if action == UNNotificationDefaultActionIdentifier { app.open(place.bot, session: place.session, message: place.message) }
+        guard let app, let place = app.site.place(of: notice), app.phase == .signedIn else { return }
+        if action == UNNotificationDefaultActionIdentifier {
+            if notice.account == nil || notice.account == app.store.account {
+                app.open(place.bot, session: place.session, message: place.message)
+            }
             return
         }
-        guard let session = place.session, await !app.deliver(answer, to: place.bot, in: session) else { return }
+        guard !notice.openOnly else { return }
+        let choice = notice.choice(for: action)
+        let typed = action == PushedNotice.reply ? words?.trimmed : nil
+        guard let answer = choice.map({ notice.answers[$0] }) ?? typed, !answer.isEmpty else { return }
+        guard let account = notice.account, app.store.account == nil || account == app.store.account, let session = place.session, let message = place.message, message > 0 else {
+            await failed("Open the original chat in Bucky to reply.", on: notice, from: name)
+            return
+        }
+        do {
+            try await app.client.quickReply(answer, to: place.bot, in: session, account: account, message: message, choice: choice)
+        } catch {
+            guard app.phase == .signedIn, app.store.account == account else { return }
+            let stale = (error as? APIError)?.status == 409
+            if let typed { app.draft(for: session).say(typed) }
+            let reason = stale ? "This chat has changed." : "Couldn’t confirm delivery."
+            let next = typed == nil ? "Open Bucky to check the chat." : "Your reply is saved as a draft. Check the chat before sending."
+            await failed(reason + " " + next, on: notice, from: name)
+        }
+    }
+
+    private func failed(_ reason: String, on notice: PushedNotice, from name: String) async {
         let content = UNMutableNotificationContent()
-        (content.title, content.body) = (name, "Your answer was not sent yet. Open Bucky to send it.")
+        (content.title, content.body) = (name, reason)
         content.userInfo = ["bot": notice.bot, "url": notice.path]
+        content.userInfo["account"] = notice.account
         try? await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 }
@@ -165,7 +187,10 @@ extension Notices: UNUserNotificationCenterDelegate {
 }
 
 extension Site {
-    func place(of notice: PushedNotice) -> (bot: String, session: String?, message: Int?)? { URL(string: origin + notice.path).flatMap(place) }
+    func place(of notice: PushedNotice) -> (bot: String, session: String?, message: Int?)? {
+        guard let destination = URL(string: origin + notice.path).flatMap(place), destination.bot == notice.bot else { return nil }
+        return destination
+    }
 }
 
 /// How this app was built.
