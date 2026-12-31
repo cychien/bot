@@ -1,5 +1,5 @@
 // The app shell works offline: pages and built assets come from the cache when the network is gone. The API never does.
-const SHELL = "shell-v2";
+const SHELL = "shell-v3";
 const INTENT = "intent";
 
 self.addEventListener("install", (event) => {
