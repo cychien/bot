@@ -24,7 +24,7 @@ struct ComputerWindow: Scene {
                 }
             }
             .frame(minWidth: 520, minHeight: 380)
-            .foregroundStyle(Color.ink).tint(.ink)
+            .font(.chat).foregroundStyle(Color.ink).tint(.ink)
             .environment(app)
         }
         .defaultSize(width: 1180, height: 800)

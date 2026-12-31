@@ -25,7 +25,7 @@ struct LendingQuestion: ViewModifier {
 
     func body(content: Content) -> some View {
         content.sheet(isPresented: Binding { isDue } set: { if !$0 { app.mac.lend(false) } }) {
-            MacSheet(title: "Let your bots use this Mac’s internet?", leaving: "Not now") {
+            MacSheet(title: "Let your bots use this Mac’s internet?") {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Some websites block visitors that come from a data center, where your bots’ computers are. Through your own connection, those websites open.").foregroundStyle(Color.inkSoft)
                     VStack(alignment: .leading, spacing: 10) {
@@ -35,8 +35,9 @@ struct LendingQuestion: ViewModifier {
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 12)
-            } act: {
+                .padding(.horizontal, DialogHead.margin).padding(.top, 14).padding(.bottom, 20)
+            } acts: {
+                Button("Not now") { app.mac.lend(false) }.buttonStyle(.cardGhost)
                 // It comes by itself, maybe while the owner types, so Return does not answer it.
                 Button("Turn on") { app.mac.lend(true) }.prominentButton()
             }

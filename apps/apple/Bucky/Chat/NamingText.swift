@@ -15,7 +15,7 @@ struct NamingText: View {
     @Environment(\.namedBots) private var bots
     @Environment(\.displayScale) private var scale
     #if os(macOS)
-    private let letters: CGFloat = 14
+    private let letters = Font.chatSize
     #else
     @ScaledMetric(relativeTo: .body) private var letters: CGFloat = 17
     #endif

@@ -171,7 +171,7 @@ struct ConversationView: View {
                 Text(app.isOnline ? "Couldn’t load this session." : "This session loads once you’re back online.").foregroundStyle(Color.inkFaint)
                 if app.isOnline { Button("Try again") { loading = .idle; older() }.buttonStyle(.cardSecondary) }
             }
-            .font(.subheadline)
+            .font(.detail)
         } else {
             ProgressView().controlSize(.large).onAppear(perform: older)
         }
@@ -291,7 +291,7 @@ private struct LatestButton: View {
                 Image(systemName: "arrow.down")
                 if hasNews { Text("New content") }
             }
-            .font(.subheadline.weight(.medium))
+            .font(.detail.weight(.medium))
             .padding(.horizontal, hasNews ? 14 : 0)
             .frame(minWidth: 40, minHeight: 40)
             .contentShape(.capsule)
@@ -412,7 +412,7 @@ struct OwnerRow: View {
                 if pending.position == nil { Button("Retry") { app.resend(pending) }.buttonStyle(.textAction) }
                 Button("Delete") { app.store.discard(pending) }.buttonStyle(.textAction)
             }
-            .font(.caption).padding(.trailing, 6).padding(.top, 2)
+            .font(.small).padding(.trailing, 6).padding(.top, 2)
         } else if pending != nil {
             Waits(after: .milliseconds(400)) { Text(app.connection == .offline ? "Sends when you’re back online" : "Sending…") }
         } else if let turn = message?.turn, let standing = chat?.conversation.standing, let waits = standing.unread[turn], isLastUnread, app.connection != .offline {
@@ -444,7 +444,7 @@ private struct Waits<Content: View>: View {
 
     var body: some View {
         ZStack { if isShown { content.transition(.opacity) } }
-            .font(.caption).foregroundStyle(Color.inkFaint).padding(.trailing, 6).padding(.top, isShown ? 2 : 0)
+            .font(.small).foregroundStyle(Color.inkFaint).padding(.trailing, 6).padding(.top, isShown ? 2 : 0)
             .task {
                 guard (try? await Task.sleep(for: after)) != nil else { return }
                 withAnimation(.easeOut(duration: 0.2)) { isShown = true }
@@ -456,7 +456,7 @@ struct NoteRow: View {
     let text: String
 
     var body: some View {
-        Text(words).font(.footnote).foregroundStyle(Color.inkFaint).tint(Color.inkSoft).multilineTextAlignment(.center)
+        Text(words).font(.note).foregroundStyle(Color.inkFaint).tint(Color.inkSoft).multilineTextAlignment(.center)
             .frame(maxWidth: .infinity).padding(.horizontal, 24)
     }
 
@@ -481,7 +481,7 @@ private struct RunLink: View {
                 Text(run.title).lineLimit(1)
                 Image(systemName: "chevron.forward").imageScale(.small)
             }
-            .font(.footnote).foregroundStyle(Color.inkFaint).frame(minHeight: 32).contentShape(.rect)
+            .font(.note).foregroundStyle(Color.inkFaint).frame(minHeight: 32).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityHint("Opens this run")
@@ -512,7 +512,7 @@ private struct TaskRow: View {
                 }
                 if showsFiles { AttachmentsView(files: message.attachments, side: .bot) }
             }
-            .font(.footnote).foregroundStyle(Color.inkFaint)
+            .font(.note).foregroundStyle(Color.inkFaint)
         }
     }
 

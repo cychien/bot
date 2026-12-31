@@ -65,6 +65,35 @@ enum FileSymbol {
     }
 }
 
+#if os(macOS)
+/// A kind of file: its icon, on a tile in the kind's color.
+struct FileLook {
+    let glyph: Glyph
+    let soft: Color
+    let ink: Color
+
+    private init(_ glyph: Glyph, _ soft: UInt32, _ ink: UInt32, dark: (soft: UInt32, ink: UInt32)) { (self.glyph, self.soft, self.ink) = (glyph, Color(light: soft, dark: dark.soft), Color(light: ink, dark: dark.ink)) }
+
+    private static func blue(_ glyph: Glyph) -> FileLook { FileLook(glyph, 0xE5EEFD, 0x1D5FD1, dark: (0x1E2B42, 0x8AB4F8)) }
+    private static func purple(_ glyph: Glyph) -> FileLook { FileLook(glyph, 0xEEE7FD, 0x6536C9, dark: (0x2E2742, 0xB9A0F5)) }
+
+    static func of(_ file: Attachment) -> FileLook {
+        switch file.symbol {
+        case "photo": purple(.image)
+        case "film": purple(.play)
+        case "waveform": purple(.audio)
+        case "doc.richtext": FileLook(.pdf, 0xFDE8E9, 0xC4313A, dark: (0x402326, 0xF28B91))
+        case "tablecells": FileLook(.table, 0xE0F3E8, 0x157347, dark: (0x1C3628, 0x7CCB9F))
+        case "rectangle.on.rectangle": FileLook(.slides, 0xFDECDF, 0xB4540C, dark: (0x3E2A1C, 0xF0A66B))
+        case "globe": blue(.browser)
+        case "chevron.left.forwardslash.chevron.right": blue(.code)
+        case "doc.zipper": blue(.file)
+        default: blue(.document)
+        }
+    }
+}
+#endif
+
 private struct PictureTile: View {
     let file: Attachment
     /// The side of a square one among several; nil for one that keeps its shape.
@@ -130,18 +159,47 @@ private struct FileCard: View {
     let joints: Joints
     @Environment(\.fileActions) private var actions
     @State private var place = UUID()
+    #if os(iOS)
     @State private var isAway = false
+    #endif
 
+    #if os(macOS)
+    var body: some View {
+        let shape = joints.shape(16, side)
+        let look = FileLook.of(file)
+        HStack(spacing: 0) {
+            Button { actions.open(file, place) } label: {
+                HStack(spacing: 12) {
+                    GlyphView(look.glyph, size: 20).foregroundStyle(look.ink).frame(width: 40, height: 40).background(look.soft, in: .rect(cornerRadius: 10, style: .continuous))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.name).font(.detail.weight(.medium)).foregroundStyle(Color.ink).lineLimit(1).truncationMode(.middle)
+                        Text(file.expired == true ? "File expired" : FileSize.text(file.size)).font(.small).foregroundStyle(Color.inkFaint)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(10).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            if file.expired != true { GlyphButton("Save \(file.name)", .download) { Task { if let here = await actions.fetch(file) { await SavePanel.keep(here) } } }.padding(.trailing, 12) }
+        }
+        .frame(width: 320)
+        .background(Color.raised, in: shape)
+        .overlay { shape.strokeBorder(Color.edge).allowsHitTesting(false) }
+        .disabled(file.expired == true)
+        .fileMenu(file)
+    }
+    #else
     var body: some View {
         let shape = joints.shape(Radius.file + 4, side)
         Button { actions.open(file, place) } label: {
             HStack(spacing: 12) {
-                Image(systemName: file.symbol).font(.title3).foregroundStyle(Color.inkSoft)
+                Image(systemName: file.symbol).font(.subtitle).foregroundStyle(Color.inkSoft)
                     .frame(width: 42, height: 42)
                     .background(Color.subtle, in: .rect(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(file.name).font(.subheadline.weight(.medium)).foregroundStyle(Color.ink).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
-                    Text(file.expired == true ? "File expired" : FileSize.text(file.size)).font(.caption).foregroundStyle(Color.inkFaint)
+                    Text(file.name).font(.detail.weight(.medium)).foregroundStyle(Color.ink).lineLimit(2).truncationMode(.middle).multilineTextAlignment(.leading)
+                    Text(file.expired == true ? "File expired" : FileSize.text(file.size)).font(.small).foregroundStyle(Color.inkFaint)
                 }
                 Spacer(minLength: 0)
             }
@@ -160,4 +218,5 @@ private struct FileCard: View {
         .fileMenu(file)
         .accessibilityElement(children: .combine)
     }
+    #endif
 }

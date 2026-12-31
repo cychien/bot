@@ -88,7 +88,7 @@ struct FilePage: View {
 struct FileWindow: Scene {
     var body: some Scene {
         WindowGroup("File", for: ShownFile.self) { $file in
-            if let file { FilePage(file: file).frame(minWidth: 420, minHeight: 320).foregroundStyle(Color.ink).tint(.ink) }
+            if let file { FilePage(file: file).font(.chat).frame(minWidth: 420, minHeight: 320).foregroundStyle(Color.ink).tint(.ink) }
         }
         .defaultSize(width: 820, height: 720)
         .restorationBehavior(.disabled)
@@ -134,7 +134,7 @@ private struct FileTableView: View {
                     cells(table.header).fontWeight(.semibold).background(Color.page)
                 }
             }
-            .font(.footnote).textSelection(.enabled)
+            .font(.note).textSelection(.enabled)
             .padding(.bottom, 24)
         }
         .defaultScrollAnchor(.topLeading)
@@ -236,7 +236,7 @@ private struct PlainTextView: NSViewRepresentable {
         view.isEditable = false
         view.drawsBackground = false
         view.textColor = NSColor(Color.ink)
-        view.font = isCode ? .monospacedSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 14)
+        view.font = isCode ? .monospacedSystemFont(ofSize: 13, weight: .regular) : .systemFont(ofSize: Font.chatSize)
         view.textContainerInset = NSSize(width: 16, height: 16)
         view.string = text
         return scroll

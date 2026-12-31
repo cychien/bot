@@ -61,7 +61,7 @@ struct AddressSheet: View {
         if let info = settings.info, let connection = info.connection(id), let address = connection.address {
             SheetForm(title: connection.label, action: connection.waiting == true ? "I added it" : nil, isBusy: errand.isBusy, isReady: app.isOnline, isLong: connection.waiting == true, onAct: { edit(["op": "connect"]) }) {
                 Section {
-                    if let steps = connection.steps { RichTextView(text: steps).font(.subheadline) }
+                    if let steps = connection.steps { RichTextView(text: steps).font(.detail) }
                     AddressField(address: address)
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {

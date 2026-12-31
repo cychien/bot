@@ -13,7 +13,7 @@ import SwiftUI
         #if os(macOS)
         Window("Bucky", id: "main") { root.frame(minWidth: 640, minHeight: 480) }
             .defaultSize(width: 1080, height: 760)
-            .windowToolbarStyle(.unified)
+            .windowStyle(.hiddenTitleBar)
             .onChange(of: phase) { _, phase in app.moved(to: phase) }
             .commands { Menus(app: app) }
         MenuBarItem(app: app)
@@ -26,5 +26,5 @@ import SwiftUI
         #endif
     }
 
-    private var root: some View { RootView().environment(app) }
+    private var root: some View { RootView().font(.chat).environment(app) }
 }

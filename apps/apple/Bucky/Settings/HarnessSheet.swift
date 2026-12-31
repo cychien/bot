@@ -35,6 +35,12 @@ struct HarnessSheet: View {
 
     @ViewBuilder private var claude: some View {
         FormLead(logo: harness.logo, text: "Your bots run Claude Code on your Claude Pro or Max plan, or on an API key.")
+        #if os(macOS)
+        Section {
+            FormStep(number: 1, text: "For a subscription, run this in a terminal") { CopyLine(text: "claude setup-token", name: "command") }
+            FormStep(number: 2, text: "Paste the token it prints or your Claude API key") { SecretField(label: "", hint: "sk-ant-…", value: $key) }
+        } footer: { note.padding(.leading, FormStep<EmptyView>.inset) }
+        #else
         Section {
             VStack(alignment: .leading, spacing: 10) {
                 Text("For a subscription, run this in a terminal on your computer")
@@ -44,6 +50,7 @@ struct HarnessSheet: View {
         Section {
             SecretField(label: "Paste the token it prints, or a Claude API key", hint: "sk-ant-…", value: $key)
         } header: { Text("2").textCase(nil) } footer: { note }
+        #endif
     }
 
     @ViewBuilder private var chatGPT: some View {
@@ -54,9 +61,9 @@ struct HarnessSheet: View {
     private func code(_ device: DeviceCode) -> some View {
         Section {
             VStack(spacing: 14) {
-                Text("Sign in to ChatGPT, then enter this code there").font(.subheadline).foregroundStyle(Color.inkSoft).multilineTextAlignment(.center)
+                Text("Sign in to ChatGPT, then enter this code there").font(.detail).foregroundStyle(Color.inkSoft).multilineTextAlignment(.center)
                 Text(verbatim: device.code).font(.system(.largeTitle, design: .monospaced, weight: .semibold)).textSelection(.enabled).minimumScaleFactor(0.6).lineLimit(1)
-                HStack(spacing: 8) { Spinner().frame(width: 14, height: 14); Text("Waiting for ChatGPT…").font(.footnote).foregroundStyle(Color.inkSoft) }
+                HStack(spacing: 8) { Spinner().frame(width: 14, height: 14); Text("Waiting for ChatGPT…").font(.note).foregroundStyle(Color.inkSoft) }
             }
             .frame(maxWidth: .infinity).padding(.vertical, 18)
         } footer: { if let problem = errand.problem { FormNote(problem: problem) } }
@@ -117,6 +124,12 @@ struct CopyLine: View {
     let name: String
     @State private var isCopied = false
 
+    #if os(macOS)
+    private static let (height, radius, fill, side) = (CGFloat(40), CGFloat(10), Color.canvas, CGFloat(28))
+    #else
+    private static let (height, radius, fill, side) = (CGFloat(44), CGFloat(12), Color.subtle, CGFloat(36))
+    #endif
+
     var body: some View {
         HStack(spacing: 8) {
             Text(verbatim: text).font(.code).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
@@ -124,10 +137,10 @@ struct CopyLine: View {
                 Clipboard.copy(text)
                 isCopied = true
             }
-            .labelStyle(.iconOnly).buttonStyle(.plain).contentTransition(.symbolEffect(.replace)).frame(width: 36, height: 36).contentShape(.rect)
+            .labelStyle(.iconOnly).buttonStyle(.plain).contentTransition(.symbolEffect(.replace)).frame(width: Self.side, height: Self.side).contentShape(.rect)
         }
-        .padding(.leading, 14).padding(.trailing, 6).frame(minHeight: 44)
-        .background(Color.subtle, in: .rect(cornerRadius: 12, style: .continuous))
+        .padding(.leading, 14).padding(.trailing, 6).frame(minHeight: Self.height)
+        .background(Self.fill, in: .rect(cornerRadius: Self.radius, style: .continuous))
         .task(id: isCopied) {
             guard isCopied else { return }
             try? await Task.sleep(for: .seconds(1.6))

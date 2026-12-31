@@ -1,8 +1,8 @@
+#if os(iOS)
 import BuckyKit
 import SwiftUI
 
 /// Everything about one bot, over its chat.
-#if os(iOS)
 struct BotSettingsView: View {
     let bot: String
     @Environment(AppModel.self) private var app
@@ -16,7 +16,6 @@ struct BotSettingsView: View {
         }
     }
 }
-#endif
 
 /// What a bot is and what it has, or one part of that.
 struct BotSettingsPage: View {
@@ -54,7 +53,7 @@ private struct AboutBot: View {
 
     var body: some View {
         SettingsForm {
-            Section { BotHead(bot: bot) }.listRowBackground(Color.clear).listRowInsets(.init())
+            Section { BotHead(bot: bot) }.bareSection()
             if let problem = settings.problem { Section { FormNote(problem: problem) } }
             if let detail = settings.info?.detail { Section { FormNote(problem: detail) } }
             Section {
@@ -64,16 +63,16 @@ private struct AboutBot: View {
                 }
             }
             Section {
-                NavigationLink(value: Route.Settings(id: bot.id, page: .automations)) { SettingsRow(mark: RowMark("clock"), title: "Automations", detail: automations) }
-                NavigationLink(value: Route.Settings(id: bot.id, page: .connections)) { SettingsRow(mark: RowMark("link"), title: "Connections", detail: connections) }
-                NavigationLink(value: Route.Settings(id: bot.id, page: .skills)) { SettingsRow(mark: RowMark("sparkle"), title: "Skills and abilities", detail: skills) }
-                NavigationLink(value: Route.Settings(id: bot.id, page: .memory)) { SettingsRow(mark: RowMark("brain"), title: "Memory", detail: memories) }
+                NavigationLink(value: Route.Settings(id: bot.id, page: .automations)) { SettingsRow(mark: RowMark("clock"), title: "Automations", detail: automations).leadsOn() }
+                NavigationLink(value: Route.Settings(id: bot.id, page: .connections)) { SettingsRow(mark: RowMark("link"), title: "Connections", detail: connections).leadsOn() }
+                NavigationLink(value: Route.Settings(id: bot.id, page: .skills)) { SettingsRow(mark: RowMark("sparkle"), title: "Skills and abilities", detail: skills).leadsOn() }
+                NavigationLink(value: Route.Settings(id: bot.id, page: .memory)) { SettingsRow(mark: RowMark("brain"), title: "Memory", detail: memories).leadsOn() }
             }
             .disabled(settings.info == nil)
             work
             Section {
-                if let trees = bot.worktrees, !trees.isEmpty { NavigationLink(value: Route.Settings(id: bot.id, page: .worktrees)) { SettingsRow(mark: RowMark("arrow.triangle.branch"), title: "Worktrees", detail: trees.map(\.name).formatted(.list(type: .and, width: .narrow).locale(Locale(identifier: "en_US")))) } }
-                if let info = settings.info, !info.history.isEmpty || !info.reports.isEmpty { NavigationLink(value: Route.Settings(id: bot.id, page: .activity)) { SettingsRow(mark: RowMark("list.bullet"), title: "Activity") } }
+                if let trees = bot.worktrees, !trees.isEmpty { NavigationLink(value: Route.Settings(id: bot.id, page: .worktrees)) { SettingsRow(mark: RowMark("arrow.triangle.branch"), title: "Worktrees", detail: trees.map(\.name).formatted(.list(type: .and, width: .narrow).locale(Locale(identifier: "en_US")))).leadsOn() } }
+                if let info = settings.info, !info.history.isEmpty || !info.reports.isEmpty { NavigationLink(value: Route.Settings(id: bot.id, page: .activity)) { SettingsRow(mark: RowMark("list.bullet"), title: "Activity").leadsOn() } }
             }
             Section {
                 DangerButton(title: "Delete bot", question: "Delete \(bot.name)?", hint: "Its computer, its files, and its chat are deleted. This cannot be undone.", answer: "Delete", isLocked: !canEdit) {
@@ -84,9 +83,7 @@ private struct AboutBot: View {
             }
         }
         .navigationTitle(bot.name).toolbarTitleDisplayMode(.inline)
-        #if os(iOS)
         .toolbar(removing: .title)
-        #endif
         .toolbar { ToolbarItem(placement: .primaryAction) { Button("Edit") { isEditing = true }.disabled(!canEdit || settings.info == nil) } }
         .sheet(isPresented: $isEditing) { EditBotView(bot: bot, settings: settings) }
         .task { await app.account.loadPlan() }
@@ -152,10 +149,10 @@ private struct BotHead: View {
     var body: some View {
         VStack(spacing: 0) {
             BotFace(bot: bot, size: 92)
-            Text(verbatim: bot.name).font(.title2.weight(.bold)).padding(.top, 12)
+            Text(verbatim: bot.name).font(.largeHeading.weight(.bold)).padding(.top, 12)
             // Holds its line while the plan loads.
             Text(verbatim: app.account.plan.map { "\(Moments.active(Int($0.byBot.first { $0.bot == bot.id }?.seconds ?? 0))) of compute time this period" } ?? " ")
-                .font(.footnote).foregroundStyle(Color.inkFaint).monospacedDigit().padding(.top, 3)
+                .font(.note).foregroundStyle(Color.inkFaint).monospacedDigit().padding(.top, 3)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
@@ -172,7 +169,7 @@ private struct AboutText: View {
     var body: some View {
         Button { withAnimation(.snappy(duration: 0.25)) { isOpen.toggle() } } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: title).font(.footnote).foregroundStyle(Color.inkFaint)
+                Text(verbatim: title).font(.note).foregroundStyle(Color.inkFaint)
                 Text(verbatim: text.trimmingCharacters(in: .whitespacesAndNewlines)).foregroundStyle(Color.ink).lineLimit(isOpen ? nil : 5).multilineTextAlignment(.leading)
             }
             .frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
@@ -180,3 +177,4 @@ private struct AboutText: View {
         .buttonStyle(.plain)
     }
 }
+#endif

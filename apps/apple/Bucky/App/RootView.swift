@@ -54,7 +54,7 @@ private struct SignedInView: View {
 
     @ViewBuilder private var layout: some View {
         #if os(iOS)
-        if width == .compact { PhoneView() } else { DeskView() }
+        if width == .compact { PhoneView() } else { PadView() }
         #else
         DeskView()
         #endif
@@ -106,20 +106,16 @@ private struct PhoneView: View {
 }
 #endif
 
-/// Bots beside the chat, on an iPad and a Mac. On a Mac a bot's settings take the place of its chat.
-private struct DeskView: View {
+#if os(iOS)
+/// Bots beside the chat, on an iPad.
+private struct PadView: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
         NavigationSplitView {
             Sidebar().navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 340)
         } detail: {
-            #if os(macOS)
-            @Bindable var route = app.route
-            NavigationStack(path: $route.settings) { detail.navigationDestination(for: Route.Settings.self) { BotSettingsPage(place: $0) } }
-            #else
             NavigationStack { detail }
-            #endif
         }
         .task(id: app.store.isLoaded) {
             guard app.route.bot == nil, app.route.section == .bots, let first = app.store.bots.first else { return }
@@ -129,15 +125,15 @@ private struct DeskView: View {
 
     @ViewBuilder private var detail: some View {
         switch app.route.section {
-        case .bots:
-            if let bot = app.route.bot { ChatScreen(bot: bot) } else { NoChat() }
+        case .bots: if let bot = app.route.bot { ChatScreen(bot: bot) } else { NoChat() }
         case .inbox: InboxView()
         case .settings: SettingsView()
         }
     }
 }
+#endif
 
-private struct NoChat: View {
+struct NoChat: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {

@@ -203,8 +203,8 @@ private struct Arriving: View {
     var body: some View {
         VStack(spacing: 14) {
             if let failure {
-                Image(systemName: "exclamationmark.triangle").font(.title2).foregroundStyle(Color.inkFaint)
-                Text(failure).font(.subheadline).foregroundStyle(Color.inkSoft).multilineTextAlignment(.center)
+                Image(systemName: "exclamationmark.triangle").font(.largeHeading).foregroundStyle(Color.inkFaint)
+                Text(failure).font(.detail).foregroundStyle(Color.inkSoft).multilineTextAlignment(.center)
                 Button("Try Again", action: onRetry).buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.ink)
             } else if isLong {
                 Group {

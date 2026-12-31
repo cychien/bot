@@ -21,6 +21,12 @@ struct SlackPanel: View {
         var member = ""
     }
 
+    #if os(macOS)
+    private static let title = "Connect Slack"
+    #else
+    private static let title = "Slack"
+    #endif
+
     private var connection: BotConnection? { settings.info.flatMap(ConnectedApp.slack.connection) }
 
     var body: some View {
@@ -30,13 +36,13 @@ struct SlackPanel: View {
     // MARK: Connecting
 
     private var connect: some View {
-        SheetForm(title: "Slack", action: "Continue to Slack", isBusy: errand.isBusy, isReady: workspaces != nil && (workspaces?.isEmpty == false || !token.isEmpty) && app.isOnline, isLong: workspaces?.isEmpty == true, onAct: install) {
+        SheetForm(title: Self.title, action: "Continue to Slack", isBusy: errand.isBusy, isReady: workspaces != nil && (workspaces?.isEmpty == false || !token.isEmpty) && app.isOnline, isLong: workspaces?.isEmpty == true, logo: ConnectedApp.slack.logo, onAct: install) {
             if let workspaces {
                 Section {
                     if let workspace = workspaces.first { FormLead(logo: ConnectedApp.slack.logo, text: "Add your bot to \(workspace.label) so you can mention it in Slack.") } else {
-                        Step(number: 1, text: "Sign in to your workspace at [api.slack.com/apps](https://api.slack.com/apps).")
-                        Step(number: 2, text: "Under Your App Configuration Tokens, choose Generate Token and pick your workspace.")
-                        Step(number: 3, text: "Copy the Refresh Token and paste it here.")
+                        FormStep(number: 1, text: "Sign in to your workspace at [api.slack.com/apps](https://api.slack.com/apps).")
+                        FormStep(number: 2, text: "Under Your App Configuration Tokens, choose Generate Token and pick your workspace.")
+                        FormStep(number: 3, text: "Copy the Refresh Token and paste it here.")
                         SecretField(label: "Refresh Token", hint: "xoxe-…", value: $token)
                     }
                 } footer: {
@@ -107,18 +113,6 @@ struct SlackPanel: View {
             settings.receive(try await app.client.letAskInSlack(bot: bot.id, named))
             Haptics.done()
             dismiss()
-        }
-    }
-}
-
-private struct Step: View {
-    let number: Int
-    let text: String.LocalizationValue
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text("\(number)").font(.footnote.weight(.semibold)).monospacedDigit().frame(width: 24, height: 24).background(Color.ink.opacity(0.08), in: .circle)
-            Text(marked: text).font(.subheadline)
         }
     }
 }

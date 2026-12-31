@@ -68,7 +68,7 @@ struct DraftFiles: View {
                 HStack(spacing: 8) { ForEach(files) { DraftFileChip(file: $0, onRemove: onRemove, onRetry: onRetry) } }.padding(.top, 6).padding(.trailing, 6)
             }
             .scrollIndicators(.hidden)
-            if let problem = files.lazy.compactMap(\.problem).first { Text(problem).font(.footnote).foregroundStyle(Color.bad) }
+            if let problem = files.lazy.compactMap(\.problem).first { Text(problem).font(.note).foregroundStyle(Color.bad) }
         }
     }
 }
@@ -89,9 +89,9 @@ private struct DraftFileChip: View {
                 HStack(spacing: 9) {
                     Image(systemName: "doc.text").foregroundStyle(Color.inkSoft)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(file.name).font(.footnote.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                        Text(file.name).font(.note.weight(.medium)).lineLimit(1).truncationMode(.middle)
                         Text(file.problem == nil ? file.attachment == nil ? "\(Int(file.progress * 100))%" : FileSize.text(file.size) : "Not uploaded")
-                            .font(.caption2).monospacedDigit().foregroundStyle(file.problem == nil ? Color.inkFaint : Color.bad)
+                            .font(.tiny).monospacedDigit().foregroundStyle(file.problem == nil ? Color.inkFaint : Color.bad)
                     }
                     if file.problem != nil { retry }
                 }

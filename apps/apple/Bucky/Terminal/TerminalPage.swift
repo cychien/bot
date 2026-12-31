@@ -29,7 +29,7 @@ struct TerminalPage: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Text(isHere ? standing : "").font(.footnote).foregroundStyle(Color.inkSoft).lineLimit(2)
+                Text(isHere ? standing : "").font(.note).foregroundStyle(Color.inkSoft).lineLimit(2)
                 Spacer(minLength: 0)
                 Button("Back to chat") { app.closeTerminal(of: session) }.buttonStyle(.cardSecondary).disabled(!app.isOnline)
             }
@@ -63,7 +63,7 @@ struct TerminalPage: View {
         } else {
             VStack(spacing: 16) {
                 Image(systemName: "apple.terminal").font(.system(size: 36)).foregroundStyle(Color.inkFaint)
-                Text("\(agent) is open on another device.").font(.subheadline).foregroundStyle(Color.inkSoft)
+                Text("\(agent) is open on another device.").font(.detail).foregroundStyle(Color.inkSoft)
                 Button("Use here") { app.hold(ticket) }.buttonStyle(.cardPrimary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

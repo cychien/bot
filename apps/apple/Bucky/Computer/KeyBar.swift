@@ -47,7 +47,7 @@ struct KeyBar: View {
                 .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityLabel("Hide keyboard")
         }
-        .font(.subheadline.weight(.medium))
+        .font(.detail.weight(.medium))
         .foregroundStyle(Color.ink)
         .buttonStyle(.plain)
         .padding(.horizontal, 12)

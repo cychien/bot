@@ -15,12 +15,29 @@ struct NewBotView: View {
 
     private enum Machines { case loading, unknown, known([MachineOption]) }
 
+    #if os(macOS)
+    private static let create = "Create bot"
+    #else
+    private static let create = "Create"
+    #endif
+
     /// Its stone grows unlike those of the other bots.
     init(besides bots: [Bot]) { _seed = State(initialValue: StoneDesign.newSeed(besides: bots.map(\.avatarSeed))) }
 
     var body: some View {
-        SheetForm(title: "New bot", action: "Create", isBusy: isBusy, isReady: draft.isComplete && app.isOnline && harness != nil && hasRoom, isWritten: true, onAct: create) {
+        SheetForm(title: "New bot", action: Self.create, isBusy: isBusy, isReady: draft.isComplete && app.isOnline && harness != nil && hasRoom, isWritten: true, onAct: create) {
             BotFields(draft: $draft, seed: seed, problem: problem)
+            #if os(macOS)
+            Section { AgentBox(harness: Binding { harness } set: { picked = $0 }).bareOnMac() } header: { Text("Default AI agent") } footer: { if !hasOptions, let room { FormNote("\(room)") } }
+            if hasOptions, case .known(let options) = machines {
+                Section {
+                    ChoiceBox(title: "Computer", shown: options.first { $0.provider == machine }?.name ?? "", logo: machine == "sprites" ? Image("Logos/fly") : nil, selection: $machine) {
+                        ForEach(options) { option in Text(verbatim: option.name).tag(Optional(option.provider)).selectionDisabled(!option.available) }
+                    }
+                    .bareOnMac()
+                } header: { Text("Computer") } footer: { if let room { FormNote("\(room)") } }
+            }
+            #else
             Section {
                 Picker("Default agent", selection: Binding { harness } set: { picked = $0 }) {
                     if harness == nil { Text("Checking…").tag(Harness?.none) }
@@ -32,6 +49,7 @@ struct NewBotView: View {
                     Picker("Computer", selection: $machine) { ForEach(options) { option in Text(verbatim: option.name).tag(Optional(option.provider)).selectionDisabled(!option.available) } }
                 }
             } footer: { if let room { FormNote("\(room)") } }
+            #endif
         }
         .task {
             await app.account.loadLogins()
@@ -42,6 +60,10 @@ struct NewBotView: View {
             } catch { machines = .unknown }
         }
     }
+
+    #if os(macOS)
+    private var hasOptions: Bool { if case .known(let options) = machines { !options.isEmpty } else { false } }
+    #endif
 
     private var harness: Harness? {
         guard let logins = app.account.logins else { return nil }

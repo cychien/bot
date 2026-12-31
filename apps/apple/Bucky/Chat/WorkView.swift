@@ -19,7 +19,7 @@ struct WorkView: View {
         let title = isLive ? "What \(bot.name) is doing" : "What \(bot.name) did"
         Group {
             #if os(macOS)
-            MacSheet(title: title) { page } act: {}.frame(width: 640, height: 560)
+            MacSheet(title: title) { page } acts: {}.frame(width: 640, height: 560)
             #else
             NavigationStack {
                 page.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
@@ -93,7 +93,7 @@ private struct CallsView: View {
                     Text(active.map(Tools.active) ?? Tools.phrase(calls)).multilineTextAlignment(.leading)
                     Image(systemName: "chevron.forward").imageScale(.small).rotationEffect(.degrees(isOpen ? 90 : 0))
                 }
-                .font(.subheadline.weight(.medium))
+                .font(.detail.weight(.medium))
                 .frame(minHeight: Self.height).contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -115,7 +115,7 @@ private struct CallView: View {
                 if !call.summary.isEmpty, call.summary != detail?.detail { Text(call.summary).foregroundStyle(Color.inkSoft).lineLimit(2) }
                 if call.failed == true { Text("failed").foregroundStyle(Color.bad) }
             }
-            .font(.footnote)
+            .font(.note)
             if let input = detail?.detail, !input.isEmpty { output(input, Color.ink) }
             if let said = detail?.output, !said.isEmpty { output(said, detail?.failed == true ? .bad : .inkSoft) }
         }
@@ -123,7 +123,7 @@ private struct CallView: View {
 
     private func output(_ text: String, _ color: Color) -> some View {
         ScrollView([.horizontal, .vertical]) {
-            Text(text.prefix(20_000)).font(.system(.caption, design: .monospaced)).foregroundStyle(color).textSelection(.enabled).fixedSize(horizontal: true, vertical: true).padding(10)
+            Text(text.prefix(20_000)).font(.small.monospaced()).foregroundStyle(color).textSelection(.enabled).fixedSize(horizontal: true, vertical: true).padding(10)
         }
         .defaultScrollAnchor(.topLeading)
         .frame(maxWidth: .infinity, maxHeight: 220, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)

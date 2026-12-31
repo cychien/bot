@@ -55,7 +55,7 @@ extension View {
 private struct Writing<Content: View>: View {
     let content: Content
     #if os(macOS)
-    private let letters: CGFloat = 14
+    private let letters = Font.chatSize
     #else
     @ScaledMetric(relativeTo: .body) private var letters: CGFloat = 17
     #endif

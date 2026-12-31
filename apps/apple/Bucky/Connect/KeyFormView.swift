@@ -25,7 +25,7 @@ struct KeyFormView: View {
                     Button { refuse() } label: { BusyLabel(text: "Not now", isBusy: errand.isBusy && isRefusing) }.buttonStyle(.cardSecondary).disabled(isLocked)
                 }
             }
-            Label(form.promise, systemImage: "lock.shield").font(.footnote).foregroundStyle(Color.inkFaint)
+            Label(form.promise, systemImage: "lock.shield").font(.note).foregroundStyle(Color.inkFaint)
         }
         .sheet(isPresented: $isReviewing) { KeySheet(id: connection.id, settings: settings).environment(\.isInCard, false) }
     }
@@ -55,7 +55,7 @@ struct KeyFields: View {
     let problem: String?
 
     var body: some View {
-        if let steps = connection.steps { RichTextView(text: steps).font(.subheadline) }
+        if let steps = connection.steps { RichTextView(text: steps).font(.detail) }
         ForEach(form.fields) { field in SecretField(label: field.label, hint: form.isNew ? "Paste it here" : "Saved", value: Binding { values[field.key] ?? "" } set: { values[field.key] = $0 }) }
         FormNote(styled: form.scope)
         if let problem { FormNote(problem: problem) }

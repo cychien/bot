@@ -3,7 +3,11 @@ import SwiftUI
 
 /// Where the owner is in the app, whichever way the screen lays it out.
 @Observable final class Route {
+    #if os(macOS)
+    enum Section: Hashable { case bots, inbox, settings, plan }
+    #else
     enum Section: Hashable { case bots, inbox, settings }
+    #endif
 
     var section = Section.bots { didSet { if section != oldValue { settings = [] } } }
     /// The Inbox shows only what needs the owner.
@@ -25,6 +29,12 @@ import SwiftUI
     var renaming: String?
     var isHistoryOpen = false
     var isMakingBot = false
+    #if os(macOS)
+    private static let hidden = "sidebar.hidden"
+    /// Whether what is typed goes to the main window, and not to a preview, a computer or another app.
+    var isInFront = false
+    var isSidebarHidden = UserDefaults.standard.bool(forKey: hidden) { didSet { UserDefaults.standard.set(isSidebarHidden, forKey: Self.hidden) } }
+    #endif
     /// How much room a chat has, for a terminal that opens in its place.
     @ObservationIgnored var room = CGSize(width: 640, height: 480)
 

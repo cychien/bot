@@ -1,27 +1,21 @@
+#if os(iOS)
 import BuckyKit
 import SwiftUI
 
-/// Everything beside the chat, on an iPad and a Mac.
+/// Everything beside the chat on an iPad.
 struct Sidebar: View {
     @Environment(AppModel.self) private var app
 
     private enum Place: Hashable { case bot(String), inbox, settings }
 
-    /// The rows below stand under those of the list, which each system insets and rounds its own way.
-    #if os(iOS)
+    /// The rows below stand under those of the list.
     private static let (inset, height, radius) = (CGFloat(17), CGFloat(44), CGFloat(20))
-    #else
-    private static let (inset, height, radius) = (CGFloat(10), CGFloat(34), CGFloat(9))
-    #endif
 
     var body: some View {
         List(selection: place) {
             Section {
                 ForEach(app.store.bots) { bot in
                     BotRow(bot: bot, size: 34).tag(Place.bot(bot.id)).botMenu(bot)
-                        #if os(macOS)
-                        .listRowBackground(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(place.wrappedValue == .bot(bot.id) ? Color.chosen : .clear).padding(.horizontal, 10).background(QuietSelection()))
-                        #endif
                 }
                 .onMove { from, to in app.arrangeBots(from: from, to: to) }
             }
@@ -37,19 +31,20 @@ struct Sidebar: View {
             .padding(.horizontal, Self.inset).padding(.bottom, 10)
         }
         .toolbar {
-            #if os(iOS)
             ToolbarItem(placement: .topBarLeading) { Wordmark().padding(.leading, 10) }.sharedBackgroundVisibility(.hidden)
-            #endif
-            ToolbarItem(placement: .primaryAction) { Button("New bot", systemImage: "plus") { app.route.isMakingBot = true }.help("New bot") }
+            ToolbarItem(placement: .primaryAction) { newBot }
         }
     }
 
+    private var newBot: some View {
+        Button("New bot", systemImage: "plus") { app.route.isMakingBot = true }.help("New bot")
+    }
+
+    private var openBot: String? { app.route.section == .bots ? app.route.bot : nil }
+
     private var place: Binding<Place?> {
         Binding {
-            switch app.route.section {
-            case .bots: app.route.bot.map(Place.bot)
-            case .inbox, .settings: nil
-            }
+            openBot.map(Place.bot)
         } set: {
             if case .bot(let id) = $0, id != app.route.bot || app.route.section != .bots || !app.route.settings.isEmpty { app.open(id) }
         }
@@ -62,7 +57,7 @@ struct Sidebar: View {
                 Text(title)
                 Spacer()
                 if count > 0 {
-                    Text(count, format: .number).font(.caption.weight(.semibold)).foregroundStyle(.white)
+                    Text(count, format: .number).font(.small.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20).background(Color.attention, in: .capsule)
                 }
             }
@@ -72,21 +67,6 @@ struct Sidebar: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(app.route.section == section ? .isSelected : [])
-    }
-}
-
-#if os(macOS)
-/// Where the list has the focus, the system would paint its chosen row in the accent color, which is ink here.
-private struct QuietSelection: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { Finder() }
-    func updateNSView(_ view: NSView, context: Context) {}
-
-    private final class Finder: NSView {
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            let above = sequence(first: self as NSView, next: \.superview)
-            above.lazy.compactMap { $0 as? NSTableView }.first?.selectionHighlightStyle = .none
-        }
     }
 }
 #endif

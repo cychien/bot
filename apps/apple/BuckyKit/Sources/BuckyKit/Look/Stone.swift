@@ -264,6 +264,14 @@ private struct Traits {
 }
 
 extension StoneDesign {
+    /// A hint of a stone's color, for what lies behind it.
+    public static func tint(of seed: String, isDark: Bool = false) -> Paint {
+        let stone = Traits(seed: seed)
+        // Between these a tint that light looks pink, not brown.
+        let clay = 52.0
+        return Paint(lightness: isDark ? 24 : 96.4, chroma: (stone.chroma + 4) * 0.0009, hue: stone.hue > 10 && stone.hue < clay ? clay : stone.hue)
+    }
+
     /// A seed whose stone looks unlike those the owner has.
     public static func newSeed(besides seeds: [String], generate: () -> String = { UUID().uuidString.lowercased() }) -> String {
         let used = seeds.filter { !$0.isEmpty }.map(Traits.init)

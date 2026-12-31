@@ -95,8 +95,8 @@ struct ComputerView: View {
         HStack(spacing: 8) {
             BotFace(bot: bot, size: 28)
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: bot.name).font(.subheadline.weight(.semibold))
-                Text(standing).font(.caption).foregroundStyle(Color.inkSoft)
+                Text(verbatim: bot.name).font(.detail.weight(.semibold))
+                Text(standing).font(.small).foregroundStyle(Color.inkSoft)
             }
             .lineLimit(1).fixedSize()
         }
@@ -122,7 +122,7 @@ struct ComputerView: View {
 
     private func waits(for site: String) -> some View {
         HStack(spacing: 10) {
-            Text("To load \(site), open the Bucky app on \(app.store.computers.first { $0.lends.contains("network") }?.name ?? "your computer").").font(.footnote)
+            Text("To load \(site), open the Bucky app on \(app.store.computers.first { $0.lends.contains("network") }?.name ?? "your computer").").font(.note)
             Spacer(minLength: 0)
             Button("Dismiss", systemImage: "xmark") { hiddenSite = site }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(Color.inkSoft)
         }
@@ -178,13 +178,13 @@ private struct ScreenNotice: View {
 
     @ViewBuilder private func waiting(_ title: String, _ detail: String? = nil) -> some View {
         ProgressView().controlSize(.large).padding(.bottom, 8)
-        Text(verbatim: title).font(.headline)
-        if let detail { Text(verbatim: detail).font(.subheadline).foregroundStyle(Color.inkSoft) }
+        Text(verbatim: title).font(.heading)
+        if let detail { Text(verbatim: detail).font(.detail).foregroundStyle(Color.inkSoft) }
     }
 
     @ViewBuilder private func stopped(_ title: String, _ detail: String, _ action: String) -> some View {
-        Text(verbatim: title).font(.headline)
-        Text(verbatim: detail).font(.subheadline).foregroundStyle(Color.inkSoft)
+        Text(verbatim: title).font(.heading)
+        Text(verbatim: detail).font(.detail).foregroundStyle(Color.inkSoft)
         Button(action, action: start).buttonStyle(.cardPrimary).disabled(!canStart).padding(.top, 10)
     }
 }
@@ -199,7 +199,7 @@ private struct QuestionBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            RichTextView(text: card.text("question")).font(.subheadline).lineLimit(4)
+            RichTextView(text: card.text("question")).font(.detail).lineLimit(4)
             FlowRow(spacing: 8) {
                 ForEach(options, id: \.self) { option in Button(option) { answer(option) }.buttonStyle(.card(isPrimary: options.count == 1)) }
                 Button("Answer in chat", action: toChat).buttonStyle(.cardSecondary)

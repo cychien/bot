@@ -19,8 +19,11 @@ private struct Shores: View {
         GeometryReader { place in
             let (top, bottom) = (place.safeAreaInsets.top, place.safeAreaInsets.bottom + (underLines ? Spacing.chatEnd : 0))
             VStack(spacing: 0) {
+                // A Mac's chat ends under its bar by itself.
+                #if os(iOS)
                 LinearGradient(stops: [.init(color: .page, location: 0), .init(color: .page.opacity(0.88), location: 0.75), .init(color: .page.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
                     .frame(height: top + 10)
+                #endif
                 Spacer(minLength: 0)
                 VStack(spacing: 0) {
                     LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom).frame(height: 76)

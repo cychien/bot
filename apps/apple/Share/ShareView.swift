@@ -9,7 +9,7 @@ struct ShareView: View {
     var body: some View {
         #if os(macOS)
         VStack(spacing: 16) {
-            Text("Send to a bot").font(.headline)
+            Text("Send to a bot").font(.heading)
             page
             HStack(spacing: 10) {
                 Spacer()
@@ -43,7 +43,7 @@ struct ShareView: View {
         if share.step == .sent, let bot = share.bot {
             VStack(spacing: 12) {
                 ShareFace(bot: bot, shelf: share.shelf).frame(width: 72, height: 72)
-                Label("Sent to \(bot.name)", systemImage: "checkmark").font(.headline)
+                Label("Sent to \(bot.name)", systemImage: "checkmark").font(.heading)
             }
             .frame(maxWidth: .infinity, minHeight: 260)
             .transition(.opacity)
@@ -56,7 +56,7 @@ struct ShareView: View {
                 bots
                 message
                 session
-                if let problem = share.problem { Text(problem).font(.footnote).foregroundStyle(Color.bad).padding(.horizontal, 4) }
+                if let problem = share.problem { Text(problem).font(.note).foregroundStyle(Color.bad).padding(.horizontal, 4) }
             }
             .disabled(share.step == .sending)
         }
@@ -71,7 +71,7 @@ struct ShareView: View {
                         Button { withAnimation(.snappy(duration: 0.2)) { share.choose(bot) } } label: {
                             VStack(spacing: 6) {
                                 ShareFace(bot: bot, shelf: share.shelf).frame(width: 52, height: 52)
-                                Text(bot.name).font(.caption.weight(isChosen ? .semibold : .regular)).lineLimit(1)
+                                Text(bot.name).font(.small.weight(isChosen ? .semibold : .regular)).lineLimit(1)
                             }
                             .frame(width: 76).padding(.vertical, 10)
                             .background(isChosen ? Color.raised : .clear, in: .rect(cornerRadius: Radius.card, style: .continuous))
@@ -98,8 +98,8 @@ struct ShareView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "link").foregroundStyle(Color.inkSoft)
                     VStack(alignment: .leading, spacing: 1) {
-                        if let title = link.title { Text(title).font(.footnote.weight(.medium)).lineLimit(1) }
-                        Text(link.url.absoluteString).font(.caption).foregroundStyle(Color.inkSoft).lineLimit(1).truncationMode(.middle)
+                        if let title = link.title { Text(title).font(.note.weight(.medium)).lineLimit(1) }
+                        Text(link.url.absoluteString).font(.small).foregroundStyle(Color.inkSoft).lineLimit(1).truncationMode(.middle)
                     }
                 }
                 .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -123,7 +123,7 @@ struct ShareView: View {
                 Text("Session")
                 Spacer()
                 Text(share.session?.title.nonEmpty ?? "New session").foregroundStyle(Color.inkSoft).lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Color.inkFaint)
+                Image(systemName: "chevron.up.chevron.down").font(.tiny.weight(.semibold)).foregroundStyle(Color.inkFaint)
             }
             .contentShape(.rect)
         }

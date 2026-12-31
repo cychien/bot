@@ -177,7 +177,7 @@ extension ComposerTextView: UIViewRepresentable {
 #else
 
 extension NSFont {
-    static var composer: NSFont { .systemFont(ofSize: 14) }
+    static var composer: NSFont { .systemFont(ofSize: Font.chatSize) }
     var semibold: NSFont { .systemFont(ofSize: pointSize, weight: .semibold) }
 }
 

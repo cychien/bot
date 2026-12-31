@@ -7,9 +7,10 @@ struct Menus: Commands {
 
     var body: some Commands {
         #if os(macOS)
-        SidebarCommands()
+        CommandGroup(replacing: .sidebar) { SidebarItem(app: app) }
         CommandGroup(replacing: .appSettings) { SettingsItem(app: app) }
         CommandGroup(replacing: .help) {}
+        CommandGroup(replacing: .saveItem) { CloseItems(app: app) }
         #endif
         CommandGroup(replacing: .newItem) { NewItems(app: app) }
         CommandMenu("Go") { PlaceItems(app: app) }
@@ -28,6 +29,31 @@ struct Menus: Commands {
     }
     #endif
 }
+
+#if os(macOS)
+private struct SidebarItem: View {
+    let app: AppModel
+
+    var body: some View {
+        Item(title: app.route.isSidebarHidden ? "Show Sidebar" : "Hide Sidebar", key: "s", modifiers: [.command, .control]) { withAnimation(.snappy(duration: 0.28)) { app.route.isSidebarHidden.toggle() } }
+            .disabled(app.phase != .signedIn)
+    }
+}
+#endif
+
+#if os(macOS)
+/// The shortcut closes what is open in front: a tab while there are others, else the window.
+private struct CloseItems: View {
+    let app: AppModel
+
+    var body: some View {
+        let tab = app.tabInFront
+        if let tab { Button("Close Tab") { app.closeTab(tab) }.keyboardShortcut("w") }
+        Button("Close Window") { NSApp.sendAction(#selector(NSWindow.performClose), to: nil, from: nil) }.keyboardShortcut("w", modifiers: tab == nil ? .command : [.command, .shift])
+        Button("Close All") { for window in NSApp.windows where window.isVisible && window.styleMask.contains(.closable) { window.performClose(nil) } }.keyboardShortcut("w", modifiers: [.command, .option])
+    }
+}
+#endif
 
 private struct SettingsItem: View {
     let app: AppModel
@@ -71,6 +97,11 @@ private struct BotItems: View {
             Item(title: session?.view == .terminal ? "Back to Chat" : "Open in Terminal", key: "t", modifiers: [.command, .shift]) { if let session { session.view == .terminal ? app.closeTerminal(of: session) : app.openTerminal(of: session) } }
                 .disabled(bot.flatMap { bot in session.map { !app.canSwitchTerminal($0, of: bot) } } ?? true)
             Item(title: "Rename Session…") { app.route.renaming = session?.id }.disabled(session == nil)
+            #if os(macOS)
+            Divider()
+            Item(title: "Next Tab", key: "]", modifiers: [.command, .shift]) { if let session { app.openTab(beside: session, by: 1) } }.disabled(bot.map { app.store.tabs(of: $0.id).count < 2 } ?? true)
+            Item(title: "Previous Tab", key: "[", modifiers: [.command, .shift]) { if let session { app.openTab(beside: session, by: -1) } }.disabled(bot.map { app.store.tabs(of: $0.id).count < 2 } ?? true)
+            #endif
             Divider()
             Item(title: "Stop", key: ".") { if let session { app.stop(session) } }.disabled(session.map { !app.store.conversation($0).standing.isBusy } ?? true)
         }

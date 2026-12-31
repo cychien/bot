@@ -21,15 +21,30 @@ struct HistoryView: View {
 
     #if os(macOS)
     private var page: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Color.inkFaint).accessibilityHidden(true)
-                TextField("Search sessions", text: $search, prompt: .hint("Search sessions")).textFieldStyle(.plain)
+        MacSheet(title: "History") {
+            VStack(spacing: 8) {
+                FocusBox {
+                    HStack(spacing: 8) {
+                        GlyphView(.search, size: 16).foregroundStyle(Color.inkFaint)
+                        TextField("Search sessions", text: $search, prompt: .hint("Search sessions")).textFieldStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, DialogHead.margin)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(days, id: \.title) { day in
+                            Text(day.title).font(.small.weight(.medium)).foregroundStyle(Color.inkFaint).padding(.horizontal, 10).padding(.top, 14).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
+                            ForEach(day.items) { row($0) }
+                        }
+                        if next != nil { ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(12).onAppear { Task { await more() } } }
+                    }
+                    .padding(.horizontal, DialogHead.margin - 10).padding(.bottom, 20)
+                }
+                .overlay { state }
             }
-            .padding(.horizontal, 12).frame(height: 34).background(Color.field, in: .capsule).padding(12)
-            list
-        }
-        .frame(width: 380, height: 480)
+            .padding(.top, 16)
+        } acts: {}
+            .frame(width: 560, height: 560)
     }
     #else
     private var page: some View {
@@ -42,19 +57,16 @@ struct HistoryView: View {
     }
     #endif
 
+    #if os(iOS)
     private var list: some View {
         List {
-            ForEach(days, id: \.title) { day in
-                Section(day.title) { ForEach(day.items) { row($0) } }
-            }
+            ForEach(days, id: \.title) { day in Section(day.title) { ForEach(day.items) { row($0) } } }
             if next != nil { ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden).onAppear { Task { await more() } } }
         }
         .listStyle(.plain)
-        #if os(macOS)
-        .scrollContentBackground(.hidden)
-        #endif
         .overlay { state }
     }
+    #endif
 
     @ViewBuilder private var state: some View {
         if let problem, items?.isEmpty != false {
@@ -72,16 +84,20 @@ struct HistoryView: View {
             app.open(bot.id, session: session.id, message: item.message)
             dismiss()
         } label: {
+            #if os(macOS)
+            HistoryRow(title: session.title.isEmpty ? "New session" : session.title, line: item.line, mark: mark, word: session.id == app.route.session ? nil : word(mark), isOpen: session.id == app.route.session, at: session.lastActivityAt)
+            #else
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     if let mark { MarkDot(mark: mark) }
-                    Text(session.title.isEmpty ? "New session" : session.title).font(.body.weight(.medium)).lineLimit(1)
+                    Text(session.title.isEmpty ? "New session" : session.title).font(.chat.weight(.medium)).lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(word(mark) ?? Moments.short(session.lastActivityAt)).font(.footnote).foregroundStyle(mark == .needs ? Color.attention : mark == .unread ? Color.good : Color.inkFaint)
+                    Text(word(mark) ?? Moments.short(session.lastActivityAt)).font(.note).foregroundStyle(mark == .needs ? Color.attention : mark == .unread ? Color.good : Color.inkFaint)
                 }
-                if !item.line.isEmpty { Text(item.line).font(.footnote).foregroundStyle(Color.inkFaint).lineLimit(1) }
+                if !item.line.isEmpty { Text(item.line).font(.note).foregroundStyle(Color.inkFaint).lineLimit(1) }
             }
             .padding(.vertical, 3).contentShape(.rect)
+            #endif
         }
         .buttonStyle(.plain)
     }
@@ -125,6 +141,34 @@ struct HistoryView: View {
         self.next = page.next
     }
 }
+
+#if os(macOS)
+private struct HistoryRow: View {
+    let title: String
+    let line: String
+    let mark: Store.Mark?
+    let word: String?
+    let isOpen: Bool
+    let at: Milliseconds
+    @State private var isOver = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SessionIcon(mark: mark, size: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title).font(.row).lineLimit(1)
+                if !line.isEmpty { Text(verbatim: line).font(.rowDetail).foregroundStyle(Color.inkFaint).lineLimit(1) }
+            }
+            Spacer(minLength: 8)
+            Text(verbatim: isOpen ? "Open" : word ?? Moments.short(at)).font(.small).foregroundStyle(isOpen ? Color.inkFaint : mark == .needs ? Color.attention : mark == .unread ? .good : .inkFaint)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 8)
+        .background(Color.ink.opacity(isOver || isOpen ? 0.05 : 0), in: .rect(cornerRadius: 10, style: .continuous))
+        .contentShape(.rect)
+        .onHover { isOver = $0 }
+    }
+}
+#endif
 
 struct MarkDot: View {
     let mark: Store.Mark

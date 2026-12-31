@@ -32,7 +32,7 @@ private struct FileShare: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(problem ?? "What you pick goes into your message below, so you can look at it before you send it.")
-                .font(.footnote).foregroundStyle(problem == nil ? Color.inkSoft : .bad)
+                .font(.note).foregroundStyle(problem == nil ? Color.inkSoft : .bad)
             FlowRow {
                 ForEach(kinds) { kind in Button(title(of: kind), systemImage: kind.symbol) { picker = kind }.buttonStyle(.card(isPrimary: kind == kinds.first)) }
                 Button("Skip", action: onSkip).buttonStyle(.cardSecondary)
@@ -70,7 +70,7 @@ private struct LocationShare: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if case .found(let place) = state { PlacePreview(place: place).transition(.opacity) }
-            Text(words).font(.footnote).foregroundStyle(state == .isOff || state == .isUnknown ? Color.bad : .inkSoft)
+            Text(words).font(.note).foregroundStyle(state == .isOff || state == .isUnknown ? Color.bad : .inkSoft)
             FlowRow {
                 primary
                 Button("Skip", action: onSkip).buttonStyle(.cardSecondary)
