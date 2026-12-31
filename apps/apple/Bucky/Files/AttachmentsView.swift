@@ -16,12 +16,16 @@ struct AttachmentsView: View {
         let pictureJoints = Joints(above: joints.above, below: joints.below || !others.isEmpty)
         VStack(alignment: side == .owner ? .trailing : .leading, spacing: Spacing.messages) {
             if pictures.count == 1 { PictureTile(file: pictures[0], size: nil, side: side, joints: pictureJoints) } else if !pictures.isEmpty {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(132), spacing: Spacing.messages), count: Self.columns), alignment: side == .owner ? .trailing : .leading, spacing: Spacing.messages) {
-                    ForEach(Array(pictures.enumerated()), id: \.element.id) { at, file in
-                        PictureTile(file: file, size: 132, side: side, joints: joints(at, of: pictures.count, pictureJoints))
+                // Not a lazy one: a viewer leads from picture to picture of the whole chat.
+                Grid(horizontalSpacing: Spacing.messages, verticalSpacing: Spacing.messages) {
+                    ForEach(Array(stride(from: 0, to: pictures.count, by: Self.columns)), id: \.self) { row in
+                        GridRow {
+                            ForEach(row..<min(row + Self.columns, pictures.count), id: \.self) { at in
+                                PictureTile(file: pictures[at], size: 132, side: side, joints: joints(at, of: pictures.count, pictureJoints))
+                            }
+                        }
                     }
                 }
-                .frame(width: 268)
             }
             ForEach(Array(others.enumerated()), id: \.element.id) { at, file in
                 FileCard(file: file, side: side, joints: Joints(above: at > 0 || !pictures.isEmpty || joints.above, below: at + 1 < others.count || joints.below))
@@ -40,8 +44,12 @@ extension Attachment {
     /// Drawn in the chat itself, unless it is too big to load there.
     var isPicture: Bool { expired != true && size <= Client.smallFile && ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic"].contains(mime) }
 
-    var symbol: String {
-        let type = UTType(filenameExtension: (name as NSString).pathExtension) ?? UTType(mimeType: mime) ?? .data
+    var symbol: String { FileSymbol.of(name, mime: mime) }
+}
+
+enum FileSymbol {
+    static func of(_ name: String, mime: String?) -> String {
+        let type = UTType(filenameExtension: (name as NSString).pathExtension) ?? mime.flatMap { UTType(mimeType: $0) } ?? .data
         return switch true {
         case type.conforms(to: .image): "photo"
         case type.conforms(to: .movie): "film"
@@ -74,7 +82,7 @@ private struct PictureTile: View {
 
     var body: some View {
         if isBroken { FileCard(file: file, side: side, joints: joints) } else {
-            Button { actions.open(file, place) } label: { picture.opensFrom(place) }
+            Button { actions.open(file, place) } label: { picture.contentShape(.rect) }
                 .buttonStyle(.plain)
                 .accessibilityLabel(file.name)
                 .fileMenu(file)
@@ -86,15 +94,23 @@ private struct PictureTile: View {
         let shape = joints.shape(Radius.file, side)
         if let size {
             Color.subtle.frame(width: size, height: size)
-                .overlay { if let image { Image(decorative: image, scale: scale).resizable().scaledToFill() } }
+                .overlay { if let image { drawn(image) } }
                 .clipShape(shape).overlay { shape.strokeBorder(.primary.opacity(0.08)) }
         } else if let image {
             let fit = Self.fit(CGSize(width: image.width, height: image.height))
-            Image(decorative: image, scale: scale).resizable().frame(width: fit.width, height: fit.height)
+            drawn(image).frame(width: fit.width, height: fit.height)
                 .clipShape(shape).overlay { shape.strokeBorder(.primary.opacity(0.08)) }
         } else {
             shape.fill(Color.subtle).frame(width: 260, height: 180)
         }
+    }
+
+    private func drawn(_ image: CGImage) -> some View {
+        #if os(iOS)
+        FilePlaceView(id: place, file: file, image: image, corners: joints.corners(Radius.file, side))
+        #else
+        Image(decorative: image, scale: scale).resizable().scaledToFill()
+        #endif
     }
 
     private static func fit(_ size: CGSize) -> CGSize {
@@ -114,6 +130,7 @@ private struct FileCard: View {
     let joints: Joints
     @Environment(\.fileActions) private var actions
     @State private var place = UUID()
+    @State private var isAway = false
 
     var body: some View {
         let shape = joints.shape(Radius.file + 4, side)
@@ -133,7 +150,10 @@ private struct FileCard: View {
             .background(Color.raised, in: shape)
             .overlay { shape.strokeBorder(Color.line) }
             .contentShape(.rect)
-            .opensFrom(place)
+            #if os(iOS)
+            .opacity(isAway ? 0 : 1)
+            .background { if file.expired != true { FilePlaceView(id: place, file: file, corners: joints.corners(Radius.file + 4, side)) { isAway = $0 } } }
+            #endif
         }
         .buttonStyle(.plain)
         .disabled(file.expired == true)

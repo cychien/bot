@@ -245,6 +245,10 @@ const SCRIPTS = [
     for (const name of ["chart.png", "report.pdf", "sales.csv", "page.html", "notes.md"]) await turn.file(name);
     await turn.write("The chart shows the last six months. The numbers are in [sales.csv](outputs/sales.csv).");
   }],
+  [/pictures/i, async (turn) => {
+    for (const name of ["hills.png", "tower.png", "chart.png"]) await turn.file(name);
+    await turn.write("The same evening twice, and the chart.");
+  }],
   // One that takes a while to download: "heavy".
   [/heavy/i, async (turn) => {
     await turn.bot.upload({ turn: turn.id }, "backup.zip", randomBytes(20 * 1024 * 1024));

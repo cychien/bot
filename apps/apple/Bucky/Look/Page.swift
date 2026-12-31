@@ -9,8 +9,7 @@ enum Page {
     #if os(iOS)
     /// It goes by itself once what it was opened for is done.
     static func open(_ url: URL, until isDone: @escaping @MainActor () -> Bool = { false }) {
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let top = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.keyWindow?.topController else { return }
+        guard let top = UIApplication.shared.topController else { return }
         let page = SFSafariViewController(url: url)
         page.dismissButtonStyle = .close
         top.present(page, animated: true)
@@ -32,6 +31,14 @@ enum Page {
 }
 
 #if os(iOS)
+extension UIApplication {
+    /// The one in front of the window that the owner uses now.
+    var topController: UIViewController? {
+        let scenes = connectedScenes.compactMap { $0 as? UIWindowScene }
+        return (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.keyWindow?.topController
+    }
+}
+
 extension UIWindow {
     /// The one that is in front, which alone can present another.
     var topController: UIViewController? {
