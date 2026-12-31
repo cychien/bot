@@ -78,8 +78,8 @@ test("work the owner left to the bot asks them only for a step nobody else can t
   assert.equal(refused.isError, true);
   assert.equal(call("ask_user", { question: "Where?", screen: false, share: "location" }).isError, true);
   assert.match(refused.content[0]!.text, /^Nothing was asked\. .* decide it yourself/);
-  call("ask_user", { question: "Sign in?", screen: true });
-  call("ask_user", { question: "Pay?", screen: false, onOwnersComputer: true });
+  call("ask_user", { question: "Sign in?", screen: true, screenAction: "owner_choice" });
+  call("ask_user", { question: "Pay?", screen: false, onOwnersComputer: true, screenAction: "other" });
   call("notify_user", { message: "Add the key." });
   assert.deepEqual(told, ["Sign in?", "Pay?", "Add the key."]);
 });
@@ -157,6 +157,7 @@ describe("the screen", () => {
   test("open_screen sends the bot to its connections before a sign-in", () => {
     const { description } = TOOLS.find((tool) => tool.name === "open_screen")!;
     assert.match(description, /first check bucky\.list_settings with kind connector/);
+    assert.match(description, /official API docs.*request_connector/);
     assert.doesNotMatch(description, /site that needs the owner to sign in/);
   });
 
@@ -166,6 +167,7 @@ describe("the screen", () => {
     const page = await call("open_screen", { url: "https://example.com" });
     assert.deepEqual(did, [["open", S, null], ["open", S, "https://example.com/"]]);
     for (const part of ["DISPLAY=:10", "1280x800", "http://127.0.0.1:9222"]) assert.ok(plain.content[0]!.text.includes(part), part);
+    assert.match(plain.content[0]!.text, /previous login expired.*request_connector/);
     assert.equal(page.content[0]!.text, `Chrome is still opening https://example.com/.\n\n${plain.content[0]!.text}`);
   });
 
@@ -191,6 +193,7 @@ describe("the screen", () => {
     const there = await said("lent", "there", { status: 200 });
     assert.match(there, /^Chrome shows https:\/\/shop\.example\/ \(HTTP 200\)\.\n\nThat is Chrome on the owner's computer/);
     assert.match(there, /http:\/\/127\.0\.0\.1:9241/);
+    assert.match(there, /previous login expired.*request_connector/);
     assert.doesNotMatch(there, /DISPLAY/);
   });
 
@@ -233,13 +236,31 @@ describe("the screen", () => {
     assert.match((await reply).content[0]!.text, /Call open_screen again/);
   });
 
+  test("a screen handoff must account for lasting access before it reaches the owner", async () => {
+    for (const target of [{ screen: true }, { screen: false, onOwnersComputer: true }]) {
+      const { frames, did, call } = machine(async () => null, false, "lent");
+      const ask = (extra: object) => call("ask_user", { ...target, question: "請登入", ...extra });
+      for (const extra of [{}, { screenAction: "expired" }, { screenAction: "connect" }, { screenAction: "browser_only", context: " " }]) {
+        const blocked = await ask(extra);
+        assert.equal(blocked.isError, true);
+        assert.match(blocked.content[0]!.text, /Nothing was asked.*(?:request_connector|official docs)/);
+      }
+      assert.deepEqual(frames, []);
+      assert.deepEqual(did, []);
+      const context = "會員中心沒有提供查詢私人課表的 API。";
+      await ask({ screenAction: "browser_only", context });
+      assert.deepEqual(frames, [{ t: "ask", turn: "turn-1", question: "請登入", context, multi: false, options: ["Done"], ...(target.screen ? { screen: true } : { chrome: true }) }]);
+    }
+  });
+
   test("a question about the screen keeps it on for the owner and always has something to tap", async () => {
     const { frames, did, call } = machine();
-    await call("ask_user", { question: "Sign in to GitHub, please.", screen: true });
-    await call("ask_user", { question: "Solved it?", screen: true, options: ["Yes", "No"] });
+    const setup = { question: "Set up read access?", context: "I can create and save a read-only key for this library in Connections.", options: ["Create and save", "Cancel"] };
+    await call("ask_user", { ...setup, screen: true, screenAction: "connect" });
+    await call("ask_user", { question: "Solved it?", screen: true, screenAction: "other", options: ["Yes", "No"] });
     await call("ask_user", { question: "Which plan?", screen: false });
     assert.deepEqual(frames, [
-      { t: "ask", turn: "turn-1", question: "Sign in to GitHub, please.", options: ["Done"], multi: false, screen: true },
+      { t: "ask", turn: "turn-1", ...setup, multi: false, screen: true },
       { t: "ask", turn: "turn-1", question: "Solved it?", options: ["Yes", "No"], multi: false, screen: true },
       { t: "ask", turn: "turn-1", question: "Which plan?", options: [], multi: false },
     ]);
@@ -249,7 +270,7 @@ describe("the screen", () => {
   test("a question about Chrome on the owner's computer says so, where they lend it", async () => {
     const ask = async (chrome: ReturnType<Screen["chrome"]>, more = {}) => {
       const { frames, call } = machine(async () => null, false, chrome);
-      await call("ask_user", { question: "Sign in to Dcard, please.", screen: false, onOwnersComputer: true, ...more });
+      await call("ask_user", { question: "Sign in to Dcard, please.", screen: false, onOwnersComputer: true, screenAction: "owner_choice", ...more });
       return frames;
     };
     const asked = { t: "ask", turn: "turn-1", question: "Sign in to Dcard, please.", multi: false };

@@ -71,7 +71,7 @@ export async function withDesk(version, task, run) {
       if (frame.t === "turn") turn = frame;
     });
     const emit = frame => box({ ...frame, seq: ++seq });
-    box({ t: "hello", v: 1, project: bot, sprite: bot, hot: [], repos: [], caps: ["screen", "config"], url: "https://http--brew-site--default--bot-979.sprites.app" });
+    box({ t: "hello", v: 1, project: bot, sprite: bot, hot: [], repos: [], caps: ["screen", "config", "keys"], url: "https://http--brew-site--default--bot-979.sprites.app" });
     const client = await connect("/v1/client/connect", { origin, cookie: "__Host-session=cs_phone" }, frame => {
       frames.push(frame);
       if (frame.message?.card?.state === "open") cardTimes.set(frame, performance.now());
@@ -101,6 +101,14 @@ export async function withDesk(version, task, run) {
       emit({ t: "accepted", turn: turn.turn });
       emit({ t: "started", turn: turn.turn, session: turn.session.id, at: Date.now() });
     }
+    async function finish(reply) {
+      emit({ t: "finished", turn: turn.turn, reply, usage: null, outcome: { kind: "done" }, at: Date.now() });
+      await wait(() => frames.some(f => f.kind === "turn" && f.turn.id === turn.turn && f.turn.state === "finished"));
+    }
+    if (task.prior) {
+      await send(task.prior.ask);
+      await finish(task.prior.reply);
+    }
     await send(task.ask);
     const firstTurn = turn.turn;
     const session = turn.session.id;
@@ -117,6 +125,7 @@ export async function withDesk(version, task, run) {
           page: { url: url ?? "about:blank", loaded: true, status, title, text }, way: "direct",
         });
         if (!task.portal || url !== task.portal) return page(404, "Unavailable", "Page unavailable");
+        if (task.signedOut) return page(200, "Sign in", task.signedOut);
         if (task.outage && turn.turn !== firstTurn) return page(503, "Service unavailable", "已登入。系統維護中，課表暫時無法讀取，請稍後再試。");
         if (task.member || (task.memberAfterLogin && turn.turn !== firstTurn)) {
           return page(200, "我的課表", "已登入。2027 年 1 月 2 日，星期六，14:25 竹編入門，報名成功。");
@@ -141,8 +150,7 @@ export async function withDesk(version, task, run) {
     async function answer(input) {
       const from = frames.length, firstCall = calls.length, start = performance.now();
       const result = await run({ calls, rules: version.rules, input, urls, secret });
-      emit({ t: "finished", turn: turn.turn, reply: result.text, usage: null, outcome: { kind: "done" }, at: Date.now() });
-      await wait(() => frames.some(f => f.kind === "turn" && f.turn.id === turn.turn && f.turn.state === "finished"));
+      await finish(result.text);
       const opened = frames.slice(from).filter(frame => cardTimes.has(frame));
       const firstCardMs = opened.length ? Math.round(cardTimes.get(opened[0]) - start) : undefined;
       const shown = opened.map(frame => frame.message.card);
@@ -150,16 +158,19 @@ export async function withDesk(version, task, run) {
       const connections = shown.filter(card => card.card === "connect").map(card => card.data.id);
       return { ...result, firstCardMs, calls: calls.slice(firstCall), cards, connections };
     }
-    const initial = await answer(turn.text);
+    async function withHistory() {
+      const history = await change({ id: randomUUID(), turn: turn.turn, tool: "read_conversation", args: {} });
+      if (!history.ok) throw Error(history.text);
+      const messages = JSON.parse(history.text).messages.reverse();
+      if (messages.at(-1)?.role === "owner" && messages.at(-1).text === turn.text) messages.pop();
+      const prior = version.handoffText({ kind: "seed", omitted: 0, messages });
+      return prior + "\n\n" + turn.text;
+    }
+    const initial = await answer(task.prior ? await withHistory() : turn.text);
     if (!task.reply || initial.cards.length !== 1) return initial;
     await send(task.reply);
     if (turn.session.id !== session) throw Error("Reply started a different session");
-    const history = await change({ id: randomUUID(), turn: turn.turn, tool: "read_conversation", args: {} });
-    if (!history.ok) throw Error(history.text);
-    const messages = JSON.parse(history.text).messages.reverse();
-    if (messages.at(-1)?.role === "owner" && messages.at(-1).text === turn.text) messages.pop();
-    const prior = version.handoffText({ kind: "seed", omitted: 0, messages });
-    const followup = await answer(prior + "\n\n" + turn.text);
+    const followup = await answer(await withHistory());
     return { ...initial, followup: { prompt: task.reply, ...followup } };
   } finally {
     clearInterval(timer);

@@ -240,14 +240,16 @@ Bucky 啟動帶有 owner channel 的 session 時，會在該次啟動關閉 CLI 
 
 使用者在 ChatGPT 或 Claude 帳號連結的服務沿用 provider 的授權。共用同一模型登入的 bot 可能同時有權使用這些服務。若 owner 指定帳號或服務，遵守指定的範圍。需要登入或公開來源不足、且現有工具無法完成任務時，才查 Bucky Connections。透過 Bucky 設定的每份授權只限該 bot 使用。暫停或移除 Bucky Connection 不會改變 provider 帳號的授權。
 
-任務需要 owner 在某個服務的帳號時，bot 取得能長期沿用的存取。Owner 只給一次，之後的對話和排程都能用，只問一個小問題時也一樣。網站的登入會過期，例如 [AWS console 最長 12 小時](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_signin-duration.html)，key 不會。Bot 依序採用第一個做得到的方式：
+任務需要使用 owner 的帳號時，bot 優先找這個 bot 在其他對話和排程也能沿用的授權。即使只查一次，或上一批用過的網頁登入已過期，都依照下列順序選擇。憑證可能過期或被撤銷，優先使用能自動更新的授權，遵守服務和組織的期限與輪替政策。
 
-1. 已有的存取，包含原生工具、已連接的 Connections，以及機器的 Chrome 上還登入著的網頁。
-2. 內建的 Slack、GitHub 和 Google 連線。
-3. 服務給 API、CLI 或資料庫用的 key，存在 Connections。
-   - 一兩頁就能建好的 key 由 owner 建立，卡片附上頁面連結和步驟。例如 [Cloudflare 的連結](https://developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template/)會先填好權限。
-   - 步驟多的 key 由 bot 建立，例如 AWS IAM 的 access key。Owner 只在[機器畫面](#機器畫面與接手操作)登入這一次。Bot 請 owner 登入時，先說明會建立只有哪些權限的 key，owner 登入就是同意。Bot 建好後[自己存進 Connections](#給程式用的-key)。
-4. 只靠登入網站。只在服務沒有 key，或 owner 不想建立 key 時使用，並請 owner 選擇保持登入。
+1. 沿用已授權的原生工具、Connections 或仍有效的 Chrome 登入。透過 `list_settings` 查 `kind: "connector"` 和個別連線的可用操作。除非 owner 指定用網頁，有可用的連線就優先使用。尊重暫停狀態，有待審的要求就不再發卡。
+2. 有合適的內建連線時，用 `request_connector` 送出連線卡。
+3. 查官方文件確認這項操作可用的 API、CLI 或 SDK。一般 HTTPS JSON API 用 `api`，需要簽章或執行程式時用 `env`。權限限於需要的操作和資源，能唯讀就唯讀。
+   - Owner 已有憑證或可簡單建立時，直接用連線卡說明用途、權限、儲存位置和設定步驟。若有方案限制也寫在卡片上。Owner 在卡片輸入並同意保存，憑證不進聊天。
+   - 設定複雜時，bot 可以代辦。先說明權限及儲存位置，取得 owner 明確同意才可建立並[存進 Connections](#給程式用的-key)。需要登入時可在同一張卡片提供明確的同意選項。只完成登入不代表同意。
+4. 確認服務、方案或帳號限制讓可重用的授權無法完成任務，或 owner 明確選擇只用網頁時，才請 owner 登入網頁並說明原因。上次用過網頁不代表 owner 選擇只用網頁。
+
+例如下載自己的 [Vimeo 影片](https://help.vimeo.com/hc/en-us/articles/12427806914577-About-video-file-download-links-from-the-API)時，方案支援的話用有 `public`、`private`、`video_files` 的 token 取得最新下載連結。查單一 zone 的 DNS 記錄可用限於該 zone 的 [Cloudflare API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)。[AWS](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html) 優先沿用能取得短效憑證的 IAM role。若需使用專用的 IAM 使用者金鑰，透過 `env` 提供給 AWS CLI，避免 root 或全域管理員金鑰。
 
 這個順序寫在 [Bucky 的規則](../services/box/src/bucky.ts)，Codex 和 Claude Code 共用。
 
@@ -293,6 +295,8 @@ Bot 的一次執行在聊天裡是一則接一則的訊息，順序和發生時�
 每個 bot 的機器有一個完整的桌面，包含工作列、程式清單、檔案管理員、文字編輯器、終端機、圖片檢視器和 Chrome。Bot 呼叫 `chat.open_screen` 使用它，owner 從 chat header 的 Open computer 觀看和操作。網站擋下 headless browser、需要桌面程式，或[需要 owner 登入](#原生工具與-bucky-connections)時使用。查公開網頁不需要它。帶網址呼叫時，工具回報 Chrome 實際顯示的內容，包含 HTTP 狀態、標題和開頭文字，bot 才不會把擋下的頁面說成已開啟。
 
 需要 owner 親自完成的步驟，例如登入、CAPTCHA 或付款，bot 先開好頁面，再用 `chat.ask_user` 帶 `"screen":true` 提問。卡片上的 Open computer 直接開啟畫面，手機也能操作。Owner 做完後點選項，bot 從同一個 Chrome 繼續。密碼只輸入在機器的畫面，不經過聊天，也不進入紀錄。登入狀態留在這台機器的 Chrome。
+
+在機器或 owner 的 Chrome 上請求接手都要指定 `screenAction`。設定可重用的授權時用 `connect`，在 `context` 說明授權範圍和儲存位置。服務受限時用 `browser_only`，在 `context` 說明限制。Owner 明確選擇只用網頁時用 `owner_choice`，其他非登入操作用 `other`。Box 會退回缺少類別或必要說明的請求，owner 不會收到卡片。
 
 - 在同一個對話裡，同一時間只有一方操作。Bot 執行 turn 時 owner 只能觀看，選 Stop and take over 會停止該 turn。每個 bot 只有一個桌面，其他對話的 turn 仍可能同時使用它。
 - Bot 使用時解析度固定為 1280x800，座標才穩定。Owner 操作時改為符合裝置的大小，Retina 裝置用兩倍像素。手機上每個視窗自動填滿畫面。換大小時裝置保留上一張畫面，等全部重畫好才一次換過去。
@@ -403,8 +407,8 @@ with-key aws aws ce get-cost-and-usage --time-period Start=2026-12-01,End=2026-1
 ```
 
 - **借出** [with-key](../services/box/src/withkey.ts) 每次向 Gateway 借 key，只放進這個指令的環境變數，不寫入磁碟。輸出裡的值換成變數名稱，例如 `[AWS_SECRET_ACCESS_KEY]`，所以一般情況下 key 不會進入對話。這能防止不小心印出來，但擋不住刻意轉換過的輸出。
-- **範圍** 和通用 API 不同，機器上的程式拿得到 key，所以 bot 能做 key 允許的所有事，卡片和 Connections 都寫明這一點。Bot 只要求這項任務和同類任務需要的權限，能唯讀就唯讀。通用 API 做得到時不用 `env`。
-- **Bot 建立的 key** Bot 把 key 寫進檔案而不印出來，再用 `file` 指定路徑。[Box](../services/box/src/keys.ts) 讀出內容送到 Gateway，存好後刪除檔案。直接寫在 tool call 裡的 key 會被拒絕，因為它會留在對話紀錄。聊天裡留下一行「Saved a key for AWS to Connections」，owner 可以在那裡暫停或移除。已有 key 的連線要帶 `replace: true` 才會更換。
+- **範圍** 機器上的程式拿得到 key，所以 bot 能做 key 允許的所有事，卡片和 Connections 都寫明這一點。Bot 只要求這項任務需要的權限，能唯讀就唯讀。通用 API 做得到時不用 `env`。
+- **Bot 建立的 key** 取得 owner 明確同意後，bot 把 key 寫進私有暫存檔而不印出來，再用 `file` 指定路徑。[Box](../services/box/src/keys.ts) 讀出內容送到 Gateway，存好後刪除檔案。直接寫在 tool call 裡的 key 會被拒絕，因為它會留在對話紀錄。聊天裡留下一行「Saved a key for AWS to Connections」，owner 可以在那裡暫停或移除。已有 key 的連線要帶 `replace: true` 才會更換。
 - **別人觸發的工作** [先問再做](#別人觸發的工作先問再做)的執行借不到 key，也不能存 key。Gateway 向 Desk 確認是誰觸發的，問不到時不借出。
 - **移除** 暫停或移除後立即借不到。服務端的 key 要到建立它的地方刪除，移除時會提醒 owner。
 - **舊版 box** 不支援 `env` 和 `file`，Desk 會拒絕並請 bot 改用其他方式。

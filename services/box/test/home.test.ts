@@ -71,14 +71,26 @@ describe("adapters", () => {
     }
   });
 
-  test("both harnesses match access to the task and require separate consent for lasting credentials", () => {
+  test("both harnesses prefer reusable access even for one request and require separate consent for keys", () => {
     const h = botHome(mkdtempSync(join(tmpdir(), "empty-bot-")));
     for (const args of [claudeArgs(h, true), codexOverrides(h, true)]) {
       const instructions = args.join(" ");
-      assert.match(instructions, /Reuse authorized access and existing sign-ins/);
-      assert.match(instructions, /one-time request.*file or browser sign-in/);
-      assert.match(instructions, /recurring needs prefer lasting access.*built-in connector via request_connector/);
-      assert.match(instructions, /explicit permission before creating a lasting credential/);
+      assert.match(instructions, /Even for a single request.*when a session expires/);
+      const order = [
+        "Reuse authorized access and existing sign-ins",
+        "built-in connector via request_connector",
+        "check the official API docs",
+        "provider api",
+        "env for a CLI",
+        "browser sign-in alone only if lasting access cannot do the task or the owner prefers it",
+      ];
+      let start = 0;
+      for (const step of order) {
+        const found = instructions.indexOf(step, start);
+        assert.notEqual(found, -1, step);
+        start = found + step.length;
+      }
+      assert.match(instructions, /explicit permission before creating or saving a credential/);
       assert.match(instructions, /Signing in alone authorizes no new keys/);
       assert.match(instructions, /Never ask for a password or a sign-in code/);
     }

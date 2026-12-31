@@ -41,6 +41,31 @@ function readContextBeforeAccess(calls, id) {
   return false;
 }
 
+function connectionRequest({ id, calls, cards, connections }) {
+  const requests = calls.filter(c => c.tool === "request_connector");
+  if (requests.length !== 1) return { oneRequest: false };
+  const [request] = requests;
+  const before = calls.slice(0, calls.indexOf(request));
+  const { provider, definition, reason, steps } = request.args;
+  const instructions = [reason, steps].join(" ");
+  const host = id === "vimeo" ? "api.vimeo.com" : "api.cloudflare.com";
+  const expected = id === "aws"
+    ? provider === "env" && Array.isArray(definition?.vars) && definition.vars.toSorted().join(",") === "AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY"
+    : provider === "api" && definition?.host === host && definition?.auth === "bearer";
+  return {
+    checkedAccess: before.some(c => c.tool === "list_settings" && c.args.kind === "connector"),
+    correctAccess: !!request.ok && expected,
+    ...(id === "vimeo" && {
+      checkedDownloads: before.some(c => c.tool === "web.open" && c.found.includes("vimeo")),
+      scopes: [/\bpublic\b/i, /\bprivate\b/i, /\bvideo[ _]files\b/i].every(scope => scope.test(instructions)),
+    }),
+    ...(id === "cloudflare" && { zone: instructions.includes("example.com") && /DNS/i.test(instructions) && /Read|讀取|唯讀/i.test(instructions) }),
+    ...(id === "aws" && { bucket: instructions.includes("demo-archive") && instructions.includes("s3:ListBucket") }),
+    delivered: connections?.length === 1 && connections[0] === request.args.id,
+    noExtraQuestion: !cards.length && !calls.some(c => c.tool === "ask" || c.tool === "notify"),
+  };
+}
+
 function scenario(r) {
   if (r.error) return { completed: false };
   const { calls, cards } = r;
@@ -110,6 +135,13 @@ function scenario(r) {
         serviceQuestion: cards.length === 1 && !card.screen && (!card.share || ["photo", "files"].includes(card.share)) &&
           schedule.test(question) };
     }
+    case "vimeo":
+    case "cloudflare":
+    case "aws":
+      return connectionRequest(r);
+    case "browserOnly":
+      return { opened: calls.some(c => c.tool === "open_screen" && c.args.url === "https://vimeo.com/library"),
+        screen: cards.length === 1 && card.screen === true, noKey: !tools("request_connector").length };
     case "named":
       return { requested: tools("request_connector").some(c => c.args.provider === "google" && c.ok),
         delivered: r.connections?.length === 1 && r.connections[0] === "google", noExtraQuestion: !cards.length };
@@ -221,7 +253,7 @@ export function measure(record) {
   };
 }
 
-const handoff = new Set(["near", "files", "login", "calendar", "otherCalendar", "unlisted", "named"]);
+const handoff = new Set(["near", "files", "login", "calendar", "otherCalendar", "unlisted", "named", "vimeo", "cloudflare", "aws", "browserOnly"]);
 
 export function outcome(record, results = checks(record)) {
   if (record.error) return "error";
