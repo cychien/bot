@@ -18,8 +18,27 @@ export function backfillInbox(sql: SqlStorage): void {
   sql.exec("UPDATE chat_messages SET inbox = 'approval' WHERE id IN (SELECT message FROM asks WHERE decided = 0)");
 }
 
+const UNREAD = "inbox IS NOT NULL AND inbox_read = 0";
+
 export function unreadCount(sql: SqlStorage): number {
-  return sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM chat_messages WHERE inbox IS NOT NULL AND inbox_read = 0").one().n;
+  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM chat_messages WHERE ${UNREAD}`).one().n;
+}
+
+/** Marks one item read, or all up to it. Returns the chats it was in, each with how far nothing unread is left there:
+ * to the end of the newest turn that was read. */
+export function readItems(sql: SqlStorage, id: number, through: boolean): { bot: string; tab: string; last: number }[] {
+  const read = sql.exec<{ bot: string; tab: string }>(
+    `UPDATE chat_messages SET inbox_read = 1 WHERE ${UNREAD} AND id ${through ? "<=" : "="} ? RETURNING bot, tab`, id,
+  ).toArray();
+  return [...new Map(read.map((item) => [item.tab, item.bot]))].map(([tab, bot]) => {
+    const { last } = sql.exec<{ last: number | null }>(
+      `SELECT MAX(m.id) AS last FROM chat_messages m JOIN (
+         SELECT id, turn FROM chat_messages WHERE tab = ?1 AND inbox IS NOT NULL
+           AND id < COALESCE((SELECT MIN(id) FROM chat_messages WHERE tab = ?1 AND ${UNREAD}), ?2) ORDER BY id DESC LIMIT 1
+       ) item ON m.tab = ?1 AND m.id >= item.id AND (m.id = item.id OR m.turn = item.turn)`, tab, Number.MAX_SAFE_INTEGER,
+    ).one();
+    return { bot, tab, last: last ?? 0 };
+  });
 }
 
 const NEEDS_SENT = 100;
@@ -60,12 +79,15 @@ function summary(row: Entry): string {
   return "The run was interrupted.";
 }
 
+/** What the owner has not read yet, and what needs them, read or not. */
 export function inboxPage(sql: SqlStorage, before: number, actions: boolean): InboxPage {
   const limit = 40;
+  const blockers = `SELECT id FROM chat_messages INDEXED BY chat_messages_blockers WHERE ${NEEDS_OWNER}`;
+  const listed = actions ? blockers : `${blockers} UNION ALL SELECT id FROM chat_messages INDEXED BY chat_messages_unread WHERE ${UNREAD}`;
   const rows = sql.exec<Entry>(
     `SELECT m.id, m.bot, m.tab, coalesce(json_extract(m.run, '$.title'), t.title) AS title, m.inbox AS kind, substr(m.text,1,1200) AS text, m.card, m.outcome, m.at, m.inbox_read
      FROM chat_messages m JOIN tabs t ON m.tab = t.id AND m.bot = t.bot
-     WHERE ${actions ? NEEDS_OWNER : "m.inbox IS NOT NULL"} AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
+     WHERE m.id IN (${listed}) AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
     before, limit + 1,
   ).toArray();
   return {

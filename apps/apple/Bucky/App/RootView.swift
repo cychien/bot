@@ -42,9 +42,6 @@ private struct SignedInView: View {
         @Bindable var route = app.route
         layout
             .sheet(isPresented: $route.isMakingBot) { NewBotView(besides: app.store.bots) }
-            .onChange(of: app.route.section) { _, section in
-                if section == .inbox, app.route.bot == nil || app.route.home != .inbox { app.route.isInboxFiltered = !app.store.needs.isEmpty }
-            }
             #if os(macOS)
             .modifier(LendingQuestion())
             #else

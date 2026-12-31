@@ -493,6 +493,12 @@ import SwiftUI
         if send(.focus(bot: focus.bot, session: focus.session, here: isHere, opened: isNew)) { told = focus }
     }
 
+    func markRead(_ session: Session) {
+        guard send(.seen(bot: session.bot, session: session.id)) else { return }
+        store.see(store.conversation(session).messages.last?.id ?? 0, in: session.id)
+        notices.clearSeen()
+    }
+
     // MARK: On disk
 
     private func scheduleSave() {

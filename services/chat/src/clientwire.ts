@@ -509,6 +509,8 @@ export type ClientFrame =
   /** The owner's bots use this computer no more. */
   | { t: "forget-computer"; id: string }
   | { t: "inbox-read"; id: number; through: boolean }
+  /** The owner marks a chat read without opening it. */
+  | { t: "seen"; bot: string; tab: string }
   | { t: "inbox-dismiss"; id: number }
   /** `tab` null means the bot's main tab, as an older page sends it. */
   | { t: "send"; bot: string; tab: string | null; clientId: string; text: string; attachments: AttachmentRef[]; mentions?: BotMention[]; position?: PositionShare }
@@ -663,6 +665,8 @@ export function parseClientFrame(data: string): ClientFrame | null {
     case "inbox-read":
       return frame.bot === undefined && typeof frame.id === "number" && Number.isSafeInteger(frame.id) && frame.id > 0 && typeof frame.through === "boolean"
         ? { t: "inbox-read", id: frame.id, through: frame.through } : null;
+    case "seen":
+      return bot && tab ? { t: "seen", bot, tab } : null;
     case "inbox-dismiss":
       return typeof frame.id === "number" && Number.isSafeInteger(frame.id) && frame.id > 0 ? { t: "inbox-dismiss", id: frame.id } : null;
     case "timing": {
