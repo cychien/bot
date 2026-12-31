@@ -219,6 +219,8 @@ const NUMBERED = [
 ];
 
 async function hello(turn) {
+  // Time for its owner to be elsewhere by then.
+  if (/later/i.test(turn.text)) await turn.pause(6000);
   const reply = `Got it: “${turn.text.slice(0, 80)}”.\n\nI can show you **markdown**, a *file*, a question, a connection, an approval, or a routine. Just say which.\n\n**試試看：**輸入 \`work\` 看我工作的樣子。`;
   await turn.write(reply);
 }

@@ -88,6 +88,52 @@ import XCTest
         waitFor("sales.csv, 119 B")
     }
 
+    func testClearsTheInbox() {
+        let words = (1...3).map { "later \($0) of \(UUID().uuidString.prefix(6))" }
+        for (at, each) in words.enumerated() {
+            if at > 0 { tap("New session") }
+            send(each)
+        }
+        app.navigationBars.buttons.firstMatch.tap()
+        tap("Inbox")
+        func row(_ words: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS 'Finished'", "“\(words)”")).firstMatch }
+        func leaves(_ words: String, _ why: String) { XCTAssertTrue(row(words).waitForNonExistence(timeout: 10), why) }
+        for each in words { XCTAssertTrue(row(each).waitForExistence(timeout: 30), "The reply to \(each) is not listed") }
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        drag(row(words[2]), by: -340)
+        leaves(words[2], "The full swipe did not clear it")
+        drag(row(words[1]), by: -110)
+        tap("Read")
+        leaves(words[1], "The button behind the row did not clear it")
+        row(words[0]).tap()
+        waitFor("Got it: “\(words[0])”")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Inbox"].firstMatch.waitForExistence(timeout: 10))
+        leaves(words[0], "It stayed after it was opened")
+    }
+
+    func testMarksASessionReadInHistory() {
+        let words = "later \(UUID().uuidString.prefix(6))"
+        send(words)
+        tap("New session")
+        tap("History")
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        let isNew = NSPredicate(format: "label CONTAINS 'New reply'")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: isNew, evaluatedWith: row)], timeout: 30), .completed, "The reply is not marked")
+        drag(row, by: -340)
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: NSCompoundPredicate(notPredicateWithSubpredicate: isNew), evaluatedWith: row)], timeout: 10), .completed, "It is still marked")
+    }
+
+    private func drag(_ row: XCUIElement, by distance: CGFloat) {
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)).withOffset(CGVector(dx: -8, dy: 0))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)), withVelocity: .default, thenHoldForDuration: 0.3)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     private func send(_ words: String) {
         let message = app.textViews["Message"]
         XCTAssertTrue(message.waitForExistence(timeout: 10))

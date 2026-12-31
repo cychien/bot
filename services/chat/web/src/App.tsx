@@ -520,6 +520,12 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
     onScreen: toggleScreen,
     onBilling: () => openPage("/billing"),
     onOpenTab: (id: string) => open(bot.id, false, id, false, undefined, screenBeside),
+    onReadSession: ({ id, bot }: TabView) => {
+      const update = { [id]: state.messages[id]?.at(-1)?.id ?? 0 };
+      dispatch({ kind: "seen", seen: update });
+      reads.current?.postMessage(update);
+      linkRef.current?.send({ t: "seen", bot, tab: id });
+    },
     onOpenSession: (tab: TabView, message?: number) => {
       if (!tabOf(tab.id)) dispatch({ kind: "tab", tab });
       open(bot.id, false, tab.id, false, message);
@@ -560,11 +566,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
             <Suspense fallback={loading}>
               <Inbox
                 bots={state.bots}
-                unread={state.inboxUnread}
-                needs={state.needs.length}
                 revision={state.inboxSeq}
                 offline={link !== "open"}
-                onReadAll={(through) => readInbox(through, true)}
+                onRead={readInbox}
                 onDismiss={(id) => linkRef.current?.send({ t: "inbox-dismiss", id })}
                 onOpen={(item) => open(item.bot, false, item.tab, false, item.id)}
               />

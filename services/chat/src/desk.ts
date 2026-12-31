@@ -53,7 +53,7 @@ import { type Applied, type Trial, type Workplace, changedText, cloudCheckIn, cl
 import { type Automation, type AutomationCardData, type AutomationRow, type BotConnection, type CheckResult, type ScheduledRun, automationCardData, checkInfo, dateText, dueNow, isTimeUp, nothingCame, onceAt, onComputer, oneTime, runText, sendsToInbox, timeUpText, waitEnd } from "./automations";
 import { type Answer, Checks, type WaitingCheck, askId, trialEvent } from "./checks";
 import { type CloudAnswer, CloudChecks, type ProgramOwner } from "./cloudChecks";
-import { backfillInbox, inboxPage, needs, unreadCount } from "./inbox";
+import { backfillInbox, inboxPage, needs, readItems, unreadCount } from "./inbox";
 import { boxInput, handover, unattendedSkills } from "./skillCommands";
 import { migrateDesk } from "./tables";
 import { DurableObject } from "cloudflare:workers";
@@ -585,13 +585,13 @@ export class Desk extends DurableObject<Env> {
       case "timing":
         return this.reportLatency(this.latency.browser(ws, frame.clientId, frame.timing, now));
       case "inbox-read": {
-        const read = this.sql.exec(
-          `UPDATE chat_messages SET inbox_read = 1 WHERE inbox IS NOT NULL AND inbox_read = 0 AND id ${frame.through ? "<=" : "="} ?`,
-          frame.id,
-        );
-        if (read.rowsWritten) this.inboxChanged(now);
+        const chats = readItems(this.sql, frame.id, frame.through);
+        for (const { bot, tab, last } of chats) this.sawThrough(bot, tab, last);
+        if (chats.length) this.inboxChanged(now);
         return;
       }
+      case "seen":
+        return this.seen(frame.bot, frame.tab, now);
       case "inbox-dismiss":
         return this.settled("id = ? AND inbox IN ('blocked', 'native')", now, frame.id);
       case "send":
@@ -657,13 +657,17 @@ export class Desk extends DurableObject<Env> {
     return { inboxUnread: unreadCount(this.sql) || undefined, needs: open.length ? open : undefined };
   }
 
-  /** The owner has a tab in front of them, so all that the Inbox lists of it is read. */
+  /** The owner has a tab in front of them or marks it read, so all that the Inbox lists of it is read. */
   private seen(bot: string, tab: TabId, now: number, by?: string): void {
     const read = this.sql.exec("UPDATE chat_messages SET inbox_read = 1 WHERE inbox IS NOT NULL AND inbox_read = 0 AND bot = ? AND tab = ?", bot, tab);
     if (read.rowsWritten) this.inboxChanged(now);
     const last = num(this.sql.exec("SELECT MAX(id) AS id FROM chat_messages WHERE tab = ?", tab).one().id);
-    if (last !== null && this.sql.exec("UPDATE tabs SET seen = ?1 WHERE id = ?2 AND COALESCE(seen, 0) < ?1", last, tab).rowsWritten) this.tabChanged(tab);
-    if (last !== null) this.pushes.seen({ tab, id: last }, placeOf(bot, tab), needs(this.sql).length, by);
+    if (last !== null) this.sawThrough(bot, tab, last, by);
+  }
+
+  private sawThrough(bot: string, tab: TabId, last: number, by?: string): void {
+    if (this.sql.exec("UPDATE tabs SET seen = ?1 WHERE id = ?2 AND COALESCE(seen, 0) < ?1", last, tab).rowsWritten) this.tabChanged(tab);
+    this.pushes.seen({ tab, id: last }, placeOf(bot, tab), needs(this.sql).length, by);
   }
 
   /** A device's hello: the events after `since` when the log still holds them, else a snapshot. */

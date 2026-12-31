@@ -1,13 +1,13 @@
 import {
   AlertCircleIcon, ArrowRight01Icon, BubbleChatQuestionIcon, CheckmarkCircle02Icon, Clock01Icon, FlashIcon,
-  GitPullRequestIcon, InboxCheckIcon, Link01Icon, Notification01Icon, SecurityCheckIcon, TickDouble01Icon,
+  GitPullRequestIcon, InboxCheckIcon, Link01Icon, Notification01Icon, SecurityCheckIcon, Tick02Icon, TickDouble01Icon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 import { type BotView, dismissible, type InboxItem, type InboxPage, needsOwner } from "../../src/clientwire";
 import { moment, shortMoment } from "./ago";
 import { inboxPage } from "./api";
 import { BotFace } from "./ui/avatar";
-import { Button } from "./ui/button";
+import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
 import { CLOSE_MS, SmoothHeight } from "./ui/motion";
@@ -33,17 +33,15 @@ const sources = {
 
 interface InboxProps {
   bots: BotView[];
-  unread: number;
-  needs: number;
   revision: number;
   offline: boolean;
-  onReadAll: (through: number) => void;
+  onRead: (id: number, through: boolean) => void;
   onDismiss: (id: number) => void;
   onOpen: (item: InboxItem) => void;
 }
 
 export function Inbox(props: InboxProps) {
-  const [actions, setActions] = useState(props.needs > 0);
+  const [actions, setActions] = useState(false);
   return (
     <Page title="Inbox">
       <InboxList key={String(actions)} {...props} actions={actions} onFilter={setActions} />
@@ -80,7 +78,7 @@ function useLeaving(items: InboxItem[]): { item: InboxItem; gone: boolean }[] {
 
 const NONE: InboxItem[] = [];
 
-function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOpen, actions, onFilter }: InboxProps & {
+function InboxList({ bots, revision, offline, onRead, onDismiss, onOpen, actions, onFilter }: InboxProps & {
   actions: boolean;
   onFilter: (actions: boolean) => void;
 }) {
@@ -102,16 +100,15 @@ function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOp
     return () => { active = false; };
   }, [revision, offline, actions, pages, retry]);
 
-  // Both show here at once: the server's answer comes a moment later and says the same.
-  const [cleared, setCleared] = useState<number[]>([]);
+  // These leave at once: the server's answer comes a moment later and says the same.
   function readAll(through: number) {
-    setCleared(page!.items.filter((item) => !item.read && !needsOwner(item.kind)).map((item) => item.id));
-    setPage({ ...page!, items: page!.items.map((item) => ({ ...item, read: true })) });
-    onReadAll(through);
+    setPage({ ...page!, items: page!.items.filter((item) => needsOwner(item.kind)) });
+    onRead(through, true);
   }
-  function dismiss(id: number) {
-    setPage({ ...page!, items: page!.items.filter((item) => item.id !== id) });
-    onDismiss(id);
+  function clear(item: InboxItem) {
+    setPage({ ...page!, items: page!.items.filter(({ id }) => id !== item.id) });
+    if (needsOwner(item.kind)) onDismiss(item.id);
+    else onRead(item.id, false);
   }
 
   const rows = useLeaving(page?.items ?? NONE);
@@ -121,7 +118,7 @@ function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOp
     <>
       <div className="mb-3 flex items-center justify-between gap-2 md:-mt-2">
         <Segments label="Filter inbox" value={actions} options={[[false, "All"], [true, "Needs you"]]} onPick={onFilter} />
-        {!actions && latest && unread > 0 ? (
+        {latest && page!.items.some((item) => !needsOwner(item.kind)) ? (
           <Button variant="ghost" size="sm" icon={TickDouble01Icon} disabled={offline || busy} onClick={() => readAll(latest)}
             className="gap-1.5 px-1.5 text-12 text-ink-3">Mark all as read</Button>
         ) : null}
@@ -132,16 +129,15 @@ function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOp
         {page && rows.length === 0 && !offline && (
           <div className="flex flex-col items-center gap-2 px-4 py-20 text-center">
             <Icon icon={InboxCheckIcon} size={32} className="mb-2 text-ink-3" />
-            <h3 className="m-0 text-15 font-medium">{actions ? "Nothing is waiting for you" : "Your inbox is empty"}</h3>
+            <h3 className="m-0 text-15 font-medium">{actions ? "Nothing is waiting for you" : "You’re all caught up"}</h3>
             <p className="m-0 max-w-80 text-14 leading-relaxed text-ink-3">
-              {actions ? "Questions, requests and anything else that keeps a bot from going on will appear here." : "Finished work, automation results and anything a bot needs from you will appear here."}
+              {actions ? "Questions, requests and anything else that keeps a bot from going on will appear here." : "New results and anything a bot needs from you will appear here. What you’ve read stays in its chat."}
             </p>
           </div>
         )}
         <ol className="m-0 list-none p-0">
           {rows.map(({ item, gone }) => (
-            <InboxRow key={item.id} item={item} bot={byId.get(item.bot)} disabled={offline || gone} gone={gone} place={cleared.indexOf(item.id)}
-              onOpen={onOpen} onDismiss={dismiss} />
+            <InboxRow key={item.id} item={item} bot={byId.get(item.bot)} disabled={offline || gone} gone={gone} onOpen={onOpen} onClear={clear} />
           ))}
         </ol>
         {error && !offline ? (
@@ -159,22 +155,18 @@ function InboxList({ bots, revision, offline, unread, onReadAll, onDismiss, onOp
   );
 }
 
-/** Dots cleared together leave one after another, up to this many apart. */
-const WAVE_ROWS = 10;
-const WAVE_MS = 30;
-
-function InboxRow({ item, bot, disabled, gone, place, onOpen, onDismiss }: {
+function InboxRow({ item, bot, disabled, gone, onOpen, onClear }: {
   item: InboxItem;
   bot?: BotView;
   disabled: boolean;
   gone: boolean;
-  /** Its place among the rows just cleared; below 0 for none. */
-  place: number;
-} & Pick<InboxProps, "onOpen" | "onDismiss">) {
+  onOpen: (item: InboxItem) => void;
+  onClear: (item: InboxItem) => void;
+}) {
   // A server newer than this page may send a kind that it does not know.
   const source = sources[item.kind] ?? sources.notice;
   const needsYou = needsOwner(item.kind);
-  const marked = needsYou || !item.read;
+  const clears = !needsYou || dismissible(item.kind);
   // What keeps a bot from going on comes before the session it is about.
   const [headline, detail] = needsYou && item.summary ? [item.summary, item.title] : [item.title || source.label, item.summary];
   return (
@@ -185,22 +177,16 @@ function InboxRow({ item, bot, disabled, gone, place, onOpen, onDismiss }: {
         className="group -mx-3 flex w-[calc(100%+--spacing(6))] cursor-pointer items-start gap-3.5 rounded-lg border-0 bg-transparent px-3 py-3 text-left font-sans outline-none hover:bg-canvas focus-visible:shadow-focus disabled:cursor-default">
         <span className="relative grid size-9 shrink-0 place-items-center rounded-md max-md:size-10">
           {bot ? <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" /> : <Icon icon={source.icon} size={20} className="text-ink-3" />}
-          <span
-            role={marked ? "img" : undefined}
-            aria-label={marked ? (needsYou ? "Needs you" : "Unread") : undefined}
-            aria-hidden={!marked}
-            style={{ transitionDelay: `${Math.max(0, Math.min(place, WAVE_ROWS)) * WAVE_MS}ms` }}
-            className={cx("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full ring-2 ring-white transition-[scale,opacity] duration-120 motion-reduce:transition-opacity", needsYou ? "bg-attn" : "bg-ok", !marked && "scale-0 opacity-0")}
-          />
+          {needsYou && <span role="img" aria-label="Needs you" className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-attn ring-2 ring-white" />}
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-2 text-12 text-ink-3">
-            <span className={cx("min-w-0 flex-1 truncate text-14 text-ink", marked ? "font-semibold" : "font-medium")}>{headline}</span>
+            <span className="min-w-0 flex-1 truncate text-14 font-medium text-ink">{headline}</span>
             <time dateTime={new Date(item.at).toISOString()} title={moment(item.at, Date.now())} className="shrink-0">{shortMoment(item.at, Date.now())}</time>
             <Icon icon={ArrowRight01Icon} size={14} className="text-ink-3 group-hover:text-ink" />
           </span>
           <span className="mt-0.5 line-clamp-3 text-13 leading-relaxed whitespace-pre-line text-ink-2 [overflow-wrap:anywhere]">{detail}</span>
-          <span className={cx("mt-1.5 flex items-center gap-1.25 text-12 text-ink-3", dismissible(item.kind) && "pr-20")}>
+          <span className={cx("mt-1.5 flex items-center gap-1.25 text-12 text-ink-3", clears && (needsYou ? "pr-20" : "pr-10"))}>
             <Icon icon={source.icon} size={14} className={item.kind === "error" ? "text-bad" : undefined} />
             <span className="shrink-0">{source.label}</span>
             <span aria-hidden="true">·</span>
@@ -208,10 +194,13 @@ function InboxRow({ item, bot, disabled, gone, place, onOpen, onDismiss }: {
           </span>
         </span>
       </button>
-      {dismissible(item.kind) && (
-        <Button variant="ghost" size="sm" disabled={disabled} onClick={() => onDismiss(item.id)}
+      {clears && (needsYou ? (
+        <Button variant="ghost" size="sm" disabled={disabled} onClick={() => onClear(item)}
           className="absolute right-0 bottom-2.5 px-2 text-12 text-ink-3 pointer-coarse:bottom-1.5 pointer-coarse:px-2.5">Dismiss</Button>
-      )}
+      ) : (
+        <IconButton icon={Tick02Icon} label="Mark as read" iconSize={16} disabled={disabled} onClick={() => onClear(item)}
+          className="absolute -right-1 bottom-3.75 pointer-coarse:-right-2.5 pointer-coarse:bottom-2.5" />
+      ))}
       </div>
       </SmoothHeight>
     </li>

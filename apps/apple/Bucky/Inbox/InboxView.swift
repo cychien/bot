@@ -1,7 +1,7 @@
 import BuckyKit
 import SwiftUI
 
-/// What bots finished and what they need. Like mail: what was seen stays, and only loses its dot.
+/// What bots finished and what they need. What was read leaves, so that it can come down to nothing.
 struct InboxView: View {
     @Environment(AppModel.self) private var app
     #if os(iOS)
@@ -20,6 +20,7 @@ struct InboxView: View {
 
     private var isFiltered: Bool { app.route.isInboxFiltered }
     private var page: InboxPage? { pages[isFiltered] }
+    private var canReadAll: Bool { page?.items.contains { !$0.needsOwner } == true }
 
     var body: some View {
         @Bindable var route = app.route
@@ -33,23 +34,22 @@ struct InboxView: View {
                 HStack {
                     Segments(name: "Filter inbox", choices: [("All", false), ("Needs you", true)], choice: $route.isInboxFiltered)
                     Spacer(minLength: 0)
-                    if app.store.inboxUnread > 0, !isFiltered { Button("Mark all as read", action: readAll).buttonStyle(.cardGhost).disabled(!app.isOnline) }
+                    if canReadAll { Button("Mark all as read", action: readAll).buttonStyle(.cardGhost).disabled(!app.isOnline) }
                 }
             }
             .listRowInsets(EdgeInsets(top: PageColumn.top, leading: margin, bottom: 8, trailing: margin)).listRowSeparator(.hidden).listRowBackground(Color.clear)
             #endif
             Section {
                 ForEach(page?.items ?? []) { item in
-                    InboxRow(item: item, bot: app.store.bot(item.bot), onOpen: { open(item) }, onDismiss: { dismiss(item) })
+                    InboxRow(item: item, bot: app.store.bot(item.bot), onOpen: { open(item) }, onClear: { clear(item) })
                         .listRowInsets(insets)
-                        .listRowBackground(Color.clear)
+                        .listRowBackground(Color.page)
                         .listRowSeparatorTint(.line)
                         .alignmentGuide(.listRowSeparatorTrailing) { $0.width }
-                        .swipeActions(edge: .trailing) {
-                            if item.isDismissible { Button("Dismiss", systemImage: "xmark") { dismiss(item) }.tint(.inkSoft) } else if !item.read, !item.needsOwner {
-                                Button("Read", systemImage: "envelope.open") { read(item) }.tint(.inkSoft)
-                            }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            if let act = act(on: item) { Button(act.short, systemImage: act.symbol) { clear(item) }.tint(.inkSoft) }
                         }
+                        .contextMenu { if let act = act(on: item) { Button(act.name, systemImage: act.symbol) { clear(item) } } }
                         .onAppear { if item.id == page?.items.last?.id { more() } }
                 }
             } footer: {
@@ -65,7 +65,7 @@ struct InboxView: View {
         .tabTitle("Inbox")
         #if os(iOS)
         .toolbar {
-            if app.store.inboxUnread > 0, !isFiltered {
+            if canReadAll {
                 ToolbarItem(placement: .primaryAction) { Button("Mark all as read", systemImage: "envelope.open", action: readAll).disabled(!app.isOnline).help("Mark all as read") }
             }
         }
@@ -90,8 +90,8 @@ struct InboxView: View {
         if let page, page.items.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: "tray").font(.system(size: 34, weight: .light)).foregroundStyle(Color.inkFaint).padding(.bottom, 6)
-                Text(isFiltered ? "Nothing is waiting for you" : "Your inbox is empty").font(.heading)
-                Text(isFiltered ? "Questions, requests and anything else that keeps a bot from going on will appear here." : "Finished work, automation results and anything a bot needs from you will appear here.")
+                Text(isFiltered ? "Nothing is waiting for you" : "You’re all caught up").font(.heading)
+                Text(isFiltered ? "Questions, requests and anything else that keeps a bot from going on will appear here." : "New results and anything a bot needs from you will appear here. What you’ve read stays in its chat.")
                     .font(.detail).foregroundStyle(Color.inkFaint).multilineTextAlignment(.center).frame(maxWidth: 300)
             }
             .padding(32)
@@ -140,30 +140,29 @@ struct InboxView: View {
         let home = Route.Section.bots
         #endif
         app.open(item.bot, session: item.tab, message: item.id, from: home)
-        mark { $0.id == item.id }
+        if !item.needsOwner { drop { $0.id == item.id } }
     }
 
-    // These show here at once: the server's answer comes a moment later and says the same.
+    // These leave at once: the server's answer comes a moment later and says the same.
 
-    private func read(_ item: InboxItem) {
-        guard app.send(.inboxRead(id: item.id, through: false)) else { return }
-        mark { $0.id == item.id }
+    private func act(on item: InboxItem) -> (short: String, name: String, symbol: String)? {
+        guard app.isOnline else { return nil }
+        if item.isDismissible { return ("Dismiss", "Dismiss", "xmark") }
+        return item.needsOwner ? nil : ("Read", "Mark as read", "envelope.open")
+    }
+
+    private func clear(_ item: InboxItem) {
+        guard app.send(item.needsOwner ? .inboxDismiss(id: item.id) : .inboxRead(id: item.id, through: false)) else { return }
+        drop { $0.id == item.id }
     }
 
     private func readAll() {
         guard let newest = page?.items.first?.id, app.send(.inboxRead(id: newest, through: true)) else { return }
-        mark { _ in true }
+        drop { !$0.needsOwner }
     }
 
-    private func mark(_ isRead: (InboxItem) -> Bool) {
-        withAnimation(.snappy) {
-            for (filter, page) in pages { for (at, item) in page.items.enumerated() where !item.read && isRead(item) { pages[filter]?.items[at].read = true } }
-        }
-    }
-
-    private func dismiss(_ item: InboxItem) {
-        guard app.send(.inboxDismiss(id: item.id)) else { return }
-        withAnimation(.snappy) { for filter in pages.keys { pages[filter]?.items.removeAll { $0.id == item.id } } }
+    private func drop(_ isGone: (InboxItem) -> Bool) {
+        withAnimation(.snappy) { for filter in pages.keys { pages[filter]?.items.removeAll(where: isGone) } }
     }
 }
 
@@ -179,7 +178,7 @@ private struct InboxRow: View {
     let item: InboxItem
     let bot: Bot?
     let onOpen: () -> Void
-    let onDismiss: () -> Void
+    let onClear: () -> Void
 
     private static let symbols = [
         "finished": "checkmark.circle", "routine": "clock", "trigger": "bolt", "question": "questionmark.bubble", "review": "arrow.trianglehead.pull", "pull": "arrow.trianglehead.pull",
@@ -192,8 +191,6 @@ private struct InboxRow: View {
     private static let (side, detail) = (CGFloat(42), Font.detail)
     #endif
 
-    private var isMarked: Bool { item.needsOwner || !item.read }
-
     var body: some View {
         Button(action: onOpen) {
             HStack(alignment: .top, spacing: 14) {
@@ -201,9 +198,9 @@ private struct InboxRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         #if os(macOS)
-                        Text(verbatim: item.headline).font(.detail.weight(isMarked ? .semibold : .medium)).lineLimit(2)
+                        Text(verbatim: item.headline).font(.detail.weight(.medium)).lineLimit(2)
                         #else
-                        Text(verbatim: item.headline).fontWeight(isMarked ? .semibold : .medium).lineLimit(2)
+                        Text(verbatim: item.headline).fontWeight(.medium).lineLimit(2)
                         #endif
                         Spacer(minLength: 0)
                         Text(Moments.short(item.at)).font(.rowDetail).foregroundStyle(Color.inkFaint)
@@ -214,7 +211,7 @@ private struct InboxRow: View {
                         Text(verbatim: "\(item.source) · \(bot?.name ?? item.bot)").lineLimit(1)
                         if item.isDismissible {
                             Spacer(minLength: 0)
-                            Button("Dismiss", action: onDismiss).buttonStyle(.textAction)
+                            Button("Dismiss", action: onClear).buttonStyle(.textAction)
                         }
                     }
                     .font(.rowDetail).foregroundStyle(Color.inkFaint).padding(.top, 3)
@@ -224,15 +221,13 @@ private struct InboxRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel([item.needsOwner ? "Needs you" : item.read ? nil : "Unread", item.headline, item.detail, item.source, bot?.name].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityLabel([item.needsOwner ? "Needs you" : nil, item.headline, item.detail, item.source, bot?.name].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: ", "))
     }
 
     private var face: some View {
         Group { if let bot { BotFace(bot: bot, size: Self.side) } else { Color.clear.frame(width: Self.side, height: Self.side) } }
             .overlay(alignment: .bottomTrailing) {
-                Circle().fill(item.needsOwner ? Color.attention : .good).frame(width: 11, height: 11)
-                    .padding(2.5).background(Color.page, in: .circle).offset(x: 3, y: 2)
-                    .scaleEffect(isMarked ? 1 : 0.01).opacity(isMarked ? 1 : 0)
+                if item.needsOwner { Circle().fill(Color.attention).frame(width: 11, height: 11).padding(2.5).background(Color.page, in: .circle).offset(x: 3, y: 2) }
             }
     }
 }

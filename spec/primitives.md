@@ -441,14 +441,15 @@ Owner 需確認網域屬於服務供應商，並提供限縮權限的 key。Gate
 
 ## Inbox 與執行完成時的通知
 
-Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 送來的結果和通知，以及卡住 bot、等 owner 解決的事，按時間由新到舊排列。邏輯和 email 的收件匣相同。每筆顯示來源 bot。
+Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 送來的結果和通知，以及卡住 bot、等 owner 解決的事，按時間由新到舊排列。目標是清到零：留在裡面的都還沒看過或還沒處理。每筆顯示來源 bot。
 
-- **看過只是變成已讀** 在任一裝置打開那段對話，或在 Inbox 點開該筆，所有裝置上的綠點都會消失，項目留在原處。「Mark all as read」把所有 bot 的項目標為已讀，不移除任何一筆。通知送達時 owner 正在看那段對話，就直接是已讀。直接交辦的回覆如果 owner 當場就看到，不進 Inbox。
-- **Needs you 解決後離開** 看過仍留著桃紅點，解決後從 All 和 Needs you 一起消失，目標是清到零。
+- **看過就離開** 在任一裝置打開那段對話，或在 Inbox 點開該筆，它就從所有裝置的 Inbox 消失。內容仍在原本的對話和 History。通知送達時 owner 正在看那段對話，就不列出。直接交辦的回覆如果 owner 當場就看到，也不進 Inbox。
+- **不打開也能標為已讀** 網頁用每筆右下角的勾號，原生 App 用左滑，一路滑到底就直接完成，也可以長按或按右鍵。「Mark all as read」處理全部。同一段對話沒有更早的未讀時，它在 History、分頁和頭像上的綠點一起消失。History 裡有新回覆的 session 也能用同樣的方式標記，Mac App 上只有右鍵，效果等於打開過那段對話。
+- **Needs you 解決後離開** 看過或標為已讀都不會讓它消失，解決後才從 All 和 Needs you 一起離開，否則 bot 會一直等下去。
 
 Routine 和 Trigger 在背景跑完會自動關閉 session，執行紀錄可從 Bot info 的 Run history 開啟。屬於某段對話的 routine 把結果貼回那裡，Inbox 的項目也定位到那則訊息。如果 owner 在這次執行期間加入或開啟新對話、正在使用 terminal，或還有其他 turn 執行中，就保留 session。過去的追問不影響下一次執行。
 
-用「Send results to Inbox」或 automation 的 `body.inbox` 控制一般成功結果的投遞。無提醒條件的 Routine 預設開啟，Trigger 和設有提醒條件的 Routine 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會定位到原 session 的該則訊息，該筆同時變成已讀。沿用同一 session 的多次執行各有一筆結果，打開該 session 就全部算看過。
+用「Send results to Inbox」或 automation 的 `body.inbox` 控制一般成功結果的投遞。無提醒條件的 Routine 預設開啟，Trigger 和設有提醒條件的 Routine 預設關閉。每次執行沿用排入佇列時的設定。Agent 應把重點放在回覆開頭，Inbox 直接顯示前四行非空白內容，最多 320 個字元。點擊會定位到原 session 的該則訊息，該筆同時離開 Inbox。沿用同一 session 的多次執行各有一筆結果，打開該 session 就全部算看過。
 
 Needs you 只列沒有 owner 就無法繼續的事，每種各有解除的時機。
 
@@ -463,7 +464,7 @@ Needs you 只列沒有 owner 就無法繼續的事，每種各有解除的時機
 
 除了第一列，其他項目沒有卡片可以關閉，所以 Inbox 上有「Dismiss」，只移除該筆，不會讓 bot 動作。
 
-執行失敗、一般的 `notify_user`、連不到 bot、Slack 回覆沒送出、公開預覽已關閉等通知不列入 Needs you，看過就變成已讀。失敗的項目以紅色圖示標示。以上都不受 `body.inbox` 影響。
+執行失敗、一般的 `notify_user`、連不到 bot、Slack 回覆沒送出、公開預覽已關閉等通知不列入 Needs you，看過就離開。失敗的項目以紅色圖示標示。以上都不受 `body.inbox` 影響。
 
 Sidebar、session tab、History 和 Inbox 共用三種提示顏色。
 

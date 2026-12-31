@@ -171,6 +171,8 @@ public enum ClientFrame: Sendable {
     case delete(bot: String)
     case inboxRead(id: Int, through: Bool)
     case inboxDismiss(id: Int)
+    /// The owner marks a session read without opening it.
+    case seen(bot: String, session: String)
     case forgetComputer(id: String)
 
     public var json: JSON {
@@ -237,6 +239,8 @@ public enum ClientFrame: Sendable {
             return frame("inbox-read", ["id": int(id), "through": .bool(through)])
         case .inboxDismiss(let id):
             return frame("inbox-dismiss", ["id": int(id)])
+        case .seen(let bot, let session):
+            return frame("seen", ["bot": .string(bot), "tab": .string(session)])
         case .forgetComputer(let id):
             return frame("forget-computer", ["id": .string(id)])
         }

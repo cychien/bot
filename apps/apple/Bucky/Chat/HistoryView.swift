@@ -100,6 +100,10 @@ struct HistoryView: View {
             #endif
         }
         .buttonStyle(.plain)
+        #if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) { if mark == .unread { Button("Read", systemImage: "envelope.open") { app.markRead(session) }.tint(.inkSoft) } }
+        #endif
+        .contextMenu { if mark == .unread { Button("Mark as read", systemImage: "envelope.open") { app.markRead(session) } } }
     }
 
     private func word(_ mark: Store.Mark?) -> String? {

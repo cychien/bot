@@ -1,5 +1,5 @@
-// The Inbox, like one of email: what was sent to the owner stays listed, unread until they see it. What a bot cannot go
-// on without them for leaves once it is resolved.
+// The Inbox is meant to come down to nothing: what was sent to the owner leaves once they read it, and what a bot cannot
+// go on without them for once it is resolved.
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 const items = async (query = "") => (await inbox(query)).items.map(({ kind, summary }) => [kind, summary]);
-const unread = async () => (await inbox()).items.flatMap(({ summary, read }) => (read ? [] : [summary]));
+const marked = async (tab = MAIN) => rows(`SELECT 1 FROM tabs WHERE id = '${tab}' AND COALESCE(seen, 0) < (SELECT MAX(id) FROM chat_messages WHERE tab = tabs.id AND role != 'owner')`).then((found) => found.length > 0);
 const blockers = () => items("?filter=actions");
 const see = (d: Device, tab: string | null = MAIN) => d.send({ t: "focus", bot: tab && BOT, tab });
 
@@ -48,29 +48,27 @@ async function end(turn: string, reply: string, outcome: Record<string, unknown>
 }
 
 describe("what was sent to the owner", () => {
-  it("keeps a reply listed, and unread until any device shows its chat", async () => {
+  it("lists a reply until any device shows its chat", async () => {
     await end(await ask("How is the site?"), "All well.");
     await end(await ask("And the shop?"), "Closed today.");
     expect(await items()).toEqual([["finished", "Closed today."], ["finished", "All well."]]);
     await see(laptop, "another");
-    expect(await unread()).toEqual(["Closed today.", "All well."]);
+    expect(await items()).toHaveLength(2);
     await see(laptop);
-    expect(await unread()).toEqual([]);
-    expect(await items()).toEqual([["finished", "Closed today."], ["finished", "All well."]]);
+    expect(await items()).toEqual([]);
     expect(phone.events().at(-1)).toMatchObject({ kind: "tab" });
     expect(phone.events().findLast((e) => e.kind === "inbox")).toMatchObject({ unread: 0, needs: [] });
   });
 
-  it("lists as read what arrives in a chat the owner looks at", async () => {
+  it("does not list what arrives in a chat the owner looks at", async () => {
     await see(phone);
     const turn = await ask("Watch the deploy");
     await box.durable({ t: "notify", turn, text: "It is slow today." });
     await end(turn, "", { kind: "error", message: "The model did not answer." });
-    expect(await items()).toEqual([["error", "The model did not answer."], ["notice", "It is slow today."]]);
-    expect(await unread()).toEqual([]);
+    expect(await items()).toEqual([]);
   });
 
-  it("counts a failed run and a note among what is unread, not among what waits for the owner", async () => {
+  it("lists a failed run and a note, but not among what waits for the owner", async () => {
     const turn = await ask("Watch the deploy");
     await box.durable({ t: "notify", turn, text: "It is slow today." });
     await end(turn, "", { kind: "error", message: "The model did not answer." });
@@ -78,15 +76,36 @@ describe("what was sent to the owner", () => {
     expect(await blockers()).toEqual([]);
   });
 
-  it("marks all of it read at once and removes nothing", async () => {
+  it("lets the owner read one without opening its chat, whose mark goes with the last one there", async () => {
+    await end(await ask("How is the site?"), "All well.");
+    await end(await ask("And the shop?"), "Closed today.");
+    const [shop, site] = (await inbox()).items;
+    await phone.send({ t: "inbox-read", id: shop!.id, through: false });
+    expect(await items()).toEqual([["finished", "All well."]]);
+    expect(await marked()).toBe(true);
+    await phone.send({ t: "inbox-read", id: site!.id, through: false });
+    expect(await items()).toEqual([]);
+    expect(await marked()).toBe(false);
+  });
+
+  it("reads a whole chat without opening it", async () => {
+    await end(await ask("How is the site?"), "All well.");
+    await end(await ask("And the shop?"), "Closed today.");
+    await phone.send({ t: "seen", bot: BOT, tab: MAIN });
+    expect(await items()).toEqual([]);
+    expect(await marked()).toBe(false);
+    expect(laptop.events().findLast((e) => e.kind === "inbox")).toMatchObject({ unread: 0 });
+  });
+
+  it("reads all of it at once, but for what a bot waits on", async () => {
     const turn = await ask("Plan the launch");
     await box.durable({ t: "ask", turn, question: "Which market?", options: [], multi: false });
     await end(turn, "Tell me the market.");
     await phone.send({ t: "tab", op: "open", bot: BOT, tab: "other" });
     await end(await ask("How is the site?", "other"), "All well.");
     await phone.send({ t: "inbox-read", id: (await inbox()).items[0]!.id, through: true });
-    expect(await unread()).toEqual([]);
-    expect(await items()).toEqual([["finished", "All well."], ["question", "Which market?"]]);
+    expect(await items()).toEqual([["question", "Which market?"]]);
+    expect(await marked("other")).toBe(false);
     expect(await blockers()).toEqual([["question", "Which market?"]]);
   });
 });
@@ -168,7 +187,6 @@ it("keeps what an older Inbox listed, with only what still blocks a bot waiting 
     new Desk(state, env as unknown as Env);
   });
   expect(await blockers()).toEqual([["blocked", "add the key"], ["blocked", "out of hours"]]);
-  expect(await items()).toEqual([...(await blockers()), ["finished", "a result read in the Inbox"], ["routine", "a new report"], ["routine", "a report in a chat seen since"]]);
-  expect(await unread()).toEqual(["a new report"]);
+  expect(await items()).toEqual([...(await blockers()), ["routine", "a new report"]]);
   expect(await rows("SELECT name FROM sqlite_master WHERE name IN ('chat_messages_needs', 'chat_messages_listed', 'chat_messages_inbox_by_id')")).toEqual([{ name: "chat_messages_inbox_by_id" }]);
 });

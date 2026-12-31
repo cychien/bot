@@ -1,10 +1,11 @@
 import { Autocomplete } from "@base-ui/react/autocomplete";
+import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionItem, TabView } from "../../src/clientwire";
 import { ago, moment } from "./ago";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
 import { useSessionPages } from "./sessionPages";
-import { Button } from "./ui/button";
+import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Dialog } from "./ui/dialog";
 import { SearchInput } from "./ui/field";
@@ -18,6 +19,7 @@ interface Props {
   isOpen: (id: string) => boolean;
   sessionOf: (tab: TabView) => Session;
   onOpenSession: (tab: TabView, message?: number) => void;
+  onReadSession: (tab: TabView) => void;
 }
 
 /** Every session of the bot, by when it was last used, found by its name or by anything said in it. */
@@ -64,7 +66,7 @@ function byDay(items: SessionItem[], now: number): Day[] {
 
 const STATUS = { needs: "Needs you", running: "Working", queued: "Waiting", unread: "New reply" };
 
-function SessionList({ bot, offline, isOpen, sessionOf, onOpenSession }: Props) {
+function SessionList({ bot, offline, isOpen, sessionOf, onOpenSession, onReadSession }: Props) {
   const [query, setQuery] = useState("");
   const search = useSettled(query.trim());
   const { items, next, loading, failed, retry, more } = useSessionPages(bot, "history", search);
@@ -127,6 +129,19 @@ function SessionList({ bot, offline, isOpen, sessionOf, onOpenSession }: Props) 
                         </span>
                         {item.line && <span className="mt-0.5 block truncate text-12 leading-4.5 text-ink-3">{item.line}</span>}
                       </span>
+                      {mark === "unread" && (
+                        <IconButton
+                          icon={Tick02Icon}
+                          label="Mark as read"
+                          iconSize={16}
+                          disabled={offline}
+                          className="-mr-1 self-center pointer-coarse:-mr-2"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onReadSession(tab);
+                          }}
+                        />
+                      )}
                     </Autocomplete.Item>
                   );
                 }}

@@ -86,6 +86,7 @@ interface SessionProps {
   sessionOf: (tab: TabView) => Session;
   onOpenTab: (id: string) => void;
   onOpenSession: (tab: TabView, message?: number) => void;
+  onReadSession: (tab: TabView) => void;
   onNewTab: () => void;
   link: LinkState;
   onBack: () => void;
@@ -156,6 +157,7 @@ export function Chat(props: Props | (SessionProps & { tab: null })) {
         isOpen={(id) => props.tabs.some(({ tab }) => tab.id === id)}
         sessionOf={props.sessionOf}
         onOpenSession={props.onOpenSession}
+        onReadSession={props.onReadSession}
       />
     </>
   );
