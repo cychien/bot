@@ -15,11 +15,16 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/v1/")) return;
   if (url.pathname.startsWith("/assets/")) {
-    event.respondWith(caches.match(event.request).then((hit) => hit || fetch(event.request).then((r) => keep(event.request, r))));
+    event.respondWith(caches.match(event.request).then((hit) => (hit && !isPage(hit) ? hit : fetch(event.request).then((r) => (isPage(r) ? r : keep(event.request, r))))));
     return;
   }
   event.respondWith(fetch(event.request).then((r) => keep(event.request, r)).catch(() => caches.match(event.request).then((hit) => hit || caches.match("/"))));
 });
+
+// While a release spreads, a server can answer with the page for a script that it does not have yet.
+function isPage(response) {
+  return Boolean(response.headers.get("content-type")?.startsWith("text/html"));
+}
 
 function keep(request, response) {
   if (response.ok) {

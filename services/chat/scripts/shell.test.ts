@@ -71,3 +71,17 @@ test("the files of an older shell are dropped", async () => {
   await activate();
   assert.deepEqual([...shells.keys()], []);
 });
+
+test("a page that came in place of a script is not kept", async () => {
+  served = page;
+  await get(SCRIPT);
+  served = script;
+  assert.equal(await (await get(SCRIPT)).text(), "run()");
+});
+
+test("a page kept in place of a script is asked for again", async () => {
+  shell("shell-v3").set(SCRIPT, page());
+  assert.equal(await (await get(SCRIPT)).text(), "run()");
+  served = () => assert.fail("asked the network");
+  assert.equal(await (await get(SCRIPT)).text(), "run()");
+});
