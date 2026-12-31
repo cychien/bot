@@ -57,11 +57,7 @@ struct DeskSidebar: View {
             if app.connection == .offline { OfflineLine().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.bottom, 6) }
             Button { app.route.section = .inbox } label: {
                 FooterRow(glyph: .inbox, title: "Inbox", isOn: app.route.section == .inbox, isWide: true) {
-                    if app.store.needs.count > 0 {
-                        Text(app.store.needs.count, format: .number).font(.system(size: 10, weight: .semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 4.5).frame(minWidth: 16, minHeight: 16).background(Color.attention, in: .capsule)
-                            .accessibilityLabel("\(app.store.needs.count) need you")
-                    } else if app.store.inboxUnread > 0 { Circle().fill(Color.good).frame(width: 8, height: 8).padding(.trailing, 4).accessibilityLabel("New") }
+                    InboxCount(font: .system(size: 10, weight: .semibold), size: 16)
                 }
             }
             HStack(spacing: 2) {

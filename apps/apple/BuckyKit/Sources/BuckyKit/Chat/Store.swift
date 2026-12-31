@@ -10,6 +10,7 @@ import Observation
     public private(set) var bots: [Bot] = []
     public private(set) var sessions: [String: Session] = [:]
     public private(set) var needs: [Need] = []
+    /// How many the Inbox lists: what is unread, and what needs the owner, read or not.
     public private(set) var inboxUnread = 0
     /// Moves whenever the inbox changed, so an open one loads again.
     public private(set) var inboxRevision = 0
@@ -180,8 +181,6 @@ import Observation
     public func seen(in id: String) -> Int { max(conversations[id]?.seen ?? 0, sessions[id]?.seen ?? 0) }
 
     public func see(_ message: Int, in id: String) { conversations[id]?.see(message) }
-
-    public func readInbox(through unread: Int) { inboxUnread = unread }
 
     // MARK: Frames
 

@@ -12,7 +12,7 @@ const TABS = [
 export type TabPath = (typeof TABS)[number]["path"];
 
 /** The app's main pages, at the foot of a phone. Tapping the one shown returns to its top. */
-export function TabBar({ current, needs, unread, onGo }: { current: TabPath; needs: number; unread: number; onGo: (path: TabPath) => void }) {
+export function TabBar({ current, inbox, needs, onGo }: { current: TabPath; inbox: number; needs: number; onGo: (path: TabPath) => void }) {
   return (
     <nav aria-label="Main" className="tab-bar glass absolute inset-x-0 bottom-(--foot) z-30 mx-auto grid w-[min(calc(100%-32px),320px)] grid-cols-3 rounded-full p-1 font-sans text-ink select-none">
       {TABS.map(({ path, label, icon }) => {
@@ -27,7 +27,7 @@ export function TabBar({ current, needs, unread, onGo }: { current: TabPath; nee
           >
             <Icon icon={icon} size={25} strokeWidth={selected ? 2 : 1.6} />
             <span className={cx("text-[11px] leading-3.5", selected ? "font-semibold" : "font-medium")}>{label}</span>
-            {path === "/inbox" && <span className="absolute top-1 left-1/2 ml-1.5"><InboxCount needs={needs} unread={unread} /></span>}
+            {path === "/inbox" && <span className="absolute top-1 left-1/2 ml-1.5"><InboxCount count={inbox} needs={needs} /></span>}
           </button>
         );
       })}

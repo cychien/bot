@@ -185,7 +185,7 @@ import SwiftUI
         scheduleSave()
         tellFocus()
         notices.clearSeen()
-        notices.count(store.needs.count)
+        notices.count(store.inboxUnread)
         keepFaces()
     }
 

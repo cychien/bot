@@ -31,6 +31,7 @@ export class Pushes {
   private readonly ctx: DurableObjectState;
   private readonly sql: SqlStorage;
   private readonly env: Env;
+  private listed: number | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     this.ctx = ctx;
@@ -60,41 +61,56 @@ export class Pushes {
     return this.sql.exec<{ name: string; session: string | null }>("SELECT device AS name, session FROM push_subs ORDER BY at").toArray();
   }
 
-  /** `open`: how many things need the owner now. `only`: the sign-ins of the devices to tell. */
-  tell({ account, openOnly, name, about, answers, ...notice }: ToldNotice, of: Place, open: number, only?: ReadonlySet<string>): void {
+  /** `listed`: how many things the Inbox lists now. `only`: the sign-ins of the devices to tell. */
+  tell({ account, openOnly, name, about, answers, ...notice }: ToldNotice, of: Place, listed: number, only?: ReadonlySet<string>): void {
     const alert = { title: name, ...(about && { subtitle: about }), body: notice.body };
     const toApps = {
-      aps: { alert, sound: "default", badge: open, "thread-id": placeOf(notice.url), ...(!openOnly && { category: "chat" }), "mutable-content": 1 },
+      aps: { alert, sound: "default", badge: listed, "thread-id": placeOf(notice.url), ...(!openOnly && { category: "chat" }), "mutable-content": 1 },
       account, bot: notice.bot, url: notice.url, ...(openOnly && { openOnly }), ...(answers?.length && { answers }),
     };
-    const devices = this.all().filter(({ session }) => !only || (session && only.has(session)));
+    const isTold = ({ session }: Device) => !only || (session !== null && only.has(session));
+    const devices = this.all();
     for (const device of devices) {
-      if (device.topic) this.toApp(device, toApps, notice.tag);
+      if (!isTold(device)) this.count(device, listed);
+      else if (device.topic) this.toApp(device, toApps, notice.tag);
       else this.toBrowser(device, notice);
     }
-    if (devices.some(({ topic }) => topic)) this.sql.exec("UPDATE tabs SET told = ? WHERE id = ?", of.id, of.tab);
-    this.showing(open);
+    if (devices.some((device) => device.topic && isTold(device))) this.sql.exec("UPDATE tabs SET told = ? WHERE id = ?", of.id, of.tab);
+    this.showing(listed);
   }
 
-  /** Fewer things need the owner than the icons of their apps say. More of them come with a notice. */
-  opened(open: number): void {
-    if (open < Number(this.sql.exec("SELECT value FROM settings WHERE key = 'push_badge'").toArray()[0]?.value ?? 0)) this.refresh(open);
+  /** The Inbox lists another number of things. A notice sent in the same moment says so itself. */
+  counted(listed: number): void {
+    if (this.listed === null) this.ctx.waitUntil(Promise.resolve().then(() => this.recount()));
+    this.listed = listed;
+  }
+
+  private recount(): void {
+    const listed = this.listed;
+    this.listed = null;
+    if (listed !== null && listed !== this.shown()) this.refresh(listed);
   }
 
   /** The owner saw a chat through this message on the device `by`, so the others need not show their notices of it. */
-  seen({ tab, id }: Place, url: string, open: number, by?: string): void {
-    if (this.sql.exec("UPDATE tabs SET told = NULL WHERE id = ? AND told <= ?", tab, id).rowsWritten) this.refresh(open, { seen: { place: placeOf(url), through: id } }, by);
+  seen({ tab, id }: Place, url: string, listed: number, by?: string): void {
+    if (this.sql.exec("UPDATE tabs SET told = NULL WHERE id = ? AND told <= ?", tab, id).rowsWritten) this.refresh(listed, { seen: { place: placeOf(url), through: id } }, by);
   }
 
-  private refresh(open: number, more: object = {}, except?: string): void {
-    for (const device of this.all()) {
-      if (device.topic && !(except && device.session === except)) this.toApp(device, { aps: { badge: open, "content-available": 1 }, ...more });
-    }
-    this.showing(open);
+  private refresh(listed: number, more: object = {}, except?: string): void {
+    for (const device of this.all()) if (!(except && device.session === except)) this.count(device, listed, more);
+    this.showing(listed);
   }
 
-  private showing(open: number): void {
-    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('push_badge', ?)", String(open));
+  private count(device: Device, listed: number, more: object = {}): void {
+    if (device.topic) this.toApp(device, { aps: { badge: listed, "content-available": 1 }, ...more });
+  }
+
+  private shown(): number {
+    return Number(this.sql.exec("SELECT value FROM settings WHERE key = 'push_badge'").toArray()[0]?.value ?? 0);
+  }
+
+  private showing(listed: number): void {
+    this.sql.exec("INSERT OR REPLACE INTO settings (key, value) VALUES ('push_badge', ?)", String(listed));
   }
 
   private all(): Device[] {

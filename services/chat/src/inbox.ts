@@ -19,9 +19,12 @@ export function backfillInbox(sql: SqlStorage): void {
 }
 
 const UNREAD = "inbox IS NOT NULL AND inbox_read = 0";
+const BLOCKING = `SELECT id FROM chat_messages INDEXED BY chat_messages_blockers WHERE ${NEEDS_OWNER}`;
+/** What the owner has not read yet, and what needs them, read or not. */
+const LISTED = `${BLOCKING} UNION ALL SELECT id FROM chat_messages INDEXED BY chat_messages_unread WHERE ${UNREAD}`;
 
-export function unreadCount(sql: SqlStorage): number {
-  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM chat_messages WHERE ${UNREAD}`).one().n;
+export function listedCount(sql: SqlStorage): number {
+  return sql.exec<{ n: number }>(`SELECT COUNT(*) AS n FROM chat_messages m JOIN tabs t ON m.tab = t.id AND m.bot = t.bot WHERE m.id IN (${LISTED})`).one().n;
 }
 
 /** Marks one item read, or all up to it. Returns the chats it was in, each with how far nothing unread is left there:
@@ -79,15 +82,12 @@ function summary(row: Entry): string {
   return "The run was interrupted.";
 }
 
-/** What the owner has not read yet, and what needs them, read or not. */
 export function inboxPage(sql: SqlStorage, before: number, actions: boolean): InboxPage {
   const limit = 40;
-  const blockers = `SELECT id FROM chat_messages INDEXED BY chat_messages_blockers WHERE ${NEEDS_OWNER}`;
-  const listed = actions ? blockers : `${blockers} UNION ALL SELECT id FROM chat_messages INDEXED BY chat_messages_unread WHERE ${UNREAD}`;
   const rows = sql.exec<Entry>(
     `SELECT m.id, m.bot, m.tab, coalesce(json_extract(m.run, '$.title'), t.title) AS title, m.inbox AS kind, substr(m.text,1,1200) AS text, m.card, m.outcome, m.at, m.inbox_read
      FROM chat_messages m JOIN tabs t ON m.tab = t.id AND m.bot = t.bot
-     WHERE m.id IN (${listed}) AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
+     WHERE m.id IN (${actions ? BLOCKING : LISTED}) AND m.id < ? ORDER BY m.id DESC LIMIT ?`,
     before, limit + 1,
   ).toArray();
   return {

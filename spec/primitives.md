@@ -468,9 +468,11 @@ Needs you 只列沒有 owner 就無法繼續的事，每種各有解除的時機
 
 Sidebar、session tab、History 和 Inbox 共用三種提示顏色。
 
-- 桃紅色表示 Needs you。Sidebar 的 bot 會寫出原因。Inbox 的數字只計算這些項目。
+- 桃紅色表示 Needs you。Sidebar 的 bot 會寫出原因。
 - 黃色表示工作中。
-- 綠色表示有新內容可看。沒有 Needs you 時，Inbox 有任何未讀的項目就顯示綠點。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。貼回對話的 routine 結果同時算那段對話的未讀回覆。
+- 綠色表示有新內容可看。未讀回覆會在 sidebar 的 bot 頭像右下角、對應的 session tab 和 History 顯示綠點。貼回對話的 routine 結果同時算那段對話的未讀回覆。
+
+Inbox 旁的數字和原生 App 圖示上的數字，都是 All 列出的總筆數，清到零就消失。其中有 Needs you 時是桃紅色，否則是綠色。iPhone 分頁列上的數字和 App 圖示一律用系統的紅色。
 
 點有綠點的 bot 會定位到最新的未讀回覆。開啟後只清除該 session 的未讀，還有其他未讀回覆時綠點會保留。如果同一個 bot 也有 Needs you，點頭像或綠點開未讀，點名稱或桃紅色說明開待辦。工作中收到新回覆時，頭像顯示綠點，文字繼續顯示工作狀態。沒有待辦或未讀時，點 bot 回到上次的位置。
 

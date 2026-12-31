@@ -646,7 +646,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           loading
         )}
       </main>
-      {narrow && !locked && tabPage && <TabBar current={tabPage} needs={state.needs.length} unread={state.inboxUnread} onGo={goToTab} />}
+      {narrow && !locked && tabPage && <TabBar current={tabPage} inbox={state.inboxUnread} needs={state.needs.length} onGo={goToTab} />}
       {macApp && <LendNetwork app={macApp} open={mac?.asked === false && setup.done === true} />}
       {making !== null && (
         <Suspense fallback={null}>

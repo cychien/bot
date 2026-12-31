@@ -25,8 +25,8 @@ struct Sidebar: View {
         .safeAreaBar(edge: .bottom) {
             VStack(spacing: 2) {
                 if app.connection == .offline { OfflineLine().frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 6) }
-                row("Inbox", "tray", .inbox, count: app.store.needs.count)
-                row("Settings", "gearshape", .settings)
+                row("Inbox", "tray", .inbox) { InboxCount() }
+                row("Settings", "gearshape", .settings) {}
             }
             .padding(.horizontal, Self.inset).padding(.bottom, 10)
         }
@@ -50,16 +50,13 @@ struct Sidebar: View {
         }
     }
 
-    private func row(_ title: String, _ symbol: String, _ section: Route.Section, count: Int = 0) -> some View {
+    private func row(_ title: String, _ symbol: String, _ section: Route.Section, @ViewBuilder mark: () -> some View) -> some View {
         Button { app.route.section = section } label: {
             HStack(spacing: 10) {
                 Image(systemName: symbol).frame(width: 22)
                 Text(title)
                 Spacer()
-                if count > 0 {
-                    Text(count, format: .number).font(.small.weight(.semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 6).frame(minWidth: 20, minHeight: 20).background(Color.attention, in: .capsule)
-                }
+                mark()
             }
             .padding(.horizontal, 10).frame(minHeight: Self.height)
             .background(app.route.section == section ? AnyShapeStyle(Color.chosen) : AnyShapeStyle(.clear), in: .rect(cornerRadius: Self.radius, style: .continuous))

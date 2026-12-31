@@ -88,7 +88,7 @@ private struct PhoneView: View {
             Tab("Inbox", systemImage: "tray", value: Route.Section.inbox) {
                 NavigationStack { InboxView().navigationDestination(item: chat(over: .inbox), destination: chat) }
             }
-            .badge(app.store.needs.count)
+            .badge(app.store.inboxUnread)
             Tab("Settings", systemImage: "gearshape", value: Route.Section.settings) {
                 NavigationStack { SettingsView() }
             }
