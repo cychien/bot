@@ -11,13 +11,16 @@ final class FilePlace: UIView {
     private(set) var image: CGImage?
     /// How it looked in the chat when it was last taken from there.
     private(set) var likeness: UIView?
+    private var cameHome = Date.distantPast
     private var onAway: (Bool) -> Void = { _ in }
 
     /// The file is on its way out of the chat or back, so the chat leaves its place empty.
     var isAway = false {
         didSet {
             guard isAway != oldValue else { return }
-            if isAway { likeness = picturedInChat() }
+            // The chat may not have drawn again what only just came home.
+            if isAway, likeness == nil || Date.now.timeIntervalSince(cameHome) > 0.3 { likeness = picturedInChat() }
+            if !isAway { cameHome = .now }
             alpha = isAway ? 0 : 1
             onAway(isAway)
         }
@@ -74,6 +77,9 @@ final class FilePlace: UIView {
             .sorted { ($0.at.y, $0.at.x) < ($1.at.y, $1.at.x) }
             .map(\.place)
     }
+
+    /// Of a view that may be in another window.
+    func frame(in view: UIView) -> CGRect { view.convert(convert(bounds, to: nil), from: nil) }
 
     /// Moves the chat, if it must, so that this can be seen in it.
     func reveal() {

@@ -16,25 +16,73 @@ final class ChatViewer: UIViewController {
 
     var page: ViewerPage? { pages.viewControllers?.first as? ViewerPage }
 
+    /// Above the chat, whose own window keeps taking touches while a file goes home.
+    private var window: UIWindow?
+    private weak var chatWindow: UIWindow?
+    private static var leaving: ChatViewer?
+
     /// A file that is soon here opens with what is in it, and one that takes longer tells how far it is.
     private static let patience = 15
     private static var isOpening = false
 
     static func open(_ files: [ViewedFile], at start: Int, in app: AppModel) {
-        guard !isOpening else { return }
+        guard !isOpening, let scene = (files[start].place?.window ?? UIApplication.shared.topController?.view.window)?.windowScene else { return }
         isOpening = true
+        let isHurried = leaving != nil
+        leaving?.flight.land()
         let viewer = ChatViewer(files, at: start, app: app)
         viewer.page?.load()
         Task {
             defer { isOpening = false }
+            // The chat first draws again what has just come home.
+            if isHurried { try? await Task.sleep(for: .milliseconds(50)) }
             for _ in 0..<patience where viewer.page?.isReady == false { try? await Task.sleep(for: .milliseconds(10)) }
-            guard let top = UIApplication.shared.topController else { return }
-            let frame = UINavigationController(rootViewController: viewer)
-            frame.modalPresentationStyle = .custom
-            frame.modalPresentationCapturesStatusBarAppearance = true
-            frame.transitioningDelegate = viewer.flight
-            top.present(frame, animated: true)
+            viewer.show(in: scene)
         }
+    }
+
+    private func show(in scene: UIWindowScene) {
+        let window = UIWindow(windowScene: scene)
+        (self.window, chatWindow) = (window, scene.keyWindow)
+        window.backgroundColor = .clear
+        window.accessibilityViewIsModal = true
+        window.rootViewController = UINavigationController(rootViewController: self)
+        window.makeKeyAndVisible()
+        window.layoutIfNeeded()
+        pages.view.isUserInteractionEnabled = false
+        flight.come(in: window) { [weak self] in
+            guard let self else { return }
+            pages.view.isUserInteractionEnabled = true
+            arrive()
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
+    }
+
+    private func arrive() {
+        page?.file.place?.reveal()
+        page?.turned(true)
+    }
+
+    private func close() {
+        guard let window, Self.leaving !== self else { return }
+        Self.leaving = self
+        window.isUserInteractionEnabled = false
+        window.accessibilityElementsHidden = true
+        chatWindow?.makeKey()
+        blurUnderBars(false)
+        page?.turned(false)
+        flight.leave(from: window) { [self] in
+            if Self.leaving === self { Self.leaving = nil }
+            window.isHidden = true
+            window.rootViewController = nil
+            self.window = nil
+            UIAccessibility.post(notification: .screenChanged, argument: nil)
+        }
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        close()
+        return true
     }
 
     private init(_ files: [ViewedFile], at start: Int, app: AppModel) {
@@ -56,7 +104,8 @@ final class ChatViewer: UIViewController {
         view.addSubview(pages.view)
         pages.didMove(toParent: self)
         blurUnderBars()
-        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) })
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+        navigationItem.leftBarButtonItem?.accessibilityLabel = "Close"
         navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .action, primaryAction: UIAction { [weak self] _ in self?.share() })
         navigationController?.navigationBar.tintColor = UIColor(Color.ink)
         let drag = UIPanGestureRecognizer(target: self, action: #selector(dragged))
@@ -66,22 +115,9 @@ final class ChatViewer: UIViewController {
         tell()
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        page?.file.place?.reveal()
-        page?.turned(true)
-    }
-
     /// Words that scroll under the bars would run into theirs. A tall picture stays clear.
     private func blurUnderBars(_ isOn: Bool = true) {
         for case let scroll as UIScrollView in pages.view.subviews { scroll.topEdgeEffect.isHidden = !(isOn && page is DocumentPage) }
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        guard navigationController?.isBeingDismissed == true else { return }
-        blurUnderBars(false)
-        page?.turned(false)
     }
 
     override var prefersStatusBarHidden: Bool { isBare }
@@ -110,13 +146,16 @@ final class ChatViewer: UIViewController {
         case .changed:
             page.view.transform = CGAffineTransform(translationX: moved.x, y: moved.y).scaledBy(x: 1 - share * 0.35, y: 1 - share * 0.35)
             setGround(1 - share)
-        case .ended where moved.y > 90 || speed.y > 700: dismiss(animated: true)
+        // Where the finger was heading counts too, so a short flick is enough.
+        case .ended where moved.y + speed.y * 0.25 > 90: close()
         default:
             UIView.animate(springDuration: 0.35, bounce: 0.15) {
                 page.view.transform = .identity
                 page.lift(false)
                 self.setGround(1)
             } completion: { _ in
+                // Unless a finger has it again by then.
+                guard drag.state == .possible, Self.leaving !== self else { return }
                 page.file.place?.isAway = false
                 self.blurUnderBars()
             }
@@ -184,7 +223,9 @@ extension ChatViewer: UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
         guard let drag = recognizer as? UIPanGestureRecognizer, let page else { return false }
         let speed = drag.velocity(in: view)
-        return speed.y > abs(speed.x) && page.moves(from: drag.location(in: page.view))
+        guard speed.y > abs(speed.x), page.moves(from: drag.location(in: page.view)) else { return false }
+        flight.land()
+        return true
     }
 
     /// What scrolls within a document waits to hear whether the finger takes the document itself.

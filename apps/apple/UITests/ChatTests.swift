@@ -38,7 +38,8 @@ import XCTest
         app.launchEnvironment = ["BUCKY_ORIGIN": Self.origin, "BUCKY_SESSION": "cs_phone"]
         app.resetAuthorizationStatus(for: .location)
         app.launch()
-        app.buttons.matching(NSPredicate(format: "label == 'Test' OR label BEGINSWITH 'Test,'")).firstMatch.tap()
+        // An iPad shows the bots and the chat side by side, and is in the chat from the start.
+        if UIDevice.current.userInterfaceIdiom == .phone { app.buttons.matching(NSPredicate(format: "label == 'Test' OR label BEGINSWITH 'Test,'")).firstMatch.tap() }
         tap("New session")
     }
 

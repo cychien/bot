@@ -2,45 +2,63 @@
 import SwiftUI
 
 /// Takes a file between its place in the chat and the middle of the screen. Nothing else moves: the ground fades.
-/// The system's own zoom moves the whole screen as a card.
-final class Flight: NSObject, UIViewControllerTransitioningDelegate, UIViewControllerAnimatedTransitioning {
+/// The system's own zoom moves the whole screen as a card, and drops every touch until it is over.
+@MainActor final class Flight {
     private unowned let viewer: ChatViewer
-    private let isLeaving: Bool
+    private var trip = 0
+    private var onLanded: (() -> Void)?
 
-    init(_ viewer: ChatViewer, isLeaving: Bool = false) { (self.viewer, self.isLeaving) = (viewer, isLeaving) }
+    init(_ viewer: ChatViewer) { self.viewer = viewer }
 
-    func animationController(forPresented presented: UIViewController, presenting: UIViewController, source: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? { Flight(viewer) }
-    func animationController(forDismissed dismissed: UIViewController) -> (any UIViewControllerAnimatedTransitioning)? { Flight(viewer, isLeaving: true) }
-
-    func transitionDuration(using context: (any UIViewControllerContextTransitioning)?) -> TimeInterval { 0.38 }
-
-    func animateTransition(using context: any UIViewControllerContextTransitioning) {
-        let room = context.containerView
-        if !isLeaving, let view = context.view(forKey: .to), let controller = context.viewController(forKey: .to) {
-            view.frame = context.finalFrame(for: controller)
-            room.addSubview(view)
-            view.layoutIfNeeded()
-            viewer.setGround(0)
-        }
-        guard let page = viewer.page else { return context.completeTransition(true) }
-        let place = UIAccessibility.isReduceMotionEnabled ? nil : page.file.place
+    func come(in room: UIView, then onArrival: @escaping () -> Void) {
+        guard let page = viewer.page else { return onArrival() }
+        viewer.setGround(0)
+        let place = reachable(page)
         place?.isAway = true
         page.take(in: room)
-        if !isLeaving { UIView.performWithoutAnimation { page.shape(as: place, in: room) } }
-        UIView.animate(springDuration: transitionDuration(using: context), bounce: isLeaving ? 0.12 : 0.08, options: .allowUserInteraction) { [viewer, isLeaving] in
-            viewer.setGround(isLeaving ? 0 : 1)
-            if isLeaving { page.shape(as: place, in: room) } else { page.shapeAsItself() }
-        } completion: { [isLeaving] _ in
+        UIView.performWithoutAnimation { page.shape(as: place, in: room) }
+        fly(bounce: 0.08) { [viewer] in
+            viewer.setGround(1)
+            page.shapeAsItself()
+        } then: {
             place?.isAway = false
-            guard isLeaving else {
-                page.settle()
-                return context.completeTransition(true)
-            }
+            page.settle()
+            onArrival()
+        }
+    }
+
+    /// Goes on from where the file is, which may still be on its way.
+    func leave(from room: UIView, then onGone: @escaping () -> Void) {
+        guard let page = viewer.page else { return onGone() }
+        let place = reachable(page)
+        place?.isAway = true
+        page.take(in: room)
+        fly(bounce: 0.12, options: .beginFromCurrentState) { [viewer] in
+            viewer.setGround(0)
+            page.shape(as: place, in: room)
+        } then: {
+            place?.isAway = false
             // SwiftUI draws the card in the chat again with its next frame.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                page.settle()
-                context.completeTransition(true)
+            Task {
+                try? await Task.sleep(for: .milliseconds(50))
+                onGone()
             }
+        }
+    }
+
+    func land() {
+        guard let onLanded else { return }
+        self.onLanded = nil
+        onLanded()
+    }
+
+    private func reachable(_ page: ViewerPage) -> FilePlace? { UIAccessibility.isReduceMotionEnabled ? nil : page.file.place }
+
+    private func fly(bounce: CGFloat, options: UIView.AnimationOptions = [], _ change: @escaping () -> Void, then onLanded: @escaping () -> Void) {
+        trip += 1
+        self.onLanded = onLanded
+        UIView.animate(springDuration: 0.38, bounce: bounce, options: options.union(.allowUserInteraction), animations: change) { [weak self, trip] _ in
+            if self?.trip == trip { self?.land() }
         }
     }
 }
