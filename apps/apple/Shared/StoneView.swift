@@ -9,6 +9,7 @@ struct StoneView: View {
     var life = Life.still
     /// The newest thing it has for the owner: it hops at each newer one.
     var news: Int?
+    var hasEyes = true
 
     @Environment(\.accessibilityReduceMotion) private var isCalm
     @State private var isShut = false
@@ -18,7 +19,7 @@ struct StoneView: View {
     @State private var id = UUID()
 
     var body: some View {
-        let stone = DrawnStone.of(seed)
+        let stone = DrawnFace.of(seed)
         face(stone)
             .aspectRatio(stone.box.width / stone.box.height, contentMode: .fit)
             .keyframeAnimator(initialValue: Pose(), trigger: hops) { view, pose in
@@ -61,8 +62,8 @@ struct StoneView: View {
             .accessibilityHidden(true)
     }
 
-    private func face(_ stone: DrawnStone) -> some View {
-        let eyes: DrawnStone.Eyes = life == .making ? .shut : isGlad ? .glad : isShut ? .blink : .open
+    private func face(_ stone: DrawnFace) -> some View {
+        let eyes: DrawnFace.Eyes = !hasEyes ? .away : life == .making ? .shut : isGlad ? .glad : isShut ? .blink : .open
         return Canvas(rendersAsynchronously: false) { context, size in stone.draw(in: &context, size: size, eyes: eyes) }
     }
 
@@ -119,62 +120,120 @@ private struct Sway: ViewModifier {
     }
 }
 
-/// A stone's shapes and colors, ready to draw.
-private final class DrawnStone {
-    enum Eyes { case open, blink, shut, glad }
+/// A face without its eyes, ready to draw around the middle.
+private protocol Drawing {
+    var box: CGSize { get }
+    /// Half the way between the eyes, and how far they sit below the middle.
+    var eyes: CGPoint { get }
+    func draw(in context: inout GraphicsContext)
+}
 
+private struct StoneDrawing: Drawing {
     private struct Band { var path: Path; var width: CGFloat; var color: Color }
 
-    let box: CGSize
     private let stone: StoneDesign
     private let outline: Path
     private let bands: [Band]
     private let specks: Path
 
-    private static var drawn: [String: DrawnStone] = [:]
+    var box: CGSize { CGSize(width: stone.width, height: stone.height) }
+    var eyes: CGPoint { CGPoint(x: stone.spacing, y: 0) }
 
-    static func of(_ seed: String) -> DrawnStone {
-        if let stone = drawn[seed] { return stone }
-        let stone = DrawnStone(StoneDesign(seed: seed))
-        drawn[seed] = stone
-        return stone
-    }
-
-    private init(_ stone: StoneDesign) {
+    init(_ stone: StoneDesign) {
         self.stone = stone
-        box = CGSize(width: stone.width, height: stone.height)
         outline = Path(SVGPath.path(stone.path))
         bands = stone.markings.map { Band(path: Path(SVGPath.path($0.path)), width: $0.width, color: Color($0.dark ? stone.accent : stone.quartz)) }
         specks = Path(SVGPath.path(stone.specks))
     }
 
+    func draw(in context: inout GraphicsContext) {
+        let shade = Gradient(stops: [.init(color: Color(stone.highlight), location: 0), .init(color: Color(stone.body), location: 0.58), .init(color: Color(stone.shadow), location: 1)])
+        context.clip(to: outline)
+        context.drawLayer { face in
+            // The web's gradient spans the stone's box, so it is as wide as the box and not round.
+            face.scaleBy(x: box.width, y: box.height)
+            face.fill(Path(CGRect(x: -0.5, y: -0.5, width: 1, height: 1)), with: .radialGradient(shade, center: CGPoint(x: 0, y: -0.18), startRadius: 0, endRadius: 0.69))
+        }
+        context.drawLayer { marks in
+            marks.opacity = stone.opacity
+            marks.rotate(by: .degrees(stone.angle))
+            for band in bands {
+                if band.width > 0 { marks.stroke(band.path, with: .color(band.color), style: StrokeStyle(lineWidth: band.width, lineCap: .round)) } else { marks.fill(band.path, with: .color(band.color)) }
+            }
+        }
+        context.stroke(specks, with: .color(.white.opacity(0.13)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+    }
+}
+
+private struct GemDrawing: Drawing {
+    private let gem: GemDesign
+    private let outline: Path
+    private let facets: [(path: Path, color: Color)]
+    private let edges: Path
+    private let table: Path
+    private let glare: Path
+    private let sparkle: Path
+
+    var box: CGSize { CGSize(width: gem.width, height: gem.height) }
+    var eyes: CGPoint { CGPoint(x: gem.spacing, y: gem.eyes) }
+
+    init(_ gem: GemDesign) {
+        self.gem = gem
+        outline = Path(SVGPath.path(gem.path))
+        facets = gem.facets.map { (Path(SVGPath.path($0.path)), Color($0.color)) }
+        edges = Path(SVGPath.path(gem.edges))
+        table = Path(SVGPath.path(gem.table))
+        glare = Path(SVGPath.path(gem.glare))
+        sparkle = Path(SVGPath.path(gem.sparkle))
+    }
+
+    func draw(in context: inout GraphicsContext) {
+        let front = table.boundingRect
+        let shade = Gradient(stops: [.init(color: Color(gem.highlight), location: 0), .init(color: Color(gem.body), location: 0.7)])
+        context.drawLayer { face in
+            face.clip(to: outline)
+            face.fill(outline, with: .color(Color(gem.body)))
+            for facet in facets { face.fill(facet.path, with: .color(facet.color)) }
+            face.fill(table, with: .linearGradient(shade, startPoint: CGPoint(x: front.minX + front.width * 0.2, y: front.minY), endPoint: CGPoint(x: front.minX + front.width * 0.75, y: front.maxY)))
+            face.drawLayer { light in
+                light.clip(to: table)
+                light.fill(glare, with: .color(.white.opacity(0.26)))
+            }
+            face.stroke(edges, with: .color(Color(gem.edge).opacity(0.5)), style: StrokeStyle(lineWidth: 0.7, lineJoin: .round))
+        }
+        context.fill(sparkle, with: .color(.white))
+    }
+}
+
+/// A bot's face with its eyes, kept once drawn.
+private final class DrawnFace {
+    enum Eyes { case open, blink, shut, glad, away }
+
+    let box: CGSize
+    private let drawing: any Drawing
+
+    private static var drawn: [String: DrawnFace] = [:]
+
+    static func of(_ seed: String) -> DrawnFace {
+        if let face = drawn[seed] { return face }
+        let face = DrawnFace(BotLook.isGem(seed) ? GemDrawing(GemDesign(seed: seed)) : StoneDrawing(StoneDesign(seed: seed)))
+        drawn[seed] = face
+        return face
+    }
+
+    private init(_ drawing: any Drawing) { (self.drawing, box) = (drawing, drawing.box) }
+
     func draw(in context: inout GraphicsContext, size: CGSize, eyes: Eyes) {
         let scale = min(size.width / box.width, size.height / box.height)
         context.translateBy(x: size.width / 2, y: size.height / 2)
         context.scaleBy(x: scale, y: scale)
-        let shade = Gradient(stops: [.init(color: Color(stone.highlight), location: 0), .init(color: Color(stone.body), location: 0.58), .init(color: Color(stone.shadow), location: 1)])
-        context.drawLayer { layer in
-            layer.clip(to: outline)
-            layer.drawLayer { face in
-                // The web's gradient spans the stone's box, so it is as wide as the box and not round.
-                face.scaleBy(x: box.width, y: box.height)
-                face.fill(Path(CGRect(x: -0.5, y: -0.5, width: 1, height: 1)), with: .radialGradient(shade, center: CGPoint(x: 0, y: -0.18), startRadius: 0, endRadius: 0.69))
-            }
-            layer.drawLayer { marks in
-                marks.opacity = stone.opacity
-                marks.rotate(by: .degrees(stone.angle))
-                for band in bands {
-                    if band.width > 0 { marks.stroke(band.path, with: .color(band.color), style: StrokeStyle(lineWidth: band.width, lineCap: .round)) } else { marks.fill(band.path, with: .color(band.color)) }
-                }
-            }
-            layer.stroke(specks, with: .color(.white.opacity(0.13)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
-        }
-        for x in [-stone.spacing, stone.spacing] { drawEye(in: context, x: x, eyes) }
+        context.drawLayer { drawing.draw(in: &$0) }
+        for x in [-drawing.eyes.x, drawing.eyes.x] { drawEye(in: context, at: CGPoint(x: x, y: drawing.eyes.y), eyes) }
     }
 
-    private func drawEye(in context: GraphicsContext, x: CGFloat, _ eyes: Eyes) {
+    private func drawEye(in context: GraphicsContext, at place: CGPoint, _ eyes: Eyes) {
         var eye = context
-        eye.translateBy(x: x, y: 0)
+        eye.translateBy(x: place.x, y: place.y)
         let ink = Color(red: 0x1C / 255, green: 0x16 / 255, blue: 0x1A / 255)
         switch eyes {
         case .open, .blink:
@@ -183,6 +242,7 @@ private final class DrawnStone {
             eye.fill(Path(ellipseIn: CGRect(x: -1.02, y: -2.59, width: 1.68, height: 1.68)), with: .color(.white))
         case .shut:
             eye.stroke(Path(SVGPath.path("M-3.2-.6Q0 2.4 3.2-.6")), with: .color(ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+        case .away: break
         case .glad:
             eye.stroke(Path(SVGPath.path("M-3.4 1.4Q0-3.6 3.4 1.4")), with: .color(ink), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
         }

@@ -34,10 +34,8 @@ import XCTest
     override func setUp() async throws {
         continueAfterFailure = false
         guard (try? await URLSession.shared.data(from: URL(string: Self.origin)!)) != nil else { throw XCTSkip("Start apps/apple/dev/server.mjs first") }
-        let app = app
-        app.launchEnvironment = ["BUCKY_ORIGIN": Self.origin, "BUCKY_SESSION": "cs_phone"]
         app.resetAuthorizationStatus(for: .location)
-        app.launch()
+        launch()
         // An iPad shows the bots and the chat side by side, and is in the chat from the start.
         if UIDevice.current.userInterfaceIdiom == .phone { app.buttons.matching(NSPredicate(format: "label == 'Test' OR label BEGINSWITH 'Test,'")).firstMatch.tap() }
         tap("New session")
@@ -108,6 +106,42 @@ import XCTest
         waitFor("sales.csv, 119 B")
     }
 
+    func testTellsWhatIsNewOnce() async throws {
+        addTeardownBlock { try await Self.announce("") }
+        try await Self.announce("title=An+older+update&body=It+was+here+before.&at=1750000000000")
+        try await Self.announce("title=Hello+from+Bucky&body=Your+bots+learned+something.&details=Here+is+**how**+it+works.")
+        launch()
+        let more = app.buttons["Learn more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 20), "what is new never came up")
+        more.tap()
+        XCTAssertTrue(app.navigationBars["What’s new"].waitForExistence(timeout: 5), "it led nowhere")
+        let (newest, older) = (app.staticTexts["Hello from Bucky"], app.staticTexts["An older update"])
+        XCTAssertTrue(older.waitForExistence(timeout: 10), "the older update is missing")
+        XCTAssertLessThan(newest.frame.minY, older.frame.minY)
+        XCTAssertTrue(app.staticTexts["June 15, 2025"].exists)
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        try await Task.sleep(for: .seconds(1))
+        launch()
+        XCTAssertFalse(more.waitForExistence(timeout: 6), "it came up again")
+    }
+
+    private func launch() {
+        let app = app
+        app.launchEnvironment = ["BUCKY_ORIGIN": Self.origin, "BUCKY_SESSION": "cs_phone"]
+        app.launch()
+    }
+
+    private static func announce(_ form: String) async throws {
+        var request = URLRequest(url: URL(string: origin + "/__dev/announcement")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "content-type")
+        request.httpBody = Data(form.utf8)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+    }
+
     func testClearsTheInbox() {
         let words = (1...3).map { "later \($0) of \(UUID().uuidString.prefix(6))" }
         for (at, each) in words.enumerated() {
@@ -132,6 +166,23 @@ import XCTest
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Inbox"].firstMatch.waitForExistence(timeout: 10))
         leaves(words[0], "It stayed after it was opened")
+    }
+
+    func testShufflesTheLookOfANewBot() {
+        if UIDevice.current.userInterfaceIdiom == .phone { app.navigationBars.buttons.firstMatch.tap() }
+        tap("New bot")
+        let name = app.textFields["Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        for _ in 0..<6 {
+            tap("Shuffle")
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        XCTAssertTrue(app.buttons["Add a picture"].exists)
+        name.tap()
+        name.typeText("Jewel")
+        XCTAssertTrue(app.buttons["Create"].isEnabled)
     }
 
     func testMarksASessionReadInHistory() {

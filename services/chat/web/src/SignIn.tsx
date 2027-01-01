@@ -5,12 +5,11 @@ import type { MacApp } from "../../src/macapp";
 import { appSession, enroll, explain, googleSignInUrl, signIn, signInMethods } from "./api";
 import { macApp } from "./macApp";
 import { Button, ButtonAnchor } from "./ui/button";
-import { Crew } from "./ui/crew";
 import { Input } from "./ui/field";
 import { Icon } from "./ui/icon";
 import { GoogleLogo } from "./ui/logos";
 import { INVITE, SIGNED_IN, WINDOW_SIGN_IN, framed } from "./signInWindow";
-import { Lockup, warmHero } from "./ui/mark";
+import { Bucky, Lockup, warmWelcome } from "./ui/mark";
 
 const SPENT_INVITE = new Set(["invite_unknown", "invite_used", "invite_expired"]);
 
@@ -50,7 +49,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(refused ?? "");
 
-  useEffect(warmHero, []);
+  useEffect(warmWelcome, []);
 
   const signedIn = useRef(onSignedIn);
   signedIn.current = onSignedIn;
@@ -98,7 +97,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
       </header>
       <main className="grid flex-1 place-items-center px-6 pb-6">
         <div className="flex w-full max-w-85 flex-col items-center text-center">
-          <Crew />
+          <Bucky pose="building" height={184} />
           <h1 className="m-0 mt-7 text-28 font-semibold tracking-[-0.025em] text-ink">{title}</h1>
           <p role={waitlisted ? "status" : undefined} className="m-0 mt-2 text-ink-2">{lead}</p>
           {error ? (

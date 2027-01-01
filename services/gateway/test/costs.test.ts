@@ -1,6 +1,6 @@
 // What a bot's machine costs, as its account's Ledger keeps it, and the compute time that is.
 import { applyD1Migrations, env, runInDurableObject } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { monthNamed } from "../src/costs";
 import { accountId } from "../src/identity";
 import { ledger } from "../src/ledger";
@@ -22,11 +22,16 @@ const costs = async (from: number, to: number) => (await book().costs(from, to))
 const close = (cost: Partial<BotCost>) => Object.fromEntries(Object.entries(cost).map(([k, v]) => [k, typeof v === "number" ? expect.closeTo(v, 6) : v]));
 
 beforeEach(async () => {
+  vi.useFakeTimers({ now: TEN, toFake: ["Date"] });
   await applyD1Migrations(env.DIRECTORY, env.TEST_MIGRATIONS);
   await runInDurableObject(book(), async (_, state) => {
     for (const table of ["awake", "work", "permits", "programs", "periods", "spans", "costs"]) state.storage.sql.exec(`DELETE FROM ${table}`);
     await state.storage.deleteAlarm();
   });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("an account's machine costs", () => {

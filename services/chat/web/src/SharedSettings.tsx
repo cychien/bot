@@ -1,4 +1,4 @@
-import { CreditCardIcon } from "@hugeicons/core-free-icons";
+import { CreditCardIcon, Megaphone01Icon } from "@hugeicons/core-free-icons";
 import { useEffect, useId, useState } from "react";
 import type { BotView } from "../../src/clientwire";
 import type { ComputerView } from "../../src/computerwire";
@@ -19,7 +19,7 @@ import { Spinner } from "./ui/spinner";
 
 const SCOPE = "*";
 
-export type SettingsPath = "/settings" | "/billing";
+export type SettingsPath = "/settings" | "/billing" | "/whats-new";
 
 export function Billing({ offline, bots, onBack }: { offline: boolean; bots: BotView[]; onBack: () => void }) {
   return (
@@ -36,10 +36,11 @@ interface Props {
   onForget: (id: string) => void;
   notifications: ReturnType<typeof useNotifications>;
   onBilling: () => void;
+  onNews: () => void;
   onSignOut: () => void;
 }
 
-export function GlobalSettings({ seq, offline, computers, onForget, notifications, onBilling, onSignOut }: Props) {
+export function GlobalSettings({ seq, offline, computers, onForget, notifications, onBilling, onNews, onSignOut }: Props) {
   const narrow = useNarrow();
   const [info, setInfo] = useState<Settings | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -77,6 +78,7 @@ export function GlobalSettings({ seq, offline, computers, onForget, notification
     return refused === null;
   }
 
+  const news = <Row lead={<RowIcon icon={Megaphone01Icon} />} title="What’s new" onClick={onNews} />;
   const items = info?.items ?? [];
   const instructions = items.find((i) => i.kind === "role")?.body.text ?? "";
 
@@ -84,7 +86,7 @@ export function GlobalSettings({ seq, offline, computers, onForget, notification
     <Page title={narrow ? "Settings" : "Global settings"}>
       {problem && <Problem>{problem}</Problem>}
       <div className="mb-6 md:hidden">
-        <List><Row lead={<RowIcon icon={CreditCardIcon} />} title="Billing" onClick={onBilling} /></List>
+        <List><Row lead={<RowIcon icon={CreditCardIcon} />} title="Billing" onClick={onBilling} />{news}</List>
       </div>
       {info?.detail && <p className="m-0 mb-4 rounded-field bg-subtle px-3 py-2 text-13 text-ink-2">{info.detail}</p>}
       {!info ? (
@@ -102,6 +104,7 @@ export function GlobalSettings({ seq, offline, computers, onForget, notification
         </>
       )}
       <Notifications device={notifications} offline={offline} />
+      <div className="mt-6 max-md:hidden"><List>{news}</List></div>
       <div className="mt-6 md:hidden"><BigButton onClick={onSignOut}><span className="text-bad">Sign out</span></BigButton></div>
     </Page>
   );

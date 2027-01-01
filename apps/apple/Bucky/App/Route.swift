@@ -9,7 +9,7 @@ import SwiftUI
     enum Section: Hashable { case bots, inbox, settings }
     #endif
 
-    var section = Section.bots { didSet { if section != oldValue { settings = [] } } }
+    var section = Section.bots { didSet { if section != oldValue { (settings, isReadingNews) = ([], false) } } }
     /// The Inbox shows only what needs the owner.
     var isInboxFiltered = false
     /// The tab of a phone whose list the open chat leads back to.
@@ -29,6 +29,8 @@ import SwiftUI
     var renaming: String?
     var isHistoryOpen = false
     var isMakingBot = false
+    /// The page of all updates lies over the list of bots, or over the chat on an iPad.
+    var isReadingNews = false
     #if os(macOS)
     private static let hidden = "sidebar.hidden"
     /// Whether what is typed goes to the main window, and not to a preview, a computer or another app.
@@ -51,7 +53,7 @@ import SwiftUI
         self.bot = bot
         self.session = session
         self.message = message
-        settings = []
+        (settings, isReadingNews) = ([], false)
     }
 
     func showSettings(of bot: String, at page: Settings.Page? = nil) { settings = [Settings(id: bot)] + (page.map { [Settings(id: bot, page: $0)] } ?? []) }
@@ -61,6 +63,6 @@ import SwiftUI
     func reset() {
         (section, home) = (.bots, .bots)
         (bot, session, message, visible, settings, renaming) = (nil, nil, nil, nil, [], nil)
-        (isScreenOpen, isHistoryOpen, isMakingBot) = (false, false, false)
+        (isScreenOpen, isHistoryOpen, isMakingBot, isReadingNews) = (false, false, false, false)
     }
 }

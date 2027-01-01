@@ -1,3 +1,4 @@
+import type { AnnouncementView, Surface } from "./announcementView";
 import type { Credential } from "./connectors/credentials";
 import type { Recipe, ConnectorEdit, Outcome as ConnectorOutcome } from "./connectors/recipes";
 import type { PlanView, PolarPage, ProgramPermit } from "./meter";
@@ -318,4 +319,9 @@ export interface GatewayContract extends SlackContract, GithubContract, GoogleCo
   billingLink(token: string, returnUrl: string, what?: PolarPage): Promise<{ url: string } | ClientRefusal>;
   /** Lets hours past the plan's cost up to `usd` a month, in whole US dollars; 0 has bots stop at the plan's. */
   setExtraHours(token: string, usd: number): Promise<{ ok: true } | ClientRefusal>;
+  /** What the owner of Bucky has to tell the account on this surface, until it is put away on any device. */
+  announcement(token: string, on: Surface): Promise<{ announcement: AnnouncementView | null } | ClientRefusal>;
+  /** All of them on this surface, newest first. */
+  announcements(token: string, on: Surface): Promise<{ announcements: AnnouncementView[] } | ClientRefusal>;
+  putAnnouncementAway(token: string, id: number): Promise<{ ok: true } | ClientRefusal>;
 }

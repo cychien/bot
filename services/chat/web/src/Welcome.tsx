@@ -7,8 +7,7 @@ import { HarnessLogo } from "./ui/logos";
 import { Button } from "./ui/button";
 import { cx } from "./ui/cx";
 import { Icon } from "./ui/icon";
-import { Crew } from "./ui/crew";
-import { BuckyHero } from "./ui/mark";
+import { Bucky } from "./ui/mark";
 import { ConnectedBadge } from "./ui/panel";
 
 const ConnectHarness = lazy(() => import("./ConnectHarness").then((m) => ({ default: m.ConnectHarness })));
@@ -16,7 +15,7 @@ const ConnectHarness = lazy(() => import("./ConnectHarness").then((m) => ({ defa
 export function NoBots({ onMake }: { onMake: () => void }) {
   return (
     <div className="flex flex-col items-center gap-5 px-5 py-10 text-center">
-      <Crew />
+      <Bucky pose="found" height={160} />
       <p className="m-0 text-15 text-ink-2">You don’t have any bots yet.</p>
       <Button variant="primary" onClick={onMake}>Create bot</Button>
     </div>
@@ -32,7 +31,7 @@ export function Welcome({ offline, setup, onMake }: { offline: boolean; setup: S
   return (
     <div className="flex h-full justify-center overflow-y-auto px-5 py-10 font-sans text-15 text-ink antialiased [color-scheme:light] sm:px-8 sm:py-18">
       <div className="w-full max-w-140">
-        <BuckyHero size={104} className="block max-sm:h-auto max-sm:w-20" />
+        <Bucky pose="found" height={144} />
         <h2 className="m-0 mt-6 text-28 font-semibold tracking-[-0.025em]">Welcome to Bucky</h2>
         <p className="m-0 mt-2 text-ink-2">Each bot works on a computer of its own. Two steps to your first one.</p>
         <ol className="m-0 mt-9 list-none rounded-card bg-white p-0 shadow-card">
@@ -46,8 +45,7 @@ export function Welcome({ offline, setup, onMake }: { offline: boolean; setup: S
                     <span className="grid w-5 place-items-center text-ink">
                       <HarnessLogo harness={harness} />
                     </span>
-                    <b className="text-14 font-medium">{HARNESS_NAMES[harness]}</b>
-                    <span className="flex-1" />
+                    <b className="flex-1 whitespace-nowrap text-14 font-medium">{HARNESS_NAMES[harness]}</b>
                     {connection === "connected" ? (
                       <ConnectedBadge />
                     ) : connection !== null ? (

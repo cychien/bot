@@ -7,9 +7,14 @@ import SwiftUI
     private(set) var plan: Plan?
     private(set) var notifications: NotificationSettings?
     private(set) var problem: String?
+    private(set) var news: Announcement?
+    /// Every update there was, the newest first.
+    private(set) var updates: [Announcement]?
     /// It was seen without any agent, so the first steps show until there is a bot.
     private(set) var isNew = false
     @ObservationIgnored private let client: Client
+
+    @ObservationIgnored private var askedForNews: ContinuousClock.Instant?
 
     private static let remembered = "is-set-up"
 
@@ -45,6 +50,21 @@ import SwiftUI
             notifications = before
             problem = BotSettings.couldNotSave
         }
+    }
+
+    /// Asked again each time the app comes to the front, but not each time its connection comes back.
+    func loadNews() async {
+        if let askedForNews, askedForNews.duration(to: .now) < .seconds(300) { return }
+        askedForNews = .now
+        do { news = try await client.announcement() } catch { askedForNews = nil }
+    }
+
+    func loadUpdates() async { await read { updates = try await client.announcements() } }
+
+    func putNewsAway() {
+        guard let seen = news else { return }
+        news = nil
+        Task { try? await client.putAway(seen) }
     }
 
     private func read(_ work: () async throws -> Void) async {

@@ -1,5 +1,7 @@
 import { CreditCardIcon, InboxIcon, Logout01Icon, PlusIcon, Settings01Icon, SidebarLeftIcon, SlidersHorizontalIcon } from "@hugeicons/core-free-icons";
 import { type ReactNode, useState } from "react";
+import type { AnnouncementView } from "../../../gateway/src/announcementView";
+import { AnnouncementCard } from "./Announcement";
 import { BotList } from "./BotList";
 import { needsInstallation } from "./notifications";
 import { PANEL_CLOSE_MS } from "./Shell";
@@ -11,7 +13,7 @@ import { InboxCount } from "./InboxCount";
 import { NoBots, Welcome } from "./Welcome";
 import { cx } from "./ui/cx";
 import { IconButton } from "./ui/button";
-import { Icon } from "./ui/icon";
+import { Icon, type IconData } from "./ui/icon";
 import { Lockup } from "./ui/mark";
 import { Menu, MenuItem } from "./ui/menu";
 import { useLinger } from "./ui/motion";
@@ -37,6 +39,9 @@ export interface SidebarProps extends BotsProps {
   onPage: (path: SettingsPath | "/inbox") => void;
   onCollapse: () => void;
   onSignOut: () => void;
+  news: AnnouncementView | null;
+  onPutNewsAway: () => void;
+  onReadNews: () => void;
 }
 
 /** The bots as a phone's first page. */
@@ -64,7 +69,7 @@ function BotNav({ state, loaded, link, selected, locked, onOpen, onOrder }: Bots
     <>
       {link === "offline" && <SideNote>Offline. Showing what was loaded.</SideNote>}
       <InstallHint />
-      <nav aria-label="Bots" className="bot-list mt-5 grid grid-cols-1 gap-1 first:mt-2 max-md:gap-0">
+      <nav aria-label="Bots" className="bot-list mt-4 grid grid-cols-1 gap-0.5 first:mt-1.5 max-md:gap-0">
         {!loaded || (state.seq === null && state.bots.length === 0) ? (
           <p role="status" className="shimmer m-0 w-fit px-2.5 py-2 text-14 text-ink-3">Loading bots</p>
         ) : locked && state.bots.length === 0 ? (
@@ -80,7 +85,7 @@ function BotNav({ state, loaded, link, selected, locked, onOpen, onOrder }: Bots
 const FOOTER_BUTTON = "bg-transparent text-ink-2 enabled:hover:bg-hover enabled:hover:text-ink aria-[current=page]:bg-white! aria-[current=page]:text-ink aria-[current=page]:shadow-chosen";
 
 export function Sidebar(props: SidebarProps) {
-  const { state, selected, collapsed, page, locked, onHome, onPage, onNew, onCollapse, onSignOut } = props;
+  const { state, selected, collapsed, page, locked, onHome, onPage, onNew, onCollapse, onSignOut, news, onPutNewsAway, onReadNews } = props;
   const shown = useLinger(!collapsed, PANEL_CLOSE_MS);
   const toggle = (
     <IconButton
@@ -101,15 +106,16 @@ export function Sidebar(props: SidebarProps) {
             <button type="button" aria-label="Bucky home" onClick={onHome} className="rounded-md border-0 bg-transparent p-0.5 outline-none focus-visible:shadow-focus">
               <Lockup />
             </button>
-            <div className="mr-1 flex items-center gap-0.5">
+            <div className="flex items-center gap-0.5">
               <IconButton icon={PlusIcon} label="New bot" iconSize={15} onClick={onNew} disabled={locked} className={SIDE_ICON} />
               {!collapsed && toggle}
             </div>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-[calc(--spacing(4)+env(safe-area-inset-bottom))]">
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-[calc(--spacing(4)+env(safe-area-inset-bottom))]">
             <BotNav {...props} />
           </div>
-          <footer className="grid shrink-0 grid-cols-[1fr_auto_auto] items-center gap-0.5 px-2.5 pt-2 pb-[calc(--spacing(2.5)+env(safe-area-inset-bottom))]">
+          <AnnouncementCard news={news} onPutAway={onPutNewsAway} onMore={onReadNews} />
+          <footer className="grid shrink-0 grid-cols-[1fr_auto_auto] items-center gap-0.5 px-2 pt-2 pb-[calc(--spacing(2)+env(safe-area-inset-bottom))]">
             <button
               type="button"
               aria-current={page === "/inbox" ? "page" : undefined}
@@ -117,7 +123,7 @@ export function Sidebar(props: SidebarProps) {
               onClick={() => onPage("/inbox")}
               className={cx(FOOTER_BUTTON, ROW, "col-span-full text-13")}
             >
-              <Icon icon={InboxIcon} size={17} />
+              <FooterIcon icon={InboxIcon} />
               Inbox
               <span className="ml-auto"><InboxCount count={state.inboxUnread} needs={state.needs.length} /></span>
             </button>
@@ -126,9 +132,9 @@ export function Sidebar(props: SidebarProps) {
               aria-current={page === "/settings" ? "page" : undefined}
               disabled={locked}
               onClick={() => onPage("/settings")}
-              className={cx(FOOTER_BUTTON, "mr-auto flex h-9 items-center gap-2 rounded-md border-0 px-2.5 text-13 whitespace-nowrap outline-none focus-visible:shadow-focus")}
+              className={cx(FOOTER_BUTTON, "mr-auto flex h-8 items-center gap-2.5 rounded-md border-0 px-2 text-13 whitespace-nowrap md:pointer-coarse:h-10 outline-none focus-visible:shadow-focus")}
             >
-              <Icon icon={SlidersHorizontalIcon} size={17} />
+              <FooterIcon icon={SlidersHorizontalIcon} />
               Global settings
             </button>
             <IconButton
@@ -156,7 +162,12 @@ export function Sidebar(props: SidebarProps) {
 }
 
 const SIDE_ICON = "not-hover:text-ink-3/80";
-const ROW = "m-0 flex h-9 w-full items-center gap-2 rounded-md border-0 px-2.5 text-left text-ink outline-none focus-visible:shadow-focus";
+const ROW = "m-0 flex h-8 w-full items-center gap-2.5 rounded-md border-0 px-2 text-left md:pointer-coarse:h-10 text-ink outline-none focus-visible:shadow-focus";
+
+/** In the column of the bots' faces, so the labels line up with their names. */
+function FooterIcon({ icon }: { icon: IconData }) {
+  return <span className="grid w-7 shrink-0 place-items-center md:pointer-coarse:w-8"><Icon icon={icon} size={17} /></span>;
+}
 
 function SideNote({ children }: { children: ReactNode }) {
   return <p className="mx-2 mt-3 mb-0 rounded-field bg-subtle px-3 py-2 text-13 text-ink-2">{children}</p>;

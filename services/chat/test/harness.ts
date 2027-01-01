@@ -1,5 +1,6 @@
 // The Desk's world, faked at its edges: the Sprites' doorbells and the push services behind a spy on fetch, a box and
 // the owner's devices as WebSockets the spec holds, and the clock under the spec's hand.
+import type { AnnouncementView, Surface } from "../../gateway/src/announcementView";
 import type { Credential } from "../../gateway/src/connectors/credentials";
 import type { Recipe } from "../../gateway/src/connectors/recipes";
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -160,6 +161,8 @@ export function gateway(): {
   /** The account owner signed in to GitHub as `login`, or not at all. */
   signOwnerIn(login: string | null): Promise<void>;
   permits(): Promise<[string, string][]>;
+  /** One more thing that everyone is told, or null to take all of them back. */
+  announce(next: (AnnouncementView & { shownOn?: Surface | "all" }) | null): Promise<void>;
   /** The replies the Desk posted; `fail` makes that many of the next ones fail. */
   replies(fail?: number): Promise<{ account: string; bot: string; target: { connection: string; ref: string }; text: string; handle: string | null }[]>;
 } {

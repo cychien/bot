@@ -33,6 +33,10 @@ describe("a browser that is not signed in", () => {
     for (const [path, method] of [
       ["/v1/client/me", "GET"],
       ["/v1/client/inbox", "GET"],
+      ["/v1/client/announcement", "GET"],
+      ["/v1/client/announcements", "GET"],
+      ["/v1/client/announcement/away", "POST"],
+      ["/v1/client/announcement/images/a.png", "GET"],
       ["/v1/client/connect", "GET"],
       ["/v1/client/quick-reply", "POST"],
       ["/v1/client/session", "DELETE"],
@@ -231,6 +235,32 @@ describe("a signed-in device", () => {
     phone.ws!.send(JSON.stringify({ t: "hello", since: null }));
     await vi.waitFor(() => expect(closed).toBe(1008));
     expect(phone.frames).toEqual([]);
+  });
+});
+
+describe("an announcement", () => {
+  const news = { id: 7, title: "News", body: "What changed.", details: "- more", image: "x.png", publishedAt: 5 };
+
+  it("reaches the surface it is for until the account puts it away", async () => {
+    const shown = async (on: string) => ((await (await call(`/v1/client/announcement?on=${on}`, { session: "cs_phone" })).json()) as { announcement: unknown }).announcement;
+    expect(await shown("web")).toBeNull();
+    await gateway().announce({ ...news, shownOn: "ios" });
+    expect([await shown("ios"), await shown("web")]).toEqual([news, null]);
+    expect((await call("/v1/client/announcement/away", { method: "POST", session: "cs_phone", body: JSON.stringify({ id: "7" }) })).status).toBe(400);
+    expect((await call("/v1/client/announcement/away", { method: "POST", session: "cs_phone", body: JSON.stringify({ id: 7 }) })).status).toBe(200);
+    expect(await shown("ios")).toBeNull();
+    await gateway().announce({ ...news, id: 8 });
+    const all = async (on: string) => ((await (await call(`/v1/client/announcements?on=${on}`, { session: "cs_phone" })).json()) as { announcements: { id: number }[] }).announcements.map(({ id }) => id);
+    expect([await all("ios"), await all("web")]).toEqual([[8, 7], [8]]);
+  });
+
+  it("serves its picture from the bucket, and nothing else that lies there", async () => {
+    const name = `${"a".repeat(64)}.png`;
+    await env.FILES!.put(`announcements/${name}`, "png");
+    await env.FILES!.put("secret.png", "no");
+    const picture = await call(`/v1/client/announcement/images/${name}`, { session: "cs_phone" });
+    expect([picture.status, picture.headers.get("content-type"), await picture.text()]).toEqual([200, "image/png", "png"]);
+    expect((await call("/v1/client/announcement/images/..%2Fsecret.png", { session: "cs_phone" })).status).toBe(404);
   });
 });
 

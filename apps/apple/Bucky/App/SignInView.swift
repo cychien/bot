@@ -11,8 +11,8 @@ struct SignInView: View {
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
-            Image("BuckyMark").resizable().scaledToFit().frame(width: 104).accessibilityHidden(true)
-            Text("Bucky").font(.largeTitle.weight(.bold)).padding(.top, 20)
+            Image("BuckyBuilding").resizable().scaledToFit().frame(height: 200).accessibilityHidden(true)
+            Text("Bucky").font(.largeTitle.weight(.bold)).padding(.top, 28)
             Text("Your bots, each on its own computer.").foregroundStyle(Color.inkSoft).padding(.top, 6)
             // A thumb wants the button low; a pointer wants it near.
             #if os(iOS)

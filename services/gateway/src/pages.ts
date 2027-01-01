@@ -486,6 +486,7 @@ export function adminPage(data: AdminData): Response {
      <p class="muted" id="clientcodeout">A device whose browser has no passkey for the client yet signs in once with this code, good for five minutes. It asks for your passkey first.</p>
      ${signupsSection(data.signups, data.appOrigin, data.now)}
      <p><a href="/admin/usage">Who keeps using Bucky</a></p>
+     <p><a href="/admin/announcements">Announcements</a></p>
      <h2>Autonomous grants</h2>${grants}
      <p>${data.ceiling === null ? "No daily limit: each run is held only by the amount you allowed it." : `Runs may spend at most ${usd(data.ceiling)} a day in all; past that, each call asks you again.`}</p>
      <form method="post" action="/admin/ceiling" class="inline"><input name="usd" inputmode="decimal" placeholder="dollars a day, empty for none" value="${data.ceiling === null ? "" : data.ceiling}"><button>Set the daily limit</button></form>

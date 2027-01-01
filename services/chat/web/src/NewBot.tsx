@@ -1,14 +1,15 @@
 import { CursorInWindowIcon } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { type MachineOption, SPRITES, noMoreBots } from "../../../gateway/src/machine";
 import { BOT_NAME_LIMIT } from "../../src/clientwire";
 import type { HarnessId } from "../../src/wire";
 import { machineOptions } from "./api";
+import { drawSeed } from "./botLook";
 import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
 import { RoleField, SpecialtyField } from "./RoleField";
 import { NEW_FACE } from "./newBotFlight";
 import { NewBotStone } from "./newBotStone";
-import { newStoneSeed } from "./stoneDesign";
 import { FlyLogo } from "./ui/logos";
 import { AvatarPicker } from "./ui/avatar";
 import { Button } from "./ui/button";
@@ -45,7 +46,7 @@ const flyMark = <FlyLogo size={16} />;
 
 function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
   const id = useId();
-  const [clientId] = useState(() => newStoneSeed(avatarSeeds));
+  const [clientId, setClientId] = useState(() => drawSeed(avatarSeeds));
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [specialty, setSpecialty] = useState("");
@@ -86,6 +87,11 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
   const botLimit = computers.kind === "known" ? computers.options.find((o) => o.botLimit)?.botLimit : undefined;
   const blocked = computers.kind === "loading" || soldOut || agent.blocked;
   const chosen = computers.kind === "known" ? computers.options.find((o) => o.provider === computer) : undefined;
+
+  function draw() {
+    flushSync(() => setClientId(drawSeed([...avatarSeeds, clientId])));
+    stone.current?.drawn();
+  }
 
   async function create() {
     if (!name.trim() || busy || blocked || !agent.value) return;
@@ -134,7 +140,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
             onPointerEnter={(event) => event.pointerType === "mouse" && stone.current?.pet(true)}
             onPointerLeave={() => stone.current?.pet(false)}
           >
-            <AvatarPicker seed={clientId} image={avatar} disabled={busy} onChange={setAvatar} onProblem={setError} />
+            <AvatarPicker seed={clientId} image={avatar} disabled={busy} onChange={setAvatar} onProblem={setError} onDraw={draw} />
           </div>
           <Field label="Name" required htmlFor={`${id}-name`} className="flex-1 gap-1!">
             <Input id={`${id}-name`} required value={name} maxLength={BOT_NAME_LIMIT} autoFocus placeholder="Inbox assistant" autoComplete="off" onChange={(e) => setName(e.target.value)} />

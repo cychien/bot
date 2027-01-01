@@ -157,6 +157,9 @@ import SwiftUI
             tellFocus()
             if account.isSetUp != true { Task { await account.loadLogins() } }
             Task { await notices.refresh() }
+            #if os(iOS)
+            Task { await account.loadNews() }
+            #endif
         case .connecting, .offline: break
         }
     }

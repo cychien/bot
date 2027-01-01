@@ -5,7 +5,7 @@ import SwiftUI
 enum Glyph: String {
     case activity, add, approval, audio, back, bell, billing, brain, browser, camera, clock, close, code, computer, delete, diagram, document, down, download, edit
     case file, folder, forward, history, image, inbox, info, key, laptop, link, logout, mail, merge, more, pdf, person, play, pullRequest, question, readAll, search, send
-    case session, settings, sidebar, sliders, slides, table, terminal, tick, worktree
+    case session, settings, shuffle, sidebar, sliders, slides, table, terminal, tick, worktree
 }
 
 struct GlyphView: View {

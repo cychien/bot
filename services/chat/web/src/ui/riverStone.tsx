@@ -1,4 +1,6 @@
 import { type CSSProperties, memo, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { isGem } from "../botLook";
+import { gemDesign } from "../gemDesign";
 import { stoneDesign } from "../stoneDesign";
 import type { StoneLife } from "../stoneLife";
 import { keepAwake } from "./blink";
@@ -54,14 +56,63 @@ export interface StoneProps {
 
 const GLAD_MS = 1100;
 
-export const RiverStone = memo(function RiverStone({ seed = "", variant, life, news }: StoneProps) {
+function StoneBody({ stone }: { readonly stone: ReturnType<typeof stoneDesign> }) {
   const id = useId();
+  const { width, height } = stone;
+  return (
+    <>
+      <clipPath id={`${id}-stone`}><path d={stone.path} /></clipPath>
+      <radialGradient id={`${id}-shade`} cx="50%" cy="32%" r="69%">
+        <stop stopColor={stone.highlight} />
+        <stop offset=".58" stopColor={stone.body} />
+        <stop offset="1" stopColor={stone.shadow} />
+      </radialGradient>
+      <g clipPath={`url(#${id}-stone)`}>
+        <rect data-face x={-width / 2} y={-height / 2} width={width} height={height} fill={`url(#${id}-shade)`} />
+        <g transform={`rotate(${stone.angle})`} opacity={stone.opacity} strokeLinecap="round">
+          {stone.markings.map((band, i) => {
+            const color = band.dark ? stone.accent : stone.quartz;
+            return <path key={i} d={band.path} fill={band.width ? "none" : color} stroke={band.width ? color : "none"} strokeWidth={band.width} />;
+          })}
+        </g>
+        <path d={stone.specks} stroke="white" strokeLinecap="round" opacity=".13" />
+      </g>
+    </>
+  );
+}
+
+function GemBody({ gem }: { readonly gem: ReturnType<typeof gemDesign> }) {
+  const id = useId();
+  const { width, height } = gem;
+  return (
+    <>
+      <clipPath id={`${id}-gem`}><path d={gem.path} /></clipPath>
+      <clipPath id={`${id}-table`}><path d={gem.table} /></clipPath>
+      <linearGradient id={`${id}-shade`} x1=".2" y1="0" x2=".75" y2="1">
+        <stop stopColor={gem.highlight} />
+        <stop offset=".7" stopColor={gem.body} />
+      </linearGradient>
+      <g clipPath={`url(#${id}-gem)`}>
+        <rect data-face x={-width / 2} y={-height / 2} width={width} height={height} fill={gem.body} />
+        {gem.facets.map(({ path, color }, i) => <path key={i} d={path} fill={color} />)}
+        <path d={gem.table} fill={`url(#${id}-shade)`} />
+        <path d={gem.glare} clipPath={`url(#${id}-table)`} fill="white" opacity=".26" />
+        <path d={gem.edges} fill="none" stroke={gem.edge} strokeWidth=".7" strokeLinejoin="round" opacity=".5" />
+      </g>
+      <path className="gem-sparkle" d={gem.sparkle} fill="white" />
+    </>
+  );
+}
+
+/** A bot's generated face: a river stone, or a gem. */
+export const RiverStone = memo(function RiverStone({ seed = "", variant, life, news }: StoneProps) {
   const svg = useRef<SVGSVGElement>(null);
   const body = useRef<SVGGElement>(null);
   const was = useRef(life);
   const told = useRef(news ?? 0);
-  const stone = stoneDesign(seed);
-  const { width, height } = stone;
+  const gem = isGem(seed) ? gemDesign(seed) : null;
+  const stone = gem ? null : stoneDesign(seed);
+  const { width, height, gaze, spacing } = (gem ?? stone)!;
 
   useLayoutEffect(() => {
     const el = body.current!;
@@ -102,26 +153,9 @@ export const RiverStone = memo(function RiverStone({ seed = "", variant, life, n
       className="block min-h-0 min-w-0 overflow-visible"
       aria-hidden="true"
     >
-      <defs>
-        <clipPath id={`${id}-stone`}><path d={stone.path} /></clipPath>
-        <radialGradient id={`${id}-shade`} cx="50%" cy="32%" r="69%">
-          <stop stopColor={stone.highlight} />
-          <stop offset=".58" stopColor={stone.body} />
-          <stop offset="1" stopColor={stone.shadow} />
-        </radialGradient>
-      </defs>
       <g ref={body} className="stone-body" style={{ transformOrigin: `50px ${53 + height / 2}px` }}>
-        <g transform="translate(50 53)" clipPath={`url(#${id}-stone)`}>
-          <rect data-face x={-width / 2} y={-height / 2} width={width} height={height} fill={`url(#${id}-shade)`} />
-          <g transform={`rotate(${stone.angle})`} opacity={stone.opacity} strokeLinecap="round">
-            {stone.markings.map((band, i) => {
-              const color = band.dark ? stone.accent : stone.quartz;
-              return <path key={i} d={band.path} fill={band.width ? "none" : color} stroke={band.width ? color : "none"} strokeWidth={band.width} />;
-            })}
-          </g>
-          <path d={stone.specks} stroke="white" strokeLinecap="round" opacity=".13" />
-        </g>
-        <g className="stone-gaze" style={{ "--room-left": `${-stone.gaze.left}px`, "--room-right": `${stone.gaze.right}px` } as CSSProperties}><StoneEyes spacing={stone.spacing} /></g>
+        <g transform="translate(50 53)">{gem ? <GemBody gem={gem} /> : <StoneBody stone={stone!} />}</g>
+        <g className="stone-gaze" style={{ "--room-left": `${-gaze.left}px`, "--room-right": `${gaze.right}px` } as CSSProperties}><StoneEyes spacing={spacing} y={53 + (gem?.eyes ?? 0)} /></g>
       </g>
     </svg>
   );

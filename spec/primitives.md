@@ -443,6 +443,17 @@ Owner 需確認網域屬於服務供應商，並提供限縮權限的 key。Gate
 
 正式 Gateway 透過 [Cloudflare Workers 公開網路限制](https://developers.cloudflare.com/workers/configuration/compatibility-flags/#global-fetch-strictly-public) 連線，每次僅允許 HTTPS、固定 host 和路徑，遇 redirect 即停。開發環境由 `npm run dev` 啟動僅聽 loopback 的轉送服務。每次查詢 IPv4，拒絕私有或保留位址，使用查過的 IP 連線並以原始 host 驗證 TLS。API 金鑰只在授權畫面填入，勿放進定義、聊天、Storage 或 Skill。
 
+## 更新通告
+
+Bucky 有新東西時，owner 在 gateway 的 `/admin/announcements` 寫一則通告：標題、摘要、選填的圖片和詳細內容（Markdown）。頁面旁邊即時畫出 web 和 iPhone 的樣子。草稿只有 founder 帳號看得到，存好就能在真正的 Bucky 裡先看，按發布才給所有人。
+
+- **Card** Web 顯示在側欄下方，原地淡入，不推動任何東西。手機寬度的 web 和 iPhone 由下往上，iPad 在中央。只出現最新的一則，不打斷開著的聊天、對話框或還沒設定好的帳號。
+- **看過就不再出現** 關掉或按 Learn more 都算看過，跟著帳號走，其他裝置也不再顯示。發布 30 天後 card 自動停止，新加入的帳號不會看到加入前的 card。
+- **What's new 頁** Learn more 直接開這一頁，也可以從 settings 進入。所有發布過的都在，按發布時間由新到舊。
+- **修改與收回** 已發布的可以改錯字，不會讓看過的人再看一次。收回後，card 和 What's new 頁都不再有它。
+
+通告存在 gateway 的 D1，圖片依內容的 hash 存進 R2，由 chat Worker 送出。原生 Mac App 還沒有這兩個畫面。
+
 ## Inbox 與執行完成時的通知
 
 Inbox 固定在左側欄的 Global settings 上方，彙整帳號內所有 bot 送來的結果和通知，以及卡住 bot、等 owner 解決的事，按時間由新到舊排列。目標是清到零：留在裡面的都還沒看過或還沒處理。每筆顯示來源 bot。

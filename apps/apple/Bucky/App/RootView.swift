@@ -46,8 +46,17 @@ private struct SignedInView: View {
             .modifier(LendingQuestion())
             #else
             .sheet(item: Binding { app.route.settings.first } set: { if $0 == nil { app.route.settings = [] } }) { BotSettingsView(bot: $0.id) }
+            .sheet(item: Binding { isFree ? app.account.news : nil } set: { if $0 == nil { app.account.putNewsAway() } }) { AnnouncementSheet(news: $0) }
             #endif
     }
+
+    #if os(iOS)
+    /// Nothing that the owner is in the middle of would be covered.
+    private var isFree: Bool {
+        let route = app.route
+        return route.section == .bots && !route.isMakingBot && !route.isReadingNews && route.settings.isEmpty && !app.account.isNew && (width != .compact || route.bot == nil)
+    }
+    #endif
 
     @ViewBuilder private var layout: some View {
         #if os(iOS)
@@ -83,7 +92,7 @@ private struct PhoneView: View {
         @Bindable var route = app.route
         TabView(selection: $route.section) {
             Tab("Bots", systemImage: "bubble.left.and.bubble.right", value: Route.Section.bots) {
-                NavigationStack { BotList().navigationDestination(item: chat(over: .bots), destination: chat) }
+                NavigationStack { BotList().navigationDestination(item: chat(over: .bots), destination: chat).navigationDestination(isPresented: $route.isReadingNews) { WhatsNewView() } }
             }
             Tab("Inbox", systemImage: "tray", value: Route.Section.inbox) {
                 NavigationStack { InboxView().navigationDestination(item: chat(over: .inbox), destination: chat) }
@@ -109,10 +118,11 @@ private struct PadView: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
+        @Bindable var route = app.route
         NavigationSplitView {
             Sidebar().navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 340)
         } detail: {
-            NavigationStack { detail }
+            NavigationStack { detail.navigationDestination(isPresented: $route.isReadingNews) { WhatsNewView() } }
         }
         .task(id: app.store.isLoaded) {
             guard app.route.bot == nil, app.route.section == .bots, let first = app.store.bots.first else { return }
@@ -134,6 +144,6 @@ struct NoChat: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        if app.account.isNew { WelcomeView() } else { Image("BuckyMark").resizable().scaledToFit().frame(width: 72).opacity(0.25).accessibilityHidden(true) }
+        if app.account.isNew { WelcomeView() } else { Image("BuckyFound").resizable().scaledToFit().frame(height: 150).accessibilityHidden(true) }
     }
 }

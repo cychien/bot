@@ -1,5 +1,6 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type { InboxPage, LibraryChange, LibraryFile, LibrarySync, LibraryTree, MessageView, NotificationKind, NotificationSettings, SessionPage, TabView, TranscriptStep } from "../../src/clientwire";
+import type { AnnouncementView } from "../../../gateway/src/announcementView";
 import type { ComposerOffers } from "../../src/abilities";
 import type { ApiProposal } from "../../../gateway/src/connectors/recipes";
 import type { ApiAccess, Credential, ProgramKeys } from "../../../gateway/src/connectors/credentials";
@@ -35,6 +36,18 @@ export function inboxPage(actions: boolean, before?: number): Promise<InboxPage>
   if (actions) query.set("filter", "actions");
   if (before) query.set("before", String(before));
   return call("GET", `/v1/client/inbox?${query}`);
+}
+
+export function announcement(): Promise<{ announcement: AnnouncementView | null }> {
+  return call("GET", "/v1/client/announcement?on=web");
+}
+
+export function announcements(): Promise<{ announcements: AnnouncementView[] }> {
+  return call("GET", "/v1/client/announcements?on=web");
+}
+
+export function putAnnouncementAway(id: number): Promise<void> {
+  return call("POST", "/v1/client/announcement/away", { id });
 }
 
 export function pushKey(): Promise<{ key: string | null }> {

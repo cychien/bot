@@ -11,7 +11,7 @@ struct WelcomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                Image("BuckyMark").resizable().scaledToFit().frame(width: 84).accessibilityHidden(true)
+                Image("BuckyFound").resizable().scaledToFit().frame(height: 144).accessibilityHidden(true)
                 Text("Welcome to Bucky").font(.title.weight(.bold)).padding(.top, 20)
                 Text("Each bot works on a computer of its own. Two steps to your first one.").foregroundStyle(Color.inkSoft).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 0) {

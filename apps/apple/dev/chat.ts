@@ -1,3 +1,5 @@
+import { keepImage } from "../../../services/gateway/src/announcementImages";
+import type { AnnouncementView } from "../../../services/gateway/src/announcementView";
 import { deskOf } from "../../../services/chat/src/desk";
 import type { Env } from "../../../services/chat/src/env";
 import worker from "../../../services/chat/src/index";
@@ -51,10 +53,12 @@ function forSafari(response: Response): Response {
 }
 
 function ofSafari(request: Request): Request {
-  const cookie = request.headers.get("cookie");
-  if (!cookie?.includes("dev-")) return request;
+  const cookies = (request.headers.get("cookie") ?? "").split("; ");
+  const ours = cookies.filter((cookie) => cookie.startsWith("dev-")).map((cookie) => cookie.replace("dev-", "__Host-"));
+  if (ours.length === 0) return request;
+  // Cookies know no port: another dev server on this machine may have left one of the same name, and the first one counts.
   const headers = new Headers(request.headers);
-  headers.set("cookie", cookie.replace(/(^|; )dev-/g, "$1__Host-"));
+  headers.set("cookie", [...ours, ...cookies.filter((cookie) => !cookie.startsWith("dev-"))].join("; "));
   return new Request(request, { headers });
 }
 
@@ -64,8 +68,10 @@ async function answer(request: Request, env: Env): Promise<Response> {
     await deskOf(env, "owner").notice(await request.json());
     return new Response(null, { status: 204 });
   }
+  if (url.pathname === "/__dev/announcement") return announce(request, env);
   if (url.pathname === "/__dev/service") return service(url, env);
   if (url.pathname === "/__dev/google") return google(url);
+  if (url.pathname === "/__dev/signin") return new Response(null, { status: 302, headers: { location: "/", "set-cookie": "__Host-session=cs_phone; Path=/; Secure; HttpOnly" } });
   if (url.pathname === "/__dev/approve") return approve(url, env);
   if (url.pathname === "/v1/client/signin") return toGoogle(await worker.fetch(request, env));
   const route = /^\/v1\/client\/bots\/([^/]+)\/(google|github|github\/owner|slack)$/.exec(url.pathname);
@@ -76,6 +82,18 @@ async function answer(request: Request, env: Env): Promise<Response> {
     if (found[key]) found[key] = `${url.origin}/__dev/service?of=${route[2]}&bot=${route[1]}`;
   }
   return Response.json(found);
+}
+
+/** Tells everyone what the form says, with a new id each time; an empty form takes all of it back. */
+async function announce(request: Request, env: Env): Promise<Response> {
+  const form = await request.formData();
+  const field = (name: string) => String(form.get(name) ?? "");
+  const file = form.get("image");
+  const kept = file instanceof File ? await keepImage(env.FILES!, file) : null;
+  if (kept && "error" in kept) return new Response(kept.error, { status: 400 });
+  const fake = env.GATEWAY as unknown as { announce(next: AnnouncementView | null): Promise<void> };
+  await fake.announce(field("title") ? { id: Date.now(), title: field("title"), body: field("body"), image: kept?.image ?? null, details: field("details") || null, publishedAt: Number(field("at")) || Date.now() } : null);
+  return new Response(null, { status: 204 });
 }
 
 /** Leads to our own page instead of Google's sign-in, with the state and the cookie of the real one. */

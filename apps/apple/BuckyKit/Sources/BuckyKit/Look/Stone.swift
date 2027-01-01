@@ -50,7 +50,7 @@ public struct StoneDesign: Hashable, Sendable {
     public var specks: String
 
     public init(seed: String) {
-        let stone = Traits(seed: seed)
+        let stone = StoneTraits(seed: seed)
         var roll = Roll("detail:" + seed)
         let spacing = Double(roll(105, 126)) / 10
         let tint = Double(roll(-42, 42))
@@ -81,7 +81,7 @@ public struct StoneDesign: Hashable, Sendable {
         Int(exactly: n).map(String.init) ?? "\(n)"
     }
 
-    private static func markings(seed: String, stone: Traits, spacing: Double) -> [Band] {
+    private static func markings(seed: String, stone: StoneTraits, spacing: Double) -> [Band] {
         var roll = Roll("veins:" + seed)
         let turn = stone.angle * .pi / 180
         let (cos, sin) = (cos(turn), sin(turn))
@@ -162,7 +162,7 @@ public struct StoneDesign: Hashable, Sendable {
     }
 }
 
-private struct Roll {
+struct Roll {
     private var state: UInt32 = 0x811c9dc5
 
     init(_ seed: String) {
@@ -175,10 +175,10 @@ private struct Roll {
     }
 }
 
-private func roundedHalfUp(_ n: Double) -> Double { (n + 0.5).rounded(.down) }
-private func rounded(_ n: Double) -> Double { roundedHalfUp(n * 100) / 100 }
+func roundedHalfUp(_ n: Double) -> Double { (n + 0.5).rounded(.down) }
+func rounded(_ n: Double) -> Double { roundedHalfUp(n * 100) / 100 }
 
-private struct Point: Hashable {
+struct Point: Hashable {
     var x: Double
     var y: Double
 
@@ -206,7 +206,7 @@ private func fitted(_ values: [Double], _ size: Double) -> [Double] {
     return values.map { (($0 - low) / (high - low) - 0.5) * size }
 }
 
-private struct Traits {
+struct StoneTraits {
     enum Pattern: CaseIterable { case ribbon, tide, layers, agate, flecks, vein, cap, arcs, strata }
 
     var width: Double
@@ -247,43 +247,5 @@ private struct Traits {
         var marks = Roll("pattern:" + seed)
         pattern = Pattern.allCases[marks(0, Pattern.allCases.count - 1)]
         angle = Double(marks(0, 359))
-    }
-
-    /// How alike two stones look, from 0.
-    func similarity(to other: Traits) -> Double {
-        func apart(_ a: Double, _ b: Double) -> Double { min(abs(a - b), 360 - abs(a - b)) }
-        func lab(_ t: Traits) -> (Double, Double) { (t.chroma * cos(t.hue * .pi / 180), t.chroma * sin(t.hue * .pi / 180)) }
-        let (a, b) = (lab(self), lab(other))
-        let distance = sqrt(pow(a.0 - b.0, 2) + pow(a.1 - b.1, 2) + pow(lightness - other.lightness, 2))
-        let color = max(0, 1 - distance / 19, 1 - apart(hue, other.hue) / 60)
-        let displacement = zip(outline, other.outline).reduce(0) { $0 + hypot($1.0.x - $1.1.x, $1.0.y - $1.1.y) }
-        let shape = max(0, 1 - displacement / Double(outline.count) / 10)
-        let direction = max(0, 1 - apart(angle, other.angle) / 65)
-        return pow(color + shape + (pattern == other.pattern ? 1 : 0) + direction * 0.5, 2)
-    }
-}
-
-extension StoneDesign {
-    /// A hint of a stone's color, for what lies behind it.
-    public static func tint(of seed: String, isDark: Bool = false) -> Paint {
-        let stone = Traits(seed: seed)
-        // Between these a tint that light looks pink, not brown.
-        let clay = 52.0
-        return Paint(lightness: isDark ? 24 : 96.4, chroma: (stone.chroma + 4) * 0.0009, hue: stone.hue > 10 && stone.hue < clay ? clay : stone.hue)
-    }
-
-    /// A seed whose stone looks unlike those the owner has.
-    public static func newSeed(besides seeds: [String], generate: () -> String = { UUID().uuidString.lowercased() }) -> String {
-        let used = seeds.filter { !$0.isEmpty }.map(Traits.init)
-        var best = ""
-        var lowest = Double.infinity
-        for _ in 0..<32 {
-            let seed = generate()
-            let stone = Traits(seed: seed)
-            let score = used.reduce(0) { $0 + stone.similarity(to: $1) }
-            if score == 0 { return seed }
-            if score < lowest { (best, lowest) = (seed, score) }
-        }
-        return best
     }
 }

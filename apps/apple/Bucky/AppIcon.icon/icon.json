@@ -1,11 +1,14 @@
 {
-  "fill" : { "linear-gradient" : [ "display-p3:1.00000,1.00000,1.00000,1.00000", "display-p3:0.93000,0.93000,0.93000,1.00000" ] },
+  "fill-specializations" : [
+    { "value" : { "linear-gradient" : [ "display-p3:1.00000,1.00000,1.00000,1.00000", "display-p3:0.93000,0.93000,0.93000,1.00000" ] } },
+    { "appearance" : "dark", "value" : { "solid" : "srgb:0.14902,0.11765,0.09412,1.00000" } }
+  ],
   "groups" : [
     {
       "layers" : [
-        { "glass" : false, "image-name" : "bucky.png", "name" : "bucky", "position" : { "scale" : 0.58, "translation-in-points" : [ 0, -6 ] } }
+        { "glass" : false, "image-name" : "bucky.png", "name" : "bucky", "position" : { "scale" : 1, "translation-in-points" : [ 0, 0 ] } }
       ],
-      "shadow" : { "kind" : "neutral", "opacity" : 0.4 },
+      "shadow" : { "kind" : "none", "opacity" : 0 },
       "translucency" : { "enabled" : false, "value" : 0.5 }
     }
   ],

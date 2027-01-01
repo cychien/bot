@@ -23,7 +23,7 @@ import { activeTime } from "./activeTime";
 import { Memory } from "./Memory";
 import { RoleField, SpecialtyField } from "./RoleField";
 import { Skills } from "./Skills";
-import { stoneTint } from "./stoneDesign";
+import { lookTint } from "./botLook";
 import { AvatarPicker, BotFace } from "./ui/avatar";
 import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
@@ -199,7 +199,7 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
 
   return (
     <>
-      <div style={{ background: bot.avatar ? undefined : stoneTint(bot.avatarSeed) }} className="rounded-2xl bg-canvas p-3.5 max-md:p-4">
+      <div style={{ background: bot.avatar ? undefined : lookTint(bot.avatarSeed) }} className="rounded-2xl bg-canvas p-3.5 max-md:p-4">
         <div className="flex items-center gap-3 max-md:gap-3.5">
           <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-lg max-md:size-15 max-md:rounded-2xl">
             <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" />

@@ -120,4 +120,37 @@ func fixture<T: Decodable>(_ name: String, as type: T.Type = T.self) throws -> T
             #expect(stone.specks == sample.specks)
         }
     }
+
+    struct GemCase: Decodable {
+        struct Facet: Decodable, Equatable { var path: String; var color: String }
+        var seed: String
+        var path: String
+        var width: Double
+        var height: Double
+        var eyes: Double
+        var spacing: Double
+        var facets: [Facet]
+        var table: String
+        var glare: String
+        var sparkle: String
+        var colors: [String]
+    }
+
+    @Test func drawsTheSameGem() throws {
+        for sample in try fixture("gems", as: [GemCase].self) {
+            let gem = GemDesign(seed: sample.seed)
+            #expect([gem.path, gem.table, gem.glare, gem.sparkle] == [sample.path, sample.table, sample.glare, sample.sparkle], "\(sample.seed)")
+            #expect(gem.facets.map { GemCase.Facet(path: $0.path, color: $0.color.css) } == sample.facets, "\(sample.seed)")
+            #expect([gem.width, gem.height, gem.eyes, gem.spacing] == [sample.width, sample.height, sample.eyes, sample.spacing])
+            #expect([gem.highlight, gem.body, gem.edge].map(\.css) == sample.colors)
+        }
+    }
+
+    @Test func drawsStonesAndGemsUnlikeTheOthers() {
+        let drawn = (0..<60).map { _ in BotLook.draw(besides: ["first", "gem-1"]) }
+        #expect(Set(drawn).count == 60)
+        #expect(drawn.contains(where: BotLook.isGem) && !drawn.allSatisfy(BotLook.isGem))
+        var pool = ["first", "second"]
+        #expect(BotLook.seed(unlike: ["first"]) { pool.isEmpty ? "first" : pool.removeFirst() } == "second")
+    }
 }

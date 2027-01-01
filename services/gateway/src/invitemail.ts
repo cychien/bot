@@ -27,7 +27,7 @@ export function inviteMail(to: string, link: URL, beta: boolean): { subject: str
 <body style="margin:0;background:#f4f4f4">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f4"><tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border:1px solid #e8e8e8;border-radius:16px"><tr><td style="padding:32px;${FONT};font-size:16px;line-height:1.5;color:#1c1c1c">
-<img src="${e(new URL("/icon-192.png", link).href)}" width="48" height="48" alt="Bucky" style="display:block">
+<img src="${e(new URL("/icon-192.png", link).href)}" width="48" height="48" alt="Bucky" style="display:block;border-radius:11px">
 <h1 style="margin:20px 0 8px;font-size:22px;line-height:1.3;font-weight:650">${SUBJECT}</h1>
 <p style="margin:0 0 24px;color:#525252;overflow-wrap:anywhere">${ABOUT} Sign in with Google as <strong style="color:#1c1c1c;font-weight:600">${e(to)}</strong> to start.</p>
 ${button(link, WEB, "border-color:#1c1c1c;background:#1c1c1c;color:#ffffff")}${button(mac, MAC, "border-color:#dbdbdb;background:#ffffff;color:#1c1c1c")}
