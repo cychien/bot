@@ -90,25 +90,27 @@ struct BotFields: View {
     @Binding var draft: BotDraft
     let seed: String
     let problem: String?
+    /// Draws another look at random.
+    var onDraw: (() -> Void)?
 
     var body: some View {
         #if os(macOS)
         Section {
             HStack(alignment: .bottom, spacing: 14) {
-                PictureField(picture: $draft.picture, seed: seed)
-                FieldBox(title: "Name") { FocusBox { TextField("Name", text: $draft.name.limited(to: BotLimits.name), prompt: .hint("Inbox assistant")) } }
+                PictureField(picture: $draft.picture, seed: seed, onDraw: onDraw)
+                FieldBox(title: "Name") { FocusBox { TextField("Name", text: $draft.name.limited(to: BotLimits.name), prompt: .hint("Inbox assistant")).accessibilityLabel("Name") } }
             }
             .bareOnMac()
         } footer: { if let problem { FormNote(problem: problem) } }
         #else
-        Section { PictureField(picture: $draft.picture, seed: seed) }.bareSection()
-        Section { TextField("Name", text: $draft.name.limited(to: BotLimits.name), prompt: .hint("Inbox assistant")) } header: { Text("Name").textCase(nil) } footer: { if let problem { FormNote(problem: problem) } }
+        Section { PictureField(picture: $draft.picture, seed: seed, onDraw: onDraw) }.bareSection()
+        Section { TextField("Name", text: $draft.name.limited(to: BotLimits.name), prompt: .hint("Inbox assistant")).accessibilityLabel("Name") } header: { Text("Name").textCase(nil) } footer: { if let problem { FormNote(problem: problem) } }
         #endif
         Section {
-            TextField("Specialty", text: $draft.specialty.limited(to: BotLimits.specialty), prompt: .hint("Inbox triage and reply drafts"), axis: .vertical).lineLimit(1...4)
+            TextField("Specialty", text: $draft.specialty.limited(to: BotLimits.specialty), prompt: .hint("Inbox triage and reply drafts"), axis: .vertical).lineLimit(1...4).accessibilityLabel("Specialty")
         } header: { Text("Specialty").textCase(nil) } footer: { FormNote("Shown in @mentions and shared with your other bots. Your role instructions stay private.") }
         Section {
-            TextField("Role", text: $draft.role.limited(to: BotLimits.role), prompt: .hint("Sort my inbox and draft short, friendly replies. Ask before sending anything."), axis: .vertical).lineLimit(5...14)
+            TextField("Role", text: $draft.role.limited(to: BotLimits.role), prompt: .hint("Sort my inbox and draft short, friendly replies. Ask before sending anything."), axis: .vertical).lineLimit(5...14).accessibilityLabel("Role")
         } header: { Text("Role").textCase(nil) } footer: { FormNote("Describe the bot’s work, tone, and rules.") }
     }
 }
@@ -124,7 +126,10 @@ extension Binding where Value == String {
 private struct PictureField: View {
     @Binding var picture: String?
     let seed: String
+    let onDraw: (() -> Void)?
     @Environment(AppModel.self) private var app
+    @Environment(\.accessibilityReduceMotion) private var isCalm
+    @State private var draws = 0
     @State private var isPicking = false
     @State private var item: PhotosPickerItem?
     @State private var image: Image?
@@ -132,12 +137,19 @@ private struct PictureField: View {
 
     #if os(macOS)
     private static let size: CGFloat = 56
+    @State private var isOver = false
     #else
     private static let size: CGFloat = 92
+    private let isOver = false
     #endif
+    private var isDrawn: Bool { onDraw != nil && picture == nil }
 
     var body: some View {
         layout
+            #if os(macOS)
+            .alert("Bucky", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {} message: { Text(problem ?? "") }
+            #endif
+            .onChange(of: seed) { draws += 1 }
             .task(id: picture) { image = await picture.asyncMap { await app.pictures.image($0) } ?? nil }
             #if os(macOS)
             // The panel for files also leads to the photo library.
@@ -158,14 +170,7 @@ private struct PictureField: View {
 
     @ViewBuilder private var layout: some View {
         #if os(macOS)
-        face.overlay(alignment: .bottomTrailing) {
-            Menu {
-                Button(picture == nil ? "Add a Picture…" : "Change Picture…", action: pick)
-                if picture != nil { Button("Remove Picture") { picture = nil } }
-            } label: { GlyphView(.camera, size: 13).foregroundStyle(Color.inkSoft).frame(width: 24, height: 24).background(Color.tile, in: .circle).overlay { Circle().strokeBorder(Color.edge) } }
-                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().offset(x: 6, y: 6).accessibilityLabel("Picture").help("Picture")
-        }
-        .alert("Bucky", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {} message: { Text(problem ?? "") }
+        face.overlay(alignment: .bottomTrailing) { pictureMenu }
         #else
         VStack(spacing: 12) {
             face
@@ -176,25 +181,71 @@ private struct PictureField: View {
         #endif
     }
 
+    #if os(macOS)
+    private var pictureMenu: some View {
+        Menu {
+            Button(picture == nil ? "Add a Picture…" : "Change Picture…", action: pick)
+            if picture != nil { Button("Remove Picture") { picture = nil } }
+        } label: { GlyphView(.camera, size: 13).foregroundStyle(Color.inkSoft).frame(width: 24, height: 24).background(Color.tile, in: .circle).overlay { Circle().strokeBorder(Color.edge) } }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().offset(x: 6, y: 6).accessibilityLabel("Picture").help("Picture")
+    }
+    #endif
+
     private var face: some View {
         Group {
             if picture != nil, let image { image.resizable().scaledToFill().frame(width: Self.size, height: Self.size).clipShape(.rect(cornerRadius: Self.size * 0.26, style: .continuous)) } else {
-                StoneView(seed: seed, life: .awake).frame(width: Self.size, height: Self.size)
+                StoneView(seed: seed, life: .awake, news: draws, hasEyes: !(isOver && isDrawn)).frame(width: Self.size, height: Self.size)
+                    .keyframeAnimator(initialValue: Settling(), trigger: isCalm ? 0 : draws) { view, pose in
+                        view.scaleEffect(pose.scale, anchor: .bottom).rotationEffect(.degrees(pose.angle))
+                    } keyframes: { _ in
+                        KeyframeTrack(\.scale) {
+                            MoveKeyframe(0.9)
+                            CubicKeyframe(1.02, duration: 0.18)
+                            CubicKeyframe(1, duration: 0.12)
+                        }
+                        KeyframeTrack(\.angle) {
+                            MoveKeyframe(-5)
+                            CubicKeyframe(1, duration: 0.18)
+                            CubicKeyframe(0, duration: 0.12)
+                        }
+                    }
             }
         }
+        #if os(macOS)
+        .brightness(isOver && isDrawn ? -0.18 : 0)
+        .overlay { if isOver, isDrawn { GlyphView(.shuffle, size: 20).foregroundStyle(.white).shadow(color: .black.opacity(0.35), radius: 1) } }
+        .onHover { isOver = $0 }
+        .contentShape(.rect)
+        .onTapGesture { if let onDraw, picture == nil { onDraw() } else { pick() } }
+        .accessibilityElement()
+        .accessibilityLabel(isDrawn ? "Shuffle" : "Picture")
+        .accessibilityAddTraits(.isButton)
+        .help(isDrawn ? "Shuffle" : "")
+        #else
         .contentShape(.rect)
         .onTapGesture(perform: pick)
         .accessibilityHidden(true)
+        #endif
     }
 
     #if os(iOS)
     private var buttons: some View {
         HStack(spacing: 8) {
-            if picture != nil { Button("Remove") { picture = nil }.buttonStyle(.cardSecondary) }
+            if picture != nil { Button("Remove") { picture = nil }.buttonStyle(.cardSecondary) } else if let onDraw {
+                Button {
+                    Haptics.tap()
+                    onDraw()
+                } label: { Image("Glyphs/shuffle").resizable().frame(width: 18, height: 18) }.buttonStyle(.cardSecondary).accessibilityLabel("Shuffle")
+            }
             Button(picture == nil ? "Add a picture" : "Change picture", action: pick).buttonStyle(.cardSecondary)
         }
     }
     #endif
+
+    private struct Settling {
+        var scale = 1.0
+        var angle = 0.0
+    }
 
     private func pick() {
         Keyboard.hide()

@@ -12,10 +12,10 @@ struct BotList: View {
         List {
             if app.connection == .offline { OfflineLine().listRowSeparator(.hidden) }
             ForEach(app.store.bots) { bot in
-                Button { app.open(bot.id) } label: { BotRow(bot: bot, size: 52) }
+                Button { app.open(bot.id) } label: { BotRow(bot: bot, size: 44) }
                     .buttonStyle(.plain)
                     .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 9, leading: 20, bottom: 9, trailing: 20))
+                    .listRowInsets(EdgeInsets(top: 7, leading: 20, bottom: 7, trailing: 20))
                     .listRowBackground(Color.clear)
                     .botMenu(bot)
             }
@@ -36,16 +36,20 @@ struct BotList: View {
 }
 
 struct Wordmark: View {
-    #if os(macOS)
-    private static let (height, font) = (CGFloat(22), Font.heading)
-    #else
-    private static let (height, font) = (CGFloat(26), Font.pageTitle)
+    #if os(iOS)
+    @ScaledMetric(relativeTo: .title2) private var height = 20
     #endif
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image("BuckyMark").resizable().scaledToFit().frame(height: Self.height)
-            Text("Bucky").font(Self.font)
+        Group {
+            #if os(iOS)
+            Image("BuckyWordmark").resizable().scaledToFit().frame(height: height).offset(y: 2).foregroundStyle(Color.ink)
+            #else
+            HStack(spacing: 8) {
+                Image("BuckyMark").resizable().scaledToFit().frame(height: 22)
+                Text("Bucky").font(.heading)
+            }
+            #endif
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
@@ -83,7 +87,7 @@ private struct NoBots: View {
             WelcomeView()
         } else if app.store.isLoaded {
             VStack(spacing: 18) {
-                Image("BuckyMark").resizable().scaledToFit().frame(width: 84)
+                Image("BuckyFound").resizable().scaledToFit().frame(height: 160).accessibilityHidden(true)
                 Text("You don’t have any bots yet.").foregroundStyle(Color.inkSoft)
                 Button("Create bot") { app.route.isMakingBot = true }.buttonStyle(.cardPrimary)
             }
@@ -101,6 +105,8 @@ struct BotRow: View {
     var size: CGFloat = 36
 
     @Environment(AppModel.self) private var app
+    /// On a page of its own, not in a sidebar.
+    private var isLarge: Bool { size >= 44 }
 
     var body: some View {
         let status = app.store.status(of: bot, lost: app.isLost(bot))
@@ -110,10 +116,10 @@ struct BotRow: View {
                 .overlay(alignment: .bottomTrailing) { StatusDot(kind: status?.kind, isUnread: unread != nil, size: size) }
                 .modifier(OpensReply(bot: bot.id, reply: status?.kind == .needs ? unread : nil))
             VStack(alignment: .leading, spacing: 2) {
-                Text(bot.name).font(size > 44 ? .subtitle.weight(.semibold) : .chat.weight(.medium)).lineLimit(1)
+                Text(bot.name).font(isLarge ? .heading : .chat.weight(.medium)).lineLimit(1)
                 if let status {
-                    Text(status.line).font(size > 44 ? .detail : .note).lineLimit(1)
-                        .fontWeight(status.kind == .needs ? .medium : .regular)
+                    Text(status.line).font(isLarge ? .detail : .note).lineLimit(1)
+                        .fontWeight(status.kind == .needs && !isLarge ? .medium : .regular)
                         .foregroundStyle(status.kind == .needs ? Color.attention : Color.inkFaint)
                 }
             }
@@ -144,7 +150,7 @@ private struct StatusDot: View {
     let size: CGFloat
 
     var body: some View {
-        let dot = size > 44 ? 12.0 : 9.0
+        let dot = size >= 44 ? 11.0 : 9.0
         Group {
             switch kind {
             case .needs: Circle().fill(Color.attention)

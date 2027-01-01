@@ -4,6 +4,7 @@ import SwiftUI
 
 /// Pictures at the size they are shown, kept while there is memory for them.
 final class Pictures {
+    static let face = 256
     private let files: Files
     private let kept = NSCache<NSString, CGImage>()
 
@@ -12,16 +13,17 @@ final class Pictures {
         kept.totalCostLimit = 96 * 1024 * 1024
     }
 
-    /// A bot's picture, from its address or the data in it.
-    func image(_ source: String) async -> Image? {
-        if let known = kept.object(forKey: source as NSString) { return Image(decorative: known, scale: 1) }
+    /// A bot's picture, from its address or the data in it. `side`: the longest side to draw, in pixels.
+    func image(_ source: String, side: Int = face) async -> Image? {
+        let name = side == Self.face ? source : "\(source)@\(side)"
+        if let known = kept.object(forKey: name as NSString) { return Image(decorative: known, scale: 1) }
         let data: Data? = if source.hasPrefix("data:"), let comma = source.firstIndex(of: ",") {
             Data(base64Encoded: String(source[source.index(after: comma)...]))
         } else {
             try? await Data(contentsOf: files.get(files.avatar(source), key: source, name: "avatar").file)
         }
-        guard let data, let image = await Thumbnail.decode(CGImageSourceCreateWithData(data as CFData, nil), side: 256) else { return nil }
-        keep(image, source)
+        guard let data, let image = await Thumbnail.decode(CGImageSourceCreateWithData(data as CFData, nil), side: side) else { return nil }
+        keep(image, name)
         return Image(decorative: image, scale: 1)
     }
 

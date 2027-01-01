@@ -39,7 +39,7 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
 .splash { height: 100%; }
 
 .home {
-  --side-width: clamp(252px, 23vw, 316px);
+  --side-width: clamp(240px, 20vw, 280px);
   --info-width: clamp(364px, 28vw, 420px);
   --side: var(--side-width);
   --screen-width: calc(100vw - var(--side) - clamp(360px, 27vw, 480px));
@@ -54,6 +54,8 @@ code, pre { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
   grid-template-rows: minmax(0, 1fr);
   background: var(--color-surface);
 }
+/* Under a finger the text and the buttons at the foot are larger. */
+@media (pointer: coarse) { .home { --side-width: clamp(268px, 23vw, 316px); } }
 /* What the owner reads lies on the app as a sheet of paper: a chat's bar above it, the bots beside it. It is wider than
    its place, so that no gap opens at the right as it glides. */
 .paper {
@@ -584,6 +586,10 @@ button.file-body { cursor: pointer; }
 .bot-row { transition: background-color 150ms var(--ease-out), scale 120ms var(--ease-out); }
 .bot-list:hover .bot-row { transition-duration: 0s, 120ms; }
 
+.gem-sparkle { transform-box: fill-box; transform-origin: center; }
+.avatar-draws:enabled :is([data-stone], .stone-gaze) { transition: filter 120ms, opacity 120ms; }
+.avatar-draws:enabled:focus-visible { [data-stone] { filter: brightness(0.72); } .stone-gaze { opacity: 0; } }
+@media (hover: hover) { .avatar-draws:enabled:hover { [data-stone] { filter: brightness(0.72); } .stone-gaze { opacity: 0; } } }
 .stone-lid { transition: scale 160ms var(--ease-out), opacity 80ms; }
 .stone-shut, .stone-glad { opacity: 0; transition: opacity 80ms; }
 :is([data-eyes=shut], [data-eyes=glad]) .stone-lid { scale: 1 0.1; opacity: 0; }

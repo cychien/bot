@@ -9,6 +9,8 @@ const botCalls = [];
 const revoked = new Set();
 let LIBRARY_HEAD = "b".repeat(40);
 const sessions = new Map([["cs_phone", "iPhone Safari"]]);
+let announced = [];
+const awayFrom = new Set();
 const accountOf = (token) => (token.startsWith("cs2.") ? token.split(".")[1] : "owner");
 
 const setupPermits = [];
@@ -134,6 +136,29 @@ export class GatewayRpc extends WorkerEntrypoint {
 
   async machineToken(token) {
     return revoked.has(token) ? null : (TOKENS[token] ?? null);
+  }
+
+  async announcement(token, on) {
+    const [newest] = announced.filter(({ shownOn }) => shownOn === "all" || shownOn === on);
+    return { announcement: newest && !awayFrom.has(`${accountOf(token)}:${newest.id}`) ? newest.view : null };
+  }
+
+  async announcements(token, on) {
+    return { announcements: announced.filter(({ shownOn }) => shownOn === "all" || shownOn === on).map(({ view }) => view) };
+  }
+
+  async putAnnouncementAway(token, id) {
+    awayFrom.add(`${accountOf(token)}:${id}`);
+    return { ok: true };
+  }
+
+  /** Spec control: one more thing that everyone is told, or null to take all of them back. */
+  async announce(next) {
+    if (!next) announced = [];
+    else {
+      const { shownOn = "all", ...view } = next;
+      announced = [{ id: view.id, shownOn, view: { details: null, image: null, ...view } }, ...announced].sort((a, b) => b.view.publishedAt - a.view.publishedAt);
+    }
   }
 
   async signInMethods() {

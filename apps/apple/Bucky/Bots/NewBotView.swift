@@ -21,12 +21,17 @@ struct NewBotView: View {
     private static let create = "Create"
     #endif
 
-    /// Its stone grows unlike those of the other bots.
-    init(besides bots: [Bot]) { _seed = State(initialValue: StoneDesign.newSeed(besides: bots.map(\.avatarSeed))) }
+    private let others: [String]
+
+    /// It looks unlike the other bots.
+    init(besides bots: [Bot]) {
+        others = bots.map(\.avatarSeed)
+        _seed = State(initialValue: BotLook.draw(besides: others))
+    }
 
     var body: some View {
         SheetForm(title: "New bot", action: Self.create, isBusy: isBusy, isReady: draft.isComplete && app.isOnline && harness != nil && hasRoom, isWritten: true, onAct: create) {
-            BotFields(draft: $draft, seed: seed, problem: problem)
+            BotFields(draft: $draft, seed: seed, problem: problem) { seed = BotLook.draw(besides: others + [seed]) }
             #if os(macOS)
             Section { AgentBox(harness: Binding { harness } set: { picked = $0 }).bareOnMac() } header: { Text("Default AI agent") } footer: { if !hasOptions, let room { FormNote("\(room)") } }
             if hasOptions, case .known(let options) = machines {

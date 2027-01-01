@@ -63,7 +63,7 @@ export function BotList({ state, selected, disabled, offline, onOpen, onOrder }:
 }
 
 const STATUS_TEXT = {
-  needs: "font-medium text-attn",
+  needs: "text-attn",
   working: "text-ink-3",
   quiet: "text-ink-3",
 };
@@ -103,24 +103,24 @@ function BotRow({ bot, state, selected, disabled, fixed, onOpen, onMove }: {
         onKeyDown={onKeyDown}
         disabled={disabled}
         className={cx(
-          "bot-row m-0 flex min-w-0 w-full touch-manipulation items-center gap-3 rounded-lg border-0 px-2.5 py-2 text-left max-md:gap-3.5 max-md:rounded-2xl max-md:py-2.5 font-sans outline-none select-none [-webkit-touch-callout:none] focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100 motion-reduce:transition-none!",
+          "bot-row m-0 flex min-h-10 min-w-0 w-full touch-manipulation items-center gap-2.5 rounded-md border-0 px-2 py-0.5 text-left md:pointer-coarse:min-h-12 max-md:min-h-14.5 max-md:gap-3 max-md:rounded-xl max-md:px-2.5 font-sans outline-none select-none [-webkit-touch-callout:none] focus-visible:shadow-focus disabled:cursor-default disabled:bg-transparent disabled:opacity-100 motion-reduce:transition-none!",
           isDragging ? "cursor-grabbing bg-white shadow-pop" : cx("cursor-pointer active:scale-[0.98] motion-reduce:active:scale-100", selected ? "bg-white shadow-chosen" : "bg-transparent hover:bg-hover"),
         )}
       >
-        <span aria-hidden="true" data-bot-face={bot.id} className="relative grid size-9 shrink-0 place-items-center rounded-md max-md:size-13 max-md:rounded-xl">
+        <span aria-hidden="true" data-bot-face={bot.id} className="relative grid size-7 shrink-0 place-items-center rounded-md md:pointer-coarse:size-8 max-md:size-11 max-md:rounded-lg">
           <BotFace seed={bot.avatarSeed} image={bot.avatar} life={stoneLife(bot)} news={selected ? undefined : unread?.message} />
           {unread ? (
-            <span className="absolute -right-0.5 -bottom-0.5 size-3.5 rounded-full border-2 border-solid border-(--under,white) bg-ok max-md:size-4.5 max-md:border-3" />
+            <span className="absolute -right-0.75 -bottom-0.75 size-3 rounded-full border-2 border-solid border-(--under,white) bg-ok max-md:-right-0.5 max-md:-bottom-0.5 max-md:size-4 max-md:border-3" />
           ) : status && status.kind !== "quiet" && (
-            <span className="absolute -right-0.5 -bottom-0.5 grid rounded-full bg-(--under,white) p-0.5 max-md:p-0.75 max-md:[&>svg]:size-3.5">
+            <span className="absolute -right-0.75 -bottom-0.75 grid rounded-full bg-(--under,white) p-0.25 max-md:-right-0.5 max-md:-bottom-0.5 max-md:p-0.75 max-md:[&>svg]:size-3.5">
               <StatusBadge kind={status.kind} />
             </span>
           )}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-14 leading-5 font-medium text-ink max-md:text-16 max-md:leading-[1.4] max-md:font-semibold">{bot.name}</span>
+          <span className="block truncate text-13 leading-4.5 font-medium text-ink md:pointer-coarse:leading-[1.3] max-md:text-16 max-md:leading-[1.3] max-md:font-semibold">{bot.name}</span>
           {unread && !separate && <span className="sr-only">New reply</span>}
-          {status && <span className={cx("block truncate text-12 leading-4 max-md:text-13 max-md:leading-[1.35]", STATUS_TEXT[status.kind])}>{status.line}</span>}
+          {status && <span className={cx("block truncate text-12 leading-3.75 md:pointer-coarse:leading-[1.3] max-md:text-13 max-md:leading-[1.3]", STATUS_TEXT[status.kind])}>{status.line}</span>}
         </span>
       </button>
       {separate && (
@@ -130,7 +130,7 @@ function BotRow({ bot, state, selected, disabled, fixed, onOpen, onMove }: {
           title="Open new reply"
           disabled={disabled}
           onClick={() => onOpen(unread)}
-          className="absolute top-1/2 left-2.5 size-10 -translate-y-1/2 max-md:size-13 cursor-pointer rounded-md border-0 bg-transparent outline-none focus-visible:shadow-focus"
+          className="absolute top-1/2 left-1.5 size-8 -translate-y-1/2 max-md:left-2.5 max-md:size-11 cursor-pointer rounded-md border-0 bg-transparent outline-none focus-visible:shadow-focus"
         />
       )}
     </div>

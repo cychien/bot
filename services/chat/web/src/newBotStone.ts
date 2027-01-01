@@ -1,6 +1,6 @@
 import { blink, wink } from "./ui/blink";
 import { move } from "./ui/motion";
-import { hop, SHAKE, tilt, WIGGLE } from "./ui/stoneMoves";
+import { hop, SETTLE, SHAKE, tilt, TWINKLE, WIGGLE } from "./ui/stoneMoves";
 
 type Eyes = "glad" | "wide" | "flat";
 type Point = { x: number; y: number };
@@ -34,6 +34,7 @@ export class NewBotStone {
   private troubled = false;
   private waiting = false;
   private lastAct = -1;
+  private acting: Animation | undefined;
   private readonly timers = new Map<string, number>();
 
   constructor(private readonly root: HTMLElement) {
@@ -65,9 +66,22 @@ export class NewBotStone {
     this.watch(field);
   }
 
+  /** Brings in the look that was just drawn. */
+  drawn() {
+    this.troubled = false;
+    this.cancel("glance");
+    this.act(SETTLE, 300);
+    this.twinkle(80);
+    this.feel("glad", 700);
+    this.keepPlaying();
+  }
+
   pet(on: boolean) {
     this.petted = on;
-    if (on) this.act(WIGGLE, 620);
+    if (on) {
+      this.act(WIGGLE, 620);
+      this.twinkle();
+    }
     this.draw();
     this.keepPlaying();
   }
@@ -100,7 +114,13 @@ export class NewBotStone {
 
   private act(frames: Keyframe[], duration: number) {
     const body = this.svg?.querySelector(".stone-body");
-    if (body) move(body, frames, duration, { easing: "linear" });
+    this.acting?.cancel();
+    this.acting = body ? move(body, frames, duration, { easing: "linear" }) : undefined;
+  }
+
+  private twinkle(delay = 0) {
+    const sparkle = this.svg?.querySelector(".gem-sparkle");
+    if (sparkle) move(sparkle, TWINKLE, 620, { easing: "linear", delay, fill: "backwards" });
   }
 
   private feel(mood: Eyes | null, ms = 0) {

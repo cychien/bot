@@ -1,7 +1,7 @@
 import { Download01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import { ButtonAnchor } from "./ui/button";
-import { BuckyMark, Lockup } from "./ui/mark";
+import { Bucky, Lockup } from "./ui/mark";
 
 const DMG = "https://github.com/cychien/bot/releases/latest/download/Bucky.dmg";
 
@@ -15,7 +15,7 @@ export function GetMac() {
       </header>
       <main className="grid flex-1 place-items-center px-6 pb-18">
         <div className="flex w-full max-w-100 flex-col items-center">
-          <BuckyMark size={64} className="max-sm:size-14 max-sm:h-auto" />
+          <Bucky pose="hello" height={136} />
           <h1 className="m-0 mt-6 text-center text-28 font-semibold tracking-[-0.025em]">Bucky for Mac</h1>
           <p className="m-0 mt-2 text-center text-ink-2">For Macs with macOS 13 or later.</p>
           <ButtonAnchor href={DMG} variant="primary" size="lg" icon={Download01Icon} className="mt-8 w-full">Download for Mac</ButtonAnchor>

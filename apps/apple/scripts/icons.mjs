@@ -13,7 +13,7 @@ const GLYPHS = {
   download: "Download01Icon", edit: "PencilEdit02Icon", file: "File02Icon", folder: "Folder02Icon", forward: "ArrowRight01Icon", history: "HistoryIcon",
   image: "Image01Icon", inbox: "InboxIcon", info: "InformationCircleIcon", key: "Key01Icon", laptop: "LaptopIcon", link: "Link01Icon", logout: "Logout01Icon",
   mail: "Mail01Icon", merge: "GitMergeIcon", more: "MoreHorizontalIcon", pdf: "Pdf01Icon", person: "UserCircleIcon", play: "PlayCircleIcon", pullRequest: "GitPullRequestIcon",
-  question: "BubbleChatQuestionIcon", readAll: "InboxCheckIcon", search: "Search01Icon", send: "ArrowUp02Icon", session: "Message01Icon", settings: "Settings01Icon", sidebar: "SidebarLeftIcon",
+  question: "BubbleChatQuestionIcon", readAll: "InboxCheckIcon", search: "Search01Icon", send: "ArrowUp02Icon", session: "Message01Icon", settings: "Settings01Icon", shuffle: "Refresh04Icon", sidebar: "SidebarLeftIcon",
   sliders: "SlidersHorizontalIcon", slides: "Ppt01Icon", table: "GridTableIcon", terminal: "ComputerTerminal01Icon", tick: "Tick02Icon", worktree: "GitBranchIcon",
 };
 const STONES = ["routine", "trigger", "skill", "worktree"];

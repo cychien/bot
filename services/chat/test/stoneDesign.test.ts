@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { newStoneSeed, stoneDesign, stoneTint } from "../web/src/stoneDesign";
+import { drawSeed, isGem, lookTint, unlikeSeed } from "../web/src/botLook";
+import { gemDesign, gemTraits } from "../web/src/gemDesign";
+import { stoneDesign } from "../web/src/stoneDesign";
 
 describe("river stone avatars", () => {
   it("varies the body color, outline and markings independently of specks and eye position", () => {
@@ -22,14 +24,14 @@ describe("river stone avatars", () => {
   it("prefers a distinct candidate even when the first seed repeats", () => {
     const existing = "first";
     const candidates = [existing, "second"];
-    expect(newStoneSeed([existing], () => candidates.shift() ?? existing)).toBe("second");
+    expect(unlikeSeed([existing], () => candidates.shift() ?? existing)).toBe("second");
   });
 
   it("keeps previews stable and includes both upright and flat stones in a group", () => {
     const seeds: string[] = [];
     let candidate = 0;
     const first = stoneDesign("0");
-    for (let i = 0; i < 8; i++) seeds.push(newStoneSeed(seeds, () => String(candidate++)));
+    for (let i = 0; i < 8; i++) seeds.push(unlikeSeed(seeds, () => String(candidate++)));
     const stones = seeds.map(stoneDesign);
     expect(stones[0]).toEqual(first);
     expect(stones.some((s) => s.width > s.height * 1.4)).toBe(true);
@@ -39,9 +41,41 @@ describe("river stone avatars", () => {
   });
 
   it("gives each stone a pale ground in its own hue, and never a red one", () => {
-    const hues = Array.from({ length: 400 }, (_, i) => Number(/^oklch\(96\.4% [\d.]+% (\d+)\)$/.exec(stoneTint(`stone-${i}`))![1]));
+    const hues = Array.from({ length: 400 }, (_, i) => Number(/^oklch\(96\.4% [\d.]+% (\d+)\)$/.exec(lookTint(`stone-${i}`))![1]));
     expect(new Set(hues).size).toBeGreaterThan(100);
     expect(hues.filter((hue) => hue > 10 && hue < 52)).toEqual([]);
-    expect(stoneTint("stone-1")).toBe(stoneTint("stone-1"));
+    expect(lookTint("stone-1")).toBe(lookTint("stone-1"));
+  });
+});
+
+describe("gem avatars", () => {
+  const seeds = Array.from({ length: 512 }, (_, i) => `gem-${i}`);
+
+  it("cuts gems in every shape and many colors", () => {
+    expect(new Set(seeds.map((seed) => gemTraits(seed).cut)).size).toBe(16);
+    expect(new Set(seeds.map((seed) => gemDesign(seed).body)).size).toBeGreaterThan(480);
+  });
+
+  it("keeps both eyes on the gem's front", () => {
+    for (const seed of seeds) {
+      const { gaze, spacing, width, height } = gemDesign(seed);
+      expect(Math.min(gaze.left, gaze.right), seed).toBeGreaterThanOrEqual(0);
+      expect(2 * spacing + gaze.left + gaze.right, seed).toBeLessThan(width);
+      expect(Math.max(width, height), seed).toBeLessThan(90);
+    }
+  });
+
+  it("draws both kinds, each time another look", () => {
+    const drawn = Array.from({ length: 60 }, () => drawSeed(["first", "gem-1"]));
+    expect(new Set(drawn).size).toBe(60);
+    expect(drawn.some(isGem)).toBe(true);
+    expect(drawn.every(isGem)).toBe(false);
+    for (const seed of drawn) expect(seed.length).toBeLessThanOrEqual(64);
+  });
+
+  it("looks for another cut than those the owner has", () => {
+    const [same, other] = [gemTraits("gem-0").cut, (seed: string) => gemTraits(seed).cut];
+    const pool = seeds.slice(1, 33);
+    expect(other(unlikeSeed(["gem-0"], () => pool.shift()!))).not.toBe(same);
   });
 });

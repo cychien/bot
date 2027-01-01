@@ -12,6 +12,8 @@ import { type SignInRefusal, googleConfigured, googleFinish, googleStart } from 
 import { nextPath } from "./signinText";
 import { boundCaller, identify, issueBotToken, machineLocator, revokeBot, runtimeIdentity } from "./tokens";
 import { accountPlan, betaRuns } from "./directory";
+import { announcementHistory, currentAnnouncement, putAway } from "./announcements";
+import type { AnnouncementView, Surface } from "./announcementView";
 import { PLANS, type PlanLimits, type PlanView, type PolarPage, type ProgramPermit, periodAt, planView } from "./meter";
 import { polarPage } from "./billing";
 import { offersTo } from "./polar";
@@ -372,6 +374,23 @@ export class GatewayRpc extends WorkerEntrypoint<Env> implements GatewayContract
     const who = await this.signedIn(token);
     if (!who) return SIGNED_OUT;
     return ledger(this.env, who.account).setExtra(who.account, usd, Date.now());
+  }
+
+  async announcement(token: string, on: Surface): Promise<{ announcement: AnnouncementView | null } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    return who ? { announcement: await currentAnnouncement(this.env, who.account, on, Date.now()) } : SIGNED_OUT;
+  }
+
+  async announcements(token: string, on: Surface): Promise<{ announcements: AnnouncementView[] } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    return who ? { announcements: await announcementHistory(this.env, who.account, on) } : SIGNED_OUT;
+  }
+
+  async putAnnouncementAway(token: string, id: number): Promise<{ ok: true } | ClientRefusal> {
+    const who = await this.signedIn(token);
+    if (!who) return SIGNED_OUT;
+    await putAway(this.env, who.account, id, Date.now());
+    return { ok: true };
   }
 
   async billingLink(token: string, returnUrl: string, what: PolarPage = "plus"): Promise<{ url: string } | ClientRefusal> {

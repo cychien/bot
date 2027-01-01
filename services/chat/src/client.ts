@@ -2,6 +2,7 @@
 // Desk. Everything here answers 401 without a live session; the static shell the assets binding serves holds no data.
 import { revokeAccess, type ConnectorEdit } from "../../gateway/src/connectors/recipes";
 import { credentialFields, suppliedSecrets } from "../../gateway/src/connectors/credentials";
+import { announcementImage } from "../../gateway/src/announcementImages";
 import { githubLabel } from "../../gateway/src/connector";
 import { clientDevice } from "../../gateway/src/principal";
 import type { ClientSite } from "../../gateway/src/contract";
@@ -390,6 +391,16 @@ export async function clientRoute(request: Request, env: Env, path: string): Pro
     const before = Number(params.get("before"));
     return json(await desk().inbox(Number.isSafeInteger(before) && before > 0 ? before : Number.MAX_SAFE_INTEGER, params.get("filter") === "actions"));
   }
+  if ((path === "/v1/client/announcement" || path === "/v1/client/announcements") && method === "GET") {
+    const on = new URL(request.url).searchParams.get("on") === "ios" ? "ios" : "web";
+    return answered(await (path.endsWith("s") ? env.GATEWAY.announcements(token, on) : env.GATEWAY.announcement(token, on)));
+  }
+  if (path === "/v1/client/announcement/away" && method === "POST") {
+    const { id } = await body(request);
+    return Number.isSafeInteger(id) ? answered(await env.GATEWAY.putAnnouncementAway(token, id as number)) : json({ error: "Missing announcement." }, 400);
+  }
+  const announced = /^\/v1\/client\/announcement\/images\/([^/]+)$/.exec(path);
+  if (announced && method === "GET") return (env.FILES && (await announcementImage(env.FILES, announced[1]!))) || json({ error: "not_found" }, 404);
   if (path === "/v1/client/machines" && method === "GET") return answered(await env.GATEWAY.clientMachineOptions(token));
   if (path === "/v1/client/plan" && method === "GET") {
     const { createdAt, filesBytes } = await desk().accountData();

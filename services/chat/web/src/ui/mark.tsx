@@ -1,24 +1,31 @@
-import heroUrl from "../assets/bucky-hero.webp";
+import buildingUrl from "../assets/bucky-building.webp";
+import foundUrl from "../assets/bucky-found.webp";
+import helloUrl from "../assets/bucky-hello.webp";
 import markUrl from "../assets/bucky-mark.webp";
 import wordmarkUrl from "../assets/bucky-wordmark.svg";
 import { cx } from "./cx";
 
 const MARK_ASPECT = 336 / 320;
-const HERO_ASPECT = 315 / 320;
+const POSES = {
+  building: { url: buildingUrl, aspect: 591 / 560 },
+  hello: { url: helloUrl, aspect: 531 / 560 },
+  found: { url: foundUrl, aspect: 492 / 560 },
+};
 
 /** Bucky's mark. index.html preloads the same file, so it arrives with the entry script and paints in the first frame. */
 export function BuckyMark({ size, className }: { readonly size: number; readonly className?: string | undefined }) {
   return <img src={markUrl} alt="" width={size} height={Math.round(size * MARK_ASPECT)} decoding="async" draggable={false} className={cx("block shrink-0 select-none", className)} />;
 }
 
-/** Bucky at work, for the welcome page. It sits inline, on the text baseline, as the design draws it. */
-export function BuckyHero({ size, className }: { readonly size: number; readonly className?: string | undefined }) {
-  return <img src={heroUrl} alt="" width={size} height={Math.round(size * HERO_ASPECT)} decoding="async" draggable={false} className={cx("select-none", className)} />;
+/** The whole of Bucky, wherever there is room for more than the mark: building with the bots, waving hello, or with a first bot just found. */
+export function Bucky({ pose, height, className }: { readonly pose: keyof typeof POSES; readonly height: number; readonly className?: string | undefined }) {
+  const { url, aspect } = POSES[pose];
+  return <img src={url} alt="" width={Math.round(height * aspect)} height={height} decoding="async" draggable={false} className={cx("block shrink-0 select-none", className)} />;
 }
 
 /** Fetch the welcome art before the page that shows it renders, so it paints with the page rather than after it. */
-export function warmHero(): void {
-  new Image().src = heroUrl;
+export function warmWelcome(): void {
+  new Image().src = foundUrl;
 }
 
 export function Lockup({ size = 22 }: { readonly size?: number }) {

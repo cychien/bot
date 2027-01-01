@@ -1,3 +1,4 @@
+import { AnnouncementSheet } from "./Announcement";
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { type AttachmentRef, type BotMention, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
 import type { PositionShare } from "../../src/position";
@@ -10,6 +11,7 @@ import { LendNetwork } from "./LendNetwork";
 import { macApp, useMacState } from "./macApp";
 import { takeOpenIntent } from "./intent";
 import { putBack, suggest } from "./drafts";
+import { useAnnouncement } from "./useAnnouncement";
 import { useFreshPage } from "./useFreshPage";
 import type { Make } from "./NewBot";
 import { landFace, liftFace } from "./newBotFlight";
@@ -23,7 +25,7 @@ import { Bots, Sidebar } from "./Sidebar";
 import { closeSeen, useNotifications } from "./notifications";
 import type { SettingsPath } from "./SharedSettings";
 import { TabBar, type TabPath } from "./TabBar";
-import { warmHero } from "./ui/mark";
+import { warmWelcome } from "./ui/mark";
 import { isNarrow, useMedia, useNarrow } from "./ui/media";
 import { useLinger } from "./ui/motion";
 import { forgetSetup, useSetup } from "./setup";
@@ -45,8 +47,9 @@ const OpenApp = part(() => import("./OpenApp").then((m) => m.OpenApp));
 const Library = part(() => import("./Library").then((m) => m.Library));
 const Screen = part(() => import("./Screen").then((m) => m.Screen));
 const BotPanel = part(() => import("./BotPanel").then((m) => m.BotPanel));
+const WhatsNew = part(() => import("./WhatsNew").then((m) => m.WhatsNew));
 /** What a phone slides in whole: one still loading would slide in empty. */
-const PAGES = [Chat, Inbox, GlobalSettings, Billing, BotPanel, NewBot];
+const PAGES = [Chat, Inbox, GlobalSettings, Billing, WhatsNew, BotPanel, NewBot];
 const loading = <div className="grid h-full place-items-center"><Spinner size={20} /></div>;
 
 type Auth = "checking" | "signed-out" | "signed-in";
@@ -134,7 +137,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }, [collapsed]);
 
   useEffect(() => {
-    if (loaded && state.bots.length === 0) warmHero();
+    if (loaded && state.bots.length === 0) warmWelcome();
   }, [loaded]);
 
   useEffect(() => {
@@ -183,7 +186,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   useEffect(() => {
     if (!isNarrow() || pagesBeneath() > 0) return;
     if (place) layBeneath(pathOf(place.info || place.screen ? { ...place, info: false, screen: false } : null));
-    else if (page === "/billing") layBeneath("/settings");
+    else if (page === "/billing" || page === "/whats-new") layBeneath("/settings");
   }, []);
 
   function open(bot: string | null, replace = false, tab: string | null = null, info = false, message?: number, screen = false) {
@@ -355,6 +358,11 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   const locked = setup.done === false || (setup.done === null && state.bots.length === 0);
+  const announcement = useAnnouncement(!locked);
+  const readNews = () => {
+    announcement.putAway();
+    openPage("/whats-new");
+  };
   const elsewhere = !locked && page !== null;
   const atHome = !place && !narrow && !locked && !elsewhere;
   // Home opens the first bot and stays on it when the list is reordered.
@@ -558,6 +566,9 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           onNew={startMaking}
           onCollapse={() => setCollapsed(!collapsed)}
           onSignOut={() => void leave()}
+          news={announcement.news}
+          onPutNewsAway={announcement.putAway}
+          onReadNews={readNews}
         />
       )}
       <main data-glide={chatting ? undefined : "center"} className={`pane${chatting || elsewhere || locked ? "" : " empty"}`}>
@@ -585,6 +596,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
                 computers={state.computers}
                 onForget={(id) => linkRef.current?.send({ t: "forget-computer", id })}
                 onBilling={() => openPage("/billing")}
+                onNews={() => openPage("/whats-new")}
                 onSignOut={() => void leave()}
               />
             </Suspense>
@@ -595,6 +607,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
         ) : page === "/billing" ? (
           <Suspense fallback={loading}>
             <Billing offline={link !== "open"} bots={state.bots} onBack={() => goBack("/settings")} />
+          </Suspense>
+        ) : page === "/whats-new" ? (
+          <Suspense fallback={loading}>
+            <WhatsNew offline={link !== "open"} onBack={() => goBack("/settings")} />
           </Suspense>
         ) : page === "/library" ? (
           <Suspense fallback={loading}>
@@ -646,6 +662,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
           loading
         )}
       </main>
+      {narrow && <AnnouncementSheet news={announcement.news} onPutAway={announcement.putAway} onMore={readNews} open={tabPage === "/" && !making} />}
       {narrow && !locked && tabPage && <TabBar current={tabPage} inbox={state.inboxUnread} needs={state.needs.length} onGo={goToTab} />}
       {macApp && <LendNetwork app={macApp} open={mac?.asked === false && setup.done === true} />}
       {making !== null && (
@@ -718,7 +735,7 @@ function pageInPath(): SettingsPath | "/library" | "/inbox" | null {
   const path = location.pathname;
   if (path.startsWith("/library")) return "/library";
   if (/^\/bots\/[^/]+\/inbox(?:\/info)?$/.test(path)) return "/inbox";
-  return path === "/settings" || path === "/billing" || path === "/inbox" ? path : null;
+  return path === "/settings" || path === "/billing" || path === "/whats-new" || path === "/inbox" ? path : null;
 }
 
 const placeInPath = () => placeAt(location);

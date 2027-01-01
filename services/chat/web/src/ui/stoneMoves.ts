@@ -14,6 +14,19 @@ export const hop = (height: number): Keyframe[] => [
   { translate: "0 0", scale: "1 1" },
 ];
 
+/** A newly drawn look settles into place. */
+export const SETTLE: Keyframe[] = [
+  { scale: ".9 .9", rotate: "-5deg", easing: "cubic-bezier(.3,.6,.4,1)" },
+  { scale: "1.02 1.02", rotate: "1deg", offset: 0.6, easing: "ease-in-out" },
+  { scale: "1 1", rotate: "0deg" },
+];
+
+export const TWINKLE: Keyframe[] = [
+  { scale: ".4", rotate: "-20deg", easing: "cubic-bezier(.2,.7,.3,1)" },
+  { scale: "1.25", rotate: "6deg", offset: 0.45, easing: "ease-in-out" },
+  { scale: "1", rotate: "0deg" },
+];
+
 const turn = (degrees: number[]): Keyframe[] => degrees.map((deg) => ({ rotate: `${deg}deg`, easing: "ease-in-out" }));
 
 export const WIGGLE = turn([0, -5, 5, -4, 3, 0]);

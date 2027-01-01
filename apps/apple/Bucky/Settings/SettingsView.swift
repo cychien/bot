@@ -19,6 +19,8 @@ struct SettingsView: View {
             NotificationSection()
             #else
             Section { NavigationLink { PlanView() } label: { SettingsRow(mark: RowMark("chart.bar"), title: "Plan and usage", detail: usage) } }
+                .listSectionSpacing(12)
+            Section { NavigationLink { WhatsNewView() } label: { SettingsRow(mark: RowMark("megaphone"), title: "What’s new") } }
             SignInSection()
             ComputerSection()
             Section {

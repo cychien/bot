@@ -4,6 +4,9 @@ import { machineAuth, modelProxy, type ModelRoute } from "./modelproxy";
 import { gitProxy, githubApiProxy, parseGitPath, publicationTerms, publishPull } from "./gitproxy";
 import { deploySecretsRoute, setupTokenRoute } from "./setup";
 import { AccessError, adminEmail, sameOrigin } from "./access";
+import { announcementImage, keepImage } from "./announcementImages";
+import { announcements, dropDraft, parseDraft, publishAnnouncement, saveAnnouncement, withdrawAnnouncement } from "./announcements";
+import { announcementsPage } from "./announcementsPage";
 import type { Env } from "./env";
 import { activityReport } from "./activity";
 import { costReport, monthNamed } from "./costs";
@@ -151,6 +154,37 @@ async function signups(env: Env, now: number): Promise<Signups> {
   return { invites: sent, waitlist: waiting, places, beta };
 }
 
+const ANNOUNCEMENT = /^\/admin\/announcements\/(\d{1,12})\/(publish|withdraw|drop)$/;
+
+/** What the owner tells everyone: written as a draft only they see in Bucky, then published. */
+async function announcing(request: Request, env: Env, path: string, by: string): Promise<Response> {
+  const url = new URL(request.url);
+  const to = (place: string) => Response.redirect(new URL(`/admin/announcements${place}`, url).toString(), 303);
+  const refuse = (error: string, status = 400) => json({ message: error }, status);
+  const image = /^\/admin\/announcements\/images\/([^/]+)$/.exec(path);
+  if (image && request.method === "GET") return (await announcementImage(env.RUNTIME, image[1]!)) ?? json({ message: "Not found." }, 404);
+  if (path === "/admin/announcements" && request.method === "GET") {
+    const all = await announcements(env);
+    return announcementsPage(all, all.find(({ id }) => String(id) === url.searchParams.get("edit")) ?? null, env.TIMEZONE || "UTC", Date.now(), env.APP_ORIGIN ?? "");
+  }
+  if (path === "/admin/announcements" && request.method === "POST") {
+    const form = await request.formData();
+    const draft = parseDraft(form);
+    if ("error" in draft) return refuse(draft.error);
+    const file = form.get("image");
+    const kept = file instanceof File && file.size > 0 ? await keepImage(env.RUNTIME, file) : null;
+    if (kept && "error" in kept) return refuse(kept.error);
+    const id = await saveAnnouncement(env, Number(form.get("id")) || null, draft, kept ? kept.image : form.get("noImage") === "1" ? null : undefined, Date.now());
+    return id === null ? refuse("這則通告已經不在了。重新整理頁面再試。", 404) : json({ next: `/admin/announcements?edit=${id}` });
+  }
+  const step = ANNOUNCEMENT.exec(path);
+  if (!step || request.method !== "POST") return messagePage("Not found", `Nothing at ${path}.`, 404);
+  const id = Number(step[1]);
+  const done = step[2] === "publish" ? publishAnnouncement(env, id, Date.now()) : step[2] === "withdraw" ? withdrawAnnouncement(env, id, Date.now()) : dropDraft(env, id);
+  if (await done) console.log(JSON.stringify({ "event.name": `gateway.announcement_${step[2]}`, "gateway.announcement": id, by }));
+  return to("");
+}
+
 async function owner(request: Request, env: Env, ctx: ExecutionContext, path: string): Promise<Response> {
   let email: string;
   try {
@@ -214,6 +248,7 @@ async function owner(request: Request, env: Env, ctx: ExecutionContext, path: st
       });
     }
     if (path === "/admin/usage" && request.method === "GET") return usagePage(await activityReport(env, Date.now()));
+    if (path.startsWith("/admin/announcements")) return announcing(request, env, path, email);
     if (path === "/admin/costs" && request.method === "GET") {
       return costsPage(await costReport(env, monthNamed(new URL(request.url).searchParams.get("month"), Date.now())));
     }

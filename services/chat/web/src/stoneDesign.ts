@@ -1,8 +1,8 @@
-type Point = { x: number; y: number };
+export type Point = { x: number; y: number };
 type Band = { path: string; width: number; dark: boolean };
 const PATTERNS = ["ribbon", "tide", "layers", "agate", "flecks", "vein", "cap", "arcs", "strata"] as const;
 
-function randomInt(seed: string) {
+export function randomInt(seed: string) {
   let state = 0x811c9dc5;
   for (const char of seed) state = Math.imul(state ^ char.codePointAt(0)!, 0x01000193);
   return (min: number, max: number) => {
@@ -11,9 +11,9 @@ function randomInt(seed: string) {
   };
 }
 
-const radians = (degrees: number) => degrees * Math.PI / 180;
-const round = (n: number) => Math.round(n * 100) / 100;
-const point = ({ x, y }: Point) => `${round(x)} ${round(y)}`;
+export const radians = (degrees: number) => degrees * Math.PI / 180;
+export const round = (n: number) => Math.round(n * 100) / 100;
+export const point = ({ x, y }: Point) => `${round(x)} ${round(y)}`;
 
 const mid = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
@@ -42,8 +42,8 @@ function fitAxis(values: number[], size: number) {
 
 const EYE_REACH = { x: 4.4, y: 8 };
 
-/** How far the eyes can look to each side before one would leave the stone. */
-function gazeRoom(outline: Point[], spacing: number) {
+/** How far eyes at the middle can look to each side before one would leave the stone. */
+export function gazeRoom(outline: Point[], spacing: number) {
   let left = Infinity;
   let right = Infinity;
   outline.forEach((control, i) => {
@@ -91,62 +91,19 @@ function pigment(seed: string) {
   return { hue, lightness, chroma: color(5, 19) };
 }
 
-const CLAY = 52;
-
-/** A pale ground in the stone's own color. A pale red reads as an error, so a red stone gives clay. */
-export function stoneTint(seed: string) {
-  const { hue, chroma } = pigment(seed);
-  return `oklch(96.4% ${round((chroma + 4) * 0.225)}% ${hue > 10 && hue < CLAY ? CLAY : hue})`;
-}
-
-function traits(seed: string) {
-  const { hue, lightness, chroma } = pigment(seed);
+export function stoneTraits(seed: string) {
   const pattern = randomInt("pattern:" + seed);
   return {
     ...silhouette(seed),
-    hue, lightness, chroma,
-    a: chroma * Math.cos(radians(hue)),
-    b: chroma * Math.sin(radians(hue)),
+    ...pigment(seed),
     pattern: PATTERNS[pattern(0, PATTERNS.length - 1)],
     angle: pattern(0, 359),
   };
 }
 
-type Traits = ReturnType<typeof traits>;
+export type StoneTraits = ReturnType<typeof stoneTraits>;
 
-function angularDistance(a: number, b: number) {
-  const delta = Math.abs(a - b);
-  return Math.min(delta, 360 - delta);
-}
-
-function similarity(a: Traits, b: Traits) {
-  const labDistance = Math.hypot(a.a - b.a, a.b - b.b, a.lightness - b.lightness);
-  const color = Math.max(0, 1 - labDistance / 19, 1 - angularDistance(a.hue, b.hue) / 60);
-  const displacement = a.outline.reduce((sum, p, i) => sum + Math.hypot(p.x - b.outline[i].x, p.y - b.outline[i].y), 0);
-  const shape = Math.max(0, 1 - displacement / a.outline.length / 10);
-  const pattern = a.pattern === b.pattern ? 1 : 0;
-  const direction = Math.max(0, 1 - angularDistance(a.angle, b.angle) / 65);
-  return (color + shape + pattern + direction * 0.5) ** 2;
-}
-
-export function newStoneSeed(seeds: readonly string[], generate: () => string = () => crypto.randomUUID()): string {
-  const used = seeds.filter(Boolean).map(traits);
-  let best = "";
-  let lowest = Infinity;
-  for (let i = 0; i < 32; i++) {
-    const seed = generate();
-    const stone = traits(seed);
-    const score = used.reduce((sum, other) => sum + similarity(stone, other), 0);
-    if (score === 0) return seed;
-    if (score < lowest) {
-      best = seed;
-      lowest = score;
-    }
-  }
-  return best;
-}
-
-function markings(seed: string, stone: Traits, spacing: number) {
+function markings(seed: string, stone: StoneTraits, spacing: number) {
   const roll = randomInt("veins:" + seed);
   const angle = radians(stone.angle);
   const cos = Math.cos(angle);
@@ -238,7 +195,7 @@ function markings(seed: string, stone: Traits, spacing: number) {
 }
 
 export function stoneDesign(seed: string) {
-  const stone = traits(seed);
+  const stone = stoneTraits(seed);
   const { hue, lightness, chroma, width, height, angle, outline } = stone;
   const roll = randomInt("detail:" + seed);
   const spacing = roll(105, 126) / 10;

@@ -155,7 +155,7 @@ private struct StoneTint: ShapeStyle {
     let seed: String
 
     func resolve(in environment: EnvironmentValues) -> Color {
-        let paint = StoneDesign.tint(of: seed, isDark: environment.colorScheme == .dark).linearRGB
+        let paint = BotLook.tint(of: seed, isDark: environment.colorScheme == .dark).linearRGB
         return Color(.sRGBLinear, red: paint.red, green: paint.green, blue: paint.blue)
     }
 }

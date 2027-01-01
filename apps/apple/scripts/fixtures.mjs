@@ -16,6 +16,7 @@ const load = (path) => bundled({ entryPoints: [fileURLToPath(new URL(path, chat)
 const { messagesIn, messagesSoFar, settled } = await load("web/src/bubbles.ts");
 const { timeline, foldedBefore } = await load("web/src/timeline.ts");
 const { stoneDesign } = await load("web/src/stoneDesign.ts");
+const { gemDesign } = await load("web/src/gemDesign.ts");
 const { progressOf } = await load("web/src/progress.ts");
 const { moveMentions, replyMentions } = await load("web/src/mentions.ts");
 const { describeRule, describeSchedule, sendsToInbox, setOffByOthers } = await load("src/automations.ts");
@@ -177,6 +178,10 @@ const fixtures = {
   stones: [...Array.from({ length: 60 }, (_, i) => `reference-${i}`), "3f0c5d6e-1a2b-4c3d-8e9f-001122334455", "小石頭", ""].map((seed) => {
     const { path, width, height, angle, spacing, highlight, body, shadow, accent, quartz, markings, opacity, specks } = stoneDesign(seed);
     return { seed, path, width, height, angle, spacing, colors: [highlight, body, shadow, accent, quartz], markings, opacity, specks };
+  }),
+  gems: [...Array.from({ length: 64 }, (_, i) => `gem-${i}`), "gem-3f0c5d6e-1a2b-4c3d-8e9f-001122334455"].map((seed) => {
+    const { gaze, edges, highlight, body, edge, ...gem } = gemDesign(seed);
+    return { seed, ...gem, colors: [highlight, body, edge] };
   }),
 };
 const out = new URL("../BuckyKit/Tests/BuckyKitTests/Fixtures/", import.meta.url);
