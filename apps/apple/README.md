@@ -59,9 +59,13 @@ Use a physical device for lock screen authentication, dictation and remote APNs 
 
 ## Release it
 
+The iPhone and iPad app goes out with the web, see [services/README.md](../../services/README.md#release). The Mac app
+goes out from a Mac:
+
 ```
 python3 apps/apple/scripts/release.py testflight      # iPhone, iPad and Mac
-python3 apps/apple/scripts/release.py testflight ios  # one of them
+python3 apps/apple/scripts/release.py testflight mac  # one of them
+python3 apps/apple/scripts/release.py check ios       # build and sign it, and upload nothing
 ```
 
 It gives the build a new number, signs it and uploads it. TestFlight then updates the app by itself for everyone who left

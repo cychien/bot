@@ -2,6 +2,7 @@
 """Sends the app to its people.
 
   release.py testflight [ios] [mac]   Builds, signs and uploads. Without a name, both.
+  release.py check [ios] [mac]        Builds and signs the same way, and uploads nothing.
   release.py dmg                      A Mac app without Apple's signature, for a machine that cannot wait for one.
 """
 import datetime
@@ -83,7 +84,7 @@ def signer():
     ]
 
 
-def testflight(platforms):
+def testflight(platforms, uploads=True):
     team, access = signer()
     build = build_number()
 
@@ -94,10 +95,14 @@ def testflight(platforms):
         else:
             made = archive(platform, build, *access)
         with tempfile.NamedTemporaryFile(suffix=".plist") as options:
-            plistlib.dump({"method": "app-store-connect", "destination": "upload", "teamID": team, "signingStyle": "automatic"}, options)
+            plistlib.dump({"method": "app-store-connect", "destination": "upload" if uploads else "export", "teamID": team, "signingStyle": "automatic"}, options)
             options.flush()
-            run(f"{platform}-upload", "xcodebuild", "-exportArchive", "-archivePath", str(made), "-exportOptionsPlist", options.name, *access)
-        print(f"{PLATFORMS[platform]}: build {build} is uploaded. Apple takes some minutes before TestFlight offers it.", flush=True)
+            run(
+                f"{platform}-upload", "xcodebuild", "-exportArchive", "-archivePath", str(made), "-exportPath", str(OUT / f"{platform}-export"),
+                "-exportOptionsPlist", options.name, *access,
+            )
+        outcome = "is uploaded. Apple takes some minutes before TestFlight offers it" if uploads else "is signed for TestFlight, and not uploaded"
+        print(f"{PLATFORMS[platform]}: build {build} {outcome}.", flush=True)
 
     with ThreadPoolExecutor() as pool:
         list(pool.map(send, platforms))
@@ -122,6 +127,8 @@ def main(arguments):
     match arguments:
         case ["testflight", *names] if set(names) <= set(PLATFORMS):
             testflight(names or list(PLATFORMS))
+        case ["check", *names] if set(names) <= set(PLATFORMS):
+            testflight(names or list(PLATFORMS), uploads=False)
         case ["dmg"]:
             dmg()
         case _:
