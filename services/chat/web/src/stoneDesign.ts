@@ -17,7 +17,7 @@ export const point = ({ x, y }: Point) => `${round(x)} ${round(y)}`;
 
 const mid = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
-function curve(points: Point[], closed = false) {
+export function curve(points: Point[], closed = false) {
   const first = points[0];
   const last = points[points.length - 1];
   let path = "M" + (closed ? point(mid(last, first)) : point(first));
@@ -208,6 +208,7 @@ export function stoneDesign(seed: string) {
     highlight: paint(lightness + 4),
     body: paint(lightness),
     shadow: paint(lightness - 10, chroma, 6),
+    cast: paint(46, 6),
     accent: paint(lightness - 23, chroma, tint),
     quartz: paint(97, 3, tint),
     markings: markings(seed, stone, spacing),

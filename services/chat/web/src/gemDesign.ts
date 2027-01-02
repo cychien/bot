@@ -33,7 +33,7 @@ const HALVES: Partial<Record<Cut, readonly (readonly [number, number])[]>> = {
 };
 const SIDES: Partial<Record<Cut, number>> = { hexagon: 6, star: 5, trillion: 6, kite: 4 };
 
-const LIGHT = radians(-125);
+export const LIGHT = radians(-125);
 
 export function gemTraits(seed: string) {
   const shape = randomInt("cut:" + seed);
@@ -77,6 +77,12 @@ function rimAt(cut: Cut, i: number, sides: number): Point {
   }
 }
 
+/** The cut's outline around its middle, within about one unit of it. */
+export function rimOf(cut: Cut): Point[] {
+  const sides = SIDES[cut] ?? 8;
+  return Array.from({ length: sides * 2 }, (_, i) => rimAt(cut, i, sides));
+}
+
 function fit(points: Point[], width: number, height: number) {
   const axis = (key: "x" | "y", size: number) => {
     const all = points.map((p) => p[key]);
@@ -88,8 +94,8 @@ function fit(points: Point[], width: number, height: number) {
   return axis("x", width).map((x, i) => ({ x, y: ys[i] }));
 }
 
-const polygon = (points: Point[]) => `M${points.map(point).join("L")}Z`;
-const between = (a: Point, b: Point, t: number): Point => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+export const polygon = (points: Point[]) => `M${points.map(point).join("L")}Z`;
+export const between = (a: Point, b: Point, t: number): Point => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
 
 /** The polygon with its corners worn round. */
 function worn(corners: Point[]) {
@@ -106,8 +112,8 @@ type Cutting = { solids: Point[][]; table: Point[]; crown: Point[][]; sparkle: P
 
 /** The brilliant cut: a table, and around it stars, kites and the small facets of the rim. */
 function brilliant({ cut, width, height, eyes }: GemTraits): Cutting {
-  const sides = SIDES[cut] ?? 8;
-  const rim = Array.from({ length: sides * 2 }, (_, i) => rimAt(cut, i, sides));
+  const rim = rimOf(cut);
+  const sides = rim.length / 2;
   if (cut === "hexagon") for (let i = 0; i < rim.length; i += 2) rim[i] = between(rim[(i + rim.length - 1) % rim.length], rim[i + 1], 0.5);
   const outline = fit(rim, width, height);
   const middle = { x: 0, y: eyes };
@@ -220,7 +226,7 @@ function dome(width: number, height: number) {
   return oval(-width * 0.13, -height * 0.26, width * 0.21, height * 0.1) + oval(width * 0.15, -height * 0.33, width * 0.035, height * 0.04) + oval(width * 0.08, height * 0.27, width * 0.2, height * 0.05);
 }
 
-function sparkle({ x, y }: Point, size: number) {
+export function sparkle({ x, y }: Point, size: number) {
   const tips = [[0, -size], [size, 0], [0, size], [-size, 0]].map(([dx, dy]) => point({ x: x + dx, y: y + dy }));
   const waist = [[1, -1], [1, 1], [-1, 1], [-1, -1]].map(([dx, dy]) => point({ x: x + dx * size * 0.14, y: y + dy * size * 0.14 }));
   return `M${tips[0]}` + waist.map((w, i) => `Q${w} ${tips[(i + 1) % 4]}`).join("") + "Z";
@@ -254,6 +260,7 @@ export function gemDesign(seed: string) {
     sparkle: sparkle(shine, roll(50, 64) / 10),
     highlight: paint(lightness + (finish === "opal" ? 10 : 15), turn * 0.2, chroma * (turn ? 0.8 : 0.6)),
     body: paint(lightness + 3, turn * 0.8),
+    cast: paint(46, turn * 0.8, 6),
     edge: paint(lightness + 20, turn * 0.5, chroma * 0.4),
   };
 }

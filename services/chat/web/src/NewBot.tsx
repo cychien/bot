@@ -128,17 +128,11 @@ function NewBotForm({ open, offline, looks, onClose, onMake }: Props) {
           event.preventDefault();
           void create();
         }}
-        onFocus={(event) => stone.current?.watch(event.target)}
-        onSelect={(event) => stone.current?.watch(event.target as Element)}
-        onInput={(event) => stone.current?.typed(event.target as Element)}
+        onFocus={(event) => stone.current?.attend(event.target)}
+        onInput={() => stone.current?.typed()}
       >
         <div className="flex items-end gap-3.5">
-          <div
-            ref={setFace}
-            {...{ [NEW_FACE]: "" }}
-            onPointerEnter={(event) => event.pointerType === "mouse" && stone.current?.pet(true)}
-            onPointerLeave={() => stone.current?.pet(false)}
-          >
+          <div ref={setFace} {...{ [NEW_FACE]: "" }}>
             <AvatarPicker seed={clientId} image={avatar} disabled={busy} onChange={setAvatar} onProblem={setError} onDraw={draw} />
           </div>
           <Field label="Name" required htmlFor={`${id}-name`} className="flex-1 gap-1!">

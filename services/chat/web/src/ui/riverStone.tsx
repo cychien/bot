@@ -1,11 +1,10 @@
-import { type CSSProperties, memo, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { type CSSProperties, memo, useId, useLayoutEffect, useRef } from "react";
 import { isGem } from "../botLook";
 import { gemDesign } from "../gemDesign";
 import { stoneDesign } from "../stoneDesign";
 import type { StoneLife } from "../stoneLife";
-import { keepAwake } from "./blink";
-import { move } from "./motion";
-import { hop, SWAY } from "./stoneMoves";
+import { LivelyStone } from "./livelyStone";
+import { StoneActor } from "./stoneActor";
 
 type StoneVariant = "icon" | "illustration";
 
@@ -52,9 +51,9 @@ export interface StoneProps {
   readonly life?: StoneLife | undefined;
   /** The id of the newest thing it has for the owner: it hops at each newer one. */
   readonly news?: number | undefined;
+  /** It stands on the ground, and watches and plays with the owner. For a stone that is looked at, not one in a list. */
+  readonly lively?: boolean;
 }
-
-const GLAD_MS = 1100;
 
 function StoneBody({ stone }: { readonly stone: ReturnType<typeof stoneDesign> }) {
   const id = useId();
@@ -98,6 +97,7 @@ function GemBody({ gem }: { readonly gem: ReturnType<typeof gemDesign> }) {
         <path d={gem.table} fill={`url(#${id}-shade)`} />
         <path d={gem.glare} clipPath={`url(#${id}-table)`} fill="white" opacity=".26" />
         <path d={gem.edges} fill="none" stroke={gem.edge} strokeWidth=".7" strokeLinejoin="round" opacity=".5" />
+        <path className="gem-glint" d={`M${-width * 0.06} ${-height / 2}h${width * 0.24}l${-width * 0.24} ${height}h${-width * 0.24}Z`} fill="white" opacity="0" />
       </g>
       <path className="gem-sparkle" d={gem.sparkle} fill="white" />
     </>
@@ -105,41 +105,31 @@ function GemBody({ gem }: { readonly gem: ReturnType<typeof gemDesign> }) {
 }
 
 /** A bot's generated face: a river stone, or a gem. */
-export const RiverStone = memo(function RiverStone({ seed = "", variant, life, news }: StoneProps) {
+export const RiverStone = memo(function RiverStone({ seed = "", variant, life, news, lively = false }: StoneProps) {
   const svg = useRef<SVGSVGElement>(null);
-  const body = useRef<SVGGElement>(null);
-  const was = useRef(life);
+  const actor = useRef<StoneActor>(null);
+  const acted = useRef<StoneActor>(null);
   const told = useRef(news ?? 0);
   const gem = isGem(seed) ? gemDesign(seed) : null;
   const stone = gem ? null : stoneDesign(seed);
   const { width, height, gaze, spacing } = (gem ?? stone)!;
+  const foot = 53 + height / 2;
 
   useLayoutEffect(() => {
-    const el = body.current!;
-    if (was.current === "making" && life === "awake") move(el, hop(7), 520, { easing: "linear" });
-    was.current = life;
-    if (life !== "making") return;
-    const sway = move(el, SWAY, 2400, { easing: "linear", iterations: Infinity });
-    return () => {
-      const { rotate } = getComputedStyle(el);
-      sway?.cancel();
-      move(el, [{ rotate }, { rotate: "0deg" }], 160);
-    };
-  }, [life]);
+    const now = lively ? new LivelyStone(svg.current!) : new StoneActor(svg.current!);
+    actor.current = now;
+    return () => now.stop();
+  }, [lively]);
 
-  useEffect(() => (life === "awake" ? keepAwake(svg.current!) : undefined), [life]);
+  useLayoutEffect(() => {
+    actor.current!.become(life, acted.current !== actor.current);
+    acted.current = actor.current;
+  }, [life, lively]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (news === undefined || news <= told.current) return;
     told.current = news;
-    if (!move(body.current!, hop(9), 560, { easing: "linear" })) return;
-    const face = svg.current!;
-    face.dataset.eyes = "glad";
-    const timer = window.setTimeout(() => delete face.dataset.eyes, GLAD_MS);
-    return () => {
-      window.clearTimeout(timer);
-      delete face.dataset.eyes;
-    };
+    actor.current!.cheer();
   }, [news]);
 
   return (
@@ -153,9 +143,16 @@ export const RiverStone = memo(function RiverStone({ seed = "", variant, life, n
       className="block min-h-0 min-w-0 overflow-visible"
       aria-hidden="true"
     >
-      <g ref={body} className="stone-body" style={{ transformOrigin: `50px ${53 + height / 2}px` }}>
-        <g transform="translate(50 53)">{gem ? <GemBody gem={gem} /> : <StoneBody stone={stone!} />}</g>
-        <g className="stone-gaze" style={{ "--room-left": `${-gaze.left}px`, "--room-right": `${gaze.right}px` } as CSSProperties}><StoneEyes spacing={spacing} y={53 + (gem?.eyes ?? 0)} /></g>
+      {lively && <ellipse className="stone-shadow" cx="50" cy={foot} rx={width * 0.36} ry="3.4" fill={(gem ?? stone)!.cast} />}
+      <g className="stone-lean" style={{ transformOrigin: `50px ${foot}px` }}>
+        <g className="stone-body" style={{ transformOrigin: `50px ${foot}px` }}>
+          <g className="stone-spin" style={{ transformOrigin: "50px 53px" }}>
+            <g transform="translate(50 53)">{gem ? <GemBody gem={gem} /> : <StoneBody stone={stone!} />}</g>
+            <g className="stone-lag">
+              <g className="stone-gaze" style={{ "--room-left": `${-gaze.left}px`, "--room-right": `${gaze.right}px` } as CSSProperties}><StoneEyes spacing={spacing} y={53 + (gem?.eyes ?? 0)} /></g>
+            </g>
+          </g>
+        </g>
       </g>
     </svg>
   );

@@ -588,7 +588,8 @@ button.file-body { cursor: pointer; }
 .bot-row { transition: background-color 150ms var(--ease-out), scale 120ms var(--ease-out); }
 .bot-list:hover .bot-row { transition-duration: 0s, 120ms; }
 
-.gem-sparkle { transform-box: fill-box; transform-origin: center; }
+.gem-sparkle, .look-sparkle, .stone-shadow { transform-box: fill-box; transform-origin: center; }
+.stone-shadow { fill-opacity: 0.16; }
 .avatar-draws:enabled :is([data-stone], .stone-gaze) { transition: filter 120ms, opacity 120ms; }
 .avatar-draws:enabled:focus-visible { [data-stone] { filter: brightness(0.72); } .stone-gaze { opacity: 0; } }
 @media (hover: hover) { .avatar-draws:enabled:hover { [data-stone] { filter: brightness(0.72); } .stone-gaze { opacity: 0; } } }
@@ -600,7 +601,17 @@ button.file-body { cursor: pointer; }
 [data-eyes=flat] .stone-lid { scale: 1.08 0.42; }
 @media (prefers-reduced-motion: no-preference) {
   .stone-gaze { translate: clamp(var(--room-left), var(--look-x, 0px), var(--room-right)) var(--look-y, 0px); transition: translate 160ms var(--ease-out); }
+  .stone-lean { rotate: var(--lean, 0deg); transition: rotate 620ms var(--ease-spring) 40ms, scale 520ms var(--ease-spring); }
+  [data-pressed] .stone-lean { scale: 1.1 0.84; transition: rotate 620ms var(--ease-spring), scale 90ms var(--ease-out); }
+  @media (hover: hover) { .bot-row:hover [data-stone] { --look-x: 3.4px !important; --look-y: 0px !important; --lean: 4deg !important; } }
+  .bot-row:active .stone-lean { scale: 1.08 0.88; transition-duration: 620ms, 90ms; }
 }
+
+/* A bot's card shows its look from close by. Light follows the pointer over it, and runs out from where the bot lands. */
+.look-ground { --light-x: 75%; --light-y: 50%; --glow: 0; --ring: 0px; --ring-glow: 0; position: absolute; inset: 0; overflow: clip; border-radius: inherit; pointer-events: none; transition: --glow 320ms var(--ease-out); mask-image: linear-gradient(to right, rgb(0 0 0 / 0.4) 25%, #000 65%); }
+.look-ground[data-lit] { --glow: 1; }
+.look-ground svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.look-lit { position: absolute; inset: 0; mask-image: radial-gradient(circle 130px at var(--light-x) var(--light-y), rgb(0 0 0 / var(--glow)), transparent), radial-gradient(circle at var(--from-x, 0) var(--from-y, 0), transparent calc(var(--ring) - 140px), rgb(0 0 0 / var(--ring-glow)) calc(var(--ring) - 50px), transparent var(--ring)); }
 
 .swap-fade { animation: swap-fade 180ms var(--ease-out); }
 .swap-roll, .swap-roll-back { animation: swap-roll 180ms var(--ease-out); }
