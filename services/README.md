@@ -29,6 +29,17 @@ See [primitives and session behavior](../spec/primitives.md) for the current exe
 - `sprites/`: the bot template's build, the provisioning script for a project's Sprite, and the `project` helper
   (list, SSH, destroy).
 
+## Release
+
+A merge releases nothing. On GitHub, open Actions > Release web and iOS > Run workflow, or run
+`gh workflow run deploy.yml`. It waits for CI on main, deploys each Worker that changed since the last release, and then
+sends the iPhone app to TestFlight if it changed. When a part fails, the next release takes its changes again. With
+`-f check=true` it builds and signs everything and releases nothing.
+
+The bots' runtime goes out by its own workflow, Release runtime. The app needs these secrets in the `production`
+environment: `APP_STORE_CONNECT_KEY` (the text of the `.p8`), `APP_STORE_CONNECT_KEY_ID`, `APP_STORE_CONNECT_ISSUER`
+and `APPLE_TEAM`.
+
 ## Deploy order
 
 Each Worker deploys from its own folder with `npx wrangler deploy`, after `npm ci` and `npm test`. Wrangler refuses a

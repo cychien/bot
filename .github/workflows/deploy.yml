@@ -1,8 +1,14 @@
-name: deploy
+name: Release web and iOS
+
+run-name: ${{ inputs.check && 'Check, releases nothing' || 'Release' }}
 
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      check:
+        description: Only check that everything builds and signs, and release nothing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -12,7 +18,38 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  workers:
+  validated:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+    outputs:
+      released: ${{ steps.released.outputs.sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Wait until CI passes on this commit
+        run: |
+          set -euo pipefail
+          run=$(gh api "repos/$GH_REPO/actions/workflows/validate.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0].id // empty')
+          if [ -z "$run" ]; then
+            echo "::error::validate has not started on $GITHUB_SHA."
+            exit 1
+          fi
+          gh run watch "$run" --exit-status --interval 15 >/dev/null
+      - name: Find the commit of the last release
+        id: released
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GH_REPO/actions/workflows/deploy.yml/runs?branch=main&status=success&per_page=100" \
+            --jq '[.workflow_runs[] | select(.display_title != "Check, releases nothing")][0].head_sha // empty')
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          echo "Last release: ${sha:-none}" >>"$GITHUB_STEP_SUMMARY"
+
+  web:
+    needs: validated
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -24,32 +61,65 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - name: Deploy each Worker this push changed, the gateway first because the others bind it
+      - name: Deploy each Worker that changed since the last release, the gateway first because the others bind it
         env:
-          BEFORE: ${{ github.event.before }}
+          RELEASED: ${{ needs.validated.outputs.released }}
+          CHECK: ${{ inputs.check }}
         run: |
           set -euo pipefail
-          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "No deploy credentials in this repository's secrets yet: /land-setup stores them."
-            exit 0
-          fi
-          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            changed=$(git diff --name-only "$BEFORE" HEAD)
-          else
-            changed=$(git ls-files services)
-          fi
           for service in gateway telemetry tools relay chat; do
-            if ! grep -q "^services/$service/" <<<"$changed"; then
+            if [ -n "$RELEASED" ] && git diff --quiet "$RELEASED" HEAD -- "services/$service"; then
               echo "$service: unchanged"
               continue
             fi
             echo "::group::$service"
             cd "services/$service"
             npm ci
-            if [ "$service" = gateway ]; then npx wrangler d1 migrations apply directory --remote; fi
-            if [ "$service" = telemetry ]; then npx wrangler d1 migrations apply telemetry --remote; fi
             if [ "$service" = chat ]; then npm run build; fi
-            npx wrangler deploy
+            if [ "$CHECK" = true ]; then
+              npx wrangler deploy --dry-run
+            else
+              if [ "$service" = gateway ]; then npx wrangler d1 migrations apply directory --remote; fi
+              if [ "$service" = telemetry ]; then npx wrangler d1 migrations apply telemetry --remote; fi
+              npx wrangler deploy
+            fi
             cd - >/dev/null
             echo "::endgroup::"
+            echo "- $service" >>"$GITHUB_STEP_SUMMARY"
           done
+
+  ios:
+    needs: [validated, web]
+    runs-on: macos-26
+    environment: production
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: See whether the app changed since the last release
+        id: app
+        env:
+          RELEASED: ${{ needs.validated.outputs.released }}
+          CHECK: ${{ inputs.check }}
+        run: |
+          if [ "$CHECK" != true ] && [ -n "$RELEASED" ] && git diff --quiet "$RELEASED" HEAD -- apps/apple; then
+            echo "iOS: unchanged"
+          else
+            echo "changed=true" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Send the app to TestFlight
+        if: steps.app.outputs.changed
+        env:
+          KEY: ${{ secrets.APP_STORE_CONNECT_KEY }}
+          KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER }}
+          TEAM: ${{ secrets.APPLE_TEAM }}
+          COMMAND: ${{ inputs.check && 'check' || 'testflight' }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s\n' "$KEY" >~/.appstoreconnect/private_keys/"AuthKey_$KEY_ID.p8"
+          printf 'DEVELOPMENT_TEAM = %s\nAPP_STORE_CONNECT_ISSUER = %s\n' "$TEAM" "$ISSUER" >apps/apple/Config/Local.xcconfig
+          python3 apps/apple/scripts/release.py "$COMMAND" ios | tee -a "$GITHUB_STEP_SUMMARY"
