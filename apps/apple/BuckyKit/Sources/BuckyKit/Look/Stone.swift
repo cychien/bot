@@ -40,9 +40,12 @@ public struct StoneDesign: Hashable, Sendable {
     public var angle: Double
     /// Half the way between its eyes.
     public var spacing: Double
+    public var gaze: GazeRoom
     public var highlight: Paint
     public var body: Paint
     public var shadow: Paint
+    /// The shadow it casts on what it stands on.
+    public var cast: Paint
     public var accent: Paint
     public var quartz: Paint
     public var markings: [Band]
@@ -62,9 +65,11 @@ public struct StoneDesign: Hashable, Sendable {
         height = stone.height
         angle = stone.angle
         self.spacing = spacing
+        gaze = GazeRoom(in: stone.outline, spacing: spacing)
         highlight = paint(stone.lightness + 4, stone.chroma)
         body = paint(stone.lightness, stone.chroma)
         shadow = paint(stone.lightness - 10, stone.chroma, 6)
+        cast = paint(46, 6)
         accent = paint(stone.lightness - 23, stone.chroma, tint)
         quartz = paint(97, 3, tint)
         markings = Self.markings(seed: seed, stone: stone, spacing: spacing)
@@ -162,6 +167,31 @@ public struct StoneDesign: Hashable, Sendable {
     }
 }
 
+/// How far the eyes can turn to each side and still lie on the face.
+public struct GazeRoom: Hashable, Sendable {
+    public var left: Double
+    public var right: Double
+
+    private static let eye = (x: 4.4, y: 8.0)
+
+    init(in outline: [Point], spacing: Double) {
+        var (left, right) = (Double.infinity, Double.infinity)
+        for (i, control) in outline.enumerated() {
+            let start = Point.mid(outline[(i + outline.count - 1) % outline.count], control)
+            let end = Point.mid(control, outline[(i + 1) % outline.count])
+            for step in 0..<8 {
+                let t = Double(step) / 8
+                func at(_ axis: KeyPath<Point, Double>) -> Double { pow(1 - t, 2) * start[keyPath: axis] + 2 * t * (1 - t) * control[keyPath: axis] + t * t * end[keyPath: axis] }
+                let x = at(\.x)
+                if abs(at(\.y)) > Self.eye.y { continue }
+                if x < 0 { left = min(left, -x) } else { right = min(right, x) }
+            }
+        }
+        self.left = max(0, left - spacing - Self.eye.x)
+        self.right = max(0, right - spacing - Self.eye.x)
+    }
+}
+
 struct Roll {
     private var state: UInt32 = 0x811c9dc5
 
@@ -187,7 +217,7 @@ struct Point: Hashable {
     static func mid(_ a: Point, _ b: Point) -> Point { Point(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
 }
 
-private func curve(_ points: [Point], closed: Bool = false) -> String {
+func curve(_ points: [Point], closed: Bool = false) -> String {
     let (first, last) = (points[0], points[points.count - 1])
     var path = "M" + (closed ? Point.mid(last, first) : first).text
     for i in (closed ? 0 : 1)..<(points.count - 1) { path += "Q\(points[i].text) \(Point.mid(points[i], points[i + 1]).text)" }

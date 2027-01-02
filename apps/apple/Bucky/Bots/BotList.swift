@@ -105,6 +105,7 @@ struct BotRow: View {
     var size: CGFloat = 36
 
     @Environment(AppModel.self) private var app
+    @State private var isOver = false
     /// On a page of its own, not in a sidebar.
     private var isLarge: Bool { size >= 44 }
 
@@ -112,7 +113,7 @@ struct BotRow: View {
         let status = app.store.status(of: bot, lost: app.isLost(bot))
         let unread = app.store.newestUnread(of: bot.id)
         HStack(spacing: size * 0.28) {
-            BotFace(bot: bot, size: size, news: unread?.message)
+            BotFace(bot: bot, size: size, news: unread?.message, doing: status?.kind, isNoticed: isOver)
                 .overlay(alignment: .bottomTrailing) { StatusDot(kind: status?.kind, isUnread: unread != nil, size: size) }
                 .modifier(OpensReply(bot: bot.id, reply: status?.kind == .needs ? unread : nil))
             VStack(alignment: .leading, spacing: 2) {
@@ -127,6 +128,7 @@ struct BotRow: View {
         }
         .frame(minHeight: size)
         .contentShape(.rect)
+        .onHover { isOver = $0 }
         .animation(.snappy(duration: 0.25), value: status)
         .accessibilityElement(children: .combine)
         .accessibilityLabel([bot.name, status?.line, unread == nil ? nil : "New reply"].compactMap(\.self).joined(separator: ", "))

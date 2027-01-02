@@ -43,6 +43,17 @@ Mac 版照 web 的設計：側欄、灰底上的一張白紙、session 分頁、
 
 ⌘W 先關目前的分頁，只剩一個分頁時關視窗。⇧⌘W 一律關視窗。
 
+## Bot 的動作和 card
+
+Bot 的動作和節奏，以及 Mac 上那張 card 的石紋和切面，都和 web 一樣。iPhone 和 iPad 的設定頁沒有 card，bot 直接站在頁面上。[StoneMove](../apps/apple/BuckyKit/Sources/BuckyKit/Look/StoneMove.swift) 和 [LookGround](../apps/apple/BuckyKit/Sources/BuckyKit/Look/LookGround.swift) 用 web 產生的 fixture 對照，改了 web 的規則就要重新產生。
+
+App 多了兩件 web 沒有的事：
+
+- 在 iPhone 上戳 bot 和它落地時有輕微震動。
+- Mac 的 card 在深色模式有自己的配色，有顏色的石紋會發亮。
+
+空白聊天裡的 bot 不接收觸控，改從 window 讀手指和游標的位置，所以從它身上開始拖，一樣能捲動和收鍵盤。
+
 ## 不打開 App 就回覆
 
 長按單則通知可以輸入或用鍵盤聽寫。單選題最多列三個短選項，也可以用自己的話回覆。需要核准、登入或提供檔案、位置等資料的請求，點通知回原本的卡片處理。
@@ -81,7 +92,7 @@ iPhone、iPad 和 Mac 都走 TestFlight，一個指令上傳：[release.py](../a
 
 ## 還沒驗證的部分
 
-- 任何真的 iPhone，包含相機、背景喚醒和通知 extension。
+- 任何真的 iPhone，包含相機、背景喚醒、通知 extension 和戳 bot 的震動。
 - Apple 實際送達的推播。Worker 送出的內容有測試，但本機的 workerd 不支援 HTTP/2，要等 key 設好後在正式環境確認一次。
 - Mac 的通知、分享選單和共用 keychain，都需要簽署。
 - 用 passkey 核准的正式頁面。

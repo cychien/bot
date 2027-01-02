@@ -29,11 +29,12 @@ struct ChatBar: View {
 
 private struct BotName: View {
     let bot: Bot
+    @Environment(AppModel.self) private var app
     @State private var isOver = false
 
     var body: some View {
         HStack(spacing: 7) {
-            BotFace(bot: bot, size: 20)
+            BotFace(bot: bot, size: 20, doing: app.store.status(of: bot, lost: false)?.kind)
             Text(bot.name).font(.detail.weight(.semibold)).lineLimit(1)
         }
         .padding(.horizontal, 8).frame(maxWidth: 200, alignment: .leading).fixedSize(horizontal: true, vertical: false).frame(height: 28)

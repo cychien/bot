@@ -27,7 +27,7 @@ struct EditBotView: View {
     }
 
     var body: some View {
-        SheetForm(title: "Edit bot", action: "Save", isBusy: settings.isBusy, isReady: draft.isComplete && app.isOnline, isWritten: true, onAct: save) {
+        SheetForm(title: "Edit bot", action: "Save", isBusy: settings.isBusy, isReady: draft.isComplete && app.isOnline, isWritten: true, headroom: BotFace.jump, onAct: save) {
             BotFields(draft: $draft, seed: seed, problem: problem) { seed = BotLook.draw(besides: app.store.bots.map(\.seed) + [seed]) }
             #if os(macOS)
             Section {
@@ -131,7 +131,6 @@ private struct PictureField: View {
     let seed: String
     let onDraw: () -> Void
     @Environment(AppModel.self) private var app
-    @Environment(\.accessibilityReduceMotion) private var isCalm
     @State private var draws = 0
     @State private var isPicking = false
     @State private var item: PhotosPickerItem?
@@ -180,6 +179,7 @@ private struct PictureField: View {
             buttons
             if let problem { FormNote(problem: problem) }
         }
+        .padding(.top, BotFace.jump)
         .frame(maxWidth: .infinity)
         #endif
     }
@@ -197,21 +197,7 @@ private struct PictureField: View {
     private var face: some View {
         Group {
             if picture != nil, let image { image.resizable().scaledToFill().frame(width: Self.size, height: Self.size).clipShape(.rect(cornerRadius: Self.size * 0.26, style: .continuous)) } else {
-                StoneView(seed: seed, life: .awake, news: draws, hasEyes: !(isOver && isDrawn)).frame(width: Self.size, height: Self.size)
-                    .keyframeAnimator(initialValue: Settling(), trigger: isCalm ? 0 : draws) { view, pose in
-                        view.scaleEffect(pose.scale, anchor: .bottom).rotationEffect(.degrees(pose.angle))
-                    } keyframes: { _ in
-                        KeyframeTrack(\.scale) {
-                            MoveKeyframe(0.9)
-                            CubicKeyframe(1.02, duration: 0.18)
-                            CubicKeyframe(1, duration: 0.12)
-                        }
-                        KeyframeTrack(\.angle) {
-                            MoveKeyframe(-5)
-                            CubicKeyframe(1, duration: 0.18)
-                            CubicKeyframe(0, duration: 0.12)
-                        }
-                    }
+                StoneView(seed: seed, life: .awake, draws: draws, hasEyes: !(isOver && isDrawn), isLively: true, canBePoked: false).frame(width: Self.size, height: Self.size)
             }
         }
         #if os(macOS)
@@ -244,11 +230,6 @@ private struct PictureField: View {
         }
     }
     #endif
-
-    private struct Settling {
-        var scale = 1.0
-        var angle = 0.0
-    }
 
     private func pick() {
         Keyboard.hide()

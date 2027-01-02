@@ -198,7 +198,7 @@ private struct ChatToolbar: ToolbarContent {
     private var title: some View {
         Button { app.route.showSettings(of: bot.id) } label: {
             HStack(spacing: 7) {
-                BotFace(bot: bot, size: 30)
+                BotFace(bot: bot, size: 30, doing: app.store.status(of: bot, lost: false)?.kind)
                 Capped(width: titleWidth) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(bot.name).font(.detail.weight(.semibold))
@@ -244,16 +244,18 @@ struct EmptyChat: View {
     var body: some View {
         let (title, body) = words
         VStack(spacing: 0) {
-            BotFace(bot: bot, size: 96)
-            Text(title).font(.subtitle.weight(.semibold)).padding(.top, 18)
-            Text(body).font(.detail).foregroundStyle(Color.inkSoft).multilineTextAlignment(.center).padding(.top, 6)
-            if bot.state == .making, waits == nil { SetupBar().padding(.top, 22) }
-            if bot.state == .failed { Button("Try again") { app.send(.retry(bot: bot.id, turn: nil)) }.buttonStyle(.cardPrimary).disabled(!app.isOnline).padding(.top, 18) }
+            BotFace(bot: bot, size: 96, doing: app.store.status(of: bot, lost: false)?.kind, isLively: true)
+            VStack(spacing: 0) {
+                Text(title).font(.subtitle.weight(.semibold)).padding(.top, 18)
+                Text(body).font(.detail).foregroundStyle(Color.inkSoft).multilineTextAlignment(.center).padding(.top, 6)
+                if bot.state == .making, waits == nil { SetupBar().padding(.top, 22) }
+                if bot.state == .failed { Button("Try again") { app.send(.retry(bot: bot.id, turn: nil)) }.buttonStyle(.cardPrimary).disabled(!app.isOnline).padding(.top, 18) }
+            }
+            .id(title)
+            .transition(.opacity)
         }
         .frame(maxWidth: 320)
         .padding(24)
-        .id(title)
-        .transition(.opacity)
         .animation(.easeOut(duration: 0.2), value: title)
     }
 

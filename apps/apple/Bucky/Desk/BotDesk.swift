@@ -110,14 +110,25 @@ private struct BotHead: View {
     @State private var isDeleting = false
 
     var body: some View {
+        LookCard(seed: bot.avatar == nil ? bot.seed : nil) { card }
+            .confirmationDialog("Delete \(bot.name)?", isPresented: $isDeleting, titleVisibility: .visible) {
+                Button("Delete", role: .destructive) {
+                    app.route.settings = []
+                    app.send(.delete(bot: bot.id))
+                    if app.route.bot == bot.id { app.route.bot = nil }
+                }
+            } message: { Text("Its computer, its files, and its chat are deleted. This cannot be undone.") }
+    }
+
+    private var card: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                BotFace(bot: bot, size: 44)
+                BotFace(bot: bot, size: 44, doing: app.store.status(of: bot, lost: false)?.kind, isLively: true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: bot.name).font(.system(size: 16, weight: .semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
                     // Holds its line while the plan loads.
                     Text(verbatim: app.account.plan.map { "\(Moments.active(Int($0.byBot.first { $0.bot == bot.id }?.seconds ?? 0))) of compute time this period" } ?? " ")
-                        .font(.small).foregroundStyle(Color.inkFaint).monospacedDigit()
+                        .font(.small).foregroundStyle(Color.inkSoft).monospacedDigit()
                 }
                 Spacer(minLength: 0)
                 Menu {
@@ -140,14 +151,6 @@ private struct BotHead: View {
         }
         .padding(14)
         .transformEnvironment(\.glyphLight) { if bot.avatar == nil { $0 = AnyShapeStyle(LookPaint { BotLook.light(of: bot.seed, isDark: $0) }.opacity(0.11)) } }
-        .background(bot.avatar == nil ? AnyShapeStyle(LookPaint { BotLook.tint(of: bot.seed, isDark: $0) }) : AnyShapeStyle(Color.canvas), in: .rect(cornerRadius: 16, style: .continuous))
-        .confirmationDialog("Delete \(bot.name)?", isPresented: $isDeleting, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                app.route.settings = []
-                app.send(.delete(bot: bot.id))
-                if app.route.bot == bot.id { app.route.bot = nil }
-            }
-        } message: { Text("Its computer, its files, and its chat are deleted. This cannot be undone.") }
     }
 }
 

@@ -46,6 +46,8 @@ cd apps/apple && xcodebuild test -project Bucky.xcodeproj -scheme Bucky -skipPac
   -destination "platform=iOS Simulator,name=iPhone 17 Pro"              # taps, against the dev server
 ```
 
+- `testPutsTheKeyboardAway` needs the keyboard on the screen: turn off I/O > Keyboard > Connect Hardware Keyboard in the
+  Simulator.
 - What the web decides, such as how a reply splits into messages, is a fixture that the web's own code wrote.
   `node apps/apple/scripts/fixtures.mjs` writes them again after such a rule changes.
 - The app leaves out what it cannot read, so a wrong type hides itself. `ReadingTests` reads a whole account and fails on

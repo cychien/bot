@@ -30,7 +30,7 @@ struct NewBotView: View {
     }
 
     var body: some View {
-        SheetForm(title: "New bot", action: Self.create, isBusy: isBusy, isReady: draft.isComplete && app.isOnline && harness != nil && hasRoom, isWritten: true, onAct: create) {
+        SheetForm(title: "New bot", action: Self.create, isBusy: isBusy, isReady: draft.isComplete && app.isOnline && harness != nil && hasRoom, isWritten: true, headroom: BotFace.jump, onAct: create) {
             BotFields(draft: $draft, seed: seed, problem: problem) { seed = BotLook.draw(besides: others + [seed]) }
             #if os(macOS)
             Section { AgentBox(harness: Binding { harness } set: { picked = $0 }).bareOnMac() } header: { Text("Default AI agent") } footer: { if !hasOptions, let room { FormNote("\(room)") } }

@@ -19,7 +19,7 @@ public enum BotLook {
         return StoneDesign.Paint(lightness: isDark ? 80 : 50, chroma: ground.chroma * 0.0044, hue: ground.hue)
     }
 
-    private static func ground(of seed: String) -> (hue: Double, chroma: Double) {
+    static func ground(of seed: String) -> (hue: Double, chroma: Double) {
         let pigment = Look(seed).pigment
         // Between these a tint that light looks pink, not brown.
         let clay = 52.0
