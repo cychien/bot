@@ -152,7 +152,7 @@ private struct ShareFace: View {
         if bot.avatar != nil, let image = shelf.face(of: bot.id).flatMap(PlatformImage.init(data:)) {
             picture(image).resizable().scaledToFill().clipShape(.rect(cornerRadius: 14, style: .continuous))
         } else {
-            StoneView(seed: bot.avatarSeed)
+            StoneView(seed: bot.seed)
         }
     }
 

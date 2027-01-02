@@ -23,7 +23,7 @@ struct NamingText: View {
 
     var body: some View {
         let side = (letters * 1.2).rounded()
-        let faces = mentions.map { app.pictures.face(seed: $0.seed, picture: bots.avatar(of: $0), side: side, scale: scale) }
+        let faces = mentions.map { app.pictures.face(seed: bots.seed(of: $0), picture: bots.avatar(of: $0), side: side, scale: scale) }
         text(faces, side)
             .overlayPreferenceValue(Text.LayoutKey.self) { texts in
                 GeometryReader { room in

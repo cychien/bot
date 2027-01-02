@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { drawSeed, isGem, lookTint, unlikeSeed } from "../web/src/botLook";
+import { drawSeed, isGem, lookShade, lookTint, unlikeSeed } from "../web/src/botLook";
 import { gemDesign, gemTraits } from "../web/src/gemDesign";
 import { stoneDesign } from "../web/src/stoneDesign";
 
@@ -45,6 +45,13 @@ describe("river stone avatars", () => {
     expect(new Set(hues).size).toBeGreaterThan(100);
     expect(hues.filter((hue) => hue > 10 && hue < 52)).toEqual([]);
     expect(lookTint("stone-1")).toBe(lookTint("stone-1"));
+  });
+
+  it("lights up a control on that ground in the same hue, and lets the ground through", () => {
+    for (const seed of ["stone-1", "gem-1"]) {
+      const hue = /([\d.]+)\)$/.exec(lookTint(seed))![1];
+      expect(lookShade(seed, 0.11)).toMatch(new RegExp(`^oklch\\(50% [\\d.]+% ${hue} / 0\\.11\\)$`));
+    }
   });
 });
 

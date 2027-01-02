@@ -31,6 +31,7 @@ import { RING_AGAIN_MS } from "../../src/model";
 import type { HarnessId } from "../../src/wire";
 import { pastedFile, preview } from "./longText";
 import { part } from "./part";
+import { seedOf } from "./botLook";
 import { Bubble, BotTurn, useLingeringTurn } from "./BotTurn";
 import { stillness } from "./bubbleMotion";
 import { BotFiles } from "./MessageText";
@@ -190,7 +191,7 @@ function ChatHeader({ bot, session, onBack, onInfo, children }: SessionProps & {
       <header className="flex shrink-0 items-center gap-2 px-4 pt-[calc(--spacing(1.5)+var(--inset-top))] pb-1.5">
         <BarButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} />
         <button type="button" title="Bot info" onClick={onInfo} className="mr-auto flex min-w-0 items-center gap-2.5 rounded-xl border-0 bg-transparent p-0 text-left outline-none focus-visible:shadow-focus active:opacity-50">
-          <span className="grid size-9 shrink-0 rounded-[10px]"><BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
+          <span className="grid size-9 shrink-0 rounded-[10px]"><BotFace seed={seedOf(bot)} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
           <span className="grid min-w-0">
             <span className="truncate text-16 leading-[1.2] font-semibold">{bot.name}</span>
             {session && <span className="truncate text-12 leading-[1.3] text-ink-3">{session}</span>}
@@ -209,7 +210,7 @@ function ChatHeader({ bot, session, onBack, onInfo, children }: SessionProps & {
           onClick={onInfo}
           className="flex h-7 min-w-0 items-center gap-1.75 rounded-md border-0 bg-transparent px-2 py-0 text-left text-14 outline-none hover:bg-hover focus-visible:shadow-focus"
         >
-          <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
+          <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={seedOf(bot)} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
           <span className="truncate font-semibold tracking-[-0.01em] @max-[540px]/chat:sr-only">{bot.name}</span>
         </button>
       </div>
@@ -253,7 +254,7 @@ function SessionPicker(props: HeaderProps) {
       <div data-glide="center" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-10">
         <div className="m-auto flex w-full max-w-95 flex-col items-center gap-4">
           <div className="flex flex-col items-center gap-4.5">
-            <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
+            <BotFace seed={seedOf(bot)} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
             <h2 className="m-0 text-18 font-semibold tracking-[-0.01em]">{empty ? "No sessions yet" : "Open a session"}</h2>
           </div>
           {!empty && (
@@ -846,7 +847,7 @@ function Empty({ bot, main, onBilling }: { bot: BotView; main: boolean; onBillin
   return (
     <div className="grid flex-1 place-items-center p-6">
       <div className="flex max-w-95 flex-col items-center text-center">
-        <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
+        <BotFace seed={seedOf(bot)} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
         <h3 key={title} className="m-0 mt-4 animate-fade-in text-18 font-semibold tracking-[-0.01em]">{title}</h3>
         <p key={body} className="m-0 mt-1.5 animate-fade-in text-balance text-14 text-ink-2">{body}</p>
         <Fold open={making && waits === null}>
@@ -1244,7 +1245,7 @@ function Composer(props: {
             >
               {"bot" in command ? (
                 <span className="flex w-full min-w-0 items-center gap-2.5" title={command.description || undefined}>
-                  <span className="size-6 shrink-0 rounded-md"><BotFace seed={command.bot.avatarSeed} image={command.bot.avatar} /></span>
+                  <span className="size-6 shrink-0 rounded-md"><BotFace seed={seedOf(command.bot)} image={command.bot.avatar} /></span>
                   <span className="truncate text-14 font-medium text-ink">{command.name}</span>
                   {props.teammates.some(b => b.name === command.name && b.id !== command.bot.id) && <span className="truncate text-13 text-ink-3">{command.bot.id}</span>}
                 </span>

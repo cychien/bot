@@ -30,6 +30,8 @@ describe("explicit bot mentions", () => {
       expect(html).not.toContain('class="command');
     }
     expect(render(bot, true)).toContain(input + "</textarea>");
+    const redrawn = render({ ...scout, avatar: null, look: "gem-1" });
+    expect(redrawn).toContain("gem-sparkle");
     const recreated = render({ ...bot, avatarSeed: "different" });
     expect(recreated).not.toContain("scout.png");
     expect(recreated).toContain("data-stone");

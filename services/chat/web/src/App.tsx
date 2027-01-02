@@ -3,6 +3,7 @@ import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer,
 import { type AttachmentRef, type BotMention, type BotView, DEFAULT_MODEL, type ServerFrame, type TabView } from "../../src/clientwire";
 import type { PositionShare } from "../../src/position";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
+import { seedOf } from "./botLook";
 import { Front } from "./front";
 import { useHere } from "./here";
 import { TurnTimings } from "./latency";
@@ -667,7 +668,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
       {macApp && <LendNetwork app={macApp} open={mac?.asked === false && setup.done === true} />}
       {making !== null && (
         <Suspense fallback={null}>
-          <NewBot open={making && !locked} offline={link !== "open"} avatarSeeds={state.bots.map((b) => b.avatarSeed)} onClose={() => setMaking(false)} onMake={make} />
+          <NewBot open={making && !locked} offline={link !== "open"} looks={state.bots.map(seedOf)} onClose={() => setMaking(false)} onMake={make} />
         </Suspense>
       )}
       {chatting && bot && (showInfo || (infoStays && wide)) && (
@@ -686,6 +687,8 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               onHarness={(harness) => linkRef.current?.send({ t: "harness", bot: bot.id, harness }) ?? false}
               onAloneHours={(hours) => linkRef.current?.send({ t: "alone", bot: bot.id, hours }) ?? false}
               onAvatar={(image) => linkRef.current?.send({ t: "avatar", bot: bot.id, image }) ?? false}
+              looks={state.bots.map(seedOf)}
+              onLook={(seed) => linkRef.current?.send({ t: "look", bot: bot.id, seed }) ?? false}
               onDeleteWorktree={(id) => linkRef.current?.send({ t: "worktree-remove", bot: bot.id, id })}
               onSay={tab ? (words) => {
                 suggest(tab.id, words);

@@ -83,7 +83,10 @@ export interface BotView {
   provider: string;
   /** Where its picture loads from, or null for the generated avatar. */
   avatar: string | null;
+  /** Draws its generated avatar until it has a `look`. It never changes, so it also tells this bot from a later one under its id. */
   avatarSeed: string;
+  /** The seed of the look the owner drew for it since it was made. */
+  look?: string;
   /** The worktrees on its machine, the last used first; absent while it has none. */
   worktrees?: WorktreeView[];
 }
@@ -545,6 +548,8 @@ export type ClientFrame =
   | { t: "order"; bots: string[] }
   /** A bot's picture as an `AVATAR_TYPES` data URL, or null to remove it. */
   | { t: "avatar"; bot: string; image: string | null }
+  /** The generated avatar the owner drew for it. */
+  | { t: "look"; bot: string; seed: string }
   /** Delete a worktree, with what is only in it. */
   | { t: "worktree-remove"; bot: string; id: string }
   | { t: "delete"; bot: string };
@@ -761,6 +766,10 @@ export function parseClientFrame(data: string): ClientFrame | null {
       return { t: "order", bots: frame.bots };
     case "avatar":
       return bot && (frame.image === null || avatarImage(frame.image)) ? { t: "avatar", bot, image: frame.image as string | null } : null;
+    case "look": {
+      const seed = text(frame.seed, 64);
+      return bot && seed ? { t: "look", bot, seed } : null;
+    }
     case "worktree-remove": {
       const id = text(frame.id, 64);
       return bot && id ? { t: "worktree-remove", bot, id } : null;

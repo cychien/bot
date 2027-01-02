@@ -97,6 +97,16 @@ func fixture<T: Decodable>(_ name: String, as type: T.Type = T.self) throws -> T
         }
     }
 
+    @Test func drawsANamedBotAsItLooksNow() throws {
+        let bot = { (look: String) in try JSONDecoder().decode(Bot.self, from: Data(#"{"id":"b","name":"Test","online":true,"state":"ready","paused":false,"harness":"claude","avatarSeed":"first"\#(look)}"#.utf8)) }
+        let mention = { Mention(bot: "b", seed: $0, name: "Test", start: 0) }
+        #expect(try bot("").seed == "first")
+        let bots = NamedBots([try bot(#","look":"gem-1""#)])
+        #expect(bots.seed(of: mention("first")) == "gem-1")
+        #expect(bots.seed(of: mention("of an older bot")) == "of an older bot")
+        #expect(bots.found(in: "@Test") == [mention("first")])
+    }
+
     struct StoneCase: Decodable {
         var seed: String
         var path: String

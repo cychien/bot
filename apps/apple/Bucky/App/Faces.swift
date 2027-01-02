@@ -16,7 +16,7 @@ final class Faces {
     /// Draws those that changed.
     func keep(_ bots: [Bot]) async {
         var known = UserDefaults.standard.dictionary(forKey: Self.drawn) as? [String: String] ?? [:]
-        for bot in bots where known[bot.id] != bot.avatar ?? bot.avatarSeed {
+        for bot in bots where known[bot.id] != bot.avatar ?? bot.seed {
             guard !Task.isCancelled else { return }
             let picture = await bot.avatar.asyncMap { await pictures.image($0) } ?? nil
             if bot.avatar != nil, picture == nil { continue }
@@ -24,7 +24,7 @@ final class Faces {
             renderer.isOpaque = true
             guard let image = renderer.cgImage, let data = Self.png(image) else { continue }
             shelf.keep(face: data, of: bot.id)
-            known[bot.id] = bot.avatar ?? bot.avatarSeed
+            known[bot.id] = bot.avatar ?? bot.seed
             UserDefaults.standard.set(known, forKey: Self.drawn)
         }
     }
@@ -33,7 +33,7 @@ final class Faces {
     private func face(_ bot: Bot, _ picture: Image?) -> some View {
         ZStack {
             Color(white: 0.95)
-            if let picture { picture.resizable().scaledToFill() } else { StoneView(seed: bot.avatarSeed).frame(width: Self.side * 0.68, height: Self.side * 0.68) }
+            if let picture { picture.resizable().scaledToFill() } else { StoneView(seed: bot.seed).frame(width: Self.side * 0.68, height: Self.side * 0.68) }
         }
         .frame(width: Self.side, height: Self.side).clipped()
         .environment(\.colorScheme, .light)

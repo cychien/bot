@@ -18,7 +18,7 @@ struct BotFace: View {
                     .clipShape(.rect(cornerRadius: size * 0.26, style: .continuous))
                     .overlay { RoundedRectangle(cornerRadius: size * 0.26, style: .continuous).strokeBorder(.black.opacity(0.08)) }
             } else {
-                StoneView(seed: bot.avatarSeed, life: life, news: news)
+                StoneView(seed: bot.seed, life: life, news: news)
                     .frame(width: size, height: size)
             }
         }

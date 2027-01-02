@@ -24,8 +24,13 @@ public struct Bot: Codable, Hashable, Sendable, Identifiable {
     public var harnesses: [String]?
     public var provider: String?
     public var avatar: String?
+    /// Never changes, so it also tells this bot from a later one under its id.
     public var avatarSeed: String
+    public var look: String?
     public var worktrees: [Worktree]?
+
+    /// Draws the look it has now.
+    public var seed: String { look ?? avatarSeed }
 }
 
 public struct Worktree: Codable, Hashable, Sendable, Identifiable {

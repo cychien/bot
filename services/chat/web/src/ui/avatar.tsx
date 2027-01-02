@@ -1,9 +1,11 @@
 import { Camera01Icon, Cancel01Icon, Refresh04Icon } from "@hugeicons/core-free-icons";
-import { type ChangeEvent, useRef, useState } from "react";
+import { type ChangeEvent, type MouseEvent, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { resizeImage } from "../image";
 import { cx } from "./cx";
 import { Icon } from "./icon";
 import { RiverStone, type StoneProps } from "./riverStone";
+import { settle } from "./stoneMoves";
 
 export function BotFace({ image, variant = "icon", ...stone }: Omit<StoneProps, "variant"> & { readonly image: string | null; readonly variant?: StoneProps["variant"] }) {
   const [broken, setBroken] = useState<string | null>(null);
@@ -40,7 +42,7 @@ export function AvatarPicker({
   readonly onChange: (image: string | null) => void;
   readonly onProblem: (problem: string | null) => void;
   /** Draws another look at random. */
-  readonly onDraw?: () => void;
+  readonly onDraw: () => void;
   readonly className?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
@@ -58,8 +60,13 @@ export function AvatarPicker({
   }
 
   const choose = () => input.current?.click();
-  const draws = onDraw && !image;
-  const label = draws ? "Shuffle" : image ? "Change picture" : "Add a picture";
+  const label = image ? "Change picture" : "Shuffle";
+
+  function draw(event: MouseEvent<HTMLButtonElement>) {
+    const face = event.currentTarget;
+    flushSync(onDraw);
+    settle(face.querySelector("[data-stone]")!);
+  }
 
   return (
     <div className={cx("relative size-14 shrink-0", className)}>
@@ -68,25 +75,22 @@ export function AvatarPicker({
         aria-label={label}
         title={label}
         disabled={disabled}
-        onClick={draws ? onDraw : choose}
+        onClick={image ? choose : draw}
         className={cx(
-          "group peer m-0 grid size-full cursor-pointer place-items-center rounded-xl border-0 p-0 font-sans text-20 font-semibold text-ink-2 outline-none focus-visible:shadow-focus disabled:cursor-default",
-          image ? "bg-subtle" : "bg-transparent",
-          draws && "avatar-draws",
+          "group m-0 grid size-full cursor-pointer place-items-center rounded-xl border-0 p-0 font-sans text-20 font-semibold text-ink-2 outline-none focus-visible:shadow-focus disabled:cursor-default",
+          image ? "bg-subtle" : "avatar-draws bg-transparent",
         )}
       >
         <BotFace seed={seed} image={image} />
-        {(image || draws) && (
-          <span aria-hidden="true" className={cx("absolute inset-0 grid place-items-center rounded-[inherit] text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:hidden", image ? "bg-ink/40" : "drop-shadow-[0_0_2px_rgb(28_28_28/0.35)]")}>
-            <Icon icon={image ? Camera01Icon : Refresh04Icon} size={20} />
-          </span>
-        )}
+        <span aria-hidden="true" className={cx("absolute inset-0 grid place-items-center rounded-[inherit] text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 group-disabled:hidden", image ? "bg-ink/40" : "drop-shadow-[0_0_2px_rgb(28_28_28/0.35)]")}>
+          <Icon icon={image ? Camera01Icon : Refresh04Icon} size={20} />
+        </span>
       </button>
       {image ? (
         <button type="button" aria-label="Remove picture" title="Remove picture" disabled={disabled} onClick={() => onChange(null)} className={cx(BADGE, "-top-1.25 -right-1.25 size-4.5 after:absolute after:-inset-0.75")}>
           <Icon icon={Cancel01Icon} size={12} strokeWidth={2} />
         </button>
-      ) : draws ? (
+      ) : (
         <>
           <button type="button" aria-label="Add a picture" title="Add a picture" disabled={disabled} onClick={choose} className={cx(BADGE, "-right-1 -bottom-1 size-5.5 after:absolute after:-inset-1")}>
             <Icon icon={Camera01Icon} size={12} />
@@ -95,10 +99,6 @@ export function AvatarPicker({
             <Icon icon={Refresh04Icon} size={12} />
           </span>
         </>
-      ) : (
-        <span aria-hidden="true" className={cx(BADGE, "pointer-events-none -right-1 -bottom-1 size-5.5 peer-enabled:peer-hover:text-ink")}>
-          <Icon icon={Camera01Icon} size={12} />
-        </span>
       )}
       <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" tabIndex={-1} className="hidden" onChange={(event) => void pick(event)} />
     </div>

@@ -268,7 +268,7 @@ const { registry } = defineRegistry(catalog, {
                 }}
               >
                 <span className="option-mark" aria-hidden="true">
-                  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path pathLength="1" d="m3 8.5 3.2 3.2L13 5" /></svg>
+                  <Icon icon={CheckIcon} size={14} />
                 </span>
                 {o}
               </button>

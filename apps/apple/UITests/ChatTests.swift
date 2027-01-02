@@ -185,6 +185,23 @@ import XCTest
         XCTAssertTrue(app.buttons["Create"].isEnabled)
     }
 
+    func testShufflesTheLookOfABot() {
+        app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Test'")).firstMatch.tap()
+        func photograph() {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        tap("Edit")
+        for _ in 0..<2 {
+            tap("Shuffle")
+            photograph()
+        }
+        tap("Save")
+        XCTAssertTrue(app.buttons["Shuffle"].waitForNonExistence(timeout: 10), "It did not save")
+        photograph()
+    }
+
     func testMarksASessionReadInHistory() {
         let words = "later \(UUID().uuidString.prefix(6))"
         send(words)

@@ -1,10 +1,11 @@
 import {
-  AlertCircleIcon, ArrowRight01Icon, BubbleChatQuestionIcon, CheckmarkCircle02Icon, Clock01Icon, FlashIcon,
-  GitPullRequestIcon, InboxCheckIcon, Link01Icon, Notification01Icon, SecurityCheckIcon, Tick02Icon, TickDouble01Icon,
+  AlertCircleIcon, ArrowRight01Icon, BubbleChatQuestionIcon, CheckCheckIcon, CheckIcon, CheckmarkCircle02Icon, Clock01Icon, FlashIcon,
+  GitPullRequestIcon, InboxCheckIcon, Link01Icon, Notification01Icon, SecurityCheckIcon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useState } from "react";
 import { type BotView, dismissible, type InboxItem, type InboxPage, needsOwner } from "../../src/clientwire";
 import { moment, shortMoment } from "./ago";
+import { seedOf } from "./botLook";
 import { inboxPage } from "./api";
 import { BotFace } from "./ui/avatar";
 import { Button, IconButton } from "./ui/button";
@@ -119,7 +120,7 @@ function InboxList({ bots, revision, offline, onRead, onDismiss, onOpen, actions
       <div className="mb-3 flex items-center justify-between gap-2 md:-mt-2">
         <Segments label="Filter inbox" value={actions} options={[[false, "All"], [true, "Needs you"]]} onPick={onFilter} />
         {latest && page!.items.some((item) => !needsOwner(item.kind)) ? (
-          <Button variant="ghost" size="sm" icon={TickDouble01Icon} disabled={offline || busy} onClick={() => readAll(latest)}
+          <Button variant="ghost" size="sm" icon={CheckCheckIcon} disabled={offline || busy} onClick={() => readAll(latest)}
             className="gap-1.5 px-1.5 text-12 text-ink-3">Mark all as read</Button>
         ) : null}
       </div>
@@ -176,7 +177,7 @@ function InboxRow({ item, bot, disabled, gone, onOpen, onClear }: {
       <button type="button" disabled={disabled} onClick={() => onOpen(item)}
         className="group -mx-3 flex w-[calc(100%+--spacing(6))] cursor-pointer items-start gap-3.5 rounded-lg border-0 bg-transparent px-3 py-3 text-left font-sans outline-none hover:bg-canvas focus-visible:shadow-focus disabled:cursor-default">
         <span className="relative grid size-9 shrink-0 place-items-center rounded-md max-md:size-10">
-          {bot ? <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" /> : <Icon icon={source.icon} size={20} className="text-ink-3" />}
+          {bot ? <BotFace seed={seedOf(bot)} image={bot.avatar} variant="icon" /> : <Icon icon={source.icon} size={20} className="text-ink-3" />}
           {needsYou && <span role="img" aria-label="Needs you" className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full bg-attn ring-2 ring-white" />}
         </span>
         <span className="min-w-0 flex-1">
@@ -198,7 +199,7 @@ function InboxRow({ item, bot, disabled, gone, onOpen, onClear }: {
         <Button variant="ghost" size="sm" disabled={disabled} onClick={() => onClear(item)}
           className="absolute right-0 bottom-2.5 px-2 text-12 text-ink-3 pointer-coarse:bottom-1.5 pointer-coarse:px-2.5">Dismiss</Button>
       ) : (
-        <IconButton icon={Tick02Icon} label="Mark as read" iconSize={16} disabled={disabled} onClick={() => onClear(item)}
+        <IconButton icon={CheckIcon} label="Mark as read" iconSize={16} disabled={disabled} onClick={() => onClear(item)}
           className="absolute -right-1 bottom-3.75 pointer-coarse:-right-2.5 pointer-coarse:bottom-2.5" />
       ))}
       </div>

@@ -1,4 +1,4 @@
-import { CheckIcon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
+import { CheckCheckIcon, CheckIcon, CheckmarkCircle02Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { cx } from "./cx";
 
@@ -17,6 +17,7 @@ export const KeyboardIcon: IconData = [
 /** Icons that read too thin at the shared stroke. */
 const OWN_STROKE = new Map<IconData, number>([
   [CheckIcon, 2],
+  [CheckCheckIcon, 2],
   [CheckmarkCircle02Icon, 1.8],
 ]);
 

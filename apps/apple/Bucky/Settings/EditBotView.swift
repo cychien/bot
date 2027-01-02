@@ -9,6 +9,7 @@ struct EditBotView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
     @State private var draft: BotDraft
+    @State private var seed: String
     @State private var problem: String?
     #if os(macOS)
     @State private var harness: Harness
@@ -19,6 +20,7 @@ struct EditBotView: View {
         (self.bot, self.settings) = (bot, settings)
         let profile = settings.info?.profile
         _draft = State(initialValue: BotDraft(name: profile?.text("name") ?? bot.name, specialty: profile?.text("specialty") ?? "", role: profile?.text("job") ?? "", picture: bot.avatar))
+        _seed = State(initialValue: bot.seed)
         #if os(macOS)
         _harness = State(initialValue: Harness(rawValue: bot.harness) ?? .claude)
         #endif
@@ -26,7 +28,7 @@ struct EditBotView: View {
 
     var body: some View {
         SheetForm(title: "Edit bot", action: "Save", isBusy: settings.isBusy, isReady: draft.isComplete && app.isOnline, isWritten: true, onAct: save) {
-            BotFields(draft: $draft, seed: bot.avatarSeed, problem: problem)
+            BotFields(draft: $draft, seed: seed, problem: problem) { seed = BotLook.draw(besides: app.store.bots.map(\.seed) + [seed]) }
             #if os(macOS)
             Section {
                 AgentBox(harness: Binding { harness } set: { if let new = $0 { harness = new } }).bareOnMac()
@@ -52,6 +54,7 @@ struct EditBotView: View {
                 guard problem == nil else { return }
             }
             if draft.picture != bot.avatar { app.send(.avatar(bot: bot.id, image: draft.picture)) }
+            if seed != bot.seed { app.send(.look(bot: bot.id, seed: seed)) }
             #if os(macOS)
             if harness.rawValue != bot.harness { app.send(.harness(bot: bot.id, harness: harness.rawValue)) }
             if let hours, hours != bot.aloneHours { app.send(.alone(bot: bot.id, hours: Int(hours))) }
@@ -91,7 +94,7 @@ struct BotFields: View {
     let seed: String
     let problem: String?
     /// Draws another look at random.
-    var onDraw: (() -> Void)?
+    let onDraw: () -> Void
 
     var body: some View {
         #if os(macOS)
@@ -126,7 +129,7 @@ extension Binding where Value == String {
 private struct PictureField: View {
     @Binding var picture: String?
     let seed: String
-    let onDraw: (() -> Void)?
+    let onDraw: () -> Void
     @Environment(AppModel.self) private var app
     @Environment(\.accessibilityReduceMotion) private var isCalm
     @State private var draws = 0
@@ -142,7 +145,7 @@ private struct PictureField: View {
     private static let size: CGFloat = 92
     private let isOver = false
     #endif
-    private var isDrawn: Bool { onDraw != nil && picture == nil }
+    private var isDrawn: Bool { picture == nil }
 
     var body: some View {
         layout
@@ -216,7 +219,7 @@ private struct PictureField: View {
         .overlay { if isOver, isDrawn { GlyphView(.shuffle, size: 20).foregroundStyle(.white).shadow(color: .black.opacity(0.35), radius: 1) } }
         .onHover { isOver = $0 }
         .contentShape(.rect)
-        .onTapGesture { if let onDraw, picture == nil { onDraw() } else { pick() } }
+        .onTapGesture { if isDrawn { onDraw() } else { pick() } }
         .accessibilityElement()
         .accessibilityLabel(isDrawn ? "Shuffle" : "Picture")
         .accessibilityAddTraits(.isButton)
@@ -231,7 +234,7 @@ private struct PictureField: View {
     #if os(iOS)
     private var buttons: some View {
         HStack(spacing: 8) {
-            if picture != nil { Button("Remove") { picture = nil }.buttonStyle(.cardSecondary) } else if let onDraw {
+            if picture != nil { Button("Remove") { picture = nil }.buttonStyle(.cardSecondary) } else {
                 Button {
                     Haptics.tap()
                     onDraw()

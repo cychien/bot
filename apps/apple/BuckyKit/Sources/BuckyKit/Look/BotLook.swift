@@ -9,10 +9,21 @@ public enum BotLook {
 
     /// A hint of the bot's color, for what lies behind it.
     public static func tint(of seed: String, isDark: Bool = false) -> StoneDesign.Paint {
+        let ground = ground(of: seed)
+        return StoneDesign.Paint(lightness: isDark ? 24 : 96.4, chroma: ground.chroma * 0.0009, hue: ground.hue)
+    }
+
+    /// Laid thinly over that tint, it lights up a control with more of the bot's color, where the usual grey looks dirty.
+    public static func light(of seed: String, isDark: Bool = false) -> StoneDesign.Paint {
+        let ground = ground(of: seed)
+        return StoneDesign.Paint(lightness: isDark ? 80 : 50, chroma: ground.chroma * 0.0044, hue: ground.hue)
+    }
+
+    private static func ground(of seed: String) -> (hue: Double, chroma: Double) {
         let pigment = Look(seed).pigment
         // Between these a tint that light looks pink, not brown.
         let clay = 52.0
-        return StoneDesign.Paint(lightness: isDark ? 24 : 96.4, chroma: (pigment.chroma + 4) * 0.0009, hue: pigment.hue > 10 && pigment.hue < clay ? clay : pigment.hue)
+        return (pigment.hue > 10 && pigment.hue < clay ? clay : pigment.hue, pigment.chroma + 4)
     }
 
     /// Draws a look at random, a gem one time in three, unlike those in `seeds`.

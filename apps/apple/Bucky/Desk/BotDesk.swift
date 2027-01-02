@@ -139,7 +139,8 @@ private struct BotHead: View {
             }
         }
         .padding(14)
-        .background(bot.avatar == nil ? AnyShapeStyle(StoneTint(seed: bot.avatarSeed)) : AnyShapeStyle(Color.canvas), in: .rect(cornerRadius: 16, style: .continuous))
+        .transformEnvironment(\.glyphLight) { if bot.avatar == nil { $0 = AnyShapeStyle(LookPaint { BotLook.light(of: bot.seed, isDark: $0) }.opacity(0.11)) } }
+        .background(bot.avatar == nil ? AnyShapeStyle(LookPaint { BotLook.tint(of: bot.seed, isDark: $0) }) : AnyShapeStyle(Color.canvas), in: .rect(cornerRadius: 16, style: .continuous))
         .confirmationDialog("Delete \(bot.name)?", isPresented: $isDeleting, titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 app.route.settings = []
@@ -151,11 +152,11 @@ private struct BotHead: View {
 }
 
 /// A hint of the bot's own color, which shows nowhere else but in its stone.
-private struct StoneTint: ShapeStyle {
-    let seed: String
+private struct LookPaint: ShapeStyle {
+    let paint: @Sendable (_ isDark: Bool) -> StoneDesign.Paint
 
     func resolve(in environment: EnvironmentValues) -> Color {
-        let paint = BotLook.tint(of: seed, isDark: environment.colorScheme == .dark).linearRGB
+        let paint = paint(environment.colorScheme == .dark).linearRGB
         return Color(.sRGBLinear, red: paint.red, green: paint.green, blue: paint.blue)
     }
 }
@@ -163,6 +164,7 @@ private struct StoneTint: ShapeStyle {
 private struct Chip: View {
     let logo: Image
     let text: String
+    @Environment(\.glyphLight) private var light
 
     var body: some View {
         HStack(spacing: 6) {
@@ -170,7 +172,7 @@ private struct Chip: View {
             Text(verbatim: text).font(.small)
         }
         .foregroundStyle(Color.inkSoft).padding(.horizontal, 10).frame(height: 24)
-        .background(Color.tile, in: .capsule).overlay { Capsule().strokeBorder(Color.ink.opacity(0.08)) }.contentShape(.capsule)
+        .background(Color.tile.opacity(0.6), in: .capsule).overlay { Capsule().strokeBorder(light) }.contentShape(.capsule)
     }
 }
 

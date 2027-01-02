@@ -25,7 +25,7 @@ struct NewBotView: View {
 
     /// It looks unlike the other bots.
     init(besides bots: [Bot]) {
-        others = bots.map(\.avatarSeed)
+        others = bots.map(\.seed)
         _seed = State(initialValue: BotLook.draw(besides: others))
     }
 

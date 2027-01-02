@@ -1,3 +1,4 @@
+import type { BotView } from "../../src/clientwire";
 import { type GemTraits, gemTraits } from "./gemDesign";
 import { radians, round, stoneTraits, type StoneTraits } from "./stoneDesign";
 
@@ -10,10 +11,25 @@ const CLAY = 52;
 
 export const isGem = (seed: string) => seed.startsWith(GEM);
 
-/** A pale ground in the bot's own color. A pale red reads as an error, so a red one gives clay. */
-export function lookTint(seed: string) {
+/** The seed of the look a bot has now. */
+export const seedOf = (bot: Pick<BotView, "avatarSeed" | "look">) => bot.look ?? bot.avatarSeed;
+
+/** A pale red reads as an error, so a red look gives clay. */
+function groundColor(seed: string) {
   const { hue, chroma } = isGem(seed) ? gemTraits(seed) : stoneTraits(seed);
-  return `oklch(96.4% ${round((chroma + 4) * 0.225)}% ${hue > 10 && hue < CLAY ? CLAY : hue})`;
+  return { hue: hue > 10 && hue < CLAY ? CLAY : hue, chroma: chroma + 4 };
+}
+
+/** A pale ground in the bot's own color. */
+export function lookTint(seed: string) {
+  const { hue, chroma } = groundColor(seed);
+  return `oklch(96.4% ${round(chroma * 0.225)}% ${hue})`;
+}
+
+/** Shades a control on that ground with more of its color, where the usual grey looks dirty. */
+export function lookShade(seed: string, strength: number) {
+  const { hue, chroma } = groundColor(seed);
+  return `oklch(50% ${round(chroma * 1.1)}% ${hue} / ${strength})`;
 }
 
 function angularDistance(a: number, b: number) {
