@@ -167,6 +167,7 @@ public enum ClientFrame: Sendable {
     case rename(bot: String, name: String)
     case order([String])
     case avatar(bot: String, image: String?)
+    case look(bot: String, seed: String)
     case removeWorktree(bot: String, id: String)
     case delete(bot: String)
     case inboxRead(id: Int, through: Bool)
@@ -231,6 +232,8 @@ public enum ClientFrame: Sendable {
             return frame("order", ["bots": .array(bots.map(JSON.string))])
         case .avatar(let bot, let image):
             return frame("avatar", ["bot": .string(bot), "image": text(image)])
+        case .look(let bot, let seed):
+            return frame("look", ["bot": .string(bot), "seed": .string(seed)])
         case .removeWorktree(let bot, let id):
             return frame("worktree-remove", ["bot": .string(bot), "id": .string(id)])
         case .delete(let bot):

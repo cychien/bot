@@ -946,6 +946,18 @@ describe("bots of their own", () => {
     ]);
   });
 
+  it("keeps a look the owner drew for a bot, and still knows the bot by its first seed", async () => {
+    const phone = await device();
+    await phone.send({ t: "make", clientId: "k1", name: "Ivy", job: "" });
+    await vi.waitFor(() => expect(phone.frames.find((f) => f.t === "made")?.bot).not.toHaveProperty("look"));
+    for (const seed of ["", "x".repeat(65), null]) await phone.send({ t: "look", bot: "ivy", seed });
+    await phone.send({ t: "look", bot: "ivy", seed: "gem-1" });
+    await vi.waitFor(() => expect(phone.events().findLast((f) => f.kind === "bot")?.bot).toMatchObject({ avatarSeed: "k1", look: "gem-1" }));
+    expect(await rows("SELECT look FROM projects WHERE name = 'ivy'")).toEqual([{ look: "gem-1" }]);
+    const laptop = await device();
+    expect(laptop.frames[0]!.bots.find((bot: { id: string }) => bot.id === "ivy")).toMatchObject({ avatarSeed: "k1", look: "gem-1" });
+  });
+
   it("makes a bot with its picture, serves it to the account under its hash, and replaces and removes it", async () => {
     const webp = (fill: number) => {
       const bytes = new Uint8Array(64).fill(fill);

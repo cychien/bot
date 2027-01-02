@@ -31,16 +31,23 @@ struct GlyphButton: View {
     }
 }
 
+extension EnvironmentValues {
+    /// What shades a control on its ground, such as a glyph button under the pointer.
+    @Entry var glyphLight = AnyShapeStyle(Color.ink.opacity(0.05))
+}
+
 struct GlyphButtonStyle: ButtonStyle {
     static let side: CGFloat = 26
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.glyphLight) private var light
     @State private var isOver = false
 
     func makeBody(configuration: Configuration) -> some View {
         let isLit = isEnabled && (isOver || configuration.isPressed)
         configuration.label.foregroundStyle(isLit ? Color.ink : .inkFaint).opacity(isEnabled ? 1 : 0.4)
             .frame(width: Self.side, height: Self.side)
-            .background(isLit ? Color.ink.opacity(configuration.isPressed ? 0.09 : 0.05) : .clear, in: .rect(cornerRadius: 6, style: .continuous))
+            .background(isLit ? light : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6, style: .continuous))
+            .background(isLit && configuration.isPressed ? light : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6, style: .continuous))
             .contentShape(.rect)
             .onHover { isOver = $0 }
     }

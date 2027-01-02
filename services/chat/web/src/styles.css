@@ -376,17 +376,19 @@ button.file-body { cursor: pointer; }
 .card-option { width: 100%; margin: 0; padding: 8px; display: flex; align-items: center; gap: 12px; border-radius: 10px; border: 0; background: none; color: var(--fg); font: inherit; font-size: var(--text-14); line-height: 1.45; text-align: left; overflow-wrap: anywhere; cursor: pointer; transition: opacity 150ms var(--ease-out), background-color 120ms; }
 .card-option:enabled:hover { background: var(--color-hover); }
 .card-option:focus-visible { outline: 2px solid var(--color-ink-2); outline-offset: -2px; }
-.card-letter { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px; background: var(--color-bubble); color: var(--color-ink-2); font-size: var(--text-12); font-weight: 600; transition: background-color 120ms, color 120ms; }
+.card-letter { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px; background: var(--color-bubble); color: var(--color-ink-2); font-size: var(--text-12); font-weight: 600; transition: background-color 120ms, color 120ms, box-shadow 120ms; }
+.card-option:enabled:hover:not(.picked) > .card-letter { background: var(--color-white); box-shadow: var(--shadow-chosen); }
 .picked > .card-letter { background: var(--accent); color: var(--accent-fg); }
 .card-answers[data-answered] > :not(.picked) { opacity: 0.4; }
 .card-own-row { position: relative; display: flex; align-items: flex-start; gap: 12px; padding: 8px; }
-.card-option ~ .card-own-row { margin-top: 4px; padding-top: 9px; }
+.card-option ~ .card-own-row { margin-top: 4px; padding-block: 13px 4px; }
 .card-option ~ .card-own-row::before { content: ""; position: absolute; inset: 0 -8px auto; height: 1px; background: var(--line); }
-.card-own { flex: 1; min-width: 0; max-height: 140px; margin: 0; padding: 4px 0; border: 0; outline: none; resize: none; background: none; color: var(--fg); font: inherit; font-size: var(--text-14); line-height: 1.5; field-sizing: content; }
+.card-own { flex: 1; min-width: 0; max-height: 140px; margin: 0; padding: 1.5px 0; border: 0; outline: none; resize: none; background: none; color: var(--fg); font: inherit; font-size: var(--text-14); line-height: 1.5; field-sizing: content; }
 .card-own::placeholder { color: var(--muted); }
 @media (pointer: coarse) {
   .card-option { min-height: 48px; font-size: var(--text-15); }
-  .card-own { padding: 6px 0; font-size: 16px; }
+  .card-option ~ .card-own-row { padding-block: 17px 8px; }
+  .card-own { margin-block: -6px; padding: 6px 0; font-size: 16px; }
 }
 .card-detail { margin: 0; white-space: pre-wrap; color: var(--muted); font-size: var(--text-14); overflow-wrap: anywhere; }
 .card-problem { margin: 0; color: var(--danger); font-size: var(--text-14); }
@@ -413,7 +415,7 @@ button.file-body { cursor: pointer; }
 .card-options .option { transition: opacity 150ms var(--ease-out); }
 .card-options[data-answered] .option:not(.picked) { opacity: 0.4; }
 .option-mark { width: 18px; height: 18px; flex: none; display: grid; place-items: center; border: 1.5px solid var(--color-ink-3); border-radius: 50%; }
-.option-mark path { stroke-dasharray: 1 2; stroke-dashoffset: 1.1; transition: stroke-dashoffset 160ms var(--ease-out); }
+.option-mark path { stroke-dasharray: 24; stroke-dashoffset: 25.5; transition: stroke-dashoffset 160ms var(--ease-out); }
 .picked .option-mark { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .picked .option-mark path { stroke-dashoffset: 0; }
 .card-answer { margin: 0; display: flex; align-items: flex-start; gap: 8px; color: var(--color-ink-2); overflow-wrap: anywhere; }

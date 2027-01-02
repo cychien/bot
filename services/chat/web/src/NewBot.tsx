@@ -1,6 +1,5 @@
 import { CursorInWindowIcon } from "@hugeicons/core-free-icons";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { type MachineOption, SPRITES, noMoreBots } from "../../../gateway/src/machine";
 import { BOT_NAME_LIMIT } from "../../src/clientwire";
 import type { HarnessId } from "../../src/wire";
@@ -23,7 +22,7 @@ export type Make = (bot: { clientId: string; name: string; job: string; specialt
 interface Props {
   open: boolean;
   offline: boolean;
-  avatarSeeds: readonly string[];
+  looks: readonly string[];
   onClose: () => void;
   onMake: Make;
 }
@@ -44,9 +43,9 @@ type Computers = { kind: "loading" } | { kind: "known"; options: MachineOption[]
 
 const flyMark = <FlyLogo size={16} />;
 
-function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
+function NewBotForm({ open, offline, looks, onClose, onMake }: Props) {
   const id = useId();
-  const [clientId, setClientId] = useState(() => drawSeed(avatarSeeds));
+  const [clientId, setClientId] = useState(() => drawSeed(looks));
   const [name, setName] = useState("");
   const [role, setRole] = useState("");
   const [specialty, setSpecialty] = useState("");
@@ -89,7 +88,7 @@ function NewBotForm({ open, offline, avatarSeeds, onClose, onMake }: Props) {
   const chosen = computers.kind === "known" ? computers.options.find((o) => o.provider === computer) : undefined;
 
   function draw() {
-    flushSync(() => setClientId(drawSeed([...avatarSeeds, clientId])));
+    setClientId(drawSeed([...looks, clientId]));
     stone.current?.drawn();
   }
 

@@ -1,5 +1,5 @@
 import { Menu as BaseMenu } from "@base-ui/react/menu";
-import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { CheckIcon } from "@hugeicons/core-free-icons";
 import type { ReactElement, ReactNode } from "react";
 import { cx } from "./cx";
 import { Icon, type IconData } from "./icon";
@@ -75,7 +75,7 @@ export function MenuItem({
     >
       {icon ? <Icon icon={icon} size={16} className={tone === "danger" ? undefined : "text-ink-2"} /> : lead}
       <span className="min-w-0 flex-1 truncate">{children}</span>
-      {checked ? <Icon icon={Tick02Icon} size={14} className="text-ink" /> : null}
+      {checked ? <Icon icon={CheckIcon} size={14} className="text-ink" /> : null}
     </BaseMenu.Item>
   );
 }

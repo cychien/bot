@@ -47,6 +47,7 @@ export interface Project {
   /** The hash of its picture, which names the picture's URL; null without one. */
   avatar: string | null;
   avatarSeed: string;
+  look: string | null;
 }
 
 export type BotState = "making" | "ready" | "failed" | "deleting";

@@ -1,5 +1,5 @@
 import { Autocomplete } from "@base-ui/react/autocomplete";
-import { Tick02Icon } from "@hugeicons/core-free-icons";
+import { CheckIcon } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionItem, TabView } from "../../src/clientwire";
 import { ago, moment } from "./ago";
@@ -131,7 +131,7 @@ function SessionList({ bot, offline, isOpen, sessionOf, onOpenSession, onReadSes
                       </span>
                       {mark === "unread" && (
                         <IconButton
-                          icon={Tick02Icon}
+                          icon={CheckIcon}
                           label="Mark as read"
                           iconSize={16}
                           disabled={offline}

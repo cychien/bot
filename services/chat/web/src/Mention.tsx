@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { BotMention, BotView } from "../../src/clientwire";
+import { seedOf } from "./botLook";
 import { BotFace } from "./ui/avatar";
 
 export const MentionBots = createContext<readonly BotView[]>([]);
@@ -10,7 +11,7 @@ export function Mention({ tag, variant }: {
   variant?: "editing" | "status";
 }) {
   const bot = useContext(MentionBots).find(b => b.id === tag.bot && b.avatarSeed === tag.seed);
-  const face = <BotFace seed={tag.seed} image={bot?.avatar ?? null} />;
+  const face = <BotFace seed={bot ? seedOf(bot) : tag.seed} image={bot?.avatar ?? null} />;
   if (variant === "editing") {
     return (
       <>

@@ -5,6 +5,7 @@ import type { BotView } from "../../src/clientwire";
 import { ApiError, billingLink, plan as readPlan, setExtraHours } from "./api";
 import { botsLine, day, dollars, extraLine, hours, hoursLine, onLine, overLine, paceLine, partsLine, size, usedUp } from "./planText";
 import { boughtPlus } from "./purchase";
+import { seedOf } from "./botLook";
 import { BotFace } from "./ui/avatar";
 import { Button } from "./ui/button";
 import { cx } from "./ui/cx";
@@ -275,7 +276,7 @@ function Usage({ byBot, space, bots }: { byBot: PlanView["byBot"]; space: SpaceU
   if (!used.length && !stored) return null;
   return (
     <ul aria-label="What used compute hours" className="m-0 grid list-none gap-3 px-4 py-3.5">
-      {used.map(({ use, bot }) => bot && <Use key={bot.id} name={bot.name} use={use} mark={<BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" />} />)}
+      {used.map(({ use, bot }) => bot && <Use key={bot.id} name={bot.name} use={use} mark={<BotFace seed={seedOf(bot)} image={bot.avatar} variant="icon" />} />)}
       {deleted.length > 0 && <Use name="Deleted bots" use={{ seconds: sum("seconds"), onSeconds: sum("onSeconds"), cloudSeconds: sum("cloudSeconds"), parts: null }} mark={<GhostRiverStone />} />}
       {stored > 0 && <Used name="Space past your plan" seconds={stored} mark={<Icon icon={HardDriveIcon} size={18} />} />}
     </ul>

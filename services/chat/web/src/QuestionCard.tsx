@@ -101,7 +101,7 @@ function Answer({ options, multi, picked, onAnswer, share }: QuestionProps) {
         );
       })}
       <div className="card-own-row">
-        <span className="card-letter mt-0.75 pointer-coarse:mt-1.5" aria-hidden="true"><Icon icon={PencilEdit02Icon} size={14} /></span>
+        <span className="card-letter" aria-hidden="true"><Icon icon={PencilEdit02Icon} size={14} /></span>
         <label htmlFor={field} className="sr-only">Your answer</label>
         <textarea
           id={field}
@@ -117,7 +117,7 @@ function Answer({ options, multi, picked, onAnswer, share }: QuestionProps) {
             submit();
           }}
         />
-        {(multi || written) && <Button type="submit" variant="primary" size="sm" className="-mr-1 animate-fade-in" disabled={!answer.length || answered}>Submit</Button>}
+        {(multi || written) && <Button type="submit" variant="primary" size="sm" className="-my-0.75 -mr-1 animate-fade-in pointer-coarse:-my-1.5" disabled={!answer.length || answered}>Submit</Button>}
       </div>
     </form>
   );

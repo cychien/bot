@@ -7,7 +7,7 @@ import {
   SourceCodeIcon,
   UserCircleIcon,
 } from "@hugeicons/core-free-icons";
-import { type ReactElement, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type ReactElement, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire";
 import type { Change, Profile, Settings, Version } from "../../src/config";
 import { ALONE_MS, HOUR_MS } from "../../../gateway/src/meter";
@@ -23,7 +23,7 @@ import { activeTime } from "./activeTime";
 import { Memory } from "./Memory";
 import { RoleField, SpecialtyField } from "./RoleField";
 import { Skills } from "./Skills";
-import { lookTint } from "./botLook";
+import { drawSeed, lookShade, lookTint, seedOf } from "./botLook";
 import { AvatarPicker, BotFace } from "./ui/avatar";
 import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
@@ -47,7 +47,7 @@ const SECTIONS = [
   { id: "memory", label: "Memory" },
 ] as const;
 const ACTIVITY_SHOWN = 10;
-const CHIP = "inline-flex h-6 items-center gap-1.5 rounded-full bg-white px-2.5 py-0 text-12 leading-none text-ink-2 shadow-tile pointer-coarse:h-8 pointer-coarse:px-3 pointer-coarse:text-13";
+const CHIP = "inline-flex h-6 items-center gap-1.5 rounded-full bg-white/60 px-2.5 py-0 text-12 leading-none text-ink-2 shadow-[inset_0_0_0_1px_var(--color-hover)] pointer-coarse:h-8 pointer-coarse:px-3 pointer-coarse:text-13";
 /** The query a link into the panel names its section with, such as a connector's redirect back from its consent. */
 const SECTION_QUERY = "section";
 
@@ -84,6 +84,9 @@ export interface BotPanelProps {
   onAloneHours: (hours: number) => boolean;
   /** A new picture as a data URL, or null to remove it. */
   onAvatar: (image: string | null) => boolean;
+  /** The seeds of every bot's look, its own among them. */
+  looks: readonly string[];
+  onLook: (seed: string) => boolean;
   onDeleteWorktree: (id: string) => void;
   /** Puts words in the chat's composer; undefined while no session is open. */
   onSay: ((words: string) => void) | undefined;
@@ -196,18 +199,20 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
   const role = profileOf(bot, info).job.trim();
   const missing = bot.state === "ready" && !bot.harnesses.includes(bot.harness);
   const computer = PROVIDERS[bot.provider];
+  const seed = seedOf(bot);
+  const ground = bot.avatar ? undefined : { background: lookTint(seed), "--color-hover": lookShade(seed, 0.11), "--color-chosen": lookShade(seed, 0.16) } as CSSProperties;
 
   return (
     <>
-      <div style={{ background: bot.avatar ? undefined : lookTint(bot.avatarSeed) }} className="rounded-2xl bg-canvas p-3.5 max-md:p-4">
+      <div style={ground} className="rounded-2xl bg-canvas p-3.5 max-md:p-4">
         <div className="flex items-center gap-3 max-md:gap-3.5">
           <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-lg max-md:size-15 max-md:rounded-2xl">
-            <BotFace seed={bot.avatarSeed} image={bot.avatar} variant="icon" />
+            <BotFace seed={seed} image={bot.avatar} variant="icon" />
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="m-0 truncate text-16 leading-5.5 font-semibold tracking-[-0.01em] max-md:text-20 max-md:leading-7">{bot.name}</h2>
             {activeSeconds !== null && (
-              <p className="m-0 mt-0.5 text-12 leading-4 text-ink-3">
+              <p className="m-0 mt-0.5 text-12 leading-4 text-balance text-ink-3">
                 <time dateTime={`PT${activeSeconds}S`} className="whitespace-nowrap tabular-nums">{activeTime(activeSeconds)}</time> of compute time this period
               </p>
             )}
@@ -217,7 +222,7 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
         <div className="mt-3 flex flex-wrap gap-1.5 max-md:mt-4 max-md:gap-2">
           <Menu
             trigger={
-              <button type="button" disabled={offline} className={cx(CHIP, "m-0 cursor-pointer border-0 font-sans outline-none enabled:hover:bg-canvas focus-visible:shadow-focus disabled:cursor-default")}>
+              <button type="button" disabled={offline} className={cx(CHIP, "m-0 cursor-pointer border-0 font-sans outline-none transition-colors hover:duration-0 enabled:hover:bg-white/20 focus-visible:shadow-focus disabled:cursor-default")}>
                 <HarnessLogo harness={bot.harness} size={13} />
                 Default {HARNESS_NAMES[bot.harness]}
               </button>
@@ -270,7 +275,7 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
   );
 }
 
-function BotEditor({ bot, offline, info, busy, apply, onHarness, onAloneHours, onAvatar, children }: BotPanelProps & SettingsProps & { children: (edit: () => void) => ReactNode }) {
+function BotEditor({ bot, offline, info, busy, apply, onHarness, onAloneHours, looks, onAvatar, onLook, children }: BotPanelProps & SettingsProps & { children: (edit: () => void) => ReactNode }) {
   const [editing, setEditing] = useState(false);
   const profile = profileOf(bot, info);
 
@@ -281,16 +286,18 @@ function BotEditor({ bot, offline, info, busy, apply, onHarness, onAloneHours, o
         open={editing}
         bot={bot}
         profile={profile}
+        looks={looks}
         busy={busy}
         offline={offline}
         onClose={() => setEditing(false)}
-        onSave={async (next, harness, aloneHours, picture) => {
+        onSave={async (next, harness, aloneHours, picture, look) => {
           const changed = next.name !== profile.name || next.job !== profile.job || next.specialty !== (profile.specialty ?? "");
           const refused = changed ? await apply({ op: "put", item: { kind: "profile", key: "", body: next } }) : null;
           if (refused !== null) return refused;
           if (harness !== bot.harness && !onHarness(harness)) return COULD_NOT_SAVE;
           if (aloneHours !== null && aloneHours !== bot.aloneHours && !onAloneHours(aloneHours)) return COULD_NOT_SAVE;
           if (picture && !onAvatar(picture.image)) return COULD_NOT_SAVE;
+          if (look && !onLook(look)) return COULD_NOT_SAVE;
           setEditing(false);
           return null;
         }}
@@ -403,6 +410,7 @@ function EditBot({
   open,
   bot,
   profile,
+  looks,
   busy,
   offline,
   onClose,
@@ -411,11 +419,12 @@ function EditBot({
   open: boolean;
   bot: BotView;
   profile: Profile;
+  looks: readonly string[];
   busy: boolean;
   offline: boolean;
   onClose: () => void;
   /** Says why it was refused, or null once it is saved. */
-  onSave: (profile: Profile, harness: HarnessId, aloneHours: number | null, picture: { image: string | null } | null) => Promise<string | null>;
+  onSave: (profile: Profile, harness: HarnessId, aloneHours: number | null, picture: { image: string | null } | null, look: string | null) => Promise<string | null>;
 }) {
   const id = useId();
   const [draft, setDraft] = useState(profile);
@@ -423,6 +432,8 @@ function EditBot({
   const blocked = offline || !draft.name.trim() || agent.blocked;
   const [aloneHours, setAloneHours] = useState<number | null>(null);
   const [picture, setPicture] = useState<{ image: string | null } | null>(null);
+  const [look, setLook] = useState<string | null>(null);
+  const seed = look ?? seedOf(bot);
   const [pictureProblem, setPictureProblem] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -432,6 +443,7 @@ function EditBot({
     setDraft(profile);
     setAloneHours(null);
     setPicture(null);
+    setLook(null);
     setPictureProblem(null);
   }, [open]);
 
@@ -459,11 +471,11 @@ function EditBot({
           e.preventDefault();
           if (busy || blocked || !agent.value) return;
           setProblem(null);
-          void onSave({ name: draft.name.trim(), job: draft.job.trim(), specialty: draft.specialty?.trim() ?? "" }, agent.value, aloneHours, picture).then(setProblem);
+          void onSave({ name: draft.name.trim(), job: draft.job.trim(), specialty: draft.specialty?.trim() ?? "" }, agent.value, aloneHours, picture, look).then(setProblem);
         }}
       >
         <div className="flex items-end gap-3.5">
-          <AvatarPicker seed={bot.avatarSeed} image={picture ? picture.image : bot.avatar} onChange={(image) => setPicture({ image })} onProblem={setPictureProblem} />
+          <AvatarPicker seed={seed} image={picture ? picture.image : bot.avatar} disabled={busy || offline} onChange={(image) => setPicture({ image })} onProblem={setPictureProblem} onDraw={() => setLook(drawSeed([...looks, seed]))} />
           <Field label="Name" required htmlFor={`${id}-name`} className="flex-1">
             <Input id={`${id}-name`} required value={draft.name} maxLength={BOT_NAME_LIMIT} autoComplete="off" onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
           </Field>
@@ -527,5 +539,5 @@ function useActiveSeconds(bot: string, online: boolean, working: boolean): numbe
 }
 
 function MoreButton(props: Omit<React.ComponentProps<typeof IconButton>, "icon">) {
-  return <IconButton icon={MoreHorizontalIcon} className="data-[popup-open]:bg-subtle data-[popup-open]:text-ink" {...props} />;
+  return <IconButton icon={MoreHorizontalIcon} className="data-[popup-open]:bg-hover data-[popup-open]:text-ink" {...props} />;
 }

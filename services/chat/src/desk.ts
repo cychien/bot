@@ -368,6 +368,7 @@ const ADDED_COLUMNS = [
   ["projects", "provider", "TEXT"],
   ["projects", "cell", "TEXT"],
   ["projects", "avatar", "TEXT"],
+  ["projects", "look", "TEXT"],
 ] as const;
 
 /** A message some harness consumed, as the upgrade to context positions reads the log: the owner's and the bot's words,
@@ -642,6 +643,10 @@ export class Desk extends DurableObject<Env> {
         break;
       case "avatar":
         await this.clientAvatar(frame.bot, frame.image);
+        break;
+      case "look":
+        this.sql.exec("UPDATE projects SET look = ? WHERE name = ?", frame.seed, frame.bot);
+        this.botChanged(frame.bot);
         break;
       case "worktree-remove":
         this.clientRemoveWorktree(frame.bot, frame.id, now);
@@ -5544,6 +5549,7 @@ function toProject(r: Row): Project {
     waitingShare: waitingShare(r.wake),
     avatar: r.avatar == null ? null : String(r.avatar),
     avatarSeed: String(r.made_by ?? r.created_at),
+    look: r.look == null ? null : String(r.look),
   };
 }
 
@@ -5765,6 +5771,7 @@ function botView(project: Project, online: boolean): BotView {
     ...(project.alone && { alone: true as const }), ...(project.aloneHours !== null && { aloneHours: project.aloneHours }),
     avatar: project.avatar === null ? null : `/v1/client/bots/${encodeURIComponent(project.name)}/avatar/${project.avatar}`,
     avatarSeed: project.avatarSeed,
+    ...(project.look !== null && { look: project.look }),
   };
 }
 
