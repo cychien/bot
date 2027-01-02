@@ -14,6 +14,8 @@ struct SheetForm<Content: View>: View {
     var logo: Image?
     /// On a Mac.
     var width: CGFloat = 480
+    /// As in `SettingsForm`.
+    var headroom: CGFloat = 0
     var onAct: () -> Void = {}
     @ViewBuilder let content: Content
     @Environment(\.dismiss) private var dismiss
@@ -28,7 +30,7 @@ struct SheetForm<Content: View>: View {
         #else
         NavigationStack {
             form
-                .contentMargins(.top, 12, for: .scrollContent)
+                .contentMargins(.top, 12 - headroom, for: .scrollContent)
                 .mask { FadeUnderButton(isOn: action != nil && !isWritten).ignoresSafeArea(.container) }
                 .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
                 .toolbar {

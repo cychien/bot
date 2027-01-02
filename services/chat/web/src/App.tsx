@@ -4,6 +4,7 @@ import { type AttachmentRef, type BotMention, type BotView, DEFAULT_MODEL, type 
 import type { PositionShare } from "../../src/position";
 import { ApiError, chatHistory, me, sessionTab, signOut } from "./api";
 import { seedOf } from "./botLook";
+import { botStatus } from "./botStatus";
 import { Front } from "./front";
 import { useHere } from "./here";
 import { TurnTimings } from "./latency";
@@ -514,8 +515,10 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
   function readInbox(id: number, through: boolean) {
     linkRef.current?.send({ t: "inbox-read", id, through });
   }
+  const doing = bot ? botStatus(state, bot, false)?.kind : undefined;
   const chat = bot && {
     bot,
+    doing,
     tabs: shown.map(sessionOf),
     recent: recentSessions(state, bot.id).map(sessionOf),
     elsewhere: markElsewhere(state, bot.id, narrow ? (tabId ? [tabId] : []) : undefined),
@@ -678,6 +681,7 @@ function Home({ onSignedOut }: { onSignedOut: () => void }) {
               key={bot.id}
               bot={bot}
               seq={state.infoSeq[bot.id]}
+              doing={doing}
               working={new Set(state.tabs.filter((tab) => tab.bot === bot.id && (tab.running || tab.view === "terminal" || tab.view === "returning")).map(({ id }) => id))}
               offline={link !== "open"}
               wide={wide}

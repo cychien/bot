@@ -15,8 +15,10 @@ const load = (path) => bundled({ entryPoints: [fileURLToPath(new URL(path, chat)
 
 const { messagesIn, messagesSoFar, settled } = await load("web/src/bubbles.ts");
 const { timeline, foldedBefore } = await load("web/src/timeline.ts");
-const { stoneDesign } = await load("web/src/stoneDesign.ts");
-const { gemDesign } = await load("web/src/gemDesign.ts");
+const { stoneDesign, stoneTraits } = await load("web/src/stoneDesign.ts");
+const { gemDesign, gemTraits } = await load("web/src/gemDesign.ts");
+const { lookGround } = await load("web/src/lookGround.ts");
+const moves = await load("web/src/ui/stoneMoves.ts");
 const { progressOf } = await load("web/src/progress.ts");
 const { moveMentions, replyMentions } = await load("web/src/mentions.ts");
 const { describeRule, describeSchedule, sendsToInbox, setOffByOthers } = await load("src/automations.ts");
@@ -154,7 +156,27 @@ const inShort = (nodes) => {
   }).join("");
 };
 
+/** The first seed of each kind of ground, which is large. */
+const GROUNDS = [
+  ...Map.groupBy(Array.from({ length: 200 }, (_, i) => `reference-${i}`), (seed) => stoneTraits(seed).pattern).values(),
+  ...Map.groupBy(Array.from({ length: 400 }, (_, i) => `gem-${i}`), (seed) => `${gemTraits(seed).cut} ${gemTraits(seed).finish === "opal"}`).values(),
+].map(([seed]) => seed);
+const numbers = (words) => (words.match(/-?[\d.]+/g) ?? []).map(Number);
+const EASES = { linear: [0, 0, 1, 1], "ease-in": [0.42, 0, 1, 1], "ease-out": [0, 0, 0.58, 1], "ease-in-out": [0.42, 0, 0.58, 1] };
+/** Each frame as `[at, x, y, wide, tall, degrees, opacity, ...ease]`. */
+const frames = (ms, keyframes = []) => keyframes.map(({ offset, translate = "0 0", scale = "1 1", rotate = "0deg", opacity = 1, easing = "linear" }, i) => {
+  const [wide, tall = wide] = numbers(scale);
+  const [x, y] = numbers(translate.replaceAll("px", ""));
+  return [(offset ?? i / (keyframes.length - 1)) * ms, x, y, wide, tall, ...numbers(rotate), opacity, ...(EASES[easing] ?? numbers(easing.replace("cubic-bezier", "")))];
+});
+const MOVES = { hop: moves.hops([6], 0.8), hops: moves.hops([13, 6, 3], 1.1), flip: moves.flip(-1, 1.25), wiggle: moves.WIGGLE, nod: moves.NOD, tilt: moves.tilt(-9, 1700) };
+
 const fixtures = {
+  grounds: GROUNDS.map((seed) => {
+    const { marks, ...ground } = lookGround(seed);
+    return { seed, ...ground, marks: marks.map(({ path, width, calm, vivid }) => ({ path, width, calm: numbers(calm), vivid: numbers(vivid) })) };
+  }),
+  moves: Object.entries(MOVES).map(([name, { ms, body, eyes, shadow, spin, landings = [] }]) => ({ name, ms, body: frames(ms, body), eyes: frames(ms, eyes), shadow: frames(ms, shadow), spin: frames(ms, spin), landings })),
   plans: PLANS.map((change) => ({ ...plan, ...change })).map((view) => ({ view, now: NOW, says: [plans.botsLine(view), view.includedSeconds === null ? "Resets in 12 days, on Jan 11." : plans.hoursLine(view, NOW), plans.paceLine(view)] })),
   uses: USES.map((use) => ({ bot: "b", parts: null, ...Object.fromEntries(Object.entries(use).map(([name, value]) => [name, value * HOUR])) })).map((use) => ({ use, says: plans.onLine(use) })),
   spaces: SPACES.map(([used, included, from]) => ({ bytes: used * GB, includedBytes: included * GB, seconds: 0, countsFrom: from && NOW + from })).map((space) => ({ space, now: NOW, says: plans.overLine(space, NOW), sizes: [plans.size(space.bytes), plans.size(space.includedBytes)] })),
@@ -176,12 +198,12 @@ const fixtures = {
   keys: KEYS.map(({ secrets, ...connection }) => ({ connection: { id: "k", provider: "api", label: "K", canAsk: [], ...connection }, secrets, inputs: credentialInputs(connection), grant: grant(connection, secrets) })),
   lines: LINES.map((data) => ({ data, says: automationLine({ title: "", paused: false, ...data }, NOW, "Asia/Taipei") })),
   stones: [...Array.from({ length: 60 }, (_, i) => `reference-${i}`), "3f0c5d6e-1a2b-4c3d-8e9f-001122334455", "小石頭", ""].map((seed) => {
-    const { path, width, height, angle, spacing, highlight, body, shadow, accent, quartz, markings, opacity, specks } = stoneDesign(seed);
-    return { seed, path, width, height, angle, spacing, colors: [highlight, body, shadow, accent, quartz], markings, opacity, specks };
+    const { path, width, height, angle, spacing, gaze, highlight, body, shadow, cast, accent, quartz, markings, opacity, specks } = stoneDesign(seed);
+    return { seed, path, width, height, angle, spacing, gaze, colors: [highlight, body, shadow, cast, accent, quartz], markings, opacity, specks };
   }),
   gems: [...Array.from({ length: 64 }, (_, i) => `gem-${i}`), "gem-3f0c5d6e-1a2b-4c3d-8e9f-001122334455"].map((seed) => {
-    const { gaze, edges, highlight, body, edge, ...gem } = gemDesign(seed);
-    return { seed, ...gem, colors: [highlight, body, edge] };
+    const { edges, highlight, body, edge, cast, ...gem } = gemDesign(seed);
+    return { seed, ...gem, colors: [highlight, body, edge, cast] };
   }),
 };
 const out = new URL("../BuckyKit/Tests/BuckyKitTests/Fixtures/", import.meta.url);

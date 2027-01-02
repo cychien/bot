@@ -52,6 +52,7 @@ import type { ComposerOffers } from "../../src/abilities";
 import type { CardHost, CardProps } from "./Cards";
 import type { LinkState } from "./socket";
 import { isHeld, progressOf } from "./progress";
+import type { BotStatus } from "./botStatus";
 import { stoneLife } from "./stoneLife";
 import { timeline } from "./timeline";
 import { type Session, SessionIcon, tabName } from "./SessionMark";
@@ -77,6 +78,7 @@ import { WorktreeLine } from "./Worktrees";
 
 interface SessionProps {
   bot: BotView;
+  doing: BotStatus["kind"] | undefined;
   /** The tabs this device has open for the bot. */
   tabs: Session[];
   /** The bot's sessions, the last used first. */
@@ -185,13 +187,13 @@ function OpenSession(props: Props & HeaderProps) {
   );
 }
 
-function ChatHeader({ bot, session, onBack, onInfo, children }: SessionProps & { session?: string; children: React.ReactNode }) {
+function ChatHeader({ bot, doing, session, onBack, onInfo, children }: SessionProps & { session?: string; children: React.ReactNode }) {
   if (useNarrow()) {
     return (
       <header className="flex shrink-0 items-center gap-2 px-4 pt-[calc(--spacing(1.5)+var(--inset-top))] pb-1.5">
         <BarButton icon={ArrowLeft01Icon} label="All bots" onClick={onBack} />
         <button type="button" title="Bot info" onClick={onInfo} className="mr-auto flex min-w-0 items-center gap-2.5 rounded-xl border-0 bg-transparent p-0 text-left outline-none focus-visible:shadow-focus active:opacity-50">
-          <span className="grid size-9 shrink-0 rounded-[10px]"><BotFace seed={seedOf(bot)} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
+          <span className="grid size-9 shrink-0 rounded-[10px]"><BotFace seed={seedOf(bot)} image={bot.avatar} variant="icon" life={stoneLife(bot, doing)} /></span>
           <span className="grid min-w-0">
             <span className="truncate text-16 leading-[1.2] font-semibold">{bot.name}</span>
             {session && <span className="truncate text-12 leading-[1.3] text-ink-3">{session}</span>}
@@ -210,7 +212,7 @@ function ChatHeader({ bot, session, onBack, onInfo, children }: SessionProps & {
           onClick={onInfo}
           className="flex h-7 min-w-0 items-center gap-1.75 rounded-md border-0 bg-transparent px-2 py-0 text-left text-14 outline-none hover:bg-hover focus-visible:shadow-focus"
         >
-          <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={seedOf(bot)} image={bot.avatar} variant="icon" life={bot.state === "making" ? "making" : undefined} /></span>
+          <span className="grid size-5 shrink-0 rounded-sm"><BotFace seed={seedOf(bot)} image={bot.avatar} variant="icon" life={stoneLife(bot, doing)} /></span>
           <span className="truncate font-semibold tracking-[-0.01em] @max-[540px]/chat:sr-only">{bot.name}</span>
         </button>
       </div>
@@ -241,7 +243,7 @@ function HistoryButton({ elsewhere, onHistory }: Pick<HeaderProps, "elsewhere" |
 const PICKER_SESSIONS = 5;
 
 function SessionPicker(props: HeaderProps) {
-  const { bot, recent, onOpenTab, onNewTab, onHistory, link } = props;
+  const { bot, doing, recent, onOpenTab, onNewTab, onHistory, link } = props;
   const empty = recent.length === 0;
   return (
     <section className={CHAT} aria-label={`Chat with ${bot.name}`}>
@@ -254,7 +256,7 @@ function SessionPicker(props: HeaderProps) {
       <div data-glide="center" className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-10">
         <div className="m-auto flex w-full max-w-95 flex-col items-center gap-4">
           <div className="flex flex-col items-center gap-4.5">
-            <BotFace seed={seedOf(bot)} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
+            <BotFace seed={seedOf(bot)} image={bot.avatar} variant="illustration" life={stoneLife(bot, doing)} lively />
             <h2 className="m-0 text-18 font-semibold tracking-[-0.01em]">{empty ? "No sessions yet" : "Open a session"}</h2>
           </div>
           {!empty && (
@@ -847,7 +849,7 @@ function Empty({ bot, main, onBilling }: { bot: BotView; main: boolean; onBillin
   return (
     <div className="grid flex-1 place-items-center p-6">
       <div className="flex max-w-95 flex-col items-center text-center">
-        <BotFace seed={seedOf(bot)} image={bot.avatar} variant="illustration" life={stoneLife(bot)} />
+        <BotFace seed={seedOf(bot)} image={bot.avatar} variant="illustration" life={stoneLife(bot)} lively />
         <h3 key={title} className="m-0 mt-4 animate-fade-in text-18 font-semibold tracking-[-0.01em]">{title}</h3>
         <p key={body} className="m-0 mt-1.5 animate-fade-in text-balance text-14 text-ink-2">{body}</p>
         <Fold open={making && waits === null}>

@@ -25,6 +25,9 @@
 }
 
 @property --drawer-swipe-progress { syntax: "<number>"; inherits: false; initial-value: 0; }
+@property --glow { syntax: "<number>"; inherits: true; initial-value: 0; }
+@property --ring { syntax: "<length>"; inherits: true; initial-value: 0px; }
+@property --ring-glow { syntax: "<number>"; inherits: true; initial-value: 0; }
 @property --viewer-shown { syntax: "<number>"; inherits: false; initial-value: 1; }
 
 /* Motion: ui/motion.tsx reads these curves too, so they are always emitted. */
@@ -36,6 +39,8 @@
   --ease-message: cubic-bezier(0.2, 0.01, 0.28, 0.91);
   /* The spring that an iPhone's keyboard moves on, over 400 ms. */
   --ease-keyboard: linear(0, 0.09 5%, 0.264 10%, 0.442 15%, 0.594 20%, 0.713 25%, 0.801 30%, 0.908 40%, 0.96 50%, 0.983 60%, 0.997 80%, 1);
+  /* A light spring: it passes its mark once by about a tenth, then comes to rest. */
+  --ease-spring: linear(0, 0.046 4%, 0.163 8%, 0.322 12%, 0.497 16%, 0.665 20%, 0.811 24%, 0.927 28%, 1.01 32%, 1.062 36%, 1.089 40%, 1.096 44%, 1.089 48%, 1.056 56%, 1.022 64%, 0.999 72%, 0.991 80%, 0.993 90%, 1);
   --default-transition-timing-function: var(--ease-out);
   --animate-fade-in: fade-in 180ms var(--ease-out);
 

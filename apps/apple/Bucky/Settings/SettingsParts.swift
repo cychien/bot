@@ -2,6 +2,8 @@ import SwiftUI
 
 /// A page of settings: rows in groups, on the app's own greys.
 struct SettingsForm<Content: View>: View {
+    /// How much room its first row keeps free above itself, which a row that moves needs inside.
+    var headroom: CGFloat = 0
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -9,7 +11,7 @@ struct SettingsForm<Content: View>: View {
             .ownForm()
             .scrollContentBackground(.hidden)
             #if os(iOS)
-            .contentMargins(.top, 12, for: .scrollContent)
+            .contentMargins(.top, 12 - headroom, for: .scrollContent)
             .background(Color.grouped.ignoresSafeArea())
             #endif
             .softEdges()

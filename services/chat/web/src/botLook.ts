@@ -15,7 +15,7 @@ export const isGem = (seed: string) => seed.startsWith(GEM);
 export const seedOf = (bot: Pick<BotView, "avatarSeed" | "look">) => bot.look ?? bot.avatarSeed;
 
 /** A pale red reads as an error, so a red look gives clay. */
-function groundColor(seed: string) {
+export function groundColor(seed: string) {
   const { hue, chroma } = isGem(seed) ? gemTraits(seed) : stoneTraits(seed);
   return { hue: hue > 10 && hue < CLAY ? CLAY : hue, chroma: chroma + 4 };
 }

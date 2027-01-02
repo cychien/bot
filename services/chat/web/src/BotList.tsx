@@ -109,7 +109,7 @@ function BotRow({ bot, state, selected, disabled, fixed, onOpen, onMove }: {
         )}
       >
         <span aria-hidden="true" data-bot-face={bot.id} className="relative grid size-7 shrink-0 place-items-center rounded-md md:pointer-coarse:size-8 max-md:size-11 max-md:rounded-lg">
-          <BotFace seed={seedOf(bot)} image={bot.avatar} life={stoneLife(bot)} news={selected ? undefined : unread?.message} />
+          <BotFace seed={seedOf(bot)} image={bot.avatar} life={stoneLife(bot, status?.kind)} news={selected ? undefined : unread?.message} />
           {unread ? (
             <span className="absolute -right-0.75 -bottom-0.75 size-3 rounded-full border-2 border-solid border-(--under,white) bg-ok max-md:-right-0.5 max-md:-bottom-0.5 max-md:size-4 max-md:border-3" />
           ) : status && status.kind !== "quiet" && (

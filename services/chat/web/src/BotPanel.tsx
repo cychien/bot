@@ -7,7 +7,7 @@ import {
   SourceCodeIcon,
   UserCircleIcon,
 } from "@hugeicons/core-free-icons";
-import { type CSSProperties, type ReactElement, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { BOT_NAME_LIMIT, type BotView, type TabView } from "../../src/clientwire";
 import type { Change, Profile, Settings, Version } from "../../src/config";
 import { ALONE_MS, HOUR_MS } from "../../../gateway/src/meter";
@@ -20,10 +20,13 @@ import { DefaultAgentField, useDefaultAgent } from "./DefaultAgentField";
 import { shortMoment } from "./ago";
 import { activitySummary } from "./history";
 import { activeTime } from "./activeTime";
+import type { BotStatus } from "./botStatus";
+import { LookCard } from "./LookCard";
 import { Memory } from "./Memory";
 import { RoleField, SpecialtyField } from "./RoleField";
 import { Skills } from "./Skills";
-import { drawSeed, lookShade, lookTint, seedOf } from "./botLook";
+import { stoneLife } from "./stoneLife";
+import { drawSeed, seedOf } from "./botLook";
 import { AvatarPicker, BotFace } from "./ui/avatar";
 import { Button, IconButton } from "./ui/button";
 import { cx } from "./ui/cx";
@@ -74,6 +77,7 @@ export interface BotPanelProps {
   seq: number | undefined;
   /** Its sessions at work now. */
   working: ReadonlySet<string>;
+  doing: BotStatus["kind"] | undefined;
   offline: boolean;
   /** Beside the chat; otherwise it is the whole screen and leads back to the chat. */
   wide: boolean;
@@ -200,19 +204,18 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
   const missing = bot.state === "ready" && !bot.harnesses.includes(bot.harness);
   const computer = PROVIDERS[bot.provider];
   const seed = seedOf(bot);
-  const ground = bot.avatar ? undefined : { background: lookTint(seed), "--color-hover": lookShade(seed, 0.11), "--color-chosen": lookShade(seed, 0.16) } as CSSProperties;
 
   return (
     <>
-      <div style={ground} className="rounded-2xl bg-canvas p-3.5 max-md:p-4">
+      <LookCard seed={bot.avatar ? null : seed} className="rounded-2xl bg-canvas p-3.5 max-md:p-4">
         <div className="flex items-center gap-3 max-md:gap-3.5">
           <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-lg max-md:size-15 max-md:rounded-2xl">
-            <BotFace seed={seed} image={bot.avatar} variant="icon" />
+            <BotFace seed={seed} image={bot.avatar} variant="icon" life={stoneLife(bot, props.doing)} lively />
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="m-0 truncate text-16 leading-5.5 font-semibold tracking-[-0.01em] max-md:text-20 max-md:leading-7">{bot.name}</h2>
             {activeSeconds !== null && (
-              <p className="m-0 mt-0.5 text-12 leading-4 text-balance text-ink-3">
+              <p className="m-0 mt-0.5 text-12 leading-4 text-balance text-ink-2">
                 <time dateTime={`PT${activeSeconds}S`} className="whitespace-nowrap tabular-nums">{activeTime(activeSeconds)}</time> of compute time this period
               </p>
             )}
@@ -242,7 +245,7 @@ function About(props: BotPanelProps & SettingsProps & { info: Settings }) {
             </span>
           )}
         </div>
-      </div>
+      </LookCard>
       {missing ? (
         <Hint warn>Its computer does not have {HARNESS_NAMES[bot.harness]} yet. New sessions wait until it does.</Hint>
       ) : bot.state === "ready" && !info.synced ? (

@@ -52,7 +52,7 @@ private struct AboutBot: View {
     private var harness: Harness { Harness(rawValue: bot.harness) ?? .claude }
 
     var body: some View {
-        SettingsForm {
+        SettingsForm(headroom: BotFace.jump) {
             Section { BotHead(bot: bot) }.bareSection()
             if let problem = settings.problem { Section { FormNote(problem: problem) } }
             if let detail = settings.info?.detail { Section { FormNote(problem: detail) } }
@@ -148,13 +148,14 @@ private struct BotHead: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            BotFace(bot: bot, size: 92)
+            BotFace(bot: bot, size: 92, doing: app.store.status(of: bot, lost: false)?.kind, isLively: true)
             Text(verbatim: bot.name).font(.largeHeading.weight(.bold)).padding(.top, 12)
             // Holds its line while the plan loads.
             Text(verbatim: app.account.plan.map { "\(Moments.active(Int($0.byBot.first { $0.bot == bot.id }?.seconds ?? 0))) of compute time this period" } ?? " ")
                 .font(.note).foregroundStyle(Color.inkFaint).monospacedDigit().padding(.top, 3)
         }
         .multilineTextAlignment(.center)
+        .padding(.top, BotFace.jump)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }

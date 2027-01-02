@@ -14,6 +14,7 @@ public struct GemDesign: Hashable, Sendable {
     public var eyes: Double
     /// Half the way between its eyes.
     public var spacing: Double
+    public var gaze: GazeRoom
     public var facets: [Facet]
     /// The lines between the facets.
     public var edges: String
@@ -25,6 +26,11 @@ public struct GemDesign: Hashable, Sendable {
     public var highlight: StoneDesign.Paint
     public var body: StoneDesign.Paint
     public var edge: StoneDesign.Paint
+    /// The shadow it casts on what it stands on.
+    public var cast: StoneDesign.Paint
+
+    /// Where the light on every gem comes from.
+    static let light = -125 * Double.pi / 180
 
     public init(seed: String) {
         let gem = GemTraits(seed: seed)
@@ -34,16 +40,17 @@ public struct GemDesign: Hashable, Sendable {
         func paint(_ lightness: Double, shift: Double = 0, chroma: Double? = nil) -> StoneDesign.Paint {
             StoneDesign.Paint(lightness: rounded(min(98, lightness)), chroma: rounded(chroma ?? gem.chroma) / 100, hue: rounded(gem.hue + shift))
         }
-        let light = -125 * Double.pi / 180
         facets = cutting.crown.enumerated().map { i, corners in
             let x = corners.reduce(0) { $0 + $1.x } / Double(corners.count)
             let y = corners.reduce(0) { $0 + $1.y } / Double(corners.count)
-            let facing = cos(atan2(y - gem.eyes, x) - light)
+            let facing = cos(atan2(y - gem.eyes, x) - Self.light)
             let lightness = gem.lightness + facing * (isOpal ? 7 : 13) + (isDome ? -4 : Double(roll(-7, 7)))
             let shift: Double = if isOpal { isDome ? Double(i * 360) / Double(cutting.crown.count) : Double(roll(0, 359)) } else { Double(roll(-9, 9)) + gem.turn * (y / gem.height + 0.5) }
             return Facet(path: polygon(corners), color: paint(lightness, shift: shift, chroma: isOpal ? 9 : nil))
         }
-        spacing = Double(roll(105, 118)) / 10
+        let spacing = Double(roll(105, 118)) / 10
+        self.spacing = spacing
+        gaze = GazeRoom(in: cutting.table.map { Point(x: $0.x, y: $0.y - gem.eyes) }, spacing: spacing)
         path = cutting.solids.map(worn).joined()
         (width, height, eyes) = (gem.width, gem.height, gem.eyes)
         edges = isDome ? "" : facets.map(\.path).joined()
@@ -52,6 +59,7 @@ public struct GemDesign: Hashable, Sendable {
         sparkle = Self.sparkle(at: cutting.sparkle, size: Double(roll(50, 64)) / 10)
         highlight = paint(gem.lightness + (isOpal ? 10 : 15), shift: gem.turn * 0.2, chroma: gem.chroma * (gem.turn == 0 ? 0.6 : 0.8))
         body = paint(gem.lightness + 3, shift: gem.turn * 0.8)
+        cast = paint(46, shift: gem.turn * 0.8, chroma: 6)
         edge = paint(gem.lightness + 20, shift: gem.turn * 0.5, chroma: gem.chroma * 0.4)
     }
 
@@ -78,7 +86,7 @@ public struct GemDesign: Hashable, Sendable {
         return band(-0.18, 0.12) + band(0.2, 0.28)
     }
 
-    private static func sparkle(at middle: Point, size: Double) -> String {
+    static func sparkle(at middle: Point, size: Double) -> String {
         func star(_ x: Double, _ y: Double, _ reach: Double) -> String { Point(x: middle.x + x * reach, y: middle.y + y * reach).text }
         let tips = [star(0, -1, size), star(1, 0, size), star(0, 1, size), star(-1, 0, size)]
         let waist = [star(1, -1, size * 0.14), star(1, 1, size * 0.14), star(-1, 1, size * 0.14), star(-1, -1, size * 0.14)]
@@ -165,13 +173,8 @@ private struct Cutting {
     }
 
     private init(brilliant gem: GemTraits) {
-        let sides = switch gem.cut {
-        case .hexagon, .trillion: 6
-        case .star: 5
-        case .kite: 4
-        default: 8
-        }
-        var rim = (0..<sides * 2).map { Self.rim(of: gem.cut, $0, sides: sides) }
+        var rim = gem.cut.rim
+        let sides = rim.count / 2
         if gem.cut == .hexagon { for i in stride(from: 0, to: rim.count, by: 2) { rim[i] = between(rim[(i + rim.count - 1) % rim.count], rim[i + 1], 0.5) } }
         let outline = Self.fit(rim, gem.width, gem.height)
         let middle = Point(x: 0, y: gem.eyes)
@@ -252,30 +255,6 @@ private struct Cutting {
         sparkle = Point(x: gem.width * 0.3, y: -gem.height * 0.2)
     }
 
-    /// The right half of a cut that no formula gives, from the top to the bottom.
-    private static let halves: [GemTraits.Cut: [(Double, Double)]] = [
-        .heart: [(0, -0.66), (0.34, -0.97), (0.68, -0.98), (0.95, -0.7), (1, -0.3), (0.86, 0.1), (0.6, 0.45), (0.3, 0.76), (0, 1)],
-        .shield: [(0, -0.9), (0.5, -0.92), (0.95, -1), (0.99, -0.5), (0.95, 0), (0.82, 0.36), (0.58, 0.66), (0.3, 0.86), (0, 1)],
-        .kite: [(0, -1), (0.52, -0.66), (1, -0.28), (0.54, 0.34), (0, 1)],
-    ]
-
-    private static func rim(of cut: GemTraits.Cut, _ i: Int, sides: Int) -> Point {
-        if let half = halves[cut] {
-            let (x, y) = half[i > sides ? 2 * sides - i : i]
-            return Point(x: i > sides ? -x : x, y: y)
-        }
-        let turn = Double(i) * .pi / Double(sides)
-        let (x, y) = (sin(turn), -cos(turn))
-        func out(_ r: Double) -> Point { Point(x: r * x, y: r * y) }
-        switch cut {
-        case .cushion: return out(pow(pow(abs(x), 3.2) + pow(abs(y), 3.2), -1 / 3.2))
-        case .star: return out(i % 2 == 1 ? 0.64 : 1)
-        case .trillion: return out([0.66, 0.75, 1, 0.75][i % 4])
-        case .pear: return Point(x: x * pow(sin(turn / 2), 0.9), y: y)
-        default: return Point(x: x, y: y)
-        }
-    }
-
     private static func fit(_ points: [Point], _ width: Double, _ height: Double) -> [Point] {
         func axis(_ all: [Double], _ size: Double) -> [Double] {
             let (low, high) = (all.min()!, all.max()!)
@@ -285,9 +264,46 @@ private struct Cutting {
     }
 }
 
-private func polygon(_ points: [Point]) -> String { "M" + points.map(\.text).joined(separator: "L") + "Z" }
+extension GemTraits.Cut {
+    /// The outline around the gem's middle, within about one unit of it.
+    var rim: [Point] {
+        let sides = switch self {
+        case .hexagon, .trillion: 6
+        case .star: 5
+        case .kite: 4
+        default: 8
+        }
+        return (0..<sides * 2).map { rim($0, sides: sides) }
+    }
 
-private func between(_ a: Point, _ b: Point, _ t: Double) -> Point { Point(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t) }
+    /// The right half of a cut that no formula gives, from the top to the bottom.
+    private static let halves: [Self: [(Double, Double)]] = [
+        .heart: [(0, -0.66), (0.34, -0.97), (0.68, -0.98), (0.95, -0.7), (1, -0.3), (0.86, 0.1), (0.6, 0.45), (0.3, 0.76), (0, 1)],
+        .shield: [(0, -0.9), (0.5, -0.92), (0.95, -1), (0.99, -0.5), (0.95, 0), (0.82, 0.36), (0.58, 0.66), (0.3, 0.86), (0, 1)],
+        .kite: [(0, -1), (0.52, -0.66), (1, -0.28), (0.54, 0.34), (0, 1)],
+    ]
+
+    private func rim(_ i: Int, sides: Int) -> Point {
+        if let half = Self.halves[self] {
+            let (x, y) = half[i > sides ? 2 * sides - i : i]
+            return Point(x: i > sides ? -x : x, y: y)
+        }
+        let turn = Double(i) * .pi / Double(sides)
+        let (x, y) = (sin(turn), -cos(turn))
+        func out(_ r: Double) -> Point { Point(x: r * x, y: r * y) }
+        switch self {
+        case .cushion: return out(pow(pow(abs(x), 3.2) + pow(abs(y), 3.2), -1 / 3.2))
+        case .star: return out(i % 2 == 1 ? 0.64 : 1)
+        case .trillion: return out([0.66, 0.75, 1, 0.75][i % 4])
+        case .pear: return Point(x: x * pow(sin(turn / 2), 0.9), y: y)
+        default: return Point(x: x, y: y)
+        }
+    }
+}
+
+func polygon(_ points: [Point]) -> String { "M" + points.map(\.text).joined(separator: "L") + "Z" }
+
+func between(_ a: Point, _ b: Point, _ t: Double) -> Point { Point(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t) }
 
 /// The polygon with its corners worn round.
 private func worn(_ corners: [Point]) -> String {
